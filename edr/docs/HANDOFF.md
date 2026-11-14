@@ -32,8 +32,11 @@ Checked against herdr 0.9.5 on Marios's laptop (`herdr --skill`, `herdr <group> 
 - [ ] Make sure every agent loads `edr/AGENTS.md`:
   - Claude Code: `edr/CLAUDE.md` already imports it.
   - Codex reads `AGENTS.md` by itself (not installed here).
-  - **The Gemini CLI is not installed.** The Gemini-based agent here is **Antigravity CLI (`agy`, herdr kind `agy`)**, config in `~/.gemini/antigravity-cli/`. Whether it reads `AGENTS.md` or `GEMINI.md` by itself is **unverified**. Until checked, start every agy prompt with "Read edr/AGENTS.md first". To check: start agy in `edr/` and ask it to quote the first hard rule.
-  - Copilot CLI (`copilot`) is also installed and hooked into herdr: a third option for model diversity.
+  - **The Gemini CLI is not installed.** The Gemini-based agent here is **Antigravity CLI (`agy`, herdr kind `agy`)**, config in `~/.gemini/antigravity-cli/`.
+  - [x] **Verified Sat 14:** agy started in `edr/` loads `edr/AGENTS.md` by itself (quoted the first "Running things" rule verbatim with no tool use). Start agy agents with cwd `<worktree>/edr`.
+  - Copilot CLI (`copilot`) is also installed and hooked into herdr (models unchecked).
+  - **Quota check, free:** `agy -p "/usage"` prints remaining weekly and 5-hour limits without starting a turn. Three pools: Gemini models, Gemini 4 Argon (own weekly cap), and "Claude and GPT models" inside agy (separate from Claude Code's own plan). Claude Code's own usage: Marios runs `/usage`.
+  - agy models (Sat 14): Gemini 4 Hydrogen (low–xhigh, newest, the default), Gemini 4 Argon (low–high; agy's `pro` subagent), Gemini 3.8 Flash, Claude Opus/Sonnet 5.5, GPT-OSS 120B. Which of Hydrogen and Argon is stronger is **unverified**.
 - [ ] Agents other than this advisor don't see `CLAUDE.local.md`, which is personal and not in git. Check that `AGENTS.md` holds everything they need, and copy over any missing rule (never personal details).
 - [ ] Permissions per agent:
   - **No agent** may run `sudo`, `docker`, `ssh` or `dev/vm/vm.sh`, read keys or `.env` files, push, or merge.
@@ -43,14 +46,18 @@ Checked against herdr 0.9.5 on Marios's laptop (`herdr --skill`, `herdr <group> 
   Set this in each tool's own permission config where it has one.
 - [ ] Decide the line-up and write it here. A suggested start:
 
-  | Pane | Agent | Role |
-  |---|---|---|
-  | 1 | Claude | Advisor (with Marios); drives the other panes via `herdr agent prompt/read/wait` |
-  | 2 | agy | Test writer |
-  | 3 | Claude | Implementer |
-  | 4 | agy | Reviewer of Claude's code |
+  **Line-up (Marios, Sat 14).** Budgets on Sat 14 ~23:30: Claude Code 25% of the week used (resets **Mon 17 01:59** Athens, so Tue–Thu get a full week), Fable 0%; agy Gemini and agy Claude pools 100% (reset Sat 21); Argon has a small separate cap.
 
-  Until agy's permission config is known, give agy test-writing and review only (blast radius: `tests/` and a text review). At most 3 tasks in flight: the limit is Marios's review time, not panes.
+  | Role | Model | Notes |
+  |---|---|---|
+  | Advisor | Claude Opus 5.5 (Claude Code) | Drives the panes via herdr; final review and quiz before every merge |
+  | Test writer | Gemini 4 Hydrogen (high), agy | The tests are the spec |
+  | Implementer | **Claude Opus 5.5** (Claude Code) | Marios: Opus is the strongest coder. If the Claude Code 5-hour window runs out, use Opus 5.5 inside agy (separate pool) |
+  | Reviewer, core modules (`tree`, `stats/`, detectors, `fusion`) | Gemini 4 Argon (high), agy | Argon's quota is small: core only |
+  | Reviewer, everything else | Gemini 4 Hydrogen (high), agy, a **fresh** agent (not the task's test writer) | |
+  | Escalation | Fable 5.2 | Design questions where advisor and Marios are stuck |
+
+  Check budgets before starting a batch: `agy -p "/usage"` and `claude -p "/usage"` (both free). At most 3 tasks in flight: the limit is Marios's review time, not panes.
 
   Swap the models per task, so whoever reviews didn't write the code.
 - [ ] Do a dry run on **T1** (`identity()`, small and pure) before running anything in parallel. Check every step of the loop in `AGENTS.md`:
@@ -58,6 +65,15 @@ Checked against herdr 0.9.5 on Marios's laptop (`herdr --skill`, `herdr <group> 
   - The implementer leaves the tests alone.
   - The report and review follow their templates.
   - Marios can merge in under 15 minutes.
+
+### T1 dry run: lessons (Sat 14–Sun 15)
+
+- Worked: Hydrogen test writer (exact rows, failing first, asked 3 good questions), Opus implementer (34 pass, report on template), Hydrogen reviewer (found ~30 real misnamings, checked by running them). Hydrogen is strong enough for both roles on small tasks.
+- **agy trust prompt** appears for every new worktree path: the advisor answers it (same repo).
+- **agy `--mode plan` (read-only reviewer) asks before every shell command**, including multi-line `python -c` scripts. The advisor has to read each one (zoom the pane; `ctrl+g` expands; scroll with `herdr pane send-text <pane> $'\e[6~'`). Slow. Fix before T2: an agy permission allowlist for read-only commands, if agy has one (unchecked).
+- **Claude implementer:** `--allowedTools` patterns don't match compound commands (`a && b | tail`), so it blocks once or twice. Acceptable.
+- **Decisions made after a worktree was created are not in it.** Paste them into the prompt, or commit docs to main and rebase the task branch before the next agent starts.
+- Marios typed answers into an agent's pane directly. Answers that change behaviour must go through a decision + test rows first, or the code gets untested behaviour.
 
 ## 2. Unblock the board (needs Marios)
 
@@ -77,7 +93,7 @@ Checked against herdr 0.9.5 on Marios's laptop (`herdr --skill`, `herdr <group> 
   - Its functions: `apply`, `get`, `node_for`, `ancestors`, `descendants`, `chain(max_len=16)`, `prune(now_ns, grace_ns)`.
   - It does NOT do DNS mapping or enrollment.
 
-## 3. Automate recordings (proposed T11; not on the board yet)
+## 3. Automate recordings: **approved Sun 15 as E24–E26; cards T11a–c in TASKS.md.** The notes below are the original proposal, kept for history.
 
 Agreed principle: **no AI decides anything during a benign recording.** Scripts may drive benign sessions; LLMs may not.
 
