@@ -30,6 +30,18 @@ def block(flow: http.HTTPFlow, reason: str) -> None:
     )
 
 class PanopticonAddon:
+    def http_connect(self, flow: http.HTTPFlow)-> None:
+        """Called when a client asks to open a tunnel (CONNECT host:443), before any TLS/SSL
+        Blocked tools are refused here, so we never even connect to them"""
+        host = flow.request.pretty_host     # in a CONNECT, this is the target host
+        tool = tool_for_host(host, POLICY)
+        if tool is None:
+            return
+
+        if decide(POLICY, tool, []) == "blocked": # no content yet so no no categories
+            print(f"[{tool}] CONNECT {host} -> blocked at connect")
+            flow.response = http.Response.make(403, b"Blocked by Panopticon")
+
     def request(self, flow: http.HTTPFlow)->None:
         """Called by mitmproxy for every request, before it is sent to the server"""
         host = flow.request.pretty_host
@@ -46,6 +58,7 @@ class PanopticonAddon:
 
         if action == "blocked":
             block(flow,f"{tool} / {categories or 'tool not allowed'}")
-            # "warned" and "logged": let it through for now (tray notification comes later)
-            # "redacted": needs masking which does not exist now
+        # "warned" and "logged": let it through for now (tray notification comes later)
+        # "redacted": needs masking which does not exist now
+
 addons = [PanopticonAddon()]

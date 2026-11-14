@@ -3,7 +3,7 @@ name = "panopticon-agent"
 version = "0.1.0"
 description = "Panopticon endpoint agent"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["mitmproxy>=12"]
 
 [build-system]
 requires = ["setuptools>=68"]
