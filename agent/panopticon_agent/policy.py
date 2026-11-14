@@ -3,7 +3,7 @@
 MODE_TO_ACTION = {
     "monitor": "logged",
     "warn": "warned",
-    "redaact": "redacted",
+    "redact": "redacted",
     "block": "blocked",
 }
 

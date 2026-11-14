@@ -18,3 +18,6 @@ def test_find_cards_with_spaces_and_dashes():
 def test_random_numbers_are_not_cards():
     assert find_cards("order number 4111111111111112") == []
     assert find_cards("call me on 6912345678") == []
+
+def test_19_digit_card():
+    assert find_cards("card 4111111111111111110") == ["4111111111111111110"]

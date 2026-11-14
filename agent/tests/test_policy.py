@@ -24,3 +24,12 @@ def test_category_not_in_policy_is_ignored():
 
 def test_nothing_found():
     assert decide(POLICY, "ChatGPT", []) == "logged"
+
+
+
+def test_every_mode():
+    p = dict(POLICY)
+    for mode, action in [("monitor", "logged"), ("warn", "warned"),
+                         ("redact", "redacted"), ("block", "blocked")]:
+        p["mode"] = mode
+        assert decide(p, "ChatGPT", ["iban"]) == action
