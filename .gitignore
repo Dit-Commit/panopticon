@@ -10,6 +10,7 @@ CLAUDE.local.md
 # EDR recordings are large; small labelled samples go in eval/edr/
 *.ndjson
 !eval/edr/**/*.ndjson
+edr/recordings/
 
 # Python
 __pycache__/
