@@ -7,7 +7,7 @@ from .validators import card_ok
 # A digit, then 12-18 more digits, each optionally preceded by a space or dash
 # (?<!\d) and (?!\d) mean not glued to other digits
 
-CARD_CANDIDATE = re.compile(r"(?<!\d)(?:[ -]?\d){12,18}(?!\d)")
+CARD_CANDIDATE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
 
 def find_cards(text: str) -> list[str]:
     """Return every valid card number in the text, as digits only"""
