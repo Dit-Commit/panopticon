@@ -47,6 +47,7 @@ contract/
 | `expected_version` on policy updates (409 on conflict) | Two people editing the same policy won't silently overwrite each other. |
 | New endpoints: `POST/DELETE /api/policies`, `GET /api/departments`, `GET/PATCH /api/ai-tools`, `GET /api/health` | Per-department overrides, the AI tool inventory the brief asks for, the Docker healthcheck. |
 | `upload` and `local_ai` objects on events | The fields those event types need. |
+| `edr` in `sensor_kind`; event types `agent_detected`, `taint_flow`, `canary_touch`, `local_model`; optional `process_chain` and `evidence` (required on those four types) | The Linux EDR sensor (architecture doc, open decisions 17–18). It uses the same four calls. Base scores for the server: 25 / 40 / 60 / 10. |
 
 ## Decisions to agree today
 

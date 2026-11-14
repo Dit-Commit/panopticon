@@ -17,12 +17,27 @@
     },
     "os": { "enum": ["windows", "macos", "linux"] },
     "sensor_kind": {
-      "description": "What reported the event. agent = Python desktop app, extension = Chrome/Edge extension, demo = agent-headless in Docker.",
-      "enum": ["agent", "extension", "demo"]
+      "description": "What reported the event. agent = Python desktop app, extension = Chrome/Edge extension, demo = agent-headless in Docker, edr = Linux EDR sensor (process-level, eBPF).",
+      "enum": ["agent", "extension", "demo", "edr"]
     },
     "event_type": {
-      "description": "ai_access: someone used an AI tool. dlp_match: sensitive data found. upload: a file was sent. local_ai_exposed: a local model server is reachable from the network.",
-      "enum": ["ai_access", "dlp_match", "upload", "local_ai_exposed"]
+      "description": "ai_access: someone used an AI tool. dlp_match: sensitive data found. upload: a file was sent. local_ai_exposed: a local model server is reachable from the network. EDR only: agent_detected = a process tree behaves like an autonomous AI agent (fused evidence over a threshold); taint_flow = a process that read a sensitive file reached an AI endpoint; canary_touch = a planted fake secret was opened; local_model = a model file was loaded or the GPU used by an unknown process.",
+      "enum": ["ai_access", "dlp_match", "upload", "local_ai_exposed", "agent_detected", "taint_flow", "canary_touch", "local_model"]
+    },
+    "edr_event_type": {
+      "description": "The event types only the EDR sensor sends. Kept as one list so schemas can say 'if this is an EDR event'.",
+      "enum": ["agent_detected", "taint_flow", "canary_touch", "local_model"]
+    },
+    "evidence_item": {
+      "description": "One reason the EDR sensor sent an event. bits = how much this detector moved the evidence total (log2 of a likelihood ratio). detail is human-readable and must never contain file contents, prompt text or full paths of sensitive files (use a label).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["detector", "bits", "detail"],
+      "properties": {
+        "detector": { "enum": ["agent_loop", "lineage", "taint", "canary", "model_load"] },
+        "bits": { "type": "number" },
+        "detail": { "type": "string", "maxLength": 120 }
+      }
     },
     "action_taken": { "enum": ["logged", "warned", "redacted", "blocked"] },
     "dlp_category": {

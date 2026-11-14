@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sentinel.example/schemas/register-request.schema.json",
   "title": "POST /api/agents/register — request",
-  "description": "Sent once by a desktop agent or a browser extension on first start. OPEN: whether this call needs an enrollment code (see README, decision D3).",
+  "description": "Sent once by a desktop agent, a browser extension or the Linux EDR sensor on first start. OPEN: whether this call needs an enrollment code (see README, decision D3).",
   "type": "object",
   "additionalProperties": false,
   "required": ["kind", "hostname", "os", "agent_version", "os_user"],

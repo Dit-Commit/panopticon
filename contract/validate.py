@@ -19,6 +19,7 @@ BASE = "https://sentinel.example/schemas/"
 CASES = {
     "register-request.agent.json":     ("register-request.schema.json", ""),
     "register-request.extension.json": ("register-request.schema.json", ""),
+    "register-request.edr.json":       ("register-request.schema.json", ""),
     "register-response.json":          ("register-response.schema.json", ""),
     "heartbeat-request.json":          ("heartbeat.schema.json", "/$defs/request"),
     "heartbeat-response.json":         ("heartbeat.schema.json", "/$defs/response"),

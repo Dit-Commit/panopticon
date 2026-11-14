@@ -69,5 +69,21 @@
     "redacted_snippet": null,
     "content_hash": null,
     "policy_version": 4
+  },
+  {
+    "event_id": "3f9a2c71-5b8e-4d0a-9c6f-1e2d3b4a5c6d",
+    "agent_id": "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e",
+    "occurred_at": "2026-11-17T14:02:51Z",
+    "event_type": "taint_flow",
+    "ai_tool": "Claude Code",
+    "domain": "api.anthropic.com",
+    "process": "python3",
+    "action_taken": "logged",
+    "policy_version": 4,
+    "process_chain": ["bash", "node:claude", "python3"],
+    "evidence": [
+      { "detector": "taint", "bits": 6.3, "detail": "read customer-export (sensitive label), then connected to api.anthropic.com" },
+      { "detector": "lineage", "bits": 2.1, "detail": "node:claude -> python3 is rare in benign recordings" }
+    ]
   }
 ]
