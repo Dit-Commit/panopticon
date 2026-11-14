@@ -1,0 +1,52 @@
+[
+  {
+    "id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+    "name": "Maria Papadopoulou",
+    "email": "maria.papadopoulou@demo.sentinel",
+    "department": "Finance",
+    "os_username": "mpapadopoulou",
+    "risk_score": 82,
+    "device_count": 2,
+    "last_event_at": "2026-11-16T09:58:00Z"
+  },
+  {
+    "id": "d23f0824-128b-4f33-8c5c-7fd0a6a3a450",
+    "name": "Nikos Georgiou",
+    "email": "nikos.georgiou@demo.sentinel",
+    "department": "Engineering",
+    "os_username": "ngeorgiou",
+    "risk_score": 64,
+    "device_count": 1,
+    "last_event_at": "2026-11-16T09:51:00Z"
+  },
+  {
+    "id": "9531985d-5d9d-49f8-9818-e811892f902b",
+    "name": "Eleni Kosta",
+    "email": "eleni.kosta@demo.sentinel",
+    "department": "Legal",
+    "os_username": "ekosta",
+    "risk_score": 41,
+    "device_count": 1,
+    "last_event_at": "2026-11-16T09:44:00Z"
+  },
+  {
+    "id": "36f675cc-81e7-4ef5-a8e2-5d940ed90475",
+    "name": "Dimitris Lamprou",
+    "email": "dimitris.lamprou@demo.sentinel",
+    "department": "Engineering",
+    "os_username": "dlamprou",
+    "risk_score": 23,
+    "device_count": 1,
+    "last_event_at": "2026-11-16T09:37:00Z"
+  },
+  {
+    "id": "6b0d549b-6f03-475a-9600-a35a099950d8",
+    "name": "Sofia Antoniou",
+    "email": "sofia.antoniou@demo.sentinel",
+    "department": "Sales",
+    "os_username": "santoniou",
+    "risk_score": 55,
+    "device_count": 1,
+    "last_event_at": "2026-11-16T09:30:00Z"
+  }
+]

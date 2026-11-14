@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.example/schemas/register-response.schema.json",
+  "title": "POST /api/agents/register — 201 response",
+  "type": "object",
+  "required": ["agent_id", "token", "hash_key", "employee_id", "policy_version"],
+  "properties": {
+    "agent_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "token": {
+      "description": "Bearer token for every later call. Shown once; the server stores only its SHA-256.",
+      "type": "string", "minLength": 32
+    },
+    "hash_key": {
+      "description": "Per-deployment HMAC-SHA256 key (hex) for content_hash. Same for every sensor so repeats match across agent and extension.",
+      "type": "string", "pattern": "^[0-9a-f]{64}$"
+    },
+    "employee_id": {
+      "description": "null when os_user matched no employee. Events are still accepted and show as 'Unknown employee'.",
+      "oneOf": [{ "$ref": "common.schema.json#/$defs/uuid" }, { "type": "null" }]
+    },
+    "policy_version": { "type": "integer", "minimum": 1 }
+  }
+}

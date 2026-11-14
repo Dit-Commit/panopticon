@@ -1,0 +1,449 @@
+openapi: 3.1.0
+info:
+  title: Sentinel API
+  version: 0.1.0
+  description: |
+    One server, two audiences.
+    - Sensor API (desktop agent, browser extension, demo agent): bearer token from register.
+    - Dashboard API (React app): no auth in the demo. OPEN decision D4.
+
+    Every client uses http://<server-host>:3000 and adds the paths below.
+    nginx forwards /api/ to the Go server on server:8080 with the prefix kept.
+
+    Conventions: JSON, snake_case, UTC timestamps ending in Z, UUID ids.
+    Errors: non-2xx with {"error": "..."}.
+    Lists that can grow use ?cursor= and return next_cursor (null = last page).
+    Default page size 50, maximum 200.
+
+    Schemas live in ./schemas and examples in ./examples. Change the schema first, run
+    `python contract/validate.py`, then change code.
+servers:
+  - url: http://localhost:3000
+    description: docker compose up --build
+
+tags:
+  - name: sensor
+    description: Called by the desktop agent and the browser extension
+  - name: dashboard
+    description: Called by the React app
+  - name: ops
+
+components:
+  securitySchemes:
+    sensorToken:
+      type: http
+      scheme: bearer
+      description: Token from POST /api/agents/register. The server rejects events whose agent_id differs from the token's agent.
+  parameters:
+    agentId:
+      name: agent_id
+      in: path
+      required: true
+      schema: { $ref: './schemas/common.schema.json#/$defs/uuid' }
+    from:
+      name: from
+      in: query
+      description: Inclusive. Default 7 days ago.
+      schema: { $ref: './schemas/common.schema.json#/$defs/timestamp' }
+    to:
+      name: to
+      in: query
+      description: Exclusive. Default now.
+      schema: { $ref: './schemas/common.schema.json#/$defs/timestamp' }
+    cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+  responses:
+    Error:
+      description: Something went wrong. The message says what.
+      content:
+        application/json:
+          schema: { $ref: './schemas/common.schema.json#/$defs/error' }
+          example: { $ref: './examples/error.json' }
+    Unauthorized:
+      description: Missing or unknown token. Sensors re-register.
+      content:
+        application/json:
+          schema: { $ref: './schemas/common.schema.json#/$defs/error' }
+
+paths:
+  # ---------------------------------------------------------------- sensor API
+  /api/agents/register:
+    post:
+      tags: [sensor]
+      summary: Enroll a desktop agent or browser extension
+      description: |
+        Called once on first start. The server creates an agents row, matches os_user to
+        employees.os_username or employees.email, and returns a token.
+        Re-registering with the same hostname and os_user returns a new token for the same agent_id.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/register-request.schema.json' }
+            examples:
+              agent: { externalValue: './examples/register-request.agent.json' }
+              extension: { externalValue: './examples/register-request.extension.json' }
+      responses:
+        '201':
+          description: Enrolled
+          content:
+            application/json:
+              schema: { $ref: './schemas/register-response.schema.json' }
+        '400': { $ref: '#/components/responses/Error' }
+
+  /api/agents/{agent_id}/heartbeat:
+    post:
+      tags: [sensor]
+      summary: I'm alive; is there a newer policy?
+      description: Every heartbeat_seconds (30). Updates agents.last_seen and status.
+      security: [{ sensorToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/agentId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/heartbeat.schema.json#/$defs/request' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/heartbeat.schema.json#/$defs/response' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/agents/{agent_id}/policy:
+    get:
+      tags: [sensor]
+      summary: The fully resolved policy for this sensor's employee
+      security: [{ sensorToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/agentId' }]
+      responses:
+        '200':
+          description: Effective policy
+          content:
+            application/json:
+              schema: { $ref: './schemas/policy.schema.json#/$defs/effective' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/events:
+    post:
+      tags: [sensor]
+      summary: Send 1–50 events
+      description: |
+        Server pipeline per event: validate → enrich (employee, tool) → score → insert
+        (ON CONFLICT event_id DO NOTHING) → alert if high or critical. One transaction per batch.
+      security: [{ sensorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/events-batch.schema.json#/$defs/request' }
+      responses:
+        '200':
+          description: Processed. Check rejected[].
+          content:
+            application/json:
+              schema: { $ref: './schemas/events-batch.schema.json#/$defs/response' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/Error' }
+    get:
+      tags: [dashboard]
+      summary: Events, newest first (Logs page and live feed)
+      description: |
+        Live feed: ?after_seq=<highest seq you have>&limit=20, every 5 s. Returns only newer events.
+        Logs: any filters below plus cursor paging. All filters combine with AND.
+      parameters:
+        - { $ref: '#/components/parameters/from' }
+        - { $ref: '#/components/parameters/to' }
+        - { $ref: '#/components/parameters/cursor' }
+        - { $ref: '#/components/parameters/limit' }
+        - { name: after_seq, in: query, schema: { type: integer } }
+        - { name: severity, in: query, description: 'Comma-separated, e.g. high,critical', schema: { type: string } }
+        - { name: event_type, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/event_type' } }
+        - { name: action_taken, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/action_taken' } }
+        - { name: ai_tool, in: query, schema: { type: string } }
+        - { name: dlp_category, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/dlp_category' } }
+        - { name: employee_id, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
+        - { name: department, in: query, schema: { type: string } }
+        - { name: source, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/sensor_kind' } }
+        - { name: sanctioned, in: query, schema: { type: boolean } }
+        - { name: q, in: query, description: 'Text search in hostname, employee name and redacted_snippet', schema: { type: string } }
+      responses:
+        '200':
+          description: One page
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/event_page' }
+
+  /api/events/{event_id}:
+    get:
+      tags: [dashboard]
+      summary: One event
+      parameters:
+        - { name: event_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
+      responses:
+        '200':
+          description: The event
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/stored_event' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/export/events.csv:
+    get:
+      tags: [dashboard]
+      summary: CSV download with the same filters as GET /api/events
+      description: Columns in stored_event order; dlp_matches as "iban:1;afm:1". Max 50,000 rows.
+      responses:
+        '200':
+          description: CSV
+          content:
+            text/csv:
+              schema: { type: string }
+
+  # ---------------------------------------------------------------- dashboard API
+  /api/overview:
+    get:
+      tags: [dashboard]
+      summary: Numbers for the Overview cards
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/overview' }
+
+  /api/alerts:
+    get:
+      tags: [dashboard]
+      summary: Alerts, newest first
+      parameters:
+        - { name: status, in: query, description: 'Default new', schema: { $ref: './schemas/common.schema.json#/$defs/alert_status' } }
+        - { name: severity, in: query, description: 'Comma-separated', schema: { type: string } }
+        - { $ref: '#/components/parameters/cursor' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/alert_list' }
+
+  /api/alerts/{alert_id}:
+    patch:
+      tags: [dashboard]
+      summary: Review, dismiss or reopen an alert
+      parameters:
+        - { name: alert_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/dashboard.schema.json#/$defs/alert_update_request' }
+      responses:
+        '200':
+          description: Updated alert
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/alert' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/analytics/timeseries:
+    get:
+      tags: [dashboard]
+      summary: Event counts per hour or day, split by severity
+      parameters:
+        - { $ref: '#/components/parameters/from' }
+        - { $ref: '#/components/parameters/to' }
+        - { name: bucket, in: query, schema: { enum: [hour, day], default: day } }
+        - { name: event_type, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/event_type' } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/timeseries' }
+
+  /api/analytics/breakdown:
+    get:
+      tags: [dashboard]
+      summary: Ranked counts by one dimension
+      description: |
+        Answers the brief's question "Which teams sent client data to unapproved AI tools this week?":
+        ?by=department&event_type=dlp_match&sanctioned=false&from=<Monday 00:00>
+      parameters:
+        - { name: by, in: query, required: true, schema: { enum: [ai_tool, department, dlp_category, employee, action_taken] } }
+        - { $ref: '#/components/parameters/from' }
+        - { $ref: '#/components/parameters/to' }
+        - { name: event_type, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/event_type' } }
+        - { name: sanctioned, in: query, schema: { type: boolean } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 10 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/breakdown' }
+
+  /api/policies:
+    get:
+      tags: [dashboard]
+      summary: All policy records (default first, then departments, then employees)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: './schemas/policy.schema.json#/$defs/record' }
+    post:
+      tags: [dashboard]
+      summary: Add an override for a department or an employee
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/policy.schema.json#/$defs/create_request' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: './schemas/policy.schema.json#/$defs/record' }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /api/policies/{policy_id}:
+    put:
+      tags: [dashboard]
+      summary: Save a policy. Bumps the global policy version so sensors re-pull.
+      parameters:
+        - { name: policy_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/policy.schema.json#/$defs/update_request' }
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: './schemas/policy.schema.json#/$defs/record' }
+        '409': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [dashboard]
+      summary: Remove an override (the default policy can't be deleted)
+      parameters:
+        - { name: policy_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
+      responses:
+        '204': { description: Deleted }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /api/employees:
+    get:
+      tags: [dashboard]
+      summary: Employees, highest risk first
+      parameters:
+        - { name: department, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: './schemas/dashboard.schema.json#/$defs/employee' }
+
+  /api/employees/{employee_id}:
+    get:
+      tags: [dashboard]
+      summary: One employee with devices, recent events and effective policy
+      parameters:
+        - { name: employee_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/employee_detail' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/departments:
+    get:
+      tags: [dashboard]
+      summary: Department names for the policy scope picker
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/department_list' }
+
+  /api/agents:
+    get:
+      tags: [dashboard]
+      summary: Every sensor (desktop agents, extensions, demo agent)
+      parameters:
+        - { name: kind, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/sensor_kind' } }
+        - { name: status, in: query, schema: { enum: [online, degraded, offline] } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: './schemas/dashboard.schema.json#/$defs/endpoint' }
+
+  /api/ai-tools:
+    get:
+      tags: [dashboard]
+      summary: AI tool inventory with risk rating and sanctioned flag
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: './schemas/dashboard.schema.json#/$defs/ai_tool' }
+
+  /api/ai-tools/{name}:
+    patch:
+      tags: [dashboard]
+      summary: Sanction a tool, change its risk rating or its domains
+      parameters:
+        - { name: name, in: path, required: true, description: URL-encoded tool name, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/dashboard.schema.json#/$defs/ai_tool_update_request' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/ai_tool' }
+
+  # ---------------------------------------------------------------- ops
+  /api/health:
+    get:
+      tags: [ops]
+      summary: Docker healthcheck
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/health' }

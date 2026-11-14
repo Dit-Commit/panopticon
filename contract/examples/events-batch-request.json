@@ -1,0 +1,73 @@
+[
+  {
+    "event_id": "6b4cb242-4a23-4596-a217-beaddbc496cb",
+    "agent_id": "90c192cf-d3ac-44af-8f21-ddb66cad4a26",
+    "occurred_at": "2026-11-16T09:58:00Z",
+    "event_type": "dlp_match",
+    "ai_tool": "ChatGPT",
+    "domain": "chatgpt.com",
+    "process": "chrome",
+    "action_taken": "redacted",
+    "dlp_matches": [
+      {
+        "category": "iban",
+        "count": 1
+      }
+    ],
+    "redacted_snippet": "Please check IBAN GR16 **** **** **** 4421 before Friday",
+    "content_hash": "hmac:439536b3216fdaeeb975729fae923d5a4fd12aabfe228f219e9cb0eb53f16947",
+    "policy_version": 4
+  },
+  {
+    "event_id": "72fdf202-2a96-4b1a-94a0-f9e77f1b103c",
+    "agent_id": "8d116ece-1738-47d9-bd9c-172411e20b8f",
+    "occurred_at": "2026-11-16T09:54:00Z",
+    "event_type": "dlp_match",
+    "ai_tool": "Gemini",
+    "domain": "gemini.google.com",
+    "process": "msedge.exe",
+    "action_taken": "blocked",
+    "dlp_matches": [
+      {
+        "category": "credit_card",
+        "count": 1
+      }
+    ],
+    "redacted_snippet": "card **** **** **** 1234 exp 09/28",
+    "content_hash": "hmac:c84d8dbc74254770f58904dba41ecccc3fc1626e53a13043b026c48bbf33feff",
+    "policy_version": 4
+  },
+  {
+    "event_id": "43c71b9a-bd87-4865-97b6-fb7ebfeaa155",
+    "agent_id": "0fd630f1-f29d-4da9-953f-48f1a09f76b5",
+    "occurred_at": "2026-11-16T09:51:00Z",
+    "event_type": "dlp_match",
+    "ai_tool": "Claude",
+    "domain": "claude.ai",
+    "process": "firefox",
+    "action_taken": "warned",
+    "dlp_matches": [
+      {
+        "category": "api_key",
+        "count": 1
+      }
+    ],
+    "redacted_snippet": "export OPENAI_KEY=sk-****…a9f2",
+    "content_hash": "hmac:f506b40928b5b7a767c76fb008f86bebb2737f6a6f0fb23c6f5da2cec255404e",
+    "policy_version": 4
+  },
+  {
+    "event_id": "796f74ad-faf5-4496-988a-f3fbd39630d6",
+    "agent_id": "0fd630f1-f29d-4da9-953f-48f1a09f76b5",
+    "occurred_at": "2026-11-16T09:46:00Z",
+    "event_type": "ai_access",
+    "ai_tool": "Claude",
+    "domain": "claude.ai",
+    "process": "firefox",
+    "action_taken": "logged",
+    "dlp_matches": [],
+    "redacted_snippet": null,
+    "content_hash": null,
+    "policy_version": 4
+  }
+]

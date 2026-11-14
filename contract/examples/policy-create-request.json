@@ -1,0 +1,7 @@
+{
+  "scope": "department",
+  "scope_id": "Legal",
+  "mode": "block",
+  "blocked_ai_tools": null,
+  "dlp_categories": null
+}

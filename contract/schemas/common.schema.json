@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.example/schemas/common.schema.json",
+  "title": "Shared types",
+  "description": "Types every other schema reuses. Field names are snake_case, timestamps are UTC ISO 8601 with a Z, ids are UUID strings.",
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$",
+      "examples": ["2026-11-16T09:41:07Z"]
+    },
+    "os": { "enum": ["windows", "macos", "linux"] },
+    "sensor_kind": {
+      "description": "What reported the event. agent = Python desktop app, extension = Chrome/Edge extension, demo = agent-headless in Docker.",
+      "enum": ["agent", "extension", "demo"]
+    },
+    "event_type": {
+      "description": "ai_access: someone used an AI tool. dlp_match: sensitive data found. upload: a file was sent. local_ai_exposed: a local model server is reachable from the network.",
+      "enum": ["ai_access", "dlp_match", "upload", "local_ai_exposed"]
+    },
+    "action_taken": { "enum": ["logged", "warned", "redacted", "blocked"] },
+    "dlp_category": {
+      "description": "OPEN: source_code is a stretch goal. Add a category here first, then in the agent, the extension and the server.",
+      "enum": ["iban", "credit_card", "afm", "amka", "api_key", "email", "source_code"]
+    },
+    "severity": { "enum": ["low", "medium", "high", "critical"] },
+    "policy_mode": { "enum": ["monitor", "warn", "redact", "block"] },
+    "fail_mode": {
+      "description": "What the sensor does when scanning fails, times out or the body is too big. closed = block, open = allow and report degraded.",
+      "enum": ["open", "closed"]
+    },
+    "alert_status": { "enum": ["new", "reviewed", "dismissed"] },
+    "risk_rating": { "enum": ["low", "medium", "high"] },
+    "ai_tool_name": {
+      "description": "Display name from the ai_tools catalog, such as ChatGPT. Not an enum: sensors may report a tool the catalog doesn't have yet.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "domain": {
+      "type": "string",
+      "pattern": "^[a-z0-9.-]+$",
+      "maxLength": 253,
+      "examples": ["chatgpt.com"]
+    },
+    "dlp_match": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "count"],
+      "properties": {
+        "category": { "$ref": "#/$defs/dlp_category" },
+        "count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "error": {
+      "description": "Every non-2xx response body.",
+      "type": "object",
+      "required": ["error"],
+      "properties": { "error": { "type": "string" } }
+    }
+  }
+}

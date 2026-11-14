@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.example/schemas/register-request.schema.json",
+  "title": "POST /api/agents/register — request",
+  "description": "Sent once by a desktop agent or a browser extension on first start. OPEN: whether this call needs an enrollment code (see README, decision D3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "hostname", "os", "agent_version", "os_user"],
+  "properties": {
+    "kind": { "$ref": "common.schema.json#/$defs/sensor_kind" },
+    "hostname": {
+      "description": "Agent: the machine's hostname. Extension: 'browser-' plus a short random id.",
+      "type": "string", "minLength": 1, "maxLength": 128
+    },
+    "os": { "$ref": "common.schema.json#/$defs/os" },
+    "os_version": { "type": "string", "maxLength": 64 },
+    "agent_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "os_user": {
+      "description": "Agent: the OS login name. Extension: the work email typed at enrollment. The server matches it to employees.os_username or employees.email.",
+      "type": "string", "minLength": 1, "maxLength": 254
+    },
+    "browser": {
+      "description": "Extension only.",
+      "enum": ["chrome", "edge"]
+    }
+  }
+}

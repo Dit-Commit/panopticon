@@ -1,0 +1,27 @@
+{
+  "by": "department",
+  "from": "2026-11-09T00:00:00Z",
+  "to": "2026-11-16T10:00:00Z",
+  "items": [
+    {
+      "key": "Finance",
+      "label": "Finance",
+      "count": 23
+    },
+    {
+      "key": "Sales",
+      "label": "Sales",
+      "count": 11
+    },
+    {
+      "key": "Legal",
+      "label": "Legal",
+      "count": 6
+    },
+    {
+      "key": "Engineering",
+      "label": "Engineering",
+      "count": 4
+    }
+  ]
+}

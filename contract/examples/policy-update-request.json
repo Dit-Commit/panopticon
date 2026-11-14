@@ -1,0 +1,13 @@
+{
+  "expected_version": 4,
+  "mode": "block",
+  "fail_mode": null,
+  "allowed_ai_tools": null,
+  "blocked_ai_tools": [
+    "DeepSeek",
+    "Gemini"
+  ],
+  "dlp_categories": null,
+  "coach_message": null,
+  "approved_alternative": null
+}

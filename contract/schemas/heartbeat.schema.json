@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.example/schemas/heartbeat.schema.json",
+  "title": "POST /api/agents/{agent_id}/heartbeat",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "sent_at"],
+      "properties": {
+        "status": {
+          "description": "degraded = the sensor is running but something is off (proxy failed, scan errors, queue backing up).",
+          "enum": ["ok", "degraded"]
+        },
+        "sent_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "queue_depth": { "description": "Events waiting to be sent.", "type": "integer", "minimum": 0 },
+        "detail": { "description": "Short reason when degraded, shown on the Endpoints page.", "type": "string", "maxLength": 200 }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["policy_version", "server_time"],
+      "properties": {
+        "policy_version": {
+          "description": "If higher than the sensor's cached version, the sensor calls GET /api/agents/{agent_id}/policy.",
+          "type": "integer", "minimum": 1
+        },
+        "server_time": { "$ref": "common.schema.json#/$defs/timestamp" }
+      }
+    }
+  }
+}

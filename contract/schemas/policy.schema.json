@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.example/schemas/policy.schema.json",
+  "title": "Policy",
+  "description": "Two shapes. effective = what GET /api/agents/{agent_id}/policy returns, fully resolved, nothing null. record = one row the Configuration page edits; in a department or employee record, null means 'inherit from the wider scope'.",
+  "$defs": {
+    "effective": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy_version", "mode", "fail_mode", "allowed_ai_tools", "blocked_ai_tools", "dlp_categories", "ai_tool_domains", "heartbeat_seconds", "coach_message"],
+      "properties": {
+        "policy_version": { "type": "integer", "minimum": 1 },
+        "mode": { "$ref": "common.schema.json#/$defs/policy_mode" },
+        "fail_mode": { "$ref": "common.schema.json#/$defs/fail_mode" },
+        "allowed_ai_tools": { "type": "array", "uniqueItems": true, "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } },
+        "blocked_ai_tools": { "type": "array", "uniqueItems": true, "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } },
+        "dlp_categories": { "type": "array", "uniqueItems": true, "items": { "$ref": "common.schema.json#/$defs/dlp_category" } },
+        "ai_tool_domains": {
+          "description": "Tool name → hostnames. Built by the server from the ai_tools catalog. The agent builds its PAC file from it; the extension builds its network rules from it.",
+          "type": "object",
+          "additionalProperties": { "type": "array", "minItems": 1, "items": { "$ref": "common.schema.json#/$defs/domain" } }
+        },
+        "heartbeat_seconds": { "type": "integer", "minimum": 30, "maximum": 300 },
+        "coach_message": {
+          "description": "Shown in the tray popup or the extension banner on warn, redact and block. Plain text.",
+          "type": "string", "maxLength": 280
+        },
+        "approved_alternative": {
+          "description": "OPEN: the sanctioned tool to suggest instead, such as Microsoft Copilot. null for none.",
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }]
+        }
+      }
+    },
+    "record": {
+      "type": "object",
+      "required": ["id", "scope", "scope_id", "scope_name", "version", "updated_at", "mode", "fail_mode", "allowed_ai_tools", "blocked_ai_tools", "dlp_categories", "coach_message"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/uuid" },
+        "scope": { "enum": ["default", "department", "employee"] },
+        "scope_id": {
+          "description": "null for default. Department name for department. Employee id for employee.",
+          "oneOf": [{ "type": "string" }, { "type": "null" }]
+        },
+        "scope_name": { "description": "Label for the UI: 'Everyone', 'Finance', 'Maria Papadopoulou'.", "type": "string" },
+        "version": { "type": "integer", "minimum": 1 },
+        "updated_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "mode": { "oneOf": [{ "$ref": "common.schema.json#/$defs/policy_mode" }, { "type": "null" }] },
+        "fail_mode": { "oneOf": [{ "$ref": "common.schema.json#/$defs/fail_mode" }, { "type": "null" }] },
+        "allowed_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
+        "blocked_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
+        "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
+        "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
+        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "scope": { "const": "default" } } },
+          "then": {
+            "properties": {
+              "scope_id": { "type": "null" },
+              "mode": { "$ref": "common.schema.json#/$defs/policy_mode" },
+              "fail_mode": { "$ref": "common.schema.json#/$defs/fail_mode" },
+              "allowed_ai_tools": { "type": "array" },
+              "blocked_ai_tools": { "type": "array" },
+              "dlp_categories": { "type": "array" },
+              "coach_message": { "type": "string" }
+            }
+          }
+        }
+      ]
+    },
+    "create_request": {
+      "description": "POST /api/policies — add an override for a department or an employee. The default policy always exists and can't be created or deleted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "scope_id"],
+      "properties": {
+        "scope": { "enum": ["department", "employee"] },
+        "scope_id": { "type": "string", "minLength": 1 },
+        "mode": { "oneOf": [{ "$ref": "common.schema.json#/$defs/policy_mode" }, { "type": "null" }] },
+        "fail_mode": { "oneOf": [{ "$ref": "common.schema.json#/$defs/fail_mode" }, { "type": "null" }] },
+        "allowed_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
+        "blocked_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
+        "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
+        "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
+        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] }
+      }
+    },
+    "update_request": {
+      "description": "PUT /api/policies/{id} — send every editable field. Send expected_version so two people editing at once don't overwrite each other (409 on mismatch).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expected_version", "mode", "fail_mode", "allowed_ai_tools", "blocked_ai_tools", "dlp_categories", "coach_message"],
+      "properties": {
+        "expected_version": { "type": "integer", "minimum": 1 },
+        "mode": { "oneOf": [{ "$ref": "common.schema.json#/$defs/policy_mode" }, { "type": "null" }] },
+        "fail_mode": { "oneOf": [{ "$ref": "common.schema.json#/$defs/fail_mode" }, { "type": "null" }] },
+        "allowed_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
+        "blocked_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
+        "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
+        "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
+        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] }
+      }
+    }
+  }
+}

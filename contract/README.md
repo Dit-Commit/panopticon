@@ -1,0 +1,79 @@
+# Sentinel contract
+
+The one place where the desktop agent, the browser extension, the Go server, the database and the dashboard agree on what goes over the wire. Put this folder at the repo root as `contract/`.
+
+```
+contract/
+├─ openapi.yaml            every endpoint, its parameters and responses
+├─ schemas/                JSON Schema (draft 2020-12), referenced by openapi.yaml
+│  ├─ common.schema.json        shared types and enums
+│  ├─ register-*.schema.json    POST /api/agents/register
+│  ├─ heartbeat.schema.json     POST /api/agents/{id}/heartbeat
+│  ├─ agent-event.schema.json   one event as a sensor sends it
+│  ├─ events-batch.schema.json  POST /api/events
+│  ├─ policy.schema.json        effective policy (sensors) + policy records (dashboard)
+│  └─ dashboard.schema.json     everything else the React app reads
+├─ examples/               one valid example per payload; also the dashboard's mock data
+└─ validate.py             checks every example against its schema
+```
+
+## Rules
+
+1. **Contract first.** To change a field: edit the schema, update the example, run `python contract/validate.py`, open a PR. Code changes come after.
+2. **CI runs `validate.py`** on every push (`pip install jsonschema`).
+3. **Sensors send strictly.** Sensor payloads reject unknown fields, so a typo fails loudly. Server responses may gain fields; clients ignore what they don't know.
+4. **Conventions:** snake_case, UTC timestamps ending in `Z`, UUID ids, lowercase enums, errors as `{"error": "..."}`.
+5. **Raw content never travels.** No schema has a field for prompt text. Keep it that way.
+
+## How each person uses it
+
+| Who | Start with | Tooling |
+|---|---|---|
+| Desktop app (2) | `agent-event`, `register-*`, `heartbeat`, `policy#effective` | Validate outgoing payloads in tests with `validate.validator_for(...)`. Optional: generate Pydantic models with `datamodel-code-generator`. |
+| Go backend | `openapi.yaml` | Implement the paths in order: sensor API, then dashboard API. Optional: `oapi-codegen` for types. Respond exactly like `examples/`. |
+| DB + Docker + security | `stored_event`, `endpoint`, `policy#record`, `ai_tool` in `dashboard.schema.json` | Every field the server returns must come from a column or a query. Seed data should look like `examples/`. |
+| Dashboard + extension (Steve) | `openapi.yaml` | `npx openapi-typescript contract/openapi.yaml -o dashboard/src/api/types.ts` (tested with 7.4.4). Mock with `examples/`. See `FRONTEND.md`. |
+
+## Changes from the first data contract doc
+
+| Change | Why |
+|---|---|
+| `national_id` split into `afm` and `amka` | Analysts can see which Greek ID leaked; the brief names both. |
+| `redact` added to policy `mode`, `redacted` to `action_taken` | The brief asks for allow, redact, warn or block. |
+| `kind` on register (`agent`, `extension`, `demo`), `source` on stored events | One server, three kinds of sensor. |
+| `seq` on stored events, live feed uses `?after_seq=` | Event ids are random UUIDs, so they can't say "newer than". |
+| `hash_key` from register, `content_hash` as `hmac:<hex>` | A plain SHA-256 of an AFM can be reversed by trying all values. |
+| `fail_mode`, `ai_tool_domains`, `coach_message`, `approved_alternative` in the policy | Sensors need the domain list; banners and tray popups need a message. |
+| `expected_version` on policy updates (409 on conflict) | Two people editing the same policy won't silently overwrite each other. |
+| New endpoints: `POST/DELETE /api/policies`, `GET /api/departments`, `GET/PATCH /api/ai-tools`, `GET /api/health` | Per-department overrides, the AI tool inventory the brief asks for, the Docker healthcheck. |
+| `upload` and `local_ai` objects on events | The fields those event types need. |
+
+## Decisions to agree today
+
+The defaults are what the schemas already assume. Tick or change them in the team chat, then start.
+
+| # | Decision | Default in this contract | Status |
+|---|---|---|---|
+| D1 | This folder is the source of truth; PRs change schema + example together | Yes | Agree |
+| D2 | DLP categories for v1 | `iban`, `credit_card`, `afm`, `amka`, `api_key`, `email`; `source_code` is a stretch | Agree |
+| D3 | Can anyone call register? | Open in the demo. Optional `ENROLL_CODE` env var later | **OPEN** |
+| D4 | Dashboard login | None in the demo; say so in the README and pitch | **OPEN** (the pen test will flag it) |
+| D5 | Severity and risk scoring weights | The table on the architecture page | Agree |
+| D6 | Policy resolution | Most specific scope wins field by field; `null` = inherit; one global version counter | Agree |
+| D7 | Does the server use an LLM (the brief says "GenAI-powered")? | No LLM. Rules + checksums only | **OPEN** |
+| D8 | Time zone for "today" and chart buckets | Europe/Athens | Agree |
+| D9 | Event retention | 90 days, reviewed alerts 180 days | Agree |
+| D10 | Browser extension in Chrome/Edge + `X-Sentinel-Ext` header so the agent skips what the extension handled | Yes | Agree |
+| D11 | One public address, `http://<host>:3000/api/...` | Yes | Agree |
+| D12 | Dashboard language | English | **OPEN** |
+
+## Still open in the schemas
+
+Search the schemas for `OPEN` to find them.
+
+- `source_code` detection (stretch).
+- `approved_alternative` in policies: keep or drop.
+- `reviewed_by` is free text until there is a login (D4).
+- Register auth (D3).
+- Scanning file contents on upload: v1 reports name and size only (`upload.scanned: false`).
+- Prompt injection detection (bonus in the brief): no event type yet. Add `prompt_injection` to `event_type` if someone builds it.

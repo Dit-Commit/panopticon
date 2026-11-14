@@ -1,0 +1,752 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.example/schemas/dashboard.schema.json",
+  "title": "Dashboard API responses",
+  "description": "Everything the React app reads. Responses may gain fields later; the frontend ignores unknown fields.",
+  "$defs": {
+    "stored_event": {
+      "description": "An event as the server stored it: the sensor's fields plus what the server added.",
+      "allOf": [
+        {
+          "$ref": "agent-event.schema.json#/$defs/body"
+        },
+        {
+          "type": "object",
+          "required": [
+            "seq",
+            "received_at",
+            "severity",
+            "risk_score",
+            "source",
+            "employee_id",
+            "employee_name",
+            "department",
+            "hostname",
+            "alert_id"
+          ],
+          "properties": {
+            "seq": {
+              "description": "Server-assigned, always increasing. The live feed asks for events after the highest seq it has.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "received_at": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            "severity": {
+              "$ref": "common.schema.json#/$defs/severity"
+            },
+            "risk_score": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "source": {
+              "$ref": "common.schema.json#/$defs/sensor_kind"
+            },
+            "employee_id": {
+              "oneOf": [
+                {
+                  "$ref": "common.schema.json#/$defs/uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "employee_name": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "department": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "hostname": {
+              "type": "string"
+            },
+            "sanctioned": {
+              "description": "Whether ai_tool is sanctioned in the catalog. null for unknown tools.",
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "alert_id": {
+              "oneOf": [
+                {
+                  "$ref": "common.schema.json#/$defs/uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "event_page": {
+      "description": "GET /api/events. next_cursor is opaque: pass it back as ?cursor= for the next page. null means no more.",
+      "type": "object",
+      "required": [
+        "items",
+        "next_cursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stored_event"
+          }
+        },
+        "next_cursor": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "overview": {
+      "description": "GET /api/overview. 'today' means since 00:00 Europe/Athens.",
+      "type": "object",
+      "required": [
+        "generated_at",
+        "active_agents",
+        "total_agents",
+        "events_today",
+        "blocked_today",
+        "redacted_today",
+        "high_risk_today",
+        "open_alerts",
+        "top_ai_tools"
+      ],
+      "properties": {
+        "generated_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "active_agents": {
+          "description": "Sensors with a heartbeat in the last 90 seconds.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_agents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "events_today": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blocked_today": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "redacted_today": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "high_risk_today": {
+          "description": "Events with severity high or critical.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "open_alerts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "top_ai_tools": {
+          "description": "Top 5 by events in the last 7 days.",
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "required": [
+              "ai_tool",
+              "count",
+              "sanctioned"
+            ],
+            "properties": {
+              "ai_tool": {
+                "$ref": "common.schema.json#/$defs/ai_tool_name"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sanctioned": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "alert": {
+      "type": "object",
+      "required": [
+        "id",
+        "status",
+        "severity",
+        "created_at",
+        "reviewed_by",
+        "reviewed_at",
+        "note",
+        "event"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "status": {
+          "$ref": "common.schema.json#/$defs/alert_status"
+        },
+        "severity": {
+          "$ref": "common.schema.json#/$defs/severity"
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "reviewed_by": {
+          "description": "OPEN: free text until there is a login (decision D4).",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewed_at": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "note": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 1000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "event": {
+          "$ref": "#/$defs/stored_event"
+        }
+      }
+    },
+    "alert_list": {
+      "type": "object",
+      "required": [
+        "items",
+        "next_cursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/alert"
+          }
+        },
+        "next_cursor": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "alert_update_request": {
+      "description": "PATCH /api/alerts/{id}",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "reviewed",
+            "dismissed",
+            "new"
+          ]
+        },
+        "note": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 1000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewed_by": {
+          "type": "string",
+          "maxLength": 100
+        }
+      }
+    },
+    "timeseries": {
+      "description": "GET /api/analytics/timeseries. Every bucket in [from, to) is present, zeros included, so charts need no gap filling.",
+      "type": "object",
+      "required": [
+        "bucket",
+        "from",
+        "to",
+        "points"
+      ],
+      "properties": {
+        "bucket": {
+          "enum": [
+            "hour",
+            "day"
+          ]
+        },
+        "from": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "to": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "t",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ],
+            "properties": {
+              "t": {
+                "description": "Start of the bucket.",
+                "$ref": "common.schema.json#/$defs/timestamp"
+              },
+              "low": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "medium": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "high": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "critical": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "breakdown": {
+      "description": "GET /api/analytics/breakdown?by=ai_tool|department|dlp_category|employee|action_taken. Sorted by count, highest first.",
+      "type": "object",
+      "required": [
+        "by",
+        "from",
+        "to",
+        "items"
+      ],
+      "properties": {
+        "by": {
+          "enum": [
+            "ai_tool",
+            "department",
+            "dlp_category",
+            "employee",
+            "action_taken"
+          ]
+        },
+        "from": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "to": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "key",
+              "label",
+              "count"
+            ],
+            "properties": {
+              "key": {
+                "description": "Value to filter Logs by, such as an employee id.",
+                "type": "string"
+              },
+              "label": {
+                "description": "What to show, such as the employee's name.",
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "employee": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "email",
+        "department",
+        "os_username",
+        "risk_score",
+        "device_count",
+        "last_event_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string",
+          "format": "email"
+        },
+        "department": {
+          "type": "string"
+        },
+        "os_username": {
+          "type": "string"
+        },
+        "risk_score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "device_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_event_at": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "employee_detail": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/employee"
+        },
+        {
+          "type": "object",
+          "required": [
+            "agents",
+            "recent_events",
+            "effective_policy"
+          ],
+          "properties": {
+            "agents": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/endpoint"
+              }
+            },
+            "recent_events": {
+              "description": "Newest 20.",
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "$ref": "#/$defs/stored_event"
+              }
+            },
+            "effective_policy": {
+              "$ref": "policy.schema.json#/$defs/effective"
+            }
+          }
+        }
+      ]
+    },
+    "endpoint": {
+      "description": "One sensor, for the Endpoints page. GET /api/agents.",
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "hostname",
+        "os",
+        "os_version",
+        "agent_version",
+        "employee_id",
+        "employee_name",
+        "last_seen",
+        "status",
+        "detail",
+        "policy_version"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "kind": {
+          "$ref": "common.schema.json#/$defs/sensor_kind"
+        },
+        "browser": {
+          "oneOf": [
+            {
+              "enum": [
+                "chrome",
+                "edge"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "os": {
+          "$ref": "common.schema.json#/$defs/os"
+        },
+        "os_version": {
+          "type": "string"
+        },
+        "agent_version": {
+          "type": "string"
+        },
+        "employee_id": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "employee_name": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_seen": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "description": "online = heartbeat within 90 s and status ok. degraded = within 90 s but degraded. offline = nothing for 90 s.",
+          "enum": [
+            "online",
+            "degraded",
+            "offline"
+          ]
+        },
+        "detail": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_version": {
+          "description": "Version the sensor last reported applying. Lower than current = not updated yet.",
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ai_tool": {
+      "description": "One row of the AI tool inventory. GET /api/ai-tools.",
+      "type": "object",
+      "required": [
+        "name",
+        "domains",
+        "risk_rating",
+        "sanctioned",
+        "first_seen",
+        "events_30d",
+        "users_30d"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "common.schema.json#/$defs/ai_tool_name"
+        },
+        "domains": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/domain"
+          }
+        },
+        "risk_rating": {
+          "$ref": "common.schema.json#/$defs/risk_rating"
+        },
+        "sanctioned": {
+          "type": "boolean"
+        },
+        "first_seen": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "events_30d": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "users_30d": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "ai_tool_update_request": {
+      "description": "PATCH /api/ai-tools/{name}. Changing either field bumps the policy version so sensors re-pull.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "risk_rating": {
+          "$ref": "common.schema.json#/$defs/risk_rating"
+        },
+        "sanctioned": {
+          "type": "boolean"
+        },
+        "domains": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "common.schema.json#/$defs/domain"
+          }
+        }
+      }
+    },
+    "department_list": {
+      "description": "GET /api/departments, for the policy scope picker.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "employee_count"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "employee_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "health": {
+      "description": "GET /api/health, for the Docker healthcheck.",
+      "type": "object",
+      "required": [
+        "status",
+        "db"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "degraded"
+          ]
+        },
+        "db": {
+          "enum": [
+            "ok",
+            "down"
+          ]
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
