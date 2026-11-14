@@ -1,0 +1,60 @@
+[
+  {
+    "id": "77bd891f-f7b1-43df-a323-1e1ee2015522",
+    "scope": "default",
+    "scope_id": null,
+    "scope_name": "Everyone",
+    "version": 2,
+    "updated_at": "2026-11-14T10:00:00Z",
+    "mode": "warn",
+    "fail_mode": "closed",
+    "allowed_ai_tools": [
+      "Microsoft Copilot"
+    ],
+    "blocked_ai_tools": [
+      "DeepSeek"
+    ],
+    "dlp_categories": [
+      "iban",
+      "credit_card",
+      "afm",
+      "amka",
+      "api_key"
+    ],
+    "coach_message": "Client and payment data must not go into public AI tools. Use Microsoft Copilot with your work account instead.",
+    "approved_alternative": "Microsoft Copilot"
+  },
+  {
+    "id": "18189af4-f3d7-4f82-bf26-8ea03836e865",
+    "scope": "department",
+    "scope_id": "Finance",
+    "scope_name": "Finance",
+    "version": 4,
+    "updated_at": "2026-11-16T07:00:00Z",
+    "mode": "redact",
+    "fail_mode": null,
+    "allowed_ai_tools": null,
+    "blocked_ai_tools": [
+      "DeepSeek",
+      "Gemini"
+    ],
+    "dlp_categories": null,
+    "coach_message": null,
+    "approved_alternative": null
+  },
+  {
+    "id": "29acf1a5-7cbd-4f5a-a28a-f60465f42986",
+    "scope": "employee",
+    "scope_id": "d23f0824-128b-4f33-8c5c-7fd0a6a3a450",
+    "scope_name": "Nikos Georgiou",
+    "version": 3,
+    "updated_at": "2026-11-15T10:00:00Z",
+    "mode": "monitor",
+    "fail_mode": "open",
+    "allowed_ai_tools": null,
+    "blocked_ai_tools": null,
+    "dlp_categories": null,
+    "coach_message": null,
+    "approved_alternative": null
+  }
+]

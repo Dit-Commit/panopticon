@@ -1,0 +1,59 @@
+[
+  {
+    "name": "ChatGPT",
+    "domains": [
+      "chatgpt.com",
+      "chat.openai.com",
+      "oaiusercontent.com"
+    ],
+    "risk_rating": "high",
+    "sanctioned": false,
+    "first_seen": "2026-11-02T10:00:00Z",
+    "events_30d": 1290,
+    "users_30d": 17
+  },
+  {
+    "name": "Microsoft Copilot",
+    "domains": [
+      "copilot.microsoft.com"
+    ],
+    "risk_rating": "low",
+    "sanctioned": true,
+    "first_seen": "2026-11-02T10:00:00Z",
+    "events_30d": 902,
+    "users_30d": 19
+  },
+  {
+    "name": "Claude",
+    "domains": [
+      "claude.ai"
+    ],
+    "risk_rating": "medium",
+    "sanctioned": false,
+    "first_seen": "2026-11-04T10:00:00Z",
+    "events_30d": 388,
+    "users_30d": 6
+  },
+  {
+    "name": "Gemini",
+    "domains": [
+      "gemini.google.com"
+    ],
+    "risk_rating": "medium",
+    "sanctioned": false,
+    "first_seen": "2026-11-07T10:00:00Z",
+    "events_30d": 211,
+    "users_30d": 5
+  },
+  {
+    "name": "DeepSeek",
+    "domains": [
+      "chat.deepseek.com"
+    ],
+    "risk_rating": "high",
+    "sanctioned": false,
+    "first_seen": "2026-11-13T10:00:00Z",
+    "events_30d": 31,
+    "users_30d": 2
+  }
+]

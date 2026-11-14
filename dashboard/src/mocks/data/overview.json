@@ -1,0 +1,37 @@
+{
+  "generated_at": "2026-11-16T10:00:00Z",
+  "active_agents": 4,
+  "total_agents": 6,
+  "events_today": 137,
+  "blocked_today": 9,
+  "redacted_today": 14,
+  "high_risk_today": 21,
+  "open_alerts": 6,
+  "top_ai_tools": [
+    {
+      "ai_tool": "ChatGPT",
+      "count": 412,
+      "sanctioned": false
+    },
+    {
+      "ai_tool": "Microsoft Copilot",
+      "count": 288,
+      "sanctioned": true
+    },
+    {
+      "ai_tool": "Claude",
+      "count": 131,
+      "sanctioned": false
+    },
+    {
+      "ai_tool": "Gemini",
+      "count": 77,
+      "sanctioned": false
+    },
+    {
+      "ai_tool": "DeepSeek",
+      "count": 12,
+      "sanctioned": false
+    }
+  ]
+}
