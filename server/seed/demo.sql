@@ -54,16 +54,15 @@ BEGIN
         VALUES (full_name, 'netemployee' || i || '@gmail.com', dept, 'netemployee' || i)
         RETURNING id INTO emp;
 
-        INSERT INTO agents (employee_id, hostname, os, os_version, agent_version, os_user,
-                            token_hash, hash_key, status, last_seen, registered_at)
-        VALUES (emp,
+        INSERT INTO agents (kind, employee_id, hostname, os, os_version, agent_version, os_user,
+                            token_hash, status, last_seen, registered_at)
+        VALUES ('agent', emp,
                 'NET-' || upper(left(os_name, 3)) || '-' || lpad(i::TEXT, 3, '0'),
                 os_name,
                 CASE os_name WHEN 'windows' THEN '11 23H2' WHEN 'macos' THEN '14.5' ELSE 'Ubuntu 24.04' END,
                 '0.1.0',
                 'netemployee' || i,
                 encode(sha256(gen_random_bytes(32)), 'hex'),          -- random, token discarded
-                gen_random_bytes(32),
                 'ok',
                 CASE WHEN i % 10 = 0 THEN now() - interval '2 days'   -- 5 laptops offline
                      ELSE now() - random() * interval '25 seconds' END,
@@ -87,15 +86,20 @@ BEGIN
     -- base(event_type) + tool_risk + max(data weight) + 5 x extra categories.
     INSERT INTO events (event_id, agent_id, employee_id, occurred_at, received_at, event_type,
                         ai_tool, domain, process, action_taken, dlp_matches, redacted_snippet,
-                        content_hash, policy_version, severity, risk_score)
+                        content_hash, policy_version, upload, severity, risk_score)
     SELECT gen_random_uuid(), a.id, e.id,
            now() - v.ago::INTERVAL, now() - v.ago::INTERVAL + interval '2 seconds',
            v.etype, v.tool, tl.domains[1],
            CASE a.os WHEN 'windows' THEN 'chrome.exe' WHEN 'macos' THEN 'Safari' ELSE 'firefox' END,
            'warned', v.matches::JSONB, v.snippet,
+           -- synthetic hash: keyed with a fixed demo string, not the deployment HASH_KEY
            CASE WHEN v.snippet IS NULL THEN NULL
-                ELSE encode(hmac(convert_to(v.snippet, 'UTF8'), a.hash_key, 'sha256'), 'hex') END,
-           1, v.sev, v.score
+                ELSE 'hmac:' || encode(hmac(convert_to(v.snippet, 'UTF8'),
+                                            convert_to('panopticon-demo-seed', 'UTF8'), 'sha256'), 'hex') END,
+           1,
+           CASE WHEN v.etype = 'upload'
+                THEN '{"file_name": "payments_service.zip", "size_bytes": 482113, "scanned": false}'::JSONB END,
+           v.sev, v.score
     FROM (VALUES
         -- netemployee7 Finance  IBAN
         (7,  '6 days',   'ai_access', 'ChatGPT',    '[]', NULL, 'medium', 40),
@@ -110,10 +114,10 @@ BEGIN
         (18, '1 day',    'dlp_match', 'ChatGPT',    '[{"category":"api_key","count":1},{"category":"source_code","count":1}]',
              'aws_key = "AKIA****…7QX2" func uploadReport(ctx context.Context) error { [+48 lines]', 'critical', 80),
         -- netemployee29 · HR · AFM, AMKA, email
-        (29, '4 days',   'dlp_match', 'Claude',     '[{"category":"national_id","count":1}]',
+        (29, '4 days',   'dlp_match', 'Claude',     '[{"category":"afm","count":1}]',
              'Συμπλήρωσε τη σύμβαση για τον νέο υπάλληλο με ΑΦΜ *******42', 'high', 60),
-        (29, '20 hours', 'dlp_match', 'ChatGPT',    '[{"category":"national_id","count":3},{"category":"email","count":1}]',
-             'Λίστα μισθοδοσίας: ΑΜΚΑ *********17, ΑΦΜ *******05, ΑΦΜ *******63, e***@example.com', 'critical', 75),
+        (29, '20 hours', 'dlp_match', 'ChatGPT',    '[{"category":"afm","count":2},{"category":"amka","count":1},{"category":"email","count":1}]',
+             'Λίστα μισθοδοσίας: ΑΜΚΑ *********17, ΑΦΜ *******05, ΑΦΜ *******63, e***@example.com', 'critical', 80),
         -- netemployee41 · Sales · credit cards
         (41, '7 days',   'dlp_match', 'Gemini',     '[{"category":"credit_card","count":1}]',
              'Ο πελάτης πλήρωσε με **** **** **** 1111, γράψε απάντηση για την επιστροφή χρημάτων', 'high', 65),

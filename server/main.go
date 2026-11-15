@@ -2,56 +2,71 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"embed"
 	"log"
 	"net/http"
 	"os"
 	"regexp"
+	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/api"
+	"github.com/Dit-Commit/panopticon/server/internal/db"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// The schema and the demo data are compiled into the binary, so the image needs no extra files
+// and Postgres needs no initdb scripts.
+//
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+//go:embed seed/demo.sql
+var demoSeed string
+
+const version = "0.1.0"
 
 func main() {
 	ctx := context.Background()
 
-	// Fetch the database
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
-
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
 		log.Fatal("DATABASE_URL is not set")
 	}
+	hk := os.Getenv("HASH_KEY")
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(hk) {
+		log.Fatal("HASH_KEY must be 64 lowercase hex characters")
+	}
 
-	pool, err := pgxpool.New(ctx, dbURL)
+	pool, err := db.Connect(ctx, dbURL, 30*time.Second)
 	if err != nil {
-		log.Fatalf("could not create pgxpool: %v", err)
+		log.Fatalf("db: %v", err)
 	}
 	defer pool.Close()
 
-	if err := pool.Ping(ctx); err != nil {
-		log.Fatalf("could not ping database: %v", err)
+	applied, err := db.Migrate(ctx, pool, migrations, "migrations")
+	if err != nil {
+		log.Fatalf("db: %v", err)
 	}
-	hk := os.Getenv("HASH_KEY")
-	hkRegex := regexp.MustCompile("^[0-9a-f]{64}$")
-	if !hkRegex.MatchString(hk) {
-		log.Fatal("HASH_KEY must be 64 lowercase hex character")
+	log.Printf("db: %d migration(s) applied %v", len(applied), applied)
+
+	if os.Getenv("SEED_DEMO") == "true" {
+		if err := db.Seed(ctx, pool, demoSeed); err != nil {
+			log.Fatalf("db: demo seed: %v", err)
+		}
+		log.Print("db: demo seed checked")
 	}
 
-	api := &api.API{DB: pool, HashKey: hk}
+	a := &api.API{DB: pool, HashKey: hk, Version: version}
 
 	router := chi.NewRouter()
 	router.Use(middleware.Logger, middleware.Recoverer)
-	router.Get("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	})
-	router.Post("/api/agents/register", api.Register)
+	router.Get("/api/health", a.Health)
+	router.Post("/api/agents/register", a.Register)
 
 	log.Printf("listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, router))
