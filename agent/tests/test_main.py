@@ -34,7 +34,7 @@ from panopticon_agent.__main__ import (
     run_sync_loop,
 )
 from panopticon_agent.pac import pac_for, serve_pac  # noqa: F401
-from panopticon_agent.sync import SERVER_URL_DEFAULT
+from panopticon_agent.sync import SERVER_URL_DEFAULT, Sync
 
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLE_POLICY_PATH = REPO / "contract/examples/policy-effective.json"
@@ -180,13 +180,13 @@ def test_sync_loop_survives_exceptions(caplog: pytest.LogCaptureFixture) -> None
             return True
         return False
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.DEBUG):
         run_sync_loop(_FakeSync(), stop, wait=fake_wait)
 
     assert calls == 4
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("RuntimeError" in msg for msg in warnings)
-    assert all("SECRET" not in msg for msg in warnings)
+    assert all("SECRET" not in r.getMessage() for r in caplog.records)
 
 
 def test_sync_loop_waits_interval() -> None:
@@ -210,8 +210,11 @@ def test_sync_loop_waits_interval() -> None:
     assert waits == [TICK_SECONDS, TICK_SECONDS]
 
 
-def test_main_starts_and_stops_everything(tmp_path: Path) -> None:
+def test_main_starts_and_stops_everything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A41 / A55: main wires PAC getter, starts daemon sync thread, runs proxy, and shuts down cleanly.
+    tick_calls: list[Sync] = []
+    monkeypatch.setattr(Sync, "tick", lambda self: tick_calls.append(self))
+
     pac_server = _FakePacServer()
     captured_getter = None
     captured_policy_during_proxy = None
@@ -244,8 +247,11 @@ def test_main_starts_and_stops_everything(tmp_path: Path) -> None:
     assert pac_server.shutdown_called is True
 
 
-def test_main_stops_on_keyboard_interrupt(tmp_path: Path) -> None:
+def test_main_stops_on_keyboard_interrupt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A55: KeyboardInterrupt from run_proxy stops the sync thread and PAC server and returns 0.
+    tick_calls: list[Sync] = []
+    monkeypatch.setattr(Sync, "tick", lambda self: tick_calls.append(self))
+
     pac_server = _FakePacServer()
     threads_before = set(threading.enumerate())
     spawned_threads: set[threading.Thread] = set()
