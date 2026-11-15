@@ -4,7 +4,67 @@ For the next agent (the advisor session). Marios is switching to **herdr** to ru
 
 Read first: `../AGENTS.md` (rules and roles), `DECISIONS.md` (decided `E-n`, open `Q-n`), `TASKS.md` (board and cards), `BACKLOG.md` (later). All planning files are in `edr/docs/`.
 
-## 0. Where things stand (Sat 14 Nov 2026)
+## Morning report for Marios (night of Sat 14 → Sun 15)
+
+**Night-1 batch:** RESULT PENDING (filled in when the batch ends).
+
+### What got done overnight
+- **T11b (scenario library)** is on `edr/T11b-scenarios`:
+  - 0fa3c3c: tests (Hydrogen).
+  - f952528: implementation (Opus): `lib.sh`, `pacing.conf`, 12 scenarios, `night-1.toml`, `post-install.sh --scenarios`, and a SCENARIOS.md section.
+  - Tests: 50 passed, 2 skipped.
+  - Hydrogen review: approve, no blockers. The 5 LATER items are below.
+  - The branch is based on `edr/integration-night1` (T11a + T11c), so merging it brings all three in. Merge order is your call: T11a, T11c, then T11b, or the integration branch in one go.
+- **VM:**
+  - New snapshots: `pre-scenarios-sun15` (before the install) and `scenarios-installed-sun15` (after `post-install.sh --scenarios`).
+  - Installed: git 2.43, make 4.3, gcc 13, pytest 7.4.4, node 18.19, npm 9.2.
+- **Acceptance** (3 runs, all ok, about 1.4 min per run including recording start and stop):
+  - `python-watch-tests-s9001` (benign): no AI DNS lookups, no AI connections, no `.gguf` opened.
+  - `python-chat-session-s9002`: `python3` itself resolves `api.openai.com` and connects to `127.10.0.1`.
+  - `model-load-gguf-s9003`: opens the `.gguf` file.
+  - So the night-1 estimate of 5.2 h was too high; the batch should take about 2.5 h.
+
+### Needs you
+1. **Approve or answer:**
+   - T1 v2 card + Q-14.
+   - T12 card + Q-15.
+   - T11b provisional details (TASKS.md).
+   - Q-13 (a free local-model agent).
+   - **Q-16, new:** family names are shared across classes. I recommend (a): split on (class, family) and keep the names. The T11b pane has an unsent draft, "Go with (b): rename families…"; I did not send it. If you want (b), send it. Renaming only changes metadata, so the night-1 recordings stay usable either way.
+2. **Q-10 with the team** (API domains in the contract).
+3. **Commit the planning docs on main** (DECISIONS, TASKS, BACKLOG, HANDOFF, AGENTS.md; all uncommitted). Every run's meta.json says `runner_commit: f952528…-dirty`. The "-dirty" comes only from those uncommitted doc copies; the scenario code is exactly f952528.
+4. **Small things:**
+   - `dev/vm/post-install.sh` is mode 644 in git, so I ran it with `sudo bash`. Add `chmod +x` when you commit.
+   - The T1 v1 branch is superseded by the T1 v2 card.
+
+### T11b review: LATER items, none affect night 1
+- `SEED=08`, a seed with a leading zero, would be read as invalid octal in `lib.sh`. Fix with `10#$SEED`. night-1 has no such seeds.
+- `pause KIND`: `KIND` is not validated before the indirect expansion `${!var}`. Only literal values from our own scripts reach it, so it is not exploitable.
+- `direct-scripts.sh` logs a harmless extra `cd bin` / `cd ..` pair.
+- SCENARIOS.md step 3 lists the run order backwards.
+- The target fraction (2/3) and the 10 s hard-end margin are written inline in `lib.sh` instead of in `pacing.conf`. This is minor for R4.
+
+The implementer also flagged two test quirks, worth giving the test writer:
+- The path check reports line numbers off.
+- A header-like comment line (`# user: …`) counts as a second header key.
+
+## Fable design review: tonight, Sun 15 (Fable is only available until Mon 16)
+
+- **Who and how:** Fable, read-only, in a worktree of the merged state, at high effort.
+- **Packet:**
+  - `docs/Panopticon_Architecture.html`;
+  - `DECISIONS.md`, `RATIONALE.md`, `TASKS.md` (T9 onwards especially), `BACKLOG.md`;
+  - the math conventions from CLAUDE.local.md, copied into the prompt;
+  - `dev/vm/SCENARIOS.md` and the night-1 batch summary.
+- **Questions, ranked:**
+  1. Enrollment as a gate (T9): which real agents or attacks show none of our signals? DoH, a corporate LLM gateway or proxy, a local model over HTTP on localhost, an agent run in a container, AI calls made by a child the agent spawned.
+  2. Detector math: robust z, CUSUM with h from benign replays, lineage surprisal, `log2(TPR/FPR)` weights, the fusion threshold and decay. Is any of it unsound, or unfittable on the data we can record by Wed?
+  3. Evaluation: is a scripted, family-split corpus (E24–E25) plus a small set of hand-recorded sessions defensible to judges? What would they attack?
+  4. Privacy and threat model: what still leaks (E34, B12)? Can the sensor itself be attacked?
+  5. What to cut first if Wed slips.
+- **Output:** a ranked list of findings, each with a concrete change, put into DECISIONS as Q-n for Marios.
+
+## 0. Where things stood (Sat 14 Nov 2026, historical)
 
 - Marios is the **owner**: reviewer and architect. He approves test lists, decides OPEN questions, and merges. He no longer writes code by hand.
 - The advisor session writes task cards, proposes decisions, reviews diffs, and quizzes Marios on core modules before merge (he must explain them to judges).
@@ -125,6 +185,8 @@ Agreed principle: **no AI decides anything during a benign recording.** Scripts 
   - Should an EDR event be added to `examples/events-page.json` for the dashboard's mock data?
 
 ## 5. Habits that keep quality up
+
+- [x] **Advisor: edit planning files with the Edit tool or find-and-replace, never by slicing strings, and diff against the last commit afterwards.** On Sat 14–Sun 15 an insert written as `s[:i] + new` (without `+ s[i:]`) silently deleted the Open section of DECISIONS.md, and a later replace on the missing text failed without an error. Restored Sun 15.
 
 - [ ] Every task's report has a "what it does" section Marios could say to a judge, plus a table of constants with sources.
 - [ ] Before merging `tree.py`, `stats/`, `detectors/` or `fusion.py`: the advisor quizzes Marios on the parts a judge would ask about.
