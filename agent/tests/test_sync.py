@@ -1,0 +1,789 @@
+"""T5: server synchronization (panopticon_agent/sync.py).
+
+The tests follow the T5 card in docs/TASKS.md, one test per row of its test list.
+Decisions they rely on (docs/DECISIONS.md): A10, A28, A31, A33-A38, and B20.
+
+Every test uses a fake transport (no real network), a fake clock, a state file
+under pytest's tmp_path, and a real EventQueue. Request bodies sent by Sync are
+validated against contract/schemas/ with jsonschema, and canned server answers
+come from contract/examples/.
+"""
+import json
+import logging
+import sys
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+
+# contract/ is outside the package; add it to sys.path to load the schema validator
+sys.path.insert(0, str(REPO / "contract"))
+from validate import validator_for  # noqa: E402
+
+from panopticon_agent.events import ai_access_event  # noqa: E402
+from panopticon_agent.outbox import BatchRejected, EventQueue  # noqa: E402
+from panopticon_agent.sync import (  # noqa: E402
+    AGENT_VERSION,
+    HEARTBEAT_DEFAULT,
+    HTTP_TIMEOUT,
+    REGISTER_RETRY,
+    SERVER_URL_DEFAULT,
+    SendFailed,
+    Sync,
+    http_transport,
+    make_opener,
+    os_name,
+)
+
+REGISTER_REQ_VALIDATOR = validator_for("register-request.schema.json")
+HEARTBEAT_REQ_VALIDATOR = validator_for("heartbeat.schema.json", "/$defs/request")
+
+EXAMPLES = REPO / "contract/examples"
+REGISTER_REQUEST = json.loads((EXAMPLES / "register-request.agent.json").read_text())
+REGISTER_RESPONSE = json.loads((EXAMPLES / "register-response.json").read_text())
+HEARTBEAT_RESPONSE = json.loads((EXAMPLES / "heartbeat-response.json").read_text())
+POLICY_EFFECTIVE = json.loads((EXAMPLES / "policy-effective.json").read_text())
+EVENTS_BATCH_RESPONSE = json.loads((EXAMPLES / "events-batch-response.json").read_text())
+
+AGENT_ID = REGISTER_RESPONSE["agent_id"]
+TOKEN = REGISTER_RESPONSE["token"]
+HASH_KEY = REGISTER_RESPONSE["hash_key"]
+POLICY_VERSION = REGISTER_RESPONSE["policy_version"]
+
+
+class Clock:
+    """Fake wall clock for Sync(now=clock) and EventQueue(now=clock)."""
+
+    def __init__(self, t: float = 0.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@dataclass
+class Call:
+    """One recorded HTTP request passed to the fake transport."""
+
+    method: str
+    url: str
+    body: Any
+    token: str | None
+
+
+class FakeTransport:
+    """Records (method, url, body, token) and answers from scripted responses or contract defaults."""
+
+    def __init__(self) -> None:
+        self.calls: list[Call] = []
+        self.routes: dict[tuple[str, str], list[ Any ]] = {}
+
+    def on(self, method: str, path_suffix: str, *answers: Any) -> None:
+        """Queue one or more (status, body) pairs or Exception instances for (method, path_suffix)."""
+        key = (method, path_suffix)
+        self.routes.setdefault(key, []).extend(answers)
+
+    def __call__(
+        self, method: str, url: str, body: dict | None, token: str | None
+    ) -> tuple[int, Any]:
+        self.calls.append(Call(method, url, body, token))
+        for (route_method, suffix), queue in self.routes.items():
+            if method == route_method and url.endswith(suffix) and queue:
+                ans = queue.pop(0)
+                if isinstance(ans, BaseException):
+                    raise ans
+                if isinstance(ans, type) and issubclass(ans, BaseException):
+                    raise ans()
+                return ans
+
+        # Default contract-valid responses when a test doesn't override a route
+        if method == "POST" and url.endswith("/api/agents/register"):
+            return 201, dict(REGISTER_RESPONSE)
+        if method == "POST" and url.endswith("/heartbeat"):
+            return 200, dict(HEARTBEAT_RESPONSE)
+        if method == "GET" and url.endswith("/policy"):
+            return 200, dict(POLICY_EFFECTIVE)
+        if method == "POST" and url.endswith("/api/events"):
+            return 200, dict(EVENTS_BATCH_RESPONSE)
+        raise AssertionError(f"unexpected request: {method} {url}")
+
+
+def write_state(
+    state_path: Path,
+    *,
+    agent_id: str = AGENT_ID,
+    token: str = TOKEN,
+    hash_key: str = HASH_KEY,
+    policy_version: int = POLICY_VERSION,
+    policy: dict | None = POLICY_EFFECTIVE,
+) -> None:
+    """Seed a state.json file as if the agent had already registered."""
+    state_path.write_text(
+        json.dumps(
+            {
+                "agent_id": agent_id,
+                "token": token,
+                "hash_key": hash_key,
+                "policy_version": policy_version,
+                "policy": policy,
+            }
+        )
+    )
+
+
+def make_event() -> dict:
+    """Build a valid contract ai_access event."""
+    return ai_access_event(
+        agent_id=AGENT_ID,
+        policy_version=POLICY_VERSION,
+        ai_tool="ChatGPT",
+        domain="chatgpt.com",
+        action_taken="logged",
+    )
+
+
+def make_sync(
+    tmp_path: Path,
+    *,
+    transport: FakeTransport | None = None,
+    clock: Clock | None = None,
+    outbox: EventQueue | None = None,
+    identity: dict | None = REGISTER_REQUEST,
+    health=lambda: ("ok", None),
+) -> tuple[Sync, FakeTransport, Clock, EventQueue, Path]:
+    """Create a Sync wired to tmp_path, FakeTransport, Clock, and EventQueue."""
+    clock = clock or Clock(0.0)
+    transport = transport or FakeTransport()
+    outbox = outbox or EventQueue(tmp_path / "outbox.db", now=clock)
+    state_path = tmp_path / "state.json"
+    sync = Sync(
+        server_url=SERVER_URL_DEFAULT,
+        state_path=state_path,
+        outbox=outbox,
+        transport=transport,
+        now=clock,
+        identity=identity,
+        health=health,
+    )
+    return sync, transport, clock, outbox, state_path
+
+
+# --- registration and state file ---
+
+def test_first_tick_registers_and_saves_state(tmp_path: Path):
+    # With no state file, tick() posts to /api/agents/register, saves state.json, and sets sync.agent_id
+    sync, transport, _, _, state_path = make_sync(tmp_path)
+    sync.tick()
+
+    reg_calls = [c for c in transport.calls if c.url.endswith("/api/agents/register")]
+    assert len(reg_calls) == 1
+    assert reg_calls[0].method == "POST"
+    assert sync.agent_id == AGENT_ID
+    assert sync.hash_key == HASH_KEY
+
+    saved = json.loads(state_path.read_text())
+    assert saved["agent_id"] == AGENT_ID
+    assert saved["token"] == TOKEN
+    assert saved["hash_key"] == HASH_KEY
+
+
+def test_register_body_follows_contract(tmp_path: Path):
+    # Register request body validates against register-request.schema.json with kind=="agent" and no token
+    identity = {
+        "kind": "agent",
+        "hostname": "FIN-LAPTOP-07",
+        "os": "windows",
+        "os_version": "11 23H2",
+        "agent_version": AGENT_VERSION,
+        "os_user": "mpapadopoulou",
+    }
+    sync, transport, _, _, _ = make_sync(tmp_path, identity=identity)
+    sync.tick()
+
+    reg_call = next(c for c in transport.calls if c.url.endswith("/api/agents/register"))
+    errors = [e.message for e in REGISTER_REQ_VALIDATOR.iter_errors(reg_call.body)]
+    assert errors == []
+    assert reg_call.body["kind"] == "agent"
+    assert reg_call.token is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file permissions")
+def test_state_file_is_private(tmp_path: Path):
+    # A33: state.json is written with mode 0600 so other local users cannot read the bearer token
+    sync, _, _, _, state_path = make_sync(tmp_path)
+    sync.tick()
+    assert (state_path.stat().st_mode & 0o777) == 0o600
+
+
+def test_existing_state_skips_register(tmp_path: Path):
+    # When state.json already exists at startup, the first tick sends a heartbeat without registering
+    write_state(tmp_path / "state.json")
+    sync, transport, _, _, _ = make_sync(tmp_path)
+    sync.tick()
+
+    assert [c for c in transport.calls if c.url.endswith("/api/agents/register")] == []
+    hb_calls = [c for c in transport.calls if c.url.endswith(f"/api/agents/{AGENT_ID}/heartbeat")]
+    assert len(hb_calls) == 1
+
+
+def test_register_failure_retries_after_30s(tmp_path: Path):
+    # After a failed register at t=0, Sync waits REGISTER_RETRY (30s) before trying again
+    assert REGISTER_RETRY == 30.0
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/api/agents/register",
+        ConnectionError("server down"),
+        (201, dict(REGISTER_RESPONSE)),
+    )
+    sync, _, clock, _, state_path = make_sync(tmp_path, transport=transport)
+
+    sync.tick()
+    assert not state_path.exists()
+    assert sync.agent_id is None
+    assert len([c for c in transport.calls if c.url.endswith("/api/agents/register")]) == 1
+
+    clock.t = 29.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/api/agents/register")]) == 1
+    assert not state_path.exists()
+
+    clock.t = 30.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/api/agents/register")]) == 2
+    assert state_path.exists()
+    assert sync.agent_id == AGENT_ID
+
+
+def test_register_bad_answer_is_not_saved(tmp_path: Path):
+    # Neither a 201 with an invalid hash_key nor a 400 response is saved to state.json
+    bad_201 = dict(REGISTER_RESPONSE, hash_key="deadbeef")
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/api/agents/register",
+        (201, bad_201),
+        (400, {"error": "bad request"}),
+    )
+    sync, _, clock, _, state_path = make_sync(tmp_path, transport=transport)
+
+    sync.tick()
+    assert not state_path.exists()
+    assert sync.agent_id is None
+
+    clock.t = 30.0
+    sync.tick()
+    assert not state_path.exists()
+    assert sync.agent_id is None
+
+
+# --- heartbeat ---
+
+def test_heartbeat_every_30s_by_default(tmp_path: Path):
+    # Heartbeats fire at t=0 and t=30 by default (HEARTBEAT_DEFAULT = 30), not at t=29
+    assert HEARTBEAT_DEFAULT == 30
+    sync, transport, clock, _, _ = make_sync(tmp_path)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+
+    clock.t = 29.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+
+    clock.t = 30.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 2
+
+
+def test_heartbeat_uses_policy_interval(tmp_path: Path):
+    # When the cached policy sets heartbeat_seconds=60, heartbeats are sent 60s apart
+    slow_policy = dict(POLICY_EFFECTIVE, heartbeat_seconds=60)
+    write_state(tmp_path / "state.json", policy=slow_policy)
+    sync, transport, clock, _, _ = make_sync(tmp_path)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+
+    clock.t = 59.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+
+    clock.t = 60.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 2
+
+
+def test_heartbeat_body_and_token(tmp_path: Path):
+    # Heartbeat sends the bearer token and a schema-valid body with status, detail, and queue_depth
+    write_state(tmp_path / "state.json")
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    outbox.put(make_event())
+    outbox.put(make_event())
+
+    sync, transport, _, _, _ = make_sync(
+        tmp_path,
+        clock=clock,
+        outbox=outbox,
+        health=lambda: ("degraded", "proxy down"),
+    )
+    sync.tick()
+
+    hb = next(c for c in transport.calls if c.url.endswith("/heartbeat"))
+    assert hb.method == "POST"
+    assert hb.url == f"{SERVER_URL_DEFAULT}/api/agents/{AGENT_ID}/heartbeat"
+    assert hb.token == TOKEN
+    errors = [e.message for e in HEARTBEAT_REQ_VALIDATOR.iter_errors(hb.body)]
+    assert errors == []
+    assert hb.body["queue_depth"] == 2
+    assert hb.body["status"] == "degraded"
+    assert hb.body["detail"] == "proxy down"
+
+
+# --- policy pull and validation ---
+
+def test_newer_policy_version_fetches_policy(tmp_path: Path):
+    # When heartbeat reports policy_version 5 > cached 4, Sync GETs /policy and updates state
+    write_state(tmp_path / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+    new_policy = dict(POLICY_EFFECTIVE, policy_version=5, mode="block")
+    transport = FakeTransport()
+    transport.on("POST", "/heartbeat", (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}))
+    transport.on("GET", "/policy", (200, new_policy))
+
+    sync, _, _, _, state_path = make_sync(tmp_path, transport=transport)
+    sync.tick()
+
+    get_calls = [c for c in transport.calls if c.method == "GET"]
+    assert len(get_calls) == 1
+    assert get_calls[0].url == f"{SERVER_URL_DEFAULT}/api/agents/{AGENT_ID}/policy"
+    assert get_calls[0].token == TOKEN
+    assert sync.policy == new_policy
+    saved = json.loads(state_path.read_text())
+    assert saved["policy"] == new_policy
+    assert saved["policy_version"] == 5
+
+
+def test_same_policy_version_does_not_fetch(tmp_path: Path):
+    # When heartbeat reports the same policy_version (4) and a cached policy exists, Sync makes no GET
+    write_state(tmp_path / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+    transport = FakeTransport()
+    transport.on("POST", "/heartbeat", (200, {"policy_version": 4, "server_time": "2026-11-16T10:00:00Z"}))
+
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+    sync.tick()
+
+    assert [c for c in transport.calls if c.method == "GET"] == []
+
+
+def test_invalid_policy_keeps_old(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    # A37: a policy missing required keys (e.g. ai_tool_domains) is rejected with a WARNING and the old one kept
+    write_state(tmp_path / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+    broken_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+    del broken_policy["ai_tool_domains"]
+
+    transport = FakeTransport()
+    transport.on("POST", "/heartbeat", (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}))
+    transport.on("GET", "/policy", (200, broken_policy))
+
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+    with caplog.at_level(logging.WARNING):
+        sync.tick()
+
+    assert sync.policy == POLICY_EFFECTIVE
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings
+
+
+def test_policy_survives_restart(tmp_path: Path):
+    # A fetched policy is saved in state.json and loaded on the next Sync startup without any request
+    sync, transport, clock, outbox, state_path = make_sync(tmp_path)
+    sync.tick()
+    assert sync.policy == POLICY_EFFECTIVE
+
+    before = len(transport.calls)
+    restarted = Sync(
+        server_url=SERVER_URL_DEFAULT,
+        state_path=state_path,
+        outbox=outbox,
+        transport=transport,
+        now=clock,
+    )
+    assert restarted.policy == POLICY_EFFECTIVE
+    assert len(transport.calls) == before
+
+
+def test_401_on_heartbeat_registers_again(tmp_path: Path):
+    # A36: a 401 on heartbeat drops the token and re-registers on the next tick, keeping agent_id
+    write_state(tmp_path / "state.json", token="stk_old_token_000000000000000000000000")
+    new_token = "stk_new_token_111111111111111111111111"
+    transport = FakeTransport()
+    transport.on("POST", "/heartbeat", (401, {"error": "invalid token"}))
+    transport.on("POST", "/api/agents/register", (201, dict(REGISTER_RESPONSE, token=new_token)))
+
+    sync, _, clock, _, state_path = make_sync(tmp_path, transport=transport)
+    sync.tick()
+
+    clock.t = 30.0
+    sync.tick()
+
+    reg_calls = [c for c in transport.calls if c.url.endswith("/api/agents/register")]
+    assert len(reg_calls) == 1
+    assert sync.agent_id == AGENT_ID
+    saved = json.loads(state_path.read_text())
+    assert saved["token"] == new_token
+    assert saved["agent_id"] == AGENT_ID
+
+
+# --- send(batch) and outbox integration ---
+
+def test_send_posts_batch_with_token(tmp_path: Path):
+    # send(batch) posts the batch list to /api/events with the bearer token and returns the parsed 200 body
+    write_state(tmp_path / "state.json")
+    sync, transport, _, _, _ = make_sync(tmp_path)
+    batch = [make_event(), make_event()]
+
+    result = sync.send(batch)
+    assert result == EVENTS_BATCH_RESPONSE
+    assert len(transport.calls) == 1
+    call = transport.calls[0]
+    assert call.method == "POST"
+    assert call.url == f"{SERVER_URL_DEFAULT}/api/events"
+    assert call.token == TOKEN
+    assert call.body == batch
+
+
+def test_send_400_raises_batch_rejected(tmp_path: Path):
+    # A 400 on /api/events raises BatchRejected so the outbox drops the malformed batch (A31)
+    write_state(tmp_path / "state.json")
+    transport = FakeTransport()
+    transport.on("POST", "/api/events", (400, {"error": "invalid event schema"}))
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+
+    with pytest.raises(BatchRejected):
+        sync.send([make_event()])
+
+
+def test_send_retryable_answers_raise_send_failed(tmp_path: Path):
+    # 401, 429, 500, 503, and ConnectionError all raise SendFailed so the outbox retains the batch
+    answers = [
+        (429, {"error": "rate limit"}),
+        (500, {"error": "internal"}),
+        (503, {"error": "unavailable"}),
+        ConnectionError("connection reset"),
+        (401, {"error": "unauthorized"}),
+    ]
+    for ans in answers:
+        write_state(tmp_path / "state.json")
+        transport = FakeTransport()
+        transport.on("POST", "/api/events", ans)
+        sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+        with pytest.raises(SendFailed):
+            sync.send([make_event()])
+        assert len(transport.calls) == 1
+
+
+def test_send_malformed_ok_raises_send_failed(tmp_path: Path):
+    # B20: a 200 answer that does not match the events-batch response contract raises SendFailed
+    write_state(tmp_path / "state.json")
+    malformed_bodies = [
+        None,
+        [],
+        {},
+        {"accepted": 1, "duplicates": 0, "rejected": None},
+        {"accepted": 1, "duplicates": 0, "rejected": ["x"]},
+    ]
+    for bad_body in malformed_bodies:
+        transport = FakeTransport()
+        transport.on("POST", "/api/events", (200, bad_body))
+        sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+        with pytest.raises(SendFailed):
+            sync.send([make_event()])
+
+
+def test_malformed_ok_keeps_events_in_outbox(tmp_path: Path):
+    # B20 end-to-end: when /api/events returns 200 {}, SendFailed keeps the event in the outbox
+    write_state(tmp_path / "state.json")
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    outbox.put(make_event())
+
+    transport = FakeTransport()
+    transport.on("POST", "/api/events", (200, {}))
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport, clock=clock, outbox=outbox)
+
+    clock.t = 5.0
+    sync.tick()
+    assert outbox.pending_count() == 1
+
+
+def test_send_before_register_raises_without_request(tmp_path: Path):
+    # Calling send() before the agent has registered raises SendFailed without calling transport
+    sync, transport, _, _, _ = make_sync(tmp_path)
+    with pytest.raises(SendFailed):
+        sync.send([make_event()])
+    assert transport.calls == []
+
+
+def test_tick_flushes_outbox(tmp_path: Path):
+    # tick() flushes a due event from the outbox via self.send and removes it on 200 OK
+    write_state(tmp_path / "state.json")
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    event = make_event()
+    outbox.put(event)
+
+    sync, transport, _, _, _ = make_sync(tmp_path, clock=clock, outbox=outbox)
+    clock.t = 5.0
+    sync.tick()
+
+    event_calls = [c for c in transport.calls if c.url.endswith("/api/events")]
+    assert len(event_calls) == 1
+    assert event_calls[0].body == [event]
+    assert outbox.pending_count() == 0
+
+
+# --- privacy, proxy bypass, and OS mapping ---
+
+def test_token_and_bodies_never_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    # Neither the bearer token, hash_key, nor any response/exception SECRET text appears in logs
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    outbox.put(make_event())
+
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/api/agents/register",
+        (201, dict(REGISTER_RESPONSE)),
+        (201, dict(REGISTER_RESPONSE)),
+    )
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (401, {"error": "SECRET_HB"}),
+        (200, dict(HEARTBEAT_RESPONSE)),
+    )
+    transport.on(
+        "POST",
+        "/api/events",
+        ConnectionError("http://localhost:3000/api/events?secret=SECRET_ERR"),
+    )
+
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport, clock=clock, outbox=outbox)
+    with caplog.at_level(logging.DEBUG):
+        clock.t = 0.0
+        sync.tick()  # registers, then heartbeat gets 401
+        clock.t = 30.0
+        sync.tick()  # re-registers, heartbeat 200, send raises ConnectionError("...SECRET...")
+
+    for record in caplog.records:
+        msg = record.getMessage()
+        assert TOKEN not in msg
+        assert HASH_KEY not in msg
+        assert "SECRET" not in msg
+
+
+def test_opener_ignores_proxy_settings(monkeypatch: pytest.MonkeyPatch):
+    # A38: make_opener() installs ProxyHandler({}) so HTTPS_PROXY/HTTP_PROXY are ignored
+    assert HTTP_TIMEOUT == 10.0
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8899")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:8899")
+
+    opener = make_opener()
+    non_empty_proxy_handlers = [
+        h
+        for h in opener.handlers
+        if isinstance(h, urllib.request.ProxyHandler) and h.proxies
+    ]
+    assert non_empty_proxy_handlers == []
+
+
+def test_os_name_mapping():
+    # platform.system() names map to the contract's os enum values
+    assert os_name("Darwin") == "macos"
+    assert os_name("Windows") == "windows"
+    assert os_name("Linux") == "linux"
+
+
+# --- Follow-up in T5: never follow redirects (decision A39) ---
+
+def test_opener_does_not_follow_redirects():
+    # A39: every HTTPRedirectHandler in make_opener() returns None from redirect_request so 3xx is not followed
+    opener = make_opener()
+    redirect_handlers = [
+        h for h in opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
+    ]
+    assert redirect_handlers
+    req = urllib.request.Request(f"{SERVER_URL_DEFAULT}/api/events", method="POST")
+    for handler in redirect_handlers:
+        assert (
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "http://other.example/"
+            )
+            is None
+        )
+
+
+def test_send_redirect_raises_send_failed(tmp_path: Path):
+    # A39: 301, 302, 307, 308 raise SendFailed and keep the token (next tick does not re-register)
+    write_state(tmp_path / "state.json")
+    transport = FakeTransport()
+    for code in (301, 302, 307, 308):
+        transport.on("POST", "/api/events", (code, None))
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+
+    for _ in (301, 302, 307, 308):
+        with pytest.raises(SendFailed):
+            sync.send([make_event()])
+
+    sync.tick()
+    assert [c for c in transport.calls if c.url.endswith("/api/agents/register")] == []
+
+
+# --- Fix round for T5: validate server/state values and 401 retry delay (decision A40) ---
+
+def test_policy_with_bad_values_keeps_old(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    # A40: a v5 policy with any invalid field type/range/enum is rejected with a WARNING and v4 stays
+    bad_mutations: list[tuple[str, Any]] = [
+        ("heartbeat_seconds", 10**400),
+        ("heartbeat_seconds", 10),
+        ("heartbeat_seconds", 301),
+        ("heartbeat_seconds", "60"),
+        ("heartbeat_seconds", True),
+        ("mode", "unknown"),
+        ("fail_mode", "maybe"),
+        ("ai_tool_domains", None),
+        ("ai_tool_domains", {"ChatGPT": []}),
+        ("ai_tool_domains", {"ChatGPT": "chatgpt.com"}),
+        ("blocked_ai_tools", None),
+        ("allowed_ai_tools", "ChatGPT"),
+        ("dlp_categories", None),
+        ("coach_message", None),
+        ("policy_version", 0),
+        ("policy_version", True),
+    ]
+    for i, (field, bad_value) in enumerate(bad_mutations):
+        case_dir = tmp_path / f"case_{i}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        bad_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+        bad_policy[field] = bad_value
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, bad_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            sync.tick()
+
+        assert sync.policy == POLICY_EFFECTIVE, f"accepted bad {field}={bad_value!r}"
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings, f"missing warning for {field}={bad_value!r}"
+
+
+def test_register_answer_with_bad_values_is_not_saved(tmp_path: Path):
+    # A40: 201 register answers with non-UUID agent_id, policy_version 0, or short token are rejected
+    bad_answers = [
+        dict(REGISTER_RESPONSE, agent_id="../other"),
+        dict(REGISTER_RESPONSE, policy_version=0),
+        dict(REGISTER_RESPONSE, token="s" * 31),
+    ]
+    for i, bad_body in enumerate(bad_answers):
+        case_dir = tmp_path / f"reg_{i}"
+        case_dir.mkdir()
+        transport = FakeTransport()
+        transport.on("POST", "/api/agents/register", (201, bad_body))
+
+        sync, _, _, _, state_path = make_sync(case_dir, transport=transport)
+        sync.tick()
+
+        assert not state_path.exists()
+        assert sync.agent_id is None
+
+
+def test_bad_state_file_means_register_again(tmp_path: Path):
+    # A40: a state file with invalid token, hash_key, agent_id, or policy_version is ignored and triggers register
+    bad_overrides = [
+        {"token": ""},
+        {"hash_key": "not-hex"},
+        {"agent_id": "../other"},
+        {"policy_version": 0},
+    ]
+    for i, override in enumerate(bad_overrides):
+        case_dir = tmp_path / f"state_{i}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", **override)
+
+        sync, transport, _, _, _ = make_sync(case_dir)
+        sync.tick()
+
+        reg_calls = [
+            c for c in transport.calls if c.url.endswith("/api/agents/register")
+        ]
+        assert len(reg_calls) == 1, f"did not re-register for {override!r}"
+
+
+def test_reregister_after_401_waits_30s(tmp_path: Path):
+    # A40: when heartbeat always returns 401, ticking every second from t=0..120 registers only at 0, 30, 60, 90, 120
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        *[(401, {"error": "unauthorized"}) for _ in range(130)],
+    )
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    reg_times: list[float] = []
+    seen_regs = 0
+    for sec in range(0, 121):
+        clock.t = float(sec)
+        sync.tick()
+        total_regs = len(
+            [c for c in transport.calls if c.url.endswith("/api/agents/register")]
+        )
+        if total_regs > seen_regs:
+            reg_times.extend([clock.t] * (total_regs - seen_regs))
+            seen_regs = total_regs
+
+    assert reg_times == [0.0, 30.0, 60.0, 90.0, 120.0]
+
+
+def test_policy_interval_applies_from_first_pull(tmp_path: Path):
+    # A40: next heartbeat is scheduled after the first policy pull so heartbeat_seconds=60 applies immediately
+    transport = FakeTransport()
+    transport.on(
+        "GET",
+        "/policy",
+        (200, dict(POLICY_EFFECTIVE, heartbeat_seconds=60)),
+    )
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+
+    clock.t = 30.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+
+    clock.t = 60.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 2
