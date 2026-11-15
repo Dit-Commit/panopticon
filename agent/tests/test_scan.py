@@ -13,6 +13,7 @@ and a made-up AFM and AMKA that pass their checks. Nothing is real data.
 import time
 
 from panopticon_agent.dlp import Match, drop_overlaps, find_cards, scan
+from panopticon_agent.events import count_by_category, redacted_snippet
 
 CARD_TEXT = "card 4111 1111 1111 1111 exp 09/28"
 CARD_RAW = "4111 1111 1111 1111"
@@ -104,19 +105,19 @@ def test_scan_empty_text():
     assert scan("") == []
 
 
-# --- drop_overlaps (A17). The values are placeholders; only the positions matter. ---
+# --- drop_overlaps (A27). The values are placeholders; only the positions matter. ---
 
-def test_drop_overlaps_longer_wins():
+def test_drop_overlaps_partial_overlap_keeps_both():
     long = Match("credit_card", "x", 0, 19)   # 19 characters
-    short = Match("afm", "y", 15, 24)         # 9 characters, overlaps the end of the long one
-    # The loser is handed over first, so "keep whatever came first in the list" is not enough
-    assert drop_overlaps([short, long]) == [long]
+    short = Match("afm", "y", 15, 24)         # 9 characters, partly overlaps the end of the long one
+    # A27: neither lies wholly inside the other, so both are kept, sorted by start
+    assert drop_overlaps([short, long]) == [long, short]
 
 
-def test_drop_overlaps_tie_keeps_earlier():
+def test_drop_overlaps_same_length_partial_keeps_both():
     earlier = Match("afm", "x", 0, 9)    # 9 characters
-    later = Match("afm", "y", 5, 14)     # 9 characters too
-    assert drop_overlaps([later, earlier]) == [earlier]
+    later = Match("afm", "y", 5, 14)     # 9 characters, partly overlaps the first
+    assert drop_overlaps([later, earlier]) == [earlier, later]
 
 
 def test_drop_overlaps_keeps_separate_matches():
@@ -363,3 +364,68 @@ def test_scan_returns_all_six_categories_in_order():
     ]
     starts = [m.start for m in matches]
     assert starts == sorted(starts)
+
+
+# --- Fix round for T2b (T2b card, "Fix round for T2b"; decision A27) ---
+# drop_overlaps drops a match only when it lies wholly inside a longer one, and never
+# drops an api_key. Result is sorted by start, then longer first.
+
+def test_drop_overlaps_contained_match_is_dropped():
+    # A27: a shorter match wholly inside [0, 19] is dropped even when handed over first
+    card = Match("credit_card", "x", 0, 19)
+    afm = Match("afm", "y", 5, 14)
+    assert drop_overlaps([afm, card]) == [card]
+
+
+def test_drop_overlaps_never_drops_api_key():
+    # A27: an api_key wholly inside a longer match is still kept; sorted by start, then longer
+    email = Match("email", "x", 0, 40)
+    key = Match("api_key", "y", 5, 30)
+    assert drop_overlaps([key, email]) == [email, key]
+
+
+def test_scan_key_then_spaced_card_both_found():
+    # The sk- key swallows "-4111", partly overlapping the spaced card; A27 keeps both
+    text = "sk-proj-TEST0123456789abcdef-4111 1111 1111 1111"
+    matches = scan(text)
+    assert matches == [
+        Match("api_key", "sk-proj-TEST0123456789abcdef-4111", 0, 33),
+        Match("credit_card", CARD_DIGITS, 29, 48),
+    ]
+    assert redacted_snippet(text, matches) == "sk-****-********************-**** **** **** 1111"
+
+
+def test_scan_card_glued_to_email_both_found():
+    # The email local part takes the last 4 digits of the card; A27 keeps both and masks all of the card
+    text = "4111 1111 1111 1111@mail.example.com"
+    matches = scan(text)
+    assert matches == [
+        Match("credit_card", CARD_DIGITS, 0, 19),
+        Match("email", "1111@mail.example.com", 15, 36),
+    ]
+    assert redacted_snippet(text, matches) == "**** **** **** ****@****.******e.com"
+
+
+def test_scan_key_and_iban_same_length_both_found():
+    # Both matches are 33 chars and share "GR16"; A27 keeps both so the IBAN tail is masked
+    text = "sk-proj-TEST0123456789abcdef-GR16 0110 1250 0000 0001 2300 695"
+    matches = scan(text)
+    assert matches == [
+        Match("api_key", "sk-proj-TEST0123456789abcdef-GR16", 0, 33),
+        Match("iban", IBAN_VALUE, 29, 62),
+    ]
+    assert (
+        redacted_snippet(text, matches)
+        == "sk-****-********************-GR16 **** **** **** **** ***0 695"
+    )
+
+
+def test_scan_key_in_url_credentials_is_reported_as_api_key():
+    # In user:sk-...@host, the email match covers [13, 60] and the key [13, 44]; A27 keeps both, longer first at start 13
+    text = "https://user:sk-proj-TEST0123456789abcdefXYZ@api.example.com/v1"
+    matches = scan(text)
+    assert matches == [
+        Match("email", "sk-proj-test0123456789abcdefxyz@api.example.com", 13, 60),
+        Match("api_key", "sk-proj-TEST0123456789abcdefXYZ", 13, 44),
+    ]
+    assert {"category": "api_key", "count": 1} in count_by_category(matches)
