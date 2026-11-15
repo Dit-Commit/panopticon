@@ -272,7 +272,7 @@ def test_snippet_window_uses_earliest_match():
 def test_snippet_over_160_keeps_the_start():
     value = "A" * 200
     text = "x" * 50 + value + "y" * 50
-    match = Match(category="api_key", value=value, start=50, end=250)
+    match = Match(category="email", value=value, start=50, end=250)
     assert redacted_snippet(text, [match]) == "x" * 40 + "*" * 120
 
 
