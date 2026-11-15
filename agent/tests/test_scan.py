@@ -10,6 +10,8 @@ start/end point at the raw text, separators included.
 Test values: Visa's published test card, the Greek example from the IBAN registry,
 and a made-up AFM and AMKA that pass their checks. Nothing is real data.
 """
+import time
+
 from panopticon_agent.dlp import Match, drop_overlaps, find_cards, scan
 
 CARD_TEXT = "card 4111 1111 1111 1111 exp 09/28"
@@ -45,7 +47,7 @@ def test_scan_finds_iban_with_spaces():
 
 def test_scan_finds_iban_without_spaces():
     matches = scan("IBAN GR1601101250000000012300695 thanks")
-    assert [m.category for m in matches] == ["iban"]
+    assert matches == [Match("iban", IBAN_VALUE, 5, 32)]
 
 
 def test_scan_finds_iban_before_capital_word():
@@ -65,7 +67,7 @@ def test_scan_finds_afm():
 
 def test_scan_finds_amka():
     matches = scan("ΑΜΚΑ 01018012342")
-    assert [m.category for m in matches] == ["amka"]
+    assert matches == [Match("amka", AMKA, 5, 16)]
 
 
 # --- scan: what it must not find ---
@@ -128,3 +130,60 @@ def test_drop_overlaps_keeps_separate_matches():
 
 def test_find_cards_unchanged():
     assert find_cards(CARD_TEXT) == [CARD_DIGITS]
+
+
+# --- Fix round for T2a (T2a card, "Fix round for T2a"): the new IBAN candidate rule ---
+# A candidate may start wherever 2 letters + 2 digits begin (capitals or lowercase) and
+# the character before is not a letter or digit. Single spaces or dashes may sit between
+# the characters. A start that fails must not hide an IBAN that comes after it.
+
+DE_IBAN_RAW = "DE89 3704 0044 0532 0130 00"   # the German example from the IBAN registry
+DE_IBAN_VALUE = "DE89370400440532013000"
+
+
+def test_scan_finds_two_ibans_in_a_row():
+    # Only a space between them, so the second looks like more groups of the first
+    text = IBAN_RAW + " " + DE_IBAN_RAW
+    matches = scan(text)
+    assert [m.category for m in matches] == ["iban", "iban"]
+    assert [m.value for m in matches] == [IBAN_VALUE, DE_IBAN_VALUE]
+
+
+def test_scan_finds_iban_after_code_like_token():
+    # "FY26" is 2 letters + 2 digits, so it looks like the start of an IBAN.
+    # It fails the checksum, and that must not swallow the real IBAN behind it.
+    text = "FY26 GR16 0110 1250 0000 0001 2300 695"
+    matches = scan(text)
+    assert [m.category for m in matches] == ["iban"]
+    assert matches[0].start == 5
+
+
+def test_scan_finds_lowercase_iban():
+    matches = scan("gr16 0110 1250 0000 0001 2300 695")
+    assert len(matches) == 1
+    assert matches[0].value == IBAN_VALUE   # the value is always in capitals
+
+
+def test_scan_finds_iban_with_dashes():
+    matches = scan("GR16-0110-1250-0000-0001-2300-695")
+    assert len(matches) == 1
+    assert matches[0].value == IBAN_VALUE
+
+
+def test_scan_long_capital_text_is_fast():
+    # 35,000 characters of capital words after an IBAN-like start. Nothing in it is an
+    # IBAN; the point is that looking must not take long (the proxy holds the request
+    # while it scans).
+    text = "FY26 " + "REPORT " * 5000
+    started = time.perf_counter()
+    matches = scan(text)
+    seconds = time.perf_counter() - started
+    assert matches == []
+    assert seconds < 1
+
+
+def test_scan_afm_inside_iban_is_reported_once():
+    # Made up: an IBAN-shaped value that passes mod-97 and has the valid AFM 123456783
+    # inside it. Both detectors fire; A17 keeps the longer one, the IBAN.
+    matches = scan("GB77 WEST 123456783 AB")
+    assert matches == [Match("iban", "GB77WEST123456783AB", 0, 22)]

@@ -51,6 +51,11 @@ def test_afm_ok_rejects_all_zeros_and_wrong_length():
     assert not afm_ok("ABCDEFGHI")    # 9 characters, but letters
 
 
+def test_afm_ok_check_digit_zero_when_remainder_is_ten():
+    # Made up. 1x256 + 9x2 = 274; 274 mod 11 = 10, which is not a digit; mod 10 makes it 0
+    assert afm_ok("100000090")
+
+
 # --- amka_ok: 11 digits, the first 6 a real date DDMMYY, Luhn on all 11 ---
 
 def test_amka_ok_accepts_valid():
