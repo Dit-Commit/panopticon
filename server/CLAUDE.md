@@ -17,14 +17,20 @@ Work list and schedule: `server/TODO.md`. Keep it up to date as items land.
 ## Layout
 
 ```
-main.go                 env config, migrate, optional seed, routes
-internal/api/           HTTP handlers; one file per resource
+main.go                 env config, migrate, optional seed, serve api.Routes()
+internal/api/           HTTP handlers, one file per resource; api.go has Routes() and helpers
+  auth.go               SensorAuth middleware (bearer token → agents row)
+  events*.go            POST /api/events: strict per-event validation, ingest transaction
+internal/contract/      sensor payload types + validation, mirroring contract/schemas (pure)
+internal/scoring/       risk score + severity + employee risk + catalog lookup (pure)
+internal/policy/        effective policy from default/department/employee records (pure)
 internal/db/            embedded migration runner + demo seed loader
+internal/dbtest/        fresh migrated DB per test (needs TEST_DATABASE_URL)
+tests/                  ALL tests, one package, one file per area (see Tests below)
 migrations/NNN_*.sql    applied in filename order at startup, tracked in schema_migrations
 seed/demo.sql           fake employees/agents/events; loaded when SEED_DEMO=true, once
 ```
-New packages as the plan needs them: `internal/scoring` and `internal/policy` (pure, table-tested),
-`internal/auth`, `internal/jobs`.
+Scoring and policy decisions made so far are listed in `TODO.md` → "Decisions made".
 
 ## Database rules
 
@@ -41,8 +47,9 @@ New packages as the plan needs them: `internal/scoring` and `internal/policy` (p
 ```bash
 cd server
 go build ./... && go vet ./...
-go test ./...                                   # unit tests; DB tests skip without TEST_DATABASE_URL
-TEST_DATABASE_URL=postgres://sentinel:sentinel@localhost:5432/sentinel?sslmode=disable go test ./...
+go test ./tests/                                # pure tests run; DB tests skip without TEST_DATABASE_URL
+TEST_DATABASE_URL=postgres://sentinel:sentinel@localhost:5432/sentinel?sslmode=disable go test ./tests/
+go test ./tests/ -run TestScore -v              # one test
 
 # whole stack from the repo root (this machine has podman, not docker)
 podman compose up --build -d db server
@@ -50,11 +57,25 @@ curl -s localhost:8080/api/health
 podman compose logs -f server
 ```
 
+## Tests
+
+- **Every test lives in `server/tests/`** (package `tests`), not next to the code. One file per area:
+  `scoring_test.go`, `policy_test.go`, `contract_test.go` (pure), `db_test.go`, `api_sensor_test.go`
+  (need Postgres). New areas get a new file, e.g. `api_dashboard_test.go` for P2.
+- **Every TODO item lands with its tests.** Add them in the same change; the TODO line names the file.
+- Tests see only exported APIs: pure packages directly, HTTP through `api.Routes()`. If logic is worth
+  testing on its own, put it in a pure exported package (like `internal/contract`), don't export handler internals.
+- Response shapes in tests are declared in `tests/helpers_test.go` from the contract, not imported from
+  handlers. `sameKeys(...)` checks a response has exactly a contract example's keys.
+- DB tests: `newEnv(t)` = fresh migrated DB + router + one Finance employee matching the agent
+  register example. Each test gets its own database, so tests never share state.
+- Test data: published test values only (card `4111111111111111`, IBAN `GR16 0110 1250 0000 0001 2300 695`).
+
 ## Conventions
 
 - Go 1.26, chi router, pgx/v5 pool. No ORM. New dependencies: ask first.
 - Errors: `writeError(w, status, msg)` → `{"error": "..."}`. Log the cause server-side, keep 500s generic.
 - Timestamps out: UTC RFC 3339 ending in `Z`. "Today" and chart buckets: Europe/Athens (D8).
 - Never log tokens, the hash key, snippets or request bodies.
-- Scoring and policy resolution are pure functions with table-driven tests; handlers stay thin.
+- Scoring, policy resolution and payload validation are pure functions with table-driven tests; handlers stay thin.
 - Commit on a branch, small commits; don't push or merge unless asked.
