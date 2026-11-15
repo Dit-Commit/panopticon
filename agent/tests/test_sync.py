@@ -593,17 +593,18 @@ def test_token_and_bodies_never_logged(
 
 
 def test_opener_ignores_proxy_settings(monkeypatch: pytest.MonkeyPatch):
-    # A38: make_opener() installs a ProxyHandler({}) so HTTPS_PROXY/HTTP_PROXY are ignored
+    # A38: make_opener() installs ProxyHandler({}) so HTTPS_PROXY/HTTP_PROXY are ignored
     assert HTTP_TIMEOUT == 10.0
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8899")
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:8899")
 
     opener = make_opener()
-    proxy_handlers = [
-        h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)
+    non_empty_proxy_handlers = [
+        h
+        for h in opener.handlers
+        if isinstance(h, urllib.request.ProxyHandler) and h.proxies
     ]
-    assert len(proxy_handlers) == 1
-    assert proxy_handlers[0].proxies == {}
+    assert non_empty_proxy_handlers == []
 
 
 def test_os_name_mapping():
