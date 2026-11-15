@@ -16,8 +16,8 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T3 | `events.py`: build `ai_access` and `dlp_match` payloads, validated against `contract/` | done (merged Sun 15 Nov; two review rounds by Antigravity `t4`, Gemini 4 Argon) | Q-8, Q-9 (as recommended) | Claude Code (`t5`, Fable 5.2) | Antigravity (`t6`, Claude Opus 5.5) |
 | T4 | `outbox.py` (was `queue.py`, A32): SQLite queue, batch flush with backoff | test list approved (Sun 15 Nov), A28–A32; tests `cf3a33a`, `4ba7119` (cap row corrected); code `a4c2a4d`; 144 passed; reviewed by Antigravity `t1n`: approve, leftovers B20–B23; done (merged Sun 15 Nov) | T3 | Antigravity (herdr `t1d`) | Claude Code (herdr `t1h`) |
 | T5 | `sync.py`: register, heartbeat, policy pull, send batches (covers B20) | test list approved (Sun 15 Nov), A33–A38; tests `0ec5eac`, `dca0f73` (proxy row corrected), `8010374` (A39); code `be375b4`, `b9de37f`; 170 passed; reviewed by Antigravity `t1q`: approve, but 401 loop and bad-policy crash found → A40, B24–B27; fix round (A40): tests `9c4872b`, `37cb8d3`, code `c925a67`, 175 passed; reviewed by Antigravity `t1r`: approve, leftovers B28–B30; done (merged Sun 15 Nov) | T4; server endpoints beyond register **unverified** (ask Dimitris) | Antigravity (herdr `t1d`) | Claude Code (herdr `t1h`) |
-| T6a | `extract/body.py`: text out of JSON and form bodies (fixes B14) | card written, **test list waiting for Evgenii** | | | |
-| T6b | Proxy uses `scan()`, the synced policy and the outbox; emits events (covers B28, Q-6) | card written, **test list and Q-25 to Q-30 waiting for Evgenii** | T5, T6a | | |
+| T6a | `extract/body.py`: text out of JSON and form bodies (fixes B14) | tests `4136e0a`, `8e77a4a` (offset fix); code `d600887`; 186 passed; reviewed by Antigravity `t1t`: approve, but a slow-body stall and missed text found → A48; fix round (A48): tests `6aa1250`, code `4b9d985`, 192 passed; reviewed by Antigravity `t1w`: approve, leftovers B33; done (merged Sun 15 Nov, with T6b) | | Antigravity (herdr `t1d`) | Claude Code (herdr `t1s`) |
+| T6b | Proxy uses `scan()`, the synced policy and the outbox; emits events (covers B28, Q-6) | test list approved (Sun 15 Nov), A41–A47, A49; tests `1e6a91e`; T6a merged into the branch; code `1b1957d`; T6a fix merged in, 213 passed; reviewed by Antigravity `t1w`: changes needed (fail-open on hook errors, snippet leak, Host spoofing) → A50; fix round (A50): tests `c36421e`, code `f4d7091`, 223 passed; reviewed by Antigravity `t1y` (Gemini 4 Hydrogen; Argon quota ran out): approve, leftovers B34–B36; done (merged Sun 15 Nov) | T5, T6a | Antigravity (herdr `t1d`) | Claude Code (new herdr session) |
 | T7 | `warned` and `redacted` in the proxy | blocked | Q-1, Q-2 | | |
 | T8 | `tray.py`: notifications for warn, redact, block | card needed | Q-1 | | |
 | T9 | `localscan.py`: `POST /scan`, `POST /scan-file` for the extension | card needed | T2; agree the shape with Steve | | |
@@ -104,7 +104,7 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
 **Notes:**
 - Validate with `validator_for("agent-event.schema.json")` from `contract/validate.py` (add `contract/` to `sys.path` in the test file; it is outside the package).
 - Test values: card `4111 1111 1111 1111` and a made-up IBAN-shaped string. The `hash_key` is the one in `contract/examples/register-response.json`. No real data.
-- Not in this card: calling the builder from the proxy (T6), lowercasing the domain (Q-6).
+- Not in this card: calling the builder from the proxy (T6), lowercasing the domain (A47).
 
 **Test list (approve before writing):**
 
@@ -568,6 +568,17 @@ def body_text(content_type: str, body: str) -> str
 | `test_too_deep_json_is_scanned_raw` | 10,000 nested lists around `"x"` | the body unchanged, no exception |
 | `test_plain_and_multipart_unchanged` | `text/plain`, `multipart/form-data; boundary=x`, `""` | body unchanged each time |
 
+**Fix round for T6a (A48, decided by Evgenii after the review by Antigravity `t1t`):** same branch. Tests: Antigravity (`t1d`). Code: Claude Code (`t1s`). Review: a fresh Antigravity session (it also reviews T6b, which has T6a merged in). Code change in `extract/body.py` only.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_unclosed_quote_with_escapes_is_fast` | three bodies: JSON `{"messages": [{"content": {"parts": ['[log] "' + '\\"word\\" ' * 5000]}}]}` (made with `json.dumps`), JSON `'{"a": "' + '\\"' * 20000`, form `'p="' + '\\"' * 20000` | all three together in under 1 second |
+| `test_form_without_equals_keeps_text` | form `4111+1111+1111+1111`; form `a=1&4111+1111+1111+1111` | text contains `4111 1111 1111 1111` both times (and `1` in the second) |
+| `test_form_body_that_is_json_is_walked` | content type form, body `{"prompt": "4111 1111 1111 1111"}` | text contains `4111 1111 1111 1111`, and `scan()` finds the card |
+| `test_numbers_keep_their_exact_text` | form `x=4111111111111111.123456783`; JSON `{"x": 4111111111111111.123456783}`; JSON `{"x": 4111111111111111110.0}`; JSON `{"x": 4111111111111111e500}` | text contains `4111111111111111.123456783`, `4111111111111111.123456783`, `4111111111111111110.0`, `4111111111111111e500` |
+| `test_huge_integer_does_not_break_parsing` | JSON `{"big": <5,000 nines>, "p": "key:\nsk-proj-TEST0123456789abcdefXYZ"}` | JSON is parsed (real line break), and `scan()` finds the `api_key` |
+| `test_inner_json_with_leading_space_is_walked` | JSON `{"p": " {\"k\": \"key:\\nsk-proj-TEST0123456789abcdefXYZ\"}"}` (made with `json.dumps`) | `scan()` finds the `api_key` |
+
 ### T6b: the proxy emits events and uses the synced policy
 
 **Goal:** the proxy becomes the real pipeline: AI host → body text (T6a) → `scan()` → `decide()` → event → outbox, with the policy from `Sync` (T5). No more `print`, no more `find_cards`.
@@ -576,15 +587,15 @@ def body_text(content_type: str, body: str) -> str
 
 **Files:** test writer `agent/tests/test_proxy_addon.py` (new; `tests/test_proxy_hosts.py` stays and must keep passing); implementer `agent/panopticon_agent/proxy_addon.py`.
 
-**Relies on:** A1, A3 (`decide()` unchanged), A4 (block at `CONNECT`), A8, A9, A13, A27, A28, A40, Q-6 (decided here), B28. Architecture doc: "mitmproxy hooks" table, "Working with the agent" (`X-Panopticon-Ext`), size cap 10 MB. Not in T6b: warn notification (T8), real redaction (T7, Q-2), `websocket_message` (Q-3), `tls_failed_client` (B2), process name (`process` stays `None` until T11), file uploads (T12). Open: **Q-25 to Q-30; the card assumes the advisor's recommendation for each.**
+**Relies on:** A1, A3 (`decide()` unchanged), A4 (block at `CONNECT`), A8, A9, A13, A27, A28, A40, Q-6 (decided here), B28. Architecture doc: "mitmproxy hooks" table, "Working with the agent" (`X-Panopticon-Ext`), size cap 10 MB. Not in T6b: warn notification (T8), real redaction (T7, Q-2), `websocket_message` (Q-3), `tls_failed_client` (B2), process name (`process` stays `None` until T11), file uploads (T12). Decided: A41–A47 (were Q-25 to Q-30 and Q-6 below, all as recommended).
 
 **Interface:**
 ```python
 # panopticon_agent/proxy_addon.py
 MAX_SCAN_BYTES = 10 * 1024 * 1024    # architecture doc: "scan at most 10 MB"; more follows fail_mode
-AI_ACCESS_EVERY = 300.0               # seconds; at most one allowed-use ai_access per tool (Q-27)
+AI_ACCESS_EVERY = 300.0               # seconds; at most one allowed-use ai_access per tool (A43)
 
-def tool_for_host(host: str, policy: dict) -> str | None   # now lowercases, drops a trailing dot and a :port, skips empty domains (Q-6, B28)
+def tool_for_host(host: str, policy: dict) -> str | None   # now lowercases, drops a trailing dot and a :port, skips empty domains (A47, B28)
 
 class PanopticonAddon:
     def __init__(self, *, sync, outbox: EventQueue | None,
@@ -599,10 +610,10 @@ addons = [...]   # dev run with `mitmdump -s`: example policy (A10), no outbox, 
 
 **Rules:**
 - **Policy:** `sync.policy` if there is one, else `fallback_policy` (the example policy, A10, until T13 decides). `policy_version` in events comes from the policy used.
-- **`http_connect`:** not an AI host → nothing. Blocked tool → 403 and an `ai_access` event `blocked` (every time). Allowed tool → an `ai_access` event `logged`, at most once per tool per `AI_ACCESS_EVERY` (Q-27).
-- **`request`:** not an AI host, or not `POST`/`PUT`/`PATCH` (A9) → nothing. Header `X-Panopticon-Ext` present → remove it, no scan, no event (Q-29). Body over `MAX_SCAN_BYTES`, or the body can't be decoded → `decide(..., scan_failed=True)`; act on it and send an `ai_access` event with that action. Otherwise `body_text()` → `scan()` → keep only matches whose category is in `policy["dlp_categories"]` (Q-30) → `decide(policy, tool, categories)`.
-- **Acting:** `blocked` → 403 JSON answer, nothing goes upstream. `warned`, `logged` → passes. `redacted` → **blocked** until T7 (Q-28), and the event says `blocked`.
-- **Events:** matches kept → one `dlp_match` event (counts, masked snippet, keyed hash from `sync.hash_key`) with the action actually taken. No matches → no event from `request`. Not registered yet (`sync.agent_id` or `hash_key` is `None`) or no outbox → no event, one WARNING per skipped event without content, and **blocking still works** (Q-26).
+- **`http_connect`:** not an AI host → nothing. Blocked tool → 403 and an `ai_access` event `blocked` (every time). Allowed tool → an `ai_access` event `logged`, at most once per tool per `AI_ACCESS_EVERY` (A43).
+- **`request`:** not an AI host, or not `POST`/`PUT`/`PATCH` (A9) → nothing. Header `X-Panopticon-Ext` present → remove it, no scan, no event (A45). Body over `MAX_SCAN_BYTES`, or the body can't be decoded → `decide(..., scan_failed=True)`; act on it and send an `ai_access` event with that action. Otherwise `body_text()` → `scan()` → keep only matches whose category is in `policy["dlp_categories"]` (A46) → `decide(policy, tool, categories)`.
+- **Acting:** `blocked` → 403 JSON answer, nothing goes upstream. `warned`, `logged` → passes. `redacted` → **blocked** until T7 (A44), and the event says `blocked`.
+- **Events:** matches kept → one `dlp_match` event (counts, masked snippet, keyed hash from `sync.hash_key`) with the action actually taken. No matches → no event from `request`. Not registered yet (`sync.agent_id` or `hash_key` is `None`) or no outbox → no event, one WARNING per skipped event without content, and **blocking still works** (A42).
 - **Logs:** tool, host, method, action, category names and counts only. Never the body, the text, a value, a snippet or a path with a query string.
 
 **Test list (approve before writing):** flows from `mitmproxy.test.tflow` / `tutils` (shipped with mitmproxy; **unverified** that they build CONNECT flows, the test writer checks and reports), a fake `sync` object, a real `EventQueue` in `tmp_path`, a fake clock, the example policy copied and changed per test. Every queued event validates against `agent-event.schema.json`.
@@ -612,18 +623,18 @@ addons = [...]   # dev run with `mitmdump -s`: example policy (A10), no outbox, 
 | `test_connect_non_ai_host_untouched` | CONNECT `example.org` | no response set, no event |
 | `test_connect_blocked_tool_refused_with_event` | a tool in `blocked_ai_tools` | 403; one `ai_access` `blocked` queued |
 | `test_connect_allowed_tool_logged_once_per_five_minutes` | CONNECT to an allowed tool at t=0, 100, 299, 300 | `ai_access` `logged` at t=0 and t=300 only |
-| `test_host_is_normalised` | `ChatGPT.com`, `chatgpt.com.`, `chatgpt.com:443` | each maps to `ChatGPT` (Q-6) |
+| `test_host_is_normalised` | `ChatGPT.com`, `chatgpt.com.`, `chatgpt.com:443` | each maps to `ChatGPT` (A47) |
 | `test_empty_domain_in_policy_never_matches` | a policy with `{"X": [""]}`; host `evil.` | `None` (B28) |
 | `test_get_is_not_scanned` | GET with a card in the query | passes, no event |
 | `test_monitor_mode_passes_and_reports` | mode `monitor`; POST JSON with the Greek IBAN | passes; one `dlp_match` `logged`; snippet does not contain the full IBAN; `content_hash` starts with `hmac:` |
 | `test_block_mode_refuses_and_reports` | mode `block`; POST with the test card | 403; `dlp_match` `blocked`; nothing upstream (`flow.response` set) |
 | `test_warn_mode_passes_and_reports_warned` | mode `warn` | passes; `dlp_match` `warned` |
-| `test_redact_mode_blocks_until_t7` | mode `redact` | 403; `dlp_match` `blocked` (Q-28) |
-| `test_category_not_in_policy_is_not_reported` | policy without `email`; body with an email only | passes; no event (Q-30) |
+| `test_redact_mode_blocks_until_t7` | mode `redact` | 403; `dlp_match` `blocked` (A44) |
+| `test_category_not_in_policy_is_not_reported` | policy without `email`; body with an email only | passes; no event (A46) |
 | `test_only_policy_categories_are_counted` | body with a card and an email; policy has `credit_card` only | `dlp_matches == [{"category": "credit_card", "count": 1}]` |
 | `test_json_body_is_walked` | ChatGPT-shaped JSON with an `api_key` after a JSON `\n` | `dlp_match` with `api_key` (T6a + B14) |
 | `test_form_body_is_decoded` | form body `prompt=4111+1111+1111+1111` | `dlp_match` with `credit_card` |
-| `test_extension_header_skips_scan` | header `X-Panopticon-Ext: 1`, body with the card, mode `block` | passes; header removed; no event (Q-29) |
+| `test_extension_header_skips_scan` | header `X-Panopticon-Ext: 1`, body with the card, mode `block` | passes; header removed; no event (A45) |
 | `test_oversized_body_follows_fail_mode` | body over `MAX_SCAN_BYTES` (monkeypatch it to 100 bytes); `fail_mode` `closed`, then `open` | closed: 403 + `ai_access` `blocked`; open: passes + `ai_access` `logged` |
 | `test_no_events_before_register_but_block_still_works` | fake sync with `agent_id = None`; mode `block`; card | 403; outbox empty; a WARNING with no card digits |
 | `test_synced_policy_wins_over_fallback` | `sync.policy` blocks ChatGPT, fallback allows it | CONNECT to ChatGPT refused |
@@ -631,7 +642,22 @@ addons = [...]   # dev run with `mitmdump -s`: example policy (A10), no outbox, 
 | `test_event_carries_policy_version_and_agent` | synced policy v7, fake agent id | event has `policy_version: 7` and that `agent_id` |
 | `test_nothing_sensitive_in_logs` | a block, a pass and a monitor flow with the card, the IBAN and an `api_key` in JSON | no log line contains any of the three values, the snippet, or the body |
 
-**Open questions (asked of Evgenii; the card assumes the recommendation):**
+**Fix round for T6b (A50, decided by Evgenii after the review by Antigravity `t1w`):** same branch. Tests: Antigravity (`t1d`). Code: Claude Code (`t1v`). Review: a fresh Antigravity session. Files: `proxy_addon.py`, and `events.py` for the `also_mask` parameter only; tests in `test_proxy_addon.py` and `test_events.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_snippet_also_masks_extra_matches` (in `test_events.py`) | `dlp_match_event(..., text="card 4111 1111 1111 1111 email jane@example.com", matches=[card], also_mask=[email])` | snippet contains neither `jane@example.com` nor the full card; `dlp_matches == [{"category": "credit_card", "count": 1}]`; `content_hash` equals `content_hash([card], key)` |
+| `test_snippet_masks_categories_outside_the_policy` | example policy (no `email`), mode `monitor`; body with the card and `jane@example.com` | one `dlp_match`; `dlp_matches` has `credit_card` only; the snippet does not contain `jane@example.com` |
+| `test_hook_error_follows_fail_mode` | `proxy_addon.scan` monkeypatched to raise `RuntimeError`; mode `block`; `fail_mode` `closed`, then `open` | no exception leaves `request()`; closed: 403 + `ai_access` `blocked`; open: passes + `ai_access` `logged` |
+| `test_bytes_charset_does_not_fail_open` | mode `block`, `fail_mode` `closed`; `Content-Type: application/json; charset=identity`; body with the card | 403 |
+| `test_json_is_read_as_utf8_whatever_the_charset` | mode `block`; `Content-Type: application/json; charset=utf-16le`; UTF-8 body with the card | 403 and a `dlp_match` `blocked` with `credit_card` |
+| `test_undecodable_json_is_scan_failed` | `fail_mode` `closed`; JSON content type; body `b'{"p": "\xff\xfe"}'` (not UTF-8) | 403 + `ai_access` `blocked` |
+| `test_faked_host_header_does_not_skip_the_check` | request whose real host is `chatgpt.com` with header `Host: example.org`, mode `block`, card; and a CONNECT to a blocked tool's domain with `Host: example.org` | 403 both times |
+| `test_event_domain_is_the_policy_domain` | real host `sub_1.chatgpt.com`, mode `monitor`, card | the event's `domain` is `chatgpt.com` and the event validates against the schema |
+| `test_tool_blocked_mid_session_refuses_everything` | flows to `chatgpt.com` after `sync.policy` puts ChatGPT in `blocked_ai_tools`: a GET, and a POST with `X-Panopticon-Ext: 1` | 403 both; an `ai_access` `blocked` for each |
+| `test_first_content_type_is_used` | two `Content-Type: application/json` headers; JSON body with an `api_key` after a JSON `\n` | `dlp_match` with `api_key` |
+
+**Questions asked of Evgenii (answered: recommendation taken for all seven, now A41–A47):**
 
 | # | Question | Options | Recommendation |
 |---|---|---|---|
