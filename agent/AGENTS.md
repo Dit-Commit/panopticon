@@ -69,7 +69,7 @@ The test writer and the implementer must be different agents, so the tests check
 - Never read `~/.mitmproxy/` (the CA private key), SSH keys, `.env` files or tokens.
 
 **Data and privacy**
-- Raw content never leaves the machine. No prompt text, request body, file content or matched value goes into an event, a log line, the queue or an error message. Events carry the category and a `content_hash` (`hmac:<hex>`, keyed with the `hash_key` from register), nothing more.
+- Raw content never leaves the machine. No prompt text, request body, file content or matched value goes into an event, a log line, the queue or an error message. Events carry only what the contract allows: the category counts, a `redacted_snippet` (every match masked, at most 40 characters of context each side) and a `content_hash` (`hmac:<hex>`, keyed with the `hash_key` from register).
 - Only AI domains are decrypted. Nothing may widen that: the list comes from `policy["ai_tool_domains"]` and nowhere else.
 - Every listener binds to `127.0.0.1`, never `0.0.0.0`. Ports are fixed: `8897` local scan API, `8898` PAC, `8899` proxy.
 - Test data uses published test values only (e.g. card `4111111111111111`). Never a real card, IBAN, AFM, AMKA or API key, and never anything copied from a real captured request.
