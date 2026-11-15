@@ -30,16 +30,26 @@ CONTEXT_CHARS = 40
 # Source: agent-event.schema.json, redacted_snippet: "maxLength": 160. Sure.
 MAX_SNIPPET = 160
 
-# Letters/digits left visible at the end of a masked match.
-# Source: the contract example "card **** **** **** 1234 exp 09/28"
-# (contract/examples/events-batch-request.json) and Q-8 as recommended. Sure.
-VISIBLE_TAIL = 4
+# Letters/digits left visible at the (start, end) of a masked match, by category.
+# Source: A19 (docs/DECISIONS.md), the DLP table in docs/Panopticon_Architecture.html,
+# and contract/examples/events-batch-request.json ("GR16 **** **** **** 4421",
+# "card **** **** **** 1234 exp 09/28"). Sure.
+VISIBLE_ENDS: dict[str, tuple[int, int]] = {
+    "iban": (4, 4),
+    "credit_card": (0, 4),
+    "afm": (0, 2),
+    "amka": (0, 2),
+}
 
-# A match with this many letters/digits or fewer is masked completely: showing the
-# last 4 of 8 would give away half of it.
-# Source: Q-8 as recommended (docs/DECISIONS.md). Sure it is the rule; not yet
-# confirmed with the extension (Steve's dlp.js must mask the same way).
-FULL_MASK_MAX = 8
+# Fallback (visible at start, visible at end) for any category not in VISIBLE_ENDS
+# (e.g. api_key until T2b gives it its own row, email, personal_name).
+# Source: A19 (docs/DECISIONS.md). Sure.
+DEFAULT_VISIBLE_ENDS: tuple[int, int] = (0, 4)
+
+# A match with no more than FULL_MASK_FACTOR * (keep_start + keep_end) letters/digits
+# is masked completely, so never more than half of a short match stays visible.
+# Source: A19 (docs/DECISIONS.md). Sure.
+FULL_MASK_FACTOR = 2
 
 # Prefix the contract puts in front of the hex digest.
 # Source: agent-event.schema.json, content_hash pattern "^hmac:[0-9a-f]{64}$". Sure.
@@ -71,22 +81,28 @@ def _check_positions(text: str, match: Match) -> None:
 
 
 def _positions_to_mask(text: str, match: Match) -> list[int]:
-    """The positions one match masks, judged on the ORIGINAL text (Q-8).
+    """The positions one match masks, judged on the ORIGINAL text (A19).
 
     Only letters and digits are masked. Spaces, dashes and any other character stay,
-    so the shape stays readable ("**** **** **** 1111").
+    so the shape stays readable ("**** **** **** 1111", "GR16 **** ... 0 695").
 
     This must look at the original text, not at a copy other matches have already
     starred: a '*' is not a letter or digit, so with overlapping matches the
-    "last 4 visible" window would slide left onto digits that should be hidden.
+    visible window would slide onto characters that should be hidden.
     """
     # Positions inside the match that hold a letter or digit
     positions = [i for i in range(match.start, match.end) if text[i].isalnum()]
 
-    # Long match: the last 4 letters/digits stay visible. Short match: nothing does.
-    if len(positions) > FULL_MASK_MAX:
-        positions = positions[:-VISIBLE_TAIL]
-    return positions
+    keep_start, keep_end = VISIBLE_ENDS.get(match.category, DEFAULT_VISIBLE_ENDS)
+    visible = keep_start + keep_end
+
+    # Short match (no more than twice the visible count): mask every letter/digit,
+    # so never more than half of the value shows (A19).
+    if len(positions) <= FULL_MASK_FACTOR * visible:
+        return positions
+
+    # Long match: leave keep_start at the start and keep_end at the end unmasked.
+    return positions[keep_start : len(positions) - keep_end]
 
 
 def redacted_snippet(text: str, matches: list[Match]) -> str:
