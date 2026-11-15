@@ -21,20 +21,13 @@ Pure and standard library only. The body is never logged (AGENTS.md: raw
 content never leaves the machine).
 """
 import json
-import re
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import unquote_plus
 
 # Ours (T6a card): JSON nested deeper than this is read as plain text instead.
 # Real chat payloads nest well under 20 (ChatGPT: messages -> [] -> {} ->
 # content -> parts -> [], about 5); unverified for every provider.
 MAX_JSON_DEPTH = 20
-
-# The tokens that matter when measuring nesting: a whole JSON string (skipped,
-# so a "[" inside text does not count) or one bracket. The string pattern is
-# the usual "unrolled" form: runs of plain characters, then an escape, then
-# more plain characters. Sure: follows the JSON string grammar (RFC 8259, 7).
-_DEPTH_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.DOTALL)
 
 
 def _media_type(content_type: str) -> str:
@@ -51,20 +44,34 @@ def _is_json_type(media_type: str) -> bool:
 def _too_deep(text: str, limit: int) -> bool:
     """True if brackets in `text` nest deeper than `limit`. No recursion.
 
-    An unterminated string is not matched by _DEPTH_TOKEN, so brackets inside
-    it are counted: this can only over-count, and such text is not valid JSON
-    anyway.
+    A48: one plain pass over the characters, so the time grows linearly
+    with the body on any input. (The regex used before went quadratic on an
+    unclosed quote followed by many \\" escapes: 3.3 s on a 63 KB body.)
+    Brackets inside a JSON string are text, not nesting, so they are
+    skipped; a backslash inside a string escapes the next character, so \\"
+    does not end the string (JSON string grammar, RFC 8259, 7. Sure).
+    An unclosed string just runs to the end: such text is not valid JSON,
+    and json.loads rejects it afterwards.
     """
     depth = 0
-    for token in _DEPTH_TOKEN.finditer(text):
-        char = token.group()
-        if char in "[{":
+    in_string = False
+    after_backslash = False
+    for char in text:
+        if in_string:
+            if after_backslash:
+                after_backslash = False  # this character is escaped
+            elif char == "\\":
+                after_backslash = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
             depth += 1
             if depth > limit:
                 return True
         elif char in "]}":
             depth -= 1
-        # Anything else is a string: skipped.
     return False
 
 
@@ -73,10 +80,14 @@ def _parse_json(text: str, depth_left: int) -> tuple[bool, Any]:
     if _too_deep(text, depth_left):
         return False, None
     try:
-        return True, json.loads(text)
+        # A48: numbers are kept as their exact text from the body. Turning
+        # them into int/float would round 4111111111111111.123456783 to
+        # 4111111111111111.0, turn 4111111111111111e500 into inf, and fail on
+        # an integer over Python's 4300-digit limit (3.11+). Sure: these are
+        # json.loads parameters since Python 3.1, checked by hand.
+        return True, json.loads(text, parse_int=str, parse_float=str)
     except ValueError:
-        # json.JSONDecodeError is a ValueError. So is an integer longer than
-        # Python's int/str digit limit (4300 digits, Python 3.11+). Sure.
+        # json.JSONDecodeError is a ValueError. Sure.
         return False, None
 
 
@@ -96,11 +107,12 @@ def _walk(value: Any, depth: int, out: list[str]) -> None:
     elif isinstance(value, str):
         _collect_string(value, depth, out)
     elif isinstance(value, bool) or value is None:
-        # true, false and null carry no user text (card). bool is checked
-        # before int because bool is a subclass of int in Python.
+        # true, false and null carry no user text (card).
         return
-    elif isinstance(value, (int, float)):
-        # A card number typed as a JSON number is still a card number.
+    elif isinstance(value, float):
+        # Numbers arrive as strings (A48, parse_int/parse_float above) and go
+        # through the string branch. Only NaN, Infinity and -Infinity, which
+        # Python's json accepts as an extension, still arrive as float.
         out.append(str(value))
 
 
@@ -110,25 +122,43 @@ def _collect_string(text: str, depth: int, out: list[str]) -> None:
     The inner JSON shares the depth limit with what encloses it. If it is not
     JSON, or nests too deep, the string itself is kept as plain text.
     """
-    if text.startswith(("[", "{")):
+    # A48: leading whitespace (" {...}") doesn't stop it from being JSON;
+    # json.loads skips it too.
+    if text.lstrip().startswith(("[", "{")):
         ok, inner = _parse_json(text, MAX_JSON_DEPTH - depth)
         if ok:
+            # Not depth + 1: `inner` is a list or dict, and _walk adds 1 itself.
             _walk(inner, depth, out)
             return
     out.append(text)
 
 
 def _form_text(body: str) -> str:
-    """URL-decode each form value ("+" is a space); a value that is JSON is walked."""
+    """URL-decode each form value ("+" is a space); a value that is JSON is walked.
+
+    A48: a body sent as a form but holding JSON (curl -d '{...}' without -H
+    sends this type) is walked as JSON. A segment without "=" keeps its
+    text: it is user text, not a field name.
+    """
     out: list[str] = []
-    # keep_blank_values keeps "x=" as an empty value instead of dropping it;
-    # field names are left out like JSON keys.
-    for _name, value in parse_qsl(body, keep_blank_values=True):
-        ok, parsed = _parse_json(value, MAX_JSON_DEPTH)
+    if body.lstrip().startswith(("[", "{")):
+        ok, parsed = _parse_json(body, MAX_JSON_DEPTH)
         if ok:
             _walk(parsed, 0, out)
-        else:
-            out.append(value)
+            return "\n".join(out)
+
+    # Fields are separated by "&" (WHATWG URL standard,
+    # application/x-www-form-urlencoded parsing. Sure).
+    for segment in body.split("&"):
+        if not segment:
+            continue  # "a=1&&b=2": nothing between the two "&"
+        name, equals, value = segment.partition("=")
+        # "name=value": keep the value, leave the field name out like a JSON
+        # key. No "=": the whole segment is the text.
+        text = value if equals else name
+        # A48: through the string rule, so only text starting with [ or { is
+        # tried as JSON; "4111111111111111.123456783" stays exact text.
+        _collect_string(unquote_plus(text), 0, out)
     return "\n".join(out)
 
 
@@ -137,7 +167,8 @@ def body_text(content_type: str, body: str) -> str:
 
     JSON: every string value and number, joined with "\\n"; the body unchanged
     if it is not valid JSON or nests deeper than MAX_JSON_DEPTH.
-    Form: every decoded value, joined with "\\n".
+    Form: every decoded value (or segment without "="), joined with "\\n";
+    a form body that is JSON is walked as JSON.
     Anything else (text/plain, multipart, no type): the body unchanged.
     Multipart is T12.
     """
