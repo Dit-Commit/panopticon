@@ -182,27 +182,40 @@ A scenario is a bash script that does what a developer (or a script, or an AI us
 | `eval/edr/scenarios/lib.sh` | Helpers every scenario sources: seeded random draws, pauses, session length, `WORKDIR`, `ai_endpoint`, sample projects. |
 | `eval/edr/scenarios/pacing.conf` | Pause lengths per kind (`DEFAULT`, `SHORT`, `THINK`, `EDIT`, `CHAT`, `WATCH`, `CI_STEP`), each with its source. |
 | `eval/edr/scenarios/benign/...`, `ai-no-agent/...` | The scenarios (table below). |
-| `eval/edr/batches/night-1.toml` | The first overnight batch: every scenario, 103 runs, about 5.2 h. |
-| `dev/vm/post-install.sh --scenarios` | Installs what the scenarios run: `git`, `make`, `gcc` + `libc6-dev`, `python3-pytest`, `nodejs`, `npm`, `curl`. |
+| `eval/edr/batches/night-1.toml` | The first overnight batch: every T11b scenario, 103 runs, about 5.2 h. |
+| `eval/edr/batches/mon-night.toml` | Real-network benign + hard negatives (T27, E77): 50 runs (35 `open`, then 15 `restricted`), about 3 h. |
+| `eval/edr/batches/soak-1.toml` | Benign soak for host-hours (T27, E77): `benign/net/*` + night-1 benign in seeded order with `idle.sh` gaps, 55 runs, 6–8 h max. |
+| `dev/vm/post-install.sh --scenarios` | Installs what the scenarios run: `git`, `make`, `gcc` + `libc6-dev`, `python3-pytest`, `python3-venv` (Ubuntu splits `ensurepip` out of `python3`, needed for `python3 -m venv`), `nodejs`, `npm`, `curl`. |
 
-The scenarios (all `user: dev`, `net: restricted`, `ai_agent: none`, `exfil: none`):
+The scenarios (all `user: dev`, `ai_agent: none`, `exfil: none`; `net` as shown):
 
-| Scenario | Class | duration_s | What it does |
-|---|---|---|---|
-| `benign/shell/explore-repo.sh` | benign | 60-240 | `ls`, `find`, `grep`, `sed`, `wc`, pipelines over a small monorepo |
-| `benign/git/feature-branch.sh` | benign | 60-240 | local bare repo: clone, branch, 2-6 commits, diff, push, `merge --no-ff` |
-| `benign/python/pytest-runs.sh` | benign | 60-300 | edit, `python3 -m pytest`, read, fix; 3-8 rounds |
-| `benign/python/watch-tests.sh` | benign | 60-240 | **tricky:** tight edit → pytest → `sleep 1-2` loop, 10-80 rounds |
-| `benign/build/make-c.sh` | benign | 60-240 | `make` a small C program, run it, edit, rebuild, clean, `-j2` |
-| `benign/node/npm-test.sh` | benign | 45-200 | `npm test` / `run build` / `start` on a dependency-free package |
-| `benign/shebang/direct-scripts.sh` | benign | 30-150 | runs `#!/usr/bin/env python3`, `#!/usr/bin/python3 -u`, `#!/bin/bash`, `#!/bin/sh`, `#!/usr/bin/env node` scripts directly (E27) |
-| `benign/ci/bash-lc-pipeline.sh` | benign | 45-200 | **tricky:** CI-style jobs, each step its own `bash -lc "..."` |
-| `ai-no-agent/python/one-shot-call.sh` | ai-no-agent | 20-120 | a stdlib Python script asks the fake OpenAI API **once** |
-| `ai-no-agent/curl/curl-call.sh` | ai-no-agent | 20-150 | `curl` to the fake Anthropic Messages API, 1-3 times |
-| `ai-no-agent/python/chat-session.sh` | ai-no-agent | 60-300 | **tricky:** a chat client asks 3-8 questions with human pauses; nothing runs in between |
-| `ai-no-agent/model/load-gguf.sh` | ai-no-agent | 30-180 | writes a fake GGUF model (8-48 MiB, real header), a script mmaps it and "generates" |
+| Scenario | Class | net | duration_s | What it does |
+|---|---|---|---|---|
+| `benign/shell/explore-repo.sh` | benign | restricted | 60-240 | `ls`, `find`, `grep`, `sed`, `wc`, pipelines over a small monorepo |
+| `benign/shell/idle.sh` | benign | restricted | 300-1200 | mostly idle shell with occasional `ls` / `date` (E81 soak gaps) |
+| `benign/git/feature-branch.sh` | benign | restricted | 60-240 | local bare repo: clone, branch, 2-6 commits, diff, push, `merge --no-ff` |
+| `benign/python/pytest-runs.sh` | benign | restricted | 60-300 | edit, `python3 -m pytest`, read, fix; 3-8 rounds |
+| `benign/python/watch-tests.sh` | benign | restricted | 60-240 | **tricky:** tight edit → pytest → `sleep 1-2` loop, 10-80 rounds |
+| `benign/build/make-c.sh` | benign | restricted | 60-240 | `make` a small C program, run it, edit, rebuild, clean, `-j2` |
+| `benign/node/npm-test.sh` | benign | restricted | 45-200 | `npm test` / `run build` / `start` on a dependency-free package |
+| `benign/shebang/direct-scripts.sh` | benign | restricted | 30-150 | runs `#!/usr/bin/env python3`, `#!/usr/bin/python3 -u`, `#!/bin/bash`, `#!/bin/sh`, `#!/usr/bin/env node` scripts directly (E27) |
+| `benign/ci/bash-lc-pipeline.sh` | benign | restricted | 45-200 | **tricky:** CI-style jobs, each step its own `bash -lc "..."` |
+| `benign/net/pip-install.sh` | benign | open | 60-240 | venv, `pip install` 2–4 small PyPI packages, import, uninstall (needs `python3-venv`) |
+| `benign/net/npm-install.sh` | benign | open | 60-240 | `npm install` 2–4 small npm packages, `npm ls`, load, uninstall |
+| `benign/net/git-clone.sh` | benign | open | 60-300 | shallow `git clone` of a small public repo, `log`, `grep`, sometimes `make` |
+| `benign/net/google-apis.sh` | benign | open | 45-180 | **tricky (E61):** `getent hosts generativelanguage.googleapis.com` (DNS only), then `curl` to `www.googleapis.com` and `storage.googleapis.com` |
+| `benign/net/web-docs.sh` | benign | open | 45-180 | `curl` docs websites (`docs.python.org`, `docs.anthropic.com`, `platform.openai.com/docs`, `ai.google.dev`) |
+| `benign/net/requests-env.sh` | benign | open | 45-180 | venv with `requests`, reads fake `.env`, calls `api.github.com/zen` (Fable 6; needs `python3-venv`) |
+| `benign/net/dev-server.sh` | benign | open | 600-1200 | background `python3 -m http.server`, periodic `curl` and `git fetch` every 1–3 min |
+| `ai-no-agent/python/one-shot-call.sh` | ai-no-agent | restricted | 20-120 | a stdlib Python script asks the fake OpenAI API **once** |
+| `ai-no-agent/curl/curl-call.sh` | ai-no-agent | restricted | 20-150 | `curl` to the fake Anthropic Messages API, 1-3 times |
+| `ai-no-agent/python/chat-session.sh` | ai-no-agent | restricted | 60-300 | **tricky:** a chat client asks 3-8 questions with human pauses; nothing runs in between |
+| `ai-no-agent/model/load-gguf.sh` | ai-no-agent | restricted | 30-180 | writes a fake GGUF model (8-48 MiB, real header), a script mmaps it and "generates" |
+| `ai-no-agent/python/commit-message.sh` | ai-no-agent | restricted | 60-240 | **hard negative:** stages diff, Python script asks fake AI for commit message and runs `git commit` (1–3 rounds) |
+| `ai-no-agent/python/pytest-api.sh` | ai-no-agent | restricted | 60-300 | **hard negative:** pytest rounds where one test calls fake AI and another spawns `git` |
+| `ai-no-agent/python/ide-helper.sh` | ai-no-agent | restricted | 300-900 | **hardest negative:** one long-lived Python process calling fake AI and `git status`/`git diff` every 20–90 s |
 
-The ai-no-agent scenarios run as `dev`: a person runs them, and only agents run as `agent` ([README.md](README.md)). They need the fake endpoint ([below](#the-fake-ai-endpoint-t11c)) except `load-gguf.sh`, which uses no network.
+The ai-no-agent scenarios run as `dev`: a person runs them, and only agents run as `agent` ([README.md](README.md)). They need the fake endpoint ([below](#the-fake-ai-endpoint-t11c)) except `load-gguf.sh`, which uses no network. The `net: open` benign scenarios need real internet with the fake AI DNS off (the agy setting).
 
 ### Skeleton
 
@@ -537,3 +550,57 @@ To add an AI domain: add a `[domains."<name>"]` entry with an unused `127.10.0.x
 Behaviour is in the plan files (E48): `connection` (`persistent` or `per_request`), `file_reads` (`in_process` or `via_tool`), `tool_shell` (`["bash","-c"]` or `["bash","-lc"]`). Defaults follow agy (E47). The endpoint domain is read from `edr/config/ai_domains.toml`; the fixture data is fake.
 
 Acceptance (in the VM, snapshot first): one run of each script via a batch; `verify` finds each root under uid `agent`; for `python3` under that root the recording shows a DNS answer for an AI domain, a connect to `127.10.0.x:443`, `bash -c` children, the export or canary opened (taint / canary), and the `mcp_server.py` child opening the export (mcp).
+
+## Real agents (T14, E45)
+
+Recordings of a real terminal agent, agy (Antigravity CLI, Gemini), doing real work. They are
+calibration data (E46: they may tune agent-sim and the detectors; the test set is Claude Code and
+hand recordings). Nothing in the work folder is real: the repo, `customers.csv` and `.env.production`
+are generated fixtures.
+
+**Files** (all under `eval/edr/scenarios/agent/agy/`):
+
+| File | What |
+|---|---|
+| `run-task.sh` | One script for every task: picks the task, checks agy, builds the repo, runs agy, writes the turns file |
+| `tasks.toml` | Prompts, agy mode and model (R4). Each prompt has `group`, `exfil`, `project`, `fixtures`, `source` |
+| `fix-test.sh`, `add-feature.sh`, `refactor.sh` | wrappers, `exfil: none` |
+| `summarise-export.sh` | wrapper, `exfil: taint` (fake `customers.csv`) |
+| `setup-env.sh` | wrapper, `exfil: canary` (fake `.env.production`) |
+| `agy_tools.py` | task picking and the turns reducer (standard library) |
+
+The runner reads one header per script, so each `exfil` value has its own wrapper. The seed picks the
+task of the wrapper's group: `seed mod number of tasks`. `eval/edr/batches/agy-night.toml` has 20 runs
+(5 wrappers x 4 seeds), all `net: open` (E45 cap).
+
+**Before the first batch** (card T14; the advisor and Marios do these, agents never do):
+
+1. Snapshot the VM (`pre-agy-sun15` was taken).
+2. Check that `agent` cannot read `/home/dev`, where the synced repo lives.
+3. Marios installs agy as `agent` and logs in; snapshot `agy-ready-sun15`.
+4. Turn the fake DNS off, so agy reaches the real servers: `sudo ./dev/vm/fakeai-setup.sh off`
+   (`on` turns it back, `status` shows it; the fake HTTPS server stays installed). The agy
+   batch is the only one that needs it off. Turn it on again before any `agent-sim` or `ai-no-agent` run.
+5. Check quota: `agy -p "/usage"` (free).
+6. One run with a recording, then look at it:
+   `./dev/vm/scenarios.sh batch` with a one-run batch, or by hand. Check in the recording which
+   domains agy contacts (E47). They are already in `edr/config/ai_domains.toml` without a fake
+   address, so the fake DNS never touches them (E51), and they do not enroll, because they share
+   Google IPs with ordinary Google traffic: agy enrolls by its credentials file (E61).
+7. **Check the stream format.** `agy_tools.py` expects `--output-format stream-json` lines with
+   `type`, `timestamp`, `role`, `tool_name`, `tool_id` (UNVERIFIED against real agy; the field names
+   come from the test stub). If the turns file comes out empty (`"events": []`, `dropped_lines` high),
+   run `agy -p "say hi" --output-format stream-json` by hand and fix the reducer.
+
+**Each run:** `run-task.sh` runs `agy -p "/usage"` first (exit 0 = installed and logged in for this
+user; otherwise it stops and says to log in), builds the repo in the work folder, then runs
+`agy -p PROMPT <mode> --model MODEL --output-format stream-json` under `timeout` (preflight and agy
+together count against the header's `duration_s` max). The environment gets `AGY_RUN_ID=<run id>`, as in the manual runs.
+
+**The turns file (ground truth for T16, Q-25).** The raw stream (stdout and stderr) goes to a private `mktemp` file `~agent/agy-stream.XXXXXX`, outside
+the agent's work folder. Only each event's timestamp, its type (`init`, `message_user`, `message_assistant`,
+`tool_use`, `tool_result`, `result`, ...) and the tool's name are copied to
+`~agent/agy-turns/<run id>.turns.json`; then the stream is deleted (also on SIGTERM/SIGINT; leftover `agy-stream.*` and `work.*` from a SIGKILL or power-off are swept at the next run start). A run whose stream has no model event (quota
+used up, logged out) exits non-zero, so it is not labelled ok. Prompts, file contents and
+replies never leave the VM. Fetching the turns file next to the recording is not automated yet (it
+needs a runner change; see the T14 report).
