@@ -4,9 +4,19 @@ For the next advisor session. **Read this section first**, then `../AGENTS.md` (
 
 ## State at handoff (Sun 15 Nov 2026, ~14:30)
 
-### START HERE (end of advisor session 2, Sun 15 ~20:15; Claude 5-hour window nearly used up)
+### START HERE (advisor session 3, Sun 15 ~23:00): supersedes everything below
+
+**Fable review done** (`.advisor/reviews/fable-plan.md`; prompt `.advisor/prompts/fable-review.md`). Marios decided **E73–E79** (v1 = agent loop only, no lineage; mock-ai via config overlay; spawns not "turns", T16 dropped; **E76 lighter review process**: advisor decides implementation details and approves glue/tooling test lists; σ_min no magic number; no-eBPF levels with strace on agent-sim). Advisor logged **E80** (T4 prune). **Board in TASKS.md rewritten**; new cards **T20 pipeline, T21 sources, T22 runner** (interfaces frozen by Marios), **T27 scenarios**. `AGENTS.md` updated for E76.
+
+**Running (agy Hydrogen test writers, loops detached; launcher `.advisor/tools/launch-agy.sh NAME LABEL WT MODEL PROMPT`):** `t20-tests` (worktree `panopticon-T20`, branch `edr/T20-pipeline` from `edr/T18-taint`), `t21-tests` (`panopticon-T21`, `edr/T21-sources` from main), `t27-tests` (`panopticon-T27`, `edr/T27-scenarios` from main), `t18-fix-tests` (T18 fix round: `.pem` narrowing + `observe` returns a list), `t4-tests` (E80 test edits), `t14-tests` (fix `test_wrapper_runs_from_its_own_folder`: tasks file had only `fix-test`). Logs `.advisor/logs/<name>-loop.log`.
+
+**Next, as each finishes:** read the report → implementer (different agent; agy `claude-opus-5-5-medium` or Hydrogen) → review (Argon for core: T18, T4; Hydrogen for glue/tooling) → Marios quiz for core → squash-land. T14: after the test fix, `t14-hydrogen` commits its uncommitted round-2 code. T15: Argon re-review of f9d29b2, then E78. **Still to write:** T29 card (Enrollment.roots/forget, one config-dir function), T19, T22 test writer after T20's interface exists, T23/T26 cards Mon. **Mon evening:** S1 VM spike (compose + Tracee, FIFO, `pid: "service:…"`, strace in a container), then the Mon-night batch (T27). **H1:** Marios's hand recording needs the VM desktop installed first (snapshot before).
+
+### Older: end of advisor session 2, Sun 15 ~20:15
 
 **First:** `herdr agent list`; for each `blocked` agent read its prompt, and restart its loop (`.advisor/tools/agy-loop.sh NAME WT` for agy, `approve-loop.sh` for Claude Code agents, **by absolute path**: that is what Marios's allow rule covers). Loops from session 2 died with it.
+
+**Update ~20:50 (after the push 5a075b8): Gemini-only jobs started, loops detached (nohup setsid, survive the session):** `t14-hydrogen` implements T14 round 2 (tests fa9670e) → then Argon review; `t18-hydrogen` implements **T18 taint** on a fresh `edr/T18-taint` from main (tests cherry-picked 5c83a5f; old branch renamed `edr/T18-taint-old`) → then **Argon** review (core); `t15-hydrogen` implements the T15 fix round (tests adfb95e) → Argon re-review; `t4-tests` wrote T4 prune tests (worktree `panopticon-T4` from main) → implementer next. Rows below are older.
 
 **In flight when session 2 ended:**
 | Agent (tab in w6) | Doing | Next |

@@ -3,30 +3,35 @@
 Status: `blocked` (waiting for a decision or recording) → `ready` (test list approved) → `tests` → `code` → `review` → `done`.
 Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.md` (decided `E-n`, open `Q-n`).
 
-| # | Task | Day | Status | Needs | Tests by | Code by |
-|---|---|---|---|---|---|---|
-| T0 | Record `benign-01` (shell, git, Python, a `#!` script; **no AI tools**) and `agent-claude-01` (`claude` as `agent`, labelled AI) | Sat | todo | VM | Marios | Marios |
-| T1 | `identity(pathname, argv)` | Mon | v2 **ready** (approved Sun 15, E32); v1 branch `edr/T1-identity` is the stand-in for T2 | — | | |
-| T2 | `ProcessTree.apply`, `get`, `node_for` | Sat | ready | T1 | | |
-| T3 | `ancestors`, `descendants`, `chain` | Sat | ready | T2 | | |
-| T4 | `prune` | Sat/Sun | ready | T2; E16 is a draft | | |
-| T5 | `netmap`: IP → domain from `Dns` answers | Sun | **ready** (E33) | — | | |
-| T6 | Replay CLI: `python -m sentinel_edr.replay FILE` prints a summary | Sun | card needed | T2 | | |
-| T7 | Event builder: build `agent-event` payloads, validated against `contract/` | Sun | **ready** (E34) | — | | |
-| T8 | Server client: register, heartbeat, events, policy | Sun | **ready** (approved Sun 15; E41) | the Go server for the live test (a local fake server covers the tests) | | |
-| T9 | Enrollment | Sun | **ready** (E39) | T2, T5 code for the implementer | | |
-| T10 | Canary files | Sun | **ready** (E40) | T2, T7 code for the implementer | | |
-| T11a | Recording runner: batch file → record, run, stop, label, fetch | Sun | test list to approve | E24 | | |
-| T11b | Scenario library + first 12 scenarios | Sun/Mon | test list to approve | T11a (header parser), T11c for the AI scenarios | | |
-| T11c | Fake AI endpoint + DNS in the VM | Sun | test list to approve | E26 | | |
-| T12 | `agent-sim` (agent-class scenarios) | Mon | **ready** (approved Sun 15) | E29, E43, T11a–c | | |
-| T13 | `/proc` fallback when a privileged container (eBPF) is not available: emits the same `events.py` types with a "degraded" flag. Polling sees processes and longer-lived connections; DNS and file opens need other sources (`inotify` on canaries; resolving the AI domains itself) | Mon/Tue | card needed (after T8–T10) | E14, B4 | | |
-| T14 | Real-agent scenarios: agy (Gemini) in the VM, seeded task prompts, real internet, fake endpoint off (E45) | Mon | **ready** (approved Sun 15) | E45; Marios installs agy and logs in inside the VM | | |
-| T15 | Realism report: compare scripted agents (agent-sim) with real agents (agy, later Claude Code) per run, feature by feature | Tue | **ready**, top priority (E46) | T2, T5 | | |
-| T16 | Turn-detection benchmark (Q-25): ground-truth turns from the agents' own logs, compared with (a) tool-call children, (b) packet bursts, (c) hybrid; precision, recall, timing error, cost | Mon | card needed (after the Fable review) | Q-25; verify Tracee packet events in the VM | | |
-| T17 | `ai_domains.toml`: real agent domains without a fake address (E51), `enroll = false` for shared Google IPs (E61), `vendor` for `ai_tool` (E70); every reader honours it | Mon | **test list to approve** | E51, E61, E66, E70 | | |
-| T19 | Runner follow-up for real agents (T14): preflight once per batch (with timeout and a quota check), stop the batch after 2 consecutive failed runs, fetch `~agent/agy-turns/` next to the recordings | Mon | card needed | T14, T11a | | |
-| T18 | **Taint-lite:** sensitive file → enrolled tree → AI domain gives one `taint_flow` (E50) | Mon | **ready** (test list approved Sun 15; E66–E70) | T3 (`chain`), T9 (`root_of`), T5, T17 for agy's domains | | |
+**Board rewritten Sun 15 night after the Fable review (E73–E80).** Approval of test lists follows E76: core = Marios, glue and tooling = advisor.
+
+| # | Task | Class | Day | Status |
+|---|---|---|---|---|
+| T1 v2, T2, T3 | identity, tree, ancestors/descendants/chain | core | — | **done** (on main) |
+| T4 | `prune` (E16 draft, E80) | core | Mon | tests 582010c; test edit for E80 (return keys), then implementer |
+| T5, T7, T8, T9, T10, T12, T17 | netmap, event builder, server client, enrollment, canaries, agent-sim, AI domains | — | — | **done** (on main) |
+| T6 | replay CLI | — | — | superseded by T20 |
+| T11a–c | recording runner, scenarios, fake AI endpoint | tooling | — | **done** |
+| T13 | host `/proc` poller | — | — | **roadmap** (E79); replaced by T30 levels |
+| T14 | agy real-agent scenarios | tooling | Mon | round 2: one test fix (`t14-tests`), then commit, review |
+| T15 | realism report | tooling | Mon | fix round f9d29b2, Argon re-review; then E78 (σ_min) |
+| T16 | turn benchmark | — | — | **dropped** (E75) |
+| T18 | taint-lite | core | Mon | impl f509a24 (297 pass); fix round: `.pem` (Fable 6), `observe` returns a list; Argon review; quiz |
+| T18b | taint follow-ups (Argon review of 995fb63, advisor scope E76): a read deduped while connected is still buffered and fires a spurious flow at a later connect; `**/.env` misses `/.env` at the root; `Flow.domain` should be the canonical AI domain (`eu.api.openai.com` → `api.openai.com`, like enroll.py); add `forget(root)` (clears `_last_flow_ns`, `_live_conns`, `_reads`); compile patterns in `load_sensitive_rules` instead of `object.__setattr__`. Canary vs taint on the same open: T20 round 2 skips taint for an event that produced a canary Touch | core | Mon | card; after T18 lands |
+| T19 | runner follow-up for real agents (preflight, stop after 2 failures, fetch turns) | tooling | Mon | card needed |
+| **T20** | `Pipeline` (no I/O) + `detectors/base.py` + `replay` command | glue | Mon | **interface for Marios to freeze**; test list below |
+| **T21** | event sources: Tracee stream, replay with rebase, `reorder`, `drop_pids` | glue | Mon | **interface for Marios to freeze**; test list below |
+| **T22** | settings, main loop (`runner.py`), `run` command | glue | Tue | **interface for Marios to freeze**; test list below |
+| T23 | `stats.py` (robust z, CUSUM) + `detectors/agent_loop.py` | core | Tue | card Mon, after T20's interface |
+| T24 | fusion ledger, `agent_detected`, `local_model` | core | Wed | card Tue |
+| T25 | Dockerfile, compose services, demo config overlay (E74) | glue | Wed | card after S1 |
+| T26 | evaluation harness (`tools/evaluate.py`) | core (method) | Tue | card Mon |
+| **T27** | scenarios: real-network benign + hard negatives + Mon-night batch (E77) | tooling | Mon | test list below |
+| T28 | long agy tasks (3–5 min) | tooling | Mon | after T14 lands; one `tasks.toml` change |
+| T29 | `Enrollment.roots()` / `forget(root)`; one config-directory function for enroll/canary | glue | Mon | small; card with T20 |
+| T30 | degraded sources: strace on agent-sim (E79 level 2), `/proc` of agent-sim (level 3), `--source auto` | glue | Wed | card after S1 |
+| S1 | VM spike: Tracee + agent-sim under compose; FIFO vs file; `pid: "service:…"`; strace in a container | advisor + Marios | Mon eve | not a card |
+| H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
 
 ---
 
@@ -148,7 +153,7 @@ class ProcessTree:
 ### T4: `prune`
 
 **Files:** `edr/sentinel_edr/tree.py` (`prune` only), `edr/tests/test_tree_prune.py`
-**Interface:** `prune(now_ns: int, grace_ns: int = 60_000_000_000) -> int` (number removed)
+**Interface:** `prune(now_ns: int, grace_ns: int = 60_000_000_000) -> list[ProcKey]` (the removed keys, children before parents; E80)
 **Relies on:** E16 (**draft**, review before Wed 18), T2
 
 | Test | Given | Expected |
@@ -910,3 +915,207 @@ class TaintWatch:
 | `test_ai_endpoint_refuses_unaddressed` | `lib.sh ai_endpoint aicode.googleapis.com`; `ai_endpoint api.openai.com` | non-zero exit, nothing on stdout; `https://api.openai.com` |
 | `test_replay_agy_enrolls_without_google_domains` | `agy-manual-*-1` (skip if missing) | each enrolls at agy by `ai_config` only; no `ai_domain` signal for a Google domain |
 | `test_replay_claude_mcp_proxy` | `claude-probe-*-1` (skip if missing) | `mcp-proxy.anthropic.com` gives an `ai_domain` signal (it enrolls) |
+
+---
+
+## Monday plan: the wiring cards (Fable review, E73–E80)
+
+Critical path: T18 lands → **T20** pipeline → **T22** main loop → T25 compose → fresh-clone test. **T21** and **T27** run in parallel. Marios freezes the three interfaces below once (E76); the advisor approves the glue test lists. Fable's full reasoning: `.advisor/reviews/fable-plan.md` (outside git).
+
+## T20: `Pipeline` + detector interface + `replay` command
+
+**Why.** Nothing runs end to end yet. One class that takes one event and returns the payloads to send, with **no I/O and no wall clock**, means replay and the live sensor are the same code: every test on a recording is a test of the live path. Replaces T6.
+
+**Files:** `edr/sentinel_edr/pipeline.py` (new), `edr/sentinel_edr/detectors/base.py` (new), `edr/sentinel_edr/__main__.py` (new: `replay` only; T22 adds `run`), `edr/tests/test_pipeline.py`, `edr/tests/test_replay_cli.py`.
+**Relies on:** E7, E13, E19, E34, E39, E50, E59, E66, E70, E73, E75, E80; T2–T4, T5, T7, T9, T10, T18 (its fix round: `observe` returns a list), T29.
+
+**Interface (Marios freezes):**
+```python
+# detectors/base.py
+@dataclass(frozen=True)
+class Finding:
+    detector: str              # one of report.DETECTORS
+    root: ProcKey | None       # enrolled tree; None only for a canary outside any tree
+    subject: ProcKey           # process whose chain is reported
+    ts_ns: int
+    bits: float
+    detail: str                # <= 120 chars, labels not paths (E34, E59)
+    event_type: str | None     # "taint_flow" | "canary_touch" | "local_model": send now; None: fusion only (T24)
+    domain: str | None = None
+    ai_tool: str | None = None # vendor (E70)
+
+class Detector(Protocol):
+    name: str
+    def observe(self, ev: AnyEvent, node: Node, root: ProcKey | None) -> list[Finding]: ...
+    def tick(self, now_ns: int) -> list[Finding]: ...    # close time windows
+    def forget(self, root: ProcKey) -> None: ...         # per-tree state lives in the detector
+
+# pipeline.py
+@dataclass
+class PipelineStats:
+    events: int = 0; payloads: int = 0; enrolled_roots: int = 0
+    findings: dict[str, int] = field(default_factory=dict)   # per detector
+
+class Pipeline:
+    def __init__(self, *, agent_id: str, policy_version: Callable[[], int],
+                 config_dir: Path | None = None, detectors: Sequence[Detector] = (),
+                 prune_every_ns: int = 10 * 10**9, prune_grace_ns: int = 60 * 10**9) -> None
+    def feed(self, ev: AnyEvent) -> list[dict]      # payloads for EventQueue.put
+    def tick(self, now_ns: int) -> list[dict]       # detector ticks, prune, forget
+    stats: PipelineStats; tree: ProcessTree         # read-only for the CLI and tests
+```
+
+**Order inside `feed`** (one place, so it can be explained in one sentence): `tree.apply` → `netmap.apply` (Dns) → `enrollment.observe` → canary (FileOpen) → taint → each extra detector → findings with an `event_type` become payloads via `report.build_event`. NetMap's `protect` is `rules.ai_destination_for` (T18 card note, E66).
+
+**Payload mapping (advisor, E76):** `taint_flow`: `domain` = flow domain, `ai_tool` = vendor of that domain (E70), chain = `Flow.chain`, one `taint` evidence with `taint_bits`, detail `"<label> → <reader> → <domain>"` cut to 120 chars. `canary_touch`: no domain; `ai_tool` = vendor of the tree's first `ai_domain` signal if enrolled, else none; one `canary` evidence with `canary_bits`. Findings without `event_type` are counted only (T24 adds fusion). `occurred_ns` = the finding's `ts_ns`.
+
+**`replay` command:** `python -m sentinel_edr replay FILE... [--json]` replays each file (sorted, `reader.replay`) through a `Pipeline` with agent id `00000000-0000-4000-8000-000000000000` and policy version 1, calls `tick` every 1 s of event time, and prints per file: events, enrolled roots, findings per detector, payloads, tree health counters. `--json`: one JSON object per file. Exit 0; exit 2 if a file is unreadable.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_feed_unenrolled_event_gives_nothing` | a benign Exec | `[]` |
+| `test_taint_flow_payload` | factories: root connects to `api.openai.com`, child reads `customers.csv` | one payload, `event_type` `taint_flow`, domain, `ai_tool` `OpenAI`, validates against `contract/schemas/agent-event.schema.json` |
+| `test_canary_payload_unenrolled` | a process with no AI signal opens the canary | one `canary_touch` payload, no domain, validates |
+| `test_payload_never_has_a_path` | taint and canary payloads | no `/` in any evidence detail; chain entries are identities |
+| `test_policy_version_read_per_payload` | `policy_version` callable returns 3, then 4 | payloads carry 3, then 4 |
+| `test_extra_detector_receives_root` | a fake `Detector`; events inside and outside an enrolled tree | `observe` gets the root key, or None outside |
+| `test_finding_without_event_type_not_sent` | fake detector returns a finding with `event_type=None` | no payload; `stats.findings` counts it |
+| `test_tick_calls_detector_tick` | fake detector; `tick(now)` | its `tick` called with `now`; its findings with `event_type` become payloads |
+| `test_tick_prunes_and_forgets` | an enrolled tree exits; `tick` past grace | detectors' `forget(root)` called; `tree.get(root)` is None (E80) |
+| `test_netmap_protects_non_enrolling_ai_domains` | Dns for `aicode.googleapis.com` then 5000 other names | the agy name still maps (E66) |
+| `test_replay_matches_taint_expectations` | the T18 replay files (skip if missing) | same flow counts as `test_taint.py`'s replay tests |
+| `test_replay_benign_no_payloads` | all benign recordings (skip if missing) | 0 payloads, health counters 0 |
+| `test_replay_all_payloads_validate` | all recordings (skip if missing) | every payload validates against the contract |
+| `test_replay_cli_prints_summary` | `python -m sentinel_edr replay <small sample in eval/edr/>` | exit 0; output names events, roots, payloads |
+| `test_replay_cli_json` | same with `--json` | one parseable JSON object per file |
+| `test_replay_cli_missing_file` | a path that doesn't exist | exit 2, message names the file |
+
+## T21: event sources
+
+**Why.** The pipeline needs events from three places with one shape: a live Tracee stream, a recording (tests, the judges' fallback level 4, E79), and later strace / `/proc` (T30). Fable measured out-of-order lines up to **34.8 ms** in file order (E7's "~4 ms" was from `smoke` only), and the tree assumes sorted input (E13), so the live path needs a reorder buffer.
+
+**Files:** `edr/sentinel_edr/sources.py` (new), `edr/tests/test_sources.py`.
+**Relies on:** E7, E13, E15, E79; `reader.parse_event`, `reader.replay`.
+
+**Interface (Marios freezes):**
+```python
+Source = Iterator[AnyEvent | None]          # None = nothing arrived for poll_s (an idle tick)
+
+@dataclass
+class SourceStats:
+    lines: int = 0; bad_lines: int = 0; late: int = 0; dropped_own: int = 0
+
+def tracee_source(stream: IO[bytes], *, follow: bool, poll_s: float = 1.0, stats: SourceStats,
+                  wait: Callable[[IO[bytes], float], bool] = <select-based>) -> Source
+def replay_source(paths: Sequence[Path], *, rebase_to_ns: int | None = None, speed: float | None = None,
+                  loop: bool = False, sleep: Callable[[float], None] = time.sleep) -> Source
+def reorder(src: Source, *, hold_ns: int = 100_000_000, stats: SourceStats) -> Source
+def drop_pids(src: Source, pids: Callable[[], set[int]], *, stats: SourceStats) -> Source
+```
+
+**Rules.**
+1. `tracee_source`: reads whole lines (keeps a partial line until its newline), parses with `reader.parse_event`, counts bad lines and skips them. `follow=True` (a growing file): at end of file, yield `None` after `poll_s`, then read again. `follow=False` (a pipe/FIFO): end of stream ends the source.
+2. `replay_source`: events of each file in time order. `rebase_to_ns`: shifts **every** nanosecond field of every event (timestamps and the start times inside process keys) by one offset, so the first event lands at `rebase_to_ns` and keys stay consistent. `speed=None`: as fast as possible; `speed=1.0`: real time through `sleep`. `loop=True`: replays again with the offset advanced past the last event, so every pass has new process keys.
+3. `reorder`: holds events until the newest timestamp seen is `hold_ns` past them, then emits in time order. On an idle tick (`None`) it emits everything held, then passes the `None` on. At the end of the source it emits everything. An event older than the last one emitted is emitted at once and counted as `late`. `hold_ns` = 100 ms: Fable's measurement on 995,573 events (worst 34.8 ms), about 3× margin, unverified under load.
+4. `drop_pids`: drops events whose `pid` is in `pids()` (the sensor's own process and Tracee's), counted.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_tracee_source_parses_lines` | a pipe with 3 Tracee lines (from `factories`) | 3 events, then the source ends |
+| `test_tracee_source_partial_line` | a line written in two chunks | one event, parsed after the second chunk |
+| `test_tracee_source_bad_line_skipped` | a line of junk between two good ones | 2 events, `bad_lines == 1` |
+| `test_tracee_source_follow_idle_tick` | `follow=True`, file with no new data | yields `None`, then the next appended event |
+| `test_replay_source_in_time_order` | a file with lines out of order | events sorted by timestamp |
+| `test_replay_rebase_shifts_all_times` | `rebase_to_ns=X` | first event at X; every key's start time shifted by the same offset; a Fork's child key still matches the child's later events |
+| `test_replay_loop_new_keys` | `loop=True`, two passes | second pass has no key equal to one in the first; times increase |
+| `test_replay_real_time_uses_sleep` | `speed=1.0`, fake `sleep` | sleeps sum to the recording's span (±1 ms) |
+| `test_reorder_sorts_within_hold` | events at 0, 30 ms, 10 ms, 200 ms | emitted 0, 10, 30, … |
+| `test_reorder_idle_tick_flushes` | 2 held events, then `None` | both emitted, then `None` |
+| `test_reorder_late_event_counted` | an event older than one already emitted | emitted, `late == 1` |
+| `test_reorder_recordings_in_file_order` | every recording **in file order** through `reorder` into a `ProcessTree` (skip if missing) | all tree health counters 0, `late == 0` |
+| `test_drop_pids` | events from pids 10 and 20, `pids()` = {10} | only pid 20 passes, `dropped_own == 1` |
+
+## T22: settings, main loop, `run` command
+
+**Why.** The live sensor: connect a source to the pipeline and the server, never block (E53), survive a server that is down, and stop cleanly. Single-threaded, so it is easy to explain.
+
+**Files:** `edr/sentinel_edr/settings.py` (new), `edr/sentinel_edr/runner.py` (new), `edr/sentinel_edr/__main__.py` (add `run`), `edr/config/sensor.toml` (new, R4), `edr/tests/test_settings.py`, `edr/tests/test_runner.py`.
+**Relies on:** E8, E41, E53, E79; T8 (`ServerClient`, `EventQueue`), T20, T21.
+
+**Interface (Marios freezes):**
+```python
+@dataclass(frozen=True)
+class Settings:
+    server_url: str                  # default http://server:8080 (compose, CLAUDE.local.md)
+    state_dir: Path                  # client state (agent id)
+    config_dir: Path | None          # None = package default / SENTINEL_EDR_CONFIG
+    source: str                      # "tracee" | "replay" ("auto", "strace", "proc" come with T30)
+    input_path: Path | None          # the Tracee stream or the recording
+    reorder_ms: int = 100; tick_s: float = 1.0; heartbeat_s: int = 30
+    http_timeout_s: float = 2.0; prune_grace_s: int = 60; dry_run: bool = False
+
+def load_settings(argv: Sequence[str], env: Mapping[str, str], file: Path | None) -> Settings
+    # precedence: command line > SENTINEL_EDR_* environment > sensor.toml > defaults
+
+def run(settings: Settings, source: Source, pipeline_factory: Callable[[str], Pipeline],
+        client: ServerClient, queue: EventQueue, *, clock: Callable[[], float],
+        stop: Callable[[], bool]) -> int
+```
+
+**Rules.**
+1. **Register first** (advisor, E76): `client.ensure_registered` with backoff 1 → 60 s, logging each failure, until it succeeds or `stop()`. Events are not read meanwhile (Tracee's buffer takes the loss; agent-sim loops, so a late start misses one run at most). The agent id then builds the pipeline (`pipeline_factory(agent_id)`). A saved agent id from `state_dir` makes this instant on restart.
+2. **Loop:** for each item from the source: an event → `pipeline.feed` → `queue.put` each payload. Every `tick_s` of `clock()` (also on idle ticks): `pipeline.tick(now_ns)` → `put`; then `queue.flush(client)`. Every `heartbeat_s`: `client.heartbeat(len(queue))`; when the returned policy version changes, fetch `client.policy()` once and keep the version for new payloads.
+3. **Never blocks** longer than `http_timeout_s` per call (the client is built with it; its default of 10 s would stall the loop).
+4. **Stop:** when `stop()` is true (SIGTERM / SIGINT set it) or the source ends: one last `flush`, then return 0. Log totals: events, payloads, sent, `queue.dropped`, `SourceStats`.
+5. **Every 60 s** log one line: events/s, late, bad lines, dropped, queue depth, enrolled roots.
+6. `--dry-run`: no server; payloads are printed as JSON lines instead of sent (debugging and the demo video).
+7. The sensor never sends file contents or paths (E34) and drops its own PID's events (`drop_pids`).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_settings_defaults` | no args, no env, no file | `server_url` `http://server:8080`, `reorder_ms` 100, `http_timeout_s` 2.0 |
+| `test_settings_precedence` | file sets A, env sets B, CLI sets C on the same field | C; without CLI: B; without env: A |
+| `test_settings_rejects_unknown_source` | `--source magic` | exit with a usage error naming the allowed values |
+| `test_register_retries_with_backoff` | fake client fails twice, then succeeds; fake clock | waits 1 s, 2 s; then pipeline built with the agent id |
+| `test_stop_while_registering` | client always fails, `stop()` true after 3 tries | returns 0, no events read |
+| `test_events_flow_to_queue_and_flush` | replay source with a taint scenario, fake client | the `taint_flow` payload reaches `client.send` |
+| `test_tick_runs_on_idle` | a source yielding only `None` for 3 s of fake clock | `pipeline.tick` called ~3 times, `flush` called |
+| `test_heartbeat_every_interval` | 65 s of fake clock | 2 heartbeats, each with the queue depth |
+| `test_policy_fetched_on_version_change` | heartbeat returns 1, 1, 2 | `policy()` called once; later payloads carry 2 |
+| `test_server_down_does_not_block` | `send` raises a timeout every time | loop keeps consuming events; queue grows; `dropped` counts past the cap |
+| `test_final_flush_on_stop` | events queued, then `stop()` | one more `flush` before return |
+| `test_dry_run_prints_payloads` | `--dry-run`, a canary scenario | payload printed as one JSON line; no client call |
+| `test_run_command_end_to_end` | `python -m sentinel_edr run --source replay --input <sample> --dry-run` | exit 0; prints the expected payload types |
+
+## T27: scenarios for the Mon-night batch (E77)
+
+**Why.** The benign corpus has no real network (1.8 h, local stubs only), and every AI-without-agent run spawns 0 children (Fable, measured), so neither false enrollments on real traffic nor the agent-loop detector can be judged. This adds real-network benign runs and **hard negatives**: AI clients that start children but are not agents.
+
+**Files:** new scenarios under `eval/edr/scenarios/benign/net/` and `eval/edr/scenarios/ai-no-agent/python/`, `eval/edr/batches/mon-night.toml`, `eval/edr/batches/soak-1.toml`, helpers in `eval/edr/scenarios/lib.sh` only if needed, `dev/vm/SCENARIOS.md` (scenario table), `edr/tests/test_scenarios_library.py` (new rows only).
+**Relies on:** E24–E26, E46, E61, E77; T11a–c; Fable findings 6, 10.
+
+**Network modes.** `net: open` runs need the fake AI DNS **off** (the agy setting, T14), so AI names resolve to their real addresses. Hard negatives use `net: restricted` with the fake endpoint, like night-1. No scenario sends anything to a real AI API.
+
+| Scenario | net | duration_s | What it does | What it tests |
+|---|---|---|---|---|
+| `benign/net/pip-install.sh` | open | 60-240 | venv, `pip install` 2–4 small packages from PyPI (seeded pick), import them, uninstall | CDN traffic (Fastly); `api.openai.com` is also behind a CDN |
+| `benign/net/npm-install.sh` | open | 60-240 | `npm install` 2–4 small packages, `npm ls`, remove | CDN traffic, node child processes |
+| `benign/net/git-clone.sh` | open | 60-300 | shallow `git clone` of a small public repo (seeded from a fixed list), `log`, `grep`, sometimes `make` | everyday developer traffic with children |
+| `benign/net/google-apis.sh` | open | 45-180 | **tricky (E61):** resolves `generativelanguage.googleapis.com` with `getent hosts` (DNS only, never connects), then `curl` to `www.googleapis.com` discovery and a public `storage.googleapis.com` object | shared Google anycast IPs: must **not** enroll |
+| `benign/net/web-docs.sh` | open | 45-180 | `curl` documentation websites: `docs.python.org`, `docs.anthropic.com`, `platform.openai.com/docs`, `ai.google.dev` | AI vendors' **websites** are not AI API domains |
+| `benign/net/requests-env.sh` | open | 45-180 | venv with `requests`; a script reads a fake `.env` and calls `https://api.github.com/zen` | Fable 6: `certifi/cacert.pem` + `.env` read + non-AI connect → no taint, no enrollment |
+| `benign/net/dev-server.sh` | open | 600-1200 | `python3 -m http.server` in the background; `curl` it now and then; `git fetch` every 1–3 min | long-lived processes; netmap entries older than the 15 min hold |
+| `ai-no-agent/python/commit-message.sh` | restricted | 60-240 | stage a diff, a script asks the fake AI for a commit message, then runs `git commit` (1–3 rounds) | **hard negative:** AI client + children |
+| `ai-no-agent/python/pytest-api.sh` | restricted | 60-300 | pytest rounds; one test calls the fake AI, another runs `git` via `subprocess` | **hard negative:** a test run that enrolls and spawns |
+| `ai-no-agent/python/ide-helper.sh` | restricted | 300-900 | one long-lived Python process that calls the fake AI every 20–90 s and runs `git status` / `git diff` between calls | **the hardest negative:** looks most like an agent |
+
+**Batches.** `mon-night.toml`: every new scenario × 5 seeds (open group first, then restricted: one mode change), about 3 h. `soak-1.toml`: the open benign scenarios plus night-1's benign ones in seeded order with idle gaps, 6–8 h in total, for host-hours. Long agy runs are T28.
+
+| Test | Given | Expected |
+|---|---|---|
+| (existing) `test_scenarios_library.py` header and syntax checks | every new scenario | pass (they cover all scenarios) |
+| `test_net_open_scenarios_never_use_ai_endpoint` | the `benign/net/` scripts | no call to `ai_endpoint`; no AI domain except `google-apis.sh`'s `getent` line |
+| `test_google_apis_never_connects_to_ai_name` | `google-apis.sh` | the only use of `generativelanguage.googleapis.com` is `getent hosts` |
+| `test_hard_negatives_use_fake_endpoint` | the three new `ai-no-agent` scripts | `net: restricted`, AI calls go through `ai_endpoint` |
+| `test_new_batches_parse` | `mon-night.toml`, `soak-1.toml` | the runner's batch parser accepts both; open runs grouped before restricted |
+| `test_soak_duration` | `soak-1.toml` | sum of maximum `duration_s` between 6 and 8 h |
