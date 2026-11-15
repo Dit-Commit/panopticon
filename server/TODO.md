@@ -8,12 +8,11 @@ the `→ tests/...` note on each line says where they live.
 Where the plan says we should be: **Sat 14** migrations, register, heartbeat, ingest ·
 **Sun 15** scoring, alerts, policy resolver · **Mon 16** first end-to-end run (agent + extension → dashboard).
 
-## Status (Sun 15 Nov, late)
+## Status (Mon 16 Nov)
 
-- **Done:** P0 (committed `ee8492a`) and P1. The sensor API is complete: a real agent can register,
+- **Done and merged to main:** P0 and P1. The sensor API is complete: a real agent can register,
   heartbeat, pull its policy and send events that get scored and alerted. On schedule for Mon 16.
-- **Not committed yet:** P1 on branch `server/p1-sensor-api`; `docker-compose.yaml` + `.gitignore`
-  from P0 also still uncommitted (main is broken without them: Postgres no longer gets initdb scripts).
+- **Tests:** 40 in `server/tests/` (24 pure, 16 need Postgres), all passing.
 - **Next:** P2, starting with what the dashboard's Overview and live feed need: `GET /api/agents`,
   `GET /api/overview`, `GET /api/events?after_seq=`, alerts.
 - **Routes live:** `GET /api/health`, `POST /api/agents/register`, `POST /api/agents/{id}/heartbeat`,
@@ -27,7 +26,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
 | Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |
 
-## P0 · Database works (step 0) · done Sun 15, not committed
+## P0 · Database works (step 0) · done Sun 15, merged
 
 - [x] Server applies embedded migrations at startup (`schema_migrations` table); no initdb mount
 - [x] Schema matches the contract: `agents.kind/browser/os_user/detail/policy_version`, `events.seq`,
@@ -46,7 +45,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 - [x] IDE shows false "go.mod not found" errors when the repo root is open: add a root `go.work`
       (`go work init ./server`) or open `server/` as the workspace
 
-## P1 · Sensor API · done Sun 15, on branch `server/p1-sensor-api`
+## P1 · Sensor API · done Sun 15, merged Mon 16
 
 - [x] `POST /api/agents/register` (done in P0; open to anyone until D3 is decided)
 - [x] Bearer auth middleware (`api/auth.go`) → `tests/api_sensor_test.go`: SHA-256 token lookup, 401 `{"error"}`; path agent_id must match token
