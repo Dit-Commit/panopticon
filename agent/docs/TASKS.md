@@ -21,7 +21,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T7 | `warned` and `redacted` in the proxy | blocked | Q-1, Q-2 | | |
 | T8 | `tray.py`: notifications for warn, redact, block | card needed | Q-1 | | |
 | T9 | `localscan.py`: `POST /scan`, `POST /scan-file` for the extension | card needed | T2; agree the shape with Steve | | |
-| T10 | `osconf/`: system proxy, CA install (commands mocked in tests) | card needed | | | |
+| T10 | `osconf/` (macOS and Linux GNOME, A56): `install` / `uninstall` set the auto-proxy URL and trust the CA; commands mocked in tests | test list approved (Sun 15 Nov), A56–A60; tests `7c80776`; code `d73b9de`; 256 passed; reviewed by Antigravity `t23` (Hydrogen): approve, leftovers B40–B44; done (merged Sun 15 Nov); **next: Evgenii's first `install` run** | T13 | Antigravity (Hydrogen) | Claude Code |
 | T11 | `proc.py`, `local_ai.py`, `mcp_scan.py` | card needed | | | |
 | T12 | `extract/`: text from PDF, Office, images (OCR); DLP tier 2 (Presidio) | card needed | dependency approval | | |
 | T13 | `__main__.py`: start the PAC server, embedded mitmproxy and the sync loop in one process (A41; tray is T8, OS settings T10) | test list approved (Sun 15 Nov), A51–A55; tests `7fadb9b`, `a2bcfbf` (no network in `main()` tests); code `f106aa6`; 236 passed; reviewed by Antigravity `t21` (Hydrogen): approve, leftovers B39; done (merged Sun 15 Nov); **next: Evgenii's first live run** | T6b; covers B22, B26 (B25 stays in the backlog, A54) | Antigravity (Hydrogen) | Claude Code |
@@ -668,6 +668,103 @@ addons = [...]   # dev run with `mitmdump -s`: example policy (A10), no outbox, 
 | Q-29 | `X-Panopticon-Ext` (the doc: skip the scan, the extension already reported). Any program can send that header to skip the scan | (a) follow the doc now, backlog a signed header; (b) ignore the header and accept double reports from Chrome | (a) for the demo; write the bypass down in the backlog |
 | Q-30 | Matches in categories the policy doesn't list | (a) not reported and not counted; (b) reported with `logged` | (a): the policy says what the company cares about; `decide()` already ignores them, and the event would be noise |
 | Q-6 | (open since T1) normalise the host? | lowercase, drop a trailing dot and a `:port`, skip empty domains (also B28) | decide it here, with the two tests above |
+
+### T10: `install` / `uninstall` on macOS and Linux (system proxy and CA)
+
+**Goal:** `python -m panopticon_agent install` does once what the live run needs by hand today: point the system at `http://127.0.0.1:8898/proxy.pac` (macOS: every enabled network service; Linux: GNOME's proxy settings), and trust mitmproxy's CA (macOS: login keychain; Linux: the user's NSS store, which Chrome uses). `uninstall` puts both back exactly as they were. Running the agent (T13) never touches OS settings.
+
+**Not in T10 (A56, A59):** Windows (a later card), KDE and other Linux desktops (GNOME only; documented), the Linux system-wide CA store (`update-ca-certificates` needs root), the proxy environment variables and combined CA bundle for command-line tools (B1, a later card), Firefox's own certificate store (needs admin rights: documented, not automated).
+
+**Branch:** `agent/T10-osconf`, from `main`.
+
+**Files:**
+- Test writer: `agent/tests/test_osconf.py` (new); `agent/tests/test_main.py` (add the two subcommand tests; nothing else).
+- Implementer: `agent/panopticon_agent/osconf/__init__.py`, `agent/panopticon_agent/osconf/macos.py` and `agent/panopticon_agent/osconf/linux.py` (new), `agent/panopticon_agent/__main__.py` (subcommands only).
+
+**Relies on:** A2 (PAC on `127.0.0.1:8898`), A53 (data folder), AGENTS.md "Never change the machine's network setup … Code in `osconf/` is written and unit-tested with the commands mocked; only Evgenii runs it for real." Architecture doc, "OS setup" table (macOS and Linux rows). Decided: A56–A60 (were Q-36 to Q-40 below; Q-36 changed by Evgenii to macOS **and Linux**). **Linux can't be live-tested on Evgenii's Mac: everything Linux is unverified until it runs on a GNOME machine.**
+
+**macOS commands (from the architecture doc; flags to be checked against `man networksetup` / `man security` by the implementer, **unverified** until then):**
+- list services: `networksetup -listallnetworkservices` (first line is a notice; a name starting with `*` is disabled)
+- read: `networksetup -getautoproxyurl <service>` → `URL: <url or (null)>` / `Enabled: Yes|No`
+- set: `networksetup -setautoproxyurl <service> <url>` (also turns it on); off: `networksetup -setautoproxystate <service> off`
+- trust: `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db <ca.pem>` (macOS asks for the password)
+- untrust: `security delete-certificate -Z <SHA-1 of the cert> ~/Library/Keychains/login.keychain-db`
+
+**Linux (GNOME) commands (architecture doc's Linux row; **unverified** until run on GNOME):**
+- read: `gsettings get org.gnome.system.proxy mode` → `'none'` / `'auto'` / `'manual'`; `gsettings get org.gnome.system.proxy autoconfig-url` → `''` or `'http://…'` (values come back in single quotes)
+- set: `gsettings set org.gnome.system.proxy autoconfig-url http://127.0.0.1:8898/proxy.pac`, then `gsettings set org.gnome.system.proxy mode auto` (as argv: no shell, no extra quotes)
+- trust (Chrome/Chromium's per-user NSS store): if `<home>/.pki/nssdb` doesn't exist, `certutil -d sql:<home>/.pki/nssdb -N --empty-password` first; then `certutil -d sql:<home>/.pki/nssdb -A -t C,, -n Panopticon -i <ca.pem>`
+- untrust: `certutil -d sql:<home>/.pki/nssdb -D -n Panopticon`
+- `certutil` comes from the `libnss3-tools` package; `gsettings` exists only where GNOME's settings do
+
+**Interface:**
+```python
+# panopticon_agent/osconf/__init__.py
+Runner = Callable[[list[str]], tuple[int, str]]          # argv -> (exit code, stdout); never a shell string
+def run_command(argv: list[str]) -> tuple[int, str]      # subprocess.run(argv, capture_output=True, text=True, timeout=60), no shell; program not found -> (127, "")
+def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
+            run: Runner = run_command, system: str = platform.system()) -> list[str]   # problems; [] = all done
+def uninstall(*, data_dir: Path, home: Path,
+              run: Runner = run_command, system: str = platform.system()) -> list[str]
+OSCONF_STATE = "osconf.json"   # in data_dir: what install changed, so uninstall can undo exactly that (A58)
+
+# panopticon_agent/osconf/macos.py
+def list_services(run: Runner) -> list[str]               # enabled services only
+def read_autoproxy(run: Runner, service: str) -> tuple[str | None, bool]
+def cert_sha1(ca_cert: Path) -> str                       # uppercase hex, as `security -Z` takes it
+
+# panopticon_agent/osconf/linux.py
+def read_gnome_proxy(run: Runner) -> tuple[str, str | None]   # (mode, autoconfig url or None), quotes stripped
+NSS_NICKNAME = "Panopticon"
+
+# panopticon_agent/__main__.py
+#   python -m panopticon_agent [run]   (default, unchanged)
+#   python -m panopticon_agent install | uninstall   [--data-dir]  -> prints the problems, exit 0 if none else 1
+```
+
+**Rules:**
+- **Install:** for each enabled service, read its current auto-proxy URL and state, save them to `osconf.json`, then set ours. If `osconf.json` already exists (a second install), keep the saved originals: never overwrite them with our own URL. Then trust the CA and save its SHA-1.
+- **CA file (A57):** `~/.mitmproxy/mitmproxy-ca-cert.pem`. If it doesn't exist yet, create it with mitmproxy's own `CertStore` (the implementer checks the call in the venv's `mitmproxy/certs.py`). The agent never reads the private key file; AI agents never read `~/.mitmproxy/` at all (AGENTS.md).
+- **Uninstall:** for each service in `osconf.json`: put the saved URL back and turn it on, or turn it off if it was off / `(null)`. Remove the CA by its saved SHA-1. Delete `osconf.json` only when every step succeeded.
+- **Failures:** a command with a non-zero exit is a problem `"<command name> failed for <service>"`; the next steps still run. No stdout or stderr goes into a problem or a log line (it can hold paths and names).
+- **Linux install:** read and save GNOME's `mode` and `autoconfig-url`, set ours and `mode auto`; create the NSS store if missing; add the CA as `Panopticon`. **Linux uninstall:** put the saved URL and mode back; remove `Panopticon` from the NSS store.
+- **Missing tools (Linux):** `gsettings` not found (exit 127) → problem `"GNOME settings not found (only GNOME is supported)"`; `certutil` not found → problem `"certutil not found (install libnss3-tools)"`; the other half still runs.
+- **Other systems:** `install` / `uninstall` on anything but `Darwin` and `Linux` return `["only macOS and Linux (GNOME) are supported for now"]` and run nothing.
+
+**Test list (approve before writing):** a fake runner that records every argv and answers from a script; `tmp_path` as data folder and home; a throwaway self-signed certificate made in the test with `cryptography` (a dependency of mitmproxy). No test runs a real command.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_list_services_skips_notice_and_disabled` | output `"An asterisk (*) denotes…\nWi-Fi\n*Bluetooth PAN\nThunderbolt Bridge"` | `["Wi-Fi", "Thunderbolt Bridge"]` |
+| `test_read_autoproxy_parses_url_and_state` | `"URL: http://x/p.pac\nEnabled: Yes"`; `"URL: (null)\nEnabled: No"` | `("http://x/p.pac", True)`; `(None, False)` |
+| `test_install_sets_pac_on_every_enabled_service` | two enabled services | for each: `["networksetup", "-setautoproxyurl", <svc>, "http://127.0.0.1:8898/proxy.pac"]`; returns `[]` |
+| `test_install_saves_previous_settings` | Wi-Fi had `http://corp/p.pac` on, Ethernet had none | `osconf.json` holds both originals and the CA's SHA-1 |
+| `test_second_install_keeps_the_originals` | install twice (second time the services already show our URL) | `osconf.json` still has `http://corp/p.pac` and `None` |
+| `test_install_trusts_the_ca` | a CA file | one `["security", "add-trusted-cert", "-r", "trustRoot", "-k", "<home>/Library/Keychains/login.keychain-db", "<ca path>"]` |
+| `test_install_creates_missing_ca` | no file at the CA path (point the CA path into `tmp_path`) | a CA file exists afterwards and is trusted |
+| `test_uninstall_restores_previous_settings` | `osconf.json` from the install above | Wi-Fi: `-setautoproxyurl Wi-Fi http://corp/p.pac`; Ethernet: `-setautoproxystate Ethernet off` |
+| `test_uninstall_removes_the_ca_by_hash` | saved SHA-1 | `["security", "delete-certificate", "-Z", <sha1>, "<home>/Library/Keychains/login.keychain-db"]`; `osconf.json` deleted |
+| `test_failed_command_is_reported_and_others_still_run` | the runner fails `-setautoproxyurl` for one service and prints `"secret /Users/x"` | the problem names the command and the service, not `secret`; the other service and the CA are still done; `osconf.json` kept on a failed uninstall |
+| `test_other_systems_do_nothing` | `system="Windows"`, `"FreeBSD"` | `["only macOS and Linux (GNOME) are supported for now"]`; the runner was never called |
+| `test_read_gnome_proxy_strips_quotes` | `"'auto'"` and `"'http://x/p.pac'"`; `"'none'"` and `"''"` | `("auto", "http://x/p.pac")`; `("none", None)` |
+| `test_linux_install_sets_gnome_auto_proxy` | `system="Linux"`; GNOME had mode `'manual'`, url `''` | `["gsettings", "set", "org.gnome.system.proxy", "autoconfig-url", "http://127.0.0.1:8898/proxy.pac"]` then `[... "mode", "auto"]`; `osconf.json` saved `manual` and `None` |
+| `test_linux_install_creates_nss_store_and_trusts_ca` | no `<home>/.pki/nssdb` | `certutil -d sql:<home>/.pki/nssdb -N --empty-password`, then `-A -t C,, -n Panopticon -i <ca>` |
+| `test_linux_uninstall_restores_gnome_and_removes_ca` | `osconf.json` from the install above | `mode manual` set back, url set back to empty; `certutil -d sql:<home>/.pki/nssdb -D -n Panopticon`; `osconf.json` deleted |
+| `test_linux_missing_tools_are_reported` | the runner answers 127 for `certutil`; then for `gsettings` | the matching problem text each time; the other half still ran |
+| `test_run_command_missing_program_returns_127` | `run_command(["no-such-program-xyz"])` with `subprocess.run` monkeypatched to raise `FileNotFoundError` | `(127, "")`, no exception |
+| `test_run_command_uses_no_shell` | `run_command` with `subprocess.run` monkeypatched | called with a list and without `shell=True` |
+| `test_main_install_subcommand` (in `test_main.py`) | `main(["install", "--data-dir", X])` with `osconf.install` monkeypatched | `install` called with the data folder and `http://127.0.0.1:8898/proxy.pac`; no proxy or PAC server started; exit `0` when it returns `[]`, `1` otherwise |
+| `test_main_uninstall_subcommand` (in `test_main.py`) | `main(["uninstall", …])` with `osconf.uninstall` monkeypatched | called; exit code as above |
+
+**Questions asked of Evgenii (answered Sun 15 Nov: Q-36 changed to macOS and Linux; Q-37 to Q-40 as recommended; now A56–A60):**
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q-36 | Which systems in T10? | (a) macOS only (your machine and the demo); Windows and Linux as later cards; (b) all three now | (a): each OS is different commands and different traps; only macOS can be live-tested now |
+| Q-37 | When is the OS changed? The doc says the PAC is set "at start and removed on exit" | (a) separate `install` / `uninstall` commands, once; running the agent never touches OS settings; (b) set on every start, clear on exit | (a): trusting the CA asks for a password, so it can't happen on every start; a crash can't leave the system half-changed mid-session; if the agent isn't running the PAC is unreachable and browsers go direct either way |
+| Q-38 | What does `uninstall` put back? | (a) exactly what was there before (saved in `osconf.json`); (b) turn auto-proxy off everywhere | (a): never wipe a company's own PAC setting |
+| Q-39 | Command-line tools (B1: `HTTPS_PROXY`, combined CA bundle) | (a) a later card; (b) in T10 | (a): T10 is already the riskiest card (real system changes); B1 adds shell profiles and LaunchAgents |
+| Q-40 | The CA file doesn't exist before the first proxy run | (a) `install` creates it with mitmproxy's `CertStore`; (b) `install` fails and says "run the agent once first" | (a): one command does everything; the implementer checks the call in the venv |
 
 ### T13: start the agent (`python -m panopticon_agent`)
 

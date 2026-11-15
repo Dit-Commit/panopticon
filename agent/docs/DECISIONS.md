@@ -65,6 +65,11 @@ A1–A10 were written down on Sun 15 Nov from what the code on `main` and the ar
 | A53 | (was Q-33) `state.json` and `outbox.db` live in a per-OS user data folder created with mode `0700` (macOS `~/Library/Application Support/Panopticon`, Linux `$XDG_DATA_HOME/panopticon` or `~/.local/share/panopticon`, Windows `%LOCALAPPDATA%\Panopticon`); configuration is command-line flags (`--server`, `--data-dir`, `--fallback-policy`), no config file yet | Nothing to parse or document yet; closes B22. (Evgenii, Sun 15 Nov) |
 | A54 | (was Q-34) B25 (monotonic scheduling) stays in the backlog; T13 does not change `sync.py` | Low impact; T13 stays about starting things. (Evgenii, Sun 15 Nov) |
 | A55 | (was Q-35) Threads: the main thread runs mitmproxy's asyncio loop (DumpMaster, A41); the sync loop is a daemon thread calling `Sync.tick()` every second inside `try/except` (B26); the PAC server keeps its own thread; SIGINT/SIGTERM stop all three | Matches what each piece already is; `Sync` and `EventQueue` are thread-safe (A29). (Evgenii, Sun 15 Nov) |
+| A56 | (was Q-36) T10 covers **macOS and Linux (GNOME)**; Windows is a later card; KDE and other Linux desktops are documented, not automated | Linux is unverified until run on a GNOME machine. (Evgenii, Sun 15 Nov, overriding the advisor's macOS-only recommendation) |
+| A57 | (was Q-37) OS settings change only through `python -m panopticon_agent install` / `uninstall`; running the agent never touches them | Trusting the CA asks for a password; a crash can't leave the system half-changed. (Evgenii, Sun 15 Nov) |
+| A58 | (was Q-38) `uninstall` restores exactly the previous settings, saved in `osconf.json` in the data folder | Never wipe a company's own PAC setting. (Evgenii, Sun 15 Nov) |
+| A59 | (was Q-39) Proxy environment variables and the combined CA bundle for command-line tools (B1) are a later card | T10 is already the riskiest card. (Evgenii, Sun 15 Nov) |
+| A60 | (was Q-40) If the CA file is missing, `install` creates it with mitmproxy's `CertStore` | One command does everything. (Evgenii, Sun 15 Nov) |
 
 ## Open
 
