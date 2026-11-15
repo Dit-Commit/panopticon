@@ -236,3 +236,73 @@ def test_dlp_match_event_without_matches_raises():
 def test_ai_access_event_rejects_redacted():
     with pytest.raises(ValueError):
         ai_access(action_taken="redacted")
+
+
+# --- Fix round (T3 card, "Fix round"; decision A15) ---
+
+def test_snippet_overlapping_matches_leak_nothing():
+    # Made-up digits. Two detectors claim overlapping stretches: a "card" at [0:19] and
+    # an "afm" at [15:24]. The card alone would leave its last four (3333) visible, but
+    # the afm match masks them: a character is masked if ANY match masks it.
+    text = "4111 1111 2222 3333444455"
+    card = Match(category="credit_card", value="4111111122223333", start=0, end=19)
+    afm = Match(category="afm", value="333344445", start=15, end=24)
+    expected = "**** **** **** *****44455"
+    assert redacted_snippet(text, [card, afm]) == expected
+    assert redacted_snippet(text, [afm, card]) == expected
+
+
+def test_snippet_nine_char_match_keeps_last_four():
+    # 9 digits is the shortest match that still shows its last four (8 or fewer: all masked)
+    match = Match(category="afm", value="123456789", start=4, end=13)
+    assert redacted_snippet("afm 123456789 ok", [match]) == "afm *****6789 ok"
+
+
+def test_snippet_window_uses_earliest_match():
+    before = "abcdefghij" * 10   # 100 characters
+    gap = "klmnopqrst" * 30      # 300 characters between the two cards
+    second_raw = "5555 5555 5555 4444"
+    text = before + CARD_RAW + gap + second_raw + " end"
+    first = Match(category="credit_card", value=CARD_DIGITS, start=100, end=119)
+    second = Match(category="credit_card", value="5555555555554444", start=419, end=438)
+    # Handed over later-one-first: the window must still sit around the earlier card
+    assert redacted_snippet(text, [second, first]) == before[-40:] + CARD_MASKED + gap[:40]
+
+
+def test_snippet_over_160_keeps_the_start():
+    value = "A" * 200
+    text = "x" * 50 + value + "y" * 50
+    match = Match(category="api_key", value=value, start=50, end=250)
+    assert redacted_snippet(text, [match]) == "x" * 40 + "*" * 120
+
+
+def test_snippet_bad_positions_raise():
+    # A15: positions that are negative, reversed or past the end of the text
+    bad_positions = [(-5, 24), (10, 5), (5, len(CARD_TEXT) + 1)]
+    for start, end in bad_positions:
+        match = Match(category="credit_card", value=CARD_DIGITS, start=start, end=end)
+        with pytest.raises(ValueError) as caught:
+            redacted_snippet(CARD_TEXT, [match])
+        # The error may end up in a log, so it must not carry the content
+        message = str(caught.value)
+        assert CARD_TEXT not in message
+        assert CARD_DIGITS not in message
+
+
+def test_hash_keeps_repeated_values():
+    first = Match(category="api_key", value="v", start=0, end=1)
+    second = Match(category="api_key", value="v", start=2, end=3)
+    twice = content_hash([first, second], HASH_KEY)
+    assert twice == manual_hmac(HASH_KEY, "v\nv")
+    assert twice != content_hash([first], HASH_KEY)
+
+
+def test_occurred_at_drops_fraction_of_second():
+    when = datetime(2026, 11, 16, 9, 41, 7, 500000, tzinfo=timezone.utc)
+    assert ai_access(occurred_at=when)["occurred_at"] == "2026-11-16T09:41:07Z"
+
+
+def test_match_repr_hides_value():
+    # repr() is what a log line, a traceback or a debugger prints
+    assert CARD_DIGITS not in repr(CARD)
+    assert CARD_DIGITS not in str([CARD])
