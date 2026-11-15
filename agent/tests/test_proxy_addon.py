@@ -607,3 +607,266 @@ def test_nothing_sensitive_in_logs(tmp_path: Path, caplog):
     )
     for secret in forbidden:
         assert secret not in caplog.text
+
+
+# --- Fix round for T6b (decision A50) ----------------------------------------
+
+
+def test_snippet_masks_categories_outside_the_policy(tmp_path: Path):
+    # A50 (4): example policy has no "email" in dlp_categories, yet an email next to a
+    # matched card is still masked in redacted_snippet while dlp_matches counts only credit_card.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="monitor"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW} email {EMAIL}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert EMAIL not in ev["redacted_snippet"]
+    assert CARD_RAW not in ev["redacted_snippet"]
+
+
+def test_hook_error_follows_fail_mode(tmp_path: Path, monkeypatch):
+    # A50 (1): an unexpected exception inside request() never escapes to mitmproxy
+    # and is handled as scan_failed according to fail_mode.
+    def boom(_text: str):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(proxy_addon, "scan", boom)
+
+    # fail_mode="closed" -> 403 + ai_access blocked
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon_closed.request(flow_closed)
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    # fail_mode="open" -> passes + ai_access logged
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon_open.request(flow_open)
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_bytes_charset_does_not_fail_open(tmp_path: Path):
+    # A50 (1, 2): charset=identity must not crash the hook or let a card through in block mode
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block", fail_mode="closed"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json; charset=identity",
+    )
+    addon.request(flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+
+
+def test_json_is_read_as_utf8_whatever_the_charset(tmp_path: Path):
+    # A50 (2): JSON is always decoded as UTF-8 (RFC 8259 §8.1), ignoring charset=utf-16le
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json; charset=utf-16le",
+    )
+    addon.request(flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["action_taken"] == "blocked"
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_undecodable_json_is_scan_failed(tmp_path: Path):
+    # A50 (2): invalid UTF-8 in a JSON body is treated as scan_failed
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(fail_mode="closed"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=b'{"p": "\xff\xfe"}',
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "blocked"
+
+
+def test_faked_host_header_does_not_skip_the_check(tmp_path: Path):
+    # A50 (3): real target host (flow.request.host) is checked even if Host header says example.org
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    # POST to real host chatgpt.com with spoofed Host: example.org
+    flow_req = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"Host": "example.org"},
+    )
+    addon.request(flow_req)
+    assert flow_req.response is not None
+    assert flow_req.response.status_code == 403
+
+    # CONNECT to blocked tool chat.deepseek.com with spoofed Host: example.org
+    flow_conn = tflow.tflow(
+        req=tutils.treq(
+            method=b"CONNECT",
+            host="chat.deepseek.com",
+            port=443,
+            authority=b"chat.deepseek.com:443",
+            headers=[(b"host", b"example.org")],
+            content=b"",
+        )
+    )
+    addon.http_connect(flow_conn)
+    assert flow_conn.response is not None
+    assert flow_conn.response.status_code == 403
+
+
+def test_event_domain_is_the_policy_domain(tmp_path: Path):
+    # A50 (3): events carry the matched policy domain ("chatgpt.com"), not the raw subdomain
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="monitor"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "sub_1.chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["domain"] == "chatgpt.com"
+
+
+def test_tool_blocked_mid_session_refuses_everything(tmp_path: Path):
+    # A50 (5): when sync.policy blocks a tool on an already-open tunnel, both GET and
+    # X-Panopticon-Ext requests are refused with 403 and emit ai_access blocked.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(blocked_ai_tools=["ChatGPT"]))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow_get = request_flow(
+        "chatgpt.com",
+        method="GET",
+        path="/",
+        body="",
+        content_type="",
+    )
+    addon.request(flow_get)
+    assert flow_get.response is not None
+    assert flow_get.response.status_code == 403
+
+    flow_ext = request_flow(
+        "chatgpt.com",
+        method="POST",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    addon.request(flow_ext)
+    assert flow_ext.response is not None
+    assert flow_ext.response.status_code == 403
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 2
+    assert all(e["event_type"] == "ai_access" for e in events)
+    assert all(e["action_taken"] == "blocked" for e in events)
+    assert all(e["ai_tool"] == "ChatGPT" for e in events)
+
+
+def test_first_content_type_is_used(tmp_path: Path):
+    # A50 (6): with duplicate Content-Type headers, the first one is used to extract JSON
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="warn"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    raw_json = '{"messages": [{"content": {"parts": ["key:\\n' + API_KEY + '"]}}]}'
+    flow = tflow.tflow(
+        req=tutils.treq(
+            method=b"POST",
+            host="chatgpt.com",
+            port=443,
+            path=b"/v1/chat",
+            headers=[
+                (b"content-type", b"application/json"),
+                (b"content-type", b"application/json"),
+            ],
+            content=raw_json.encode("utf-8"),
+        )
+    )
+    addon.request(flow)
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["dlp_matches"] == [{"category": "api_key", "count": 1}]
+

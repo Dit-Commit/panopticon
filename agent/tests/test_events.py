@@ -372,3 +372,32 @@ def test_snippet_email_keeps_last_four():
     text = f"to {addr} ok"
     match = Match(category="email", value=addr, start=3, end=3 + len(addr))
     assert redacted_snippet(text, [match]) == "to ****@******e.com ok"
+
+
+# --- T6b fix round: mask non-policy matches in snippet too (decision A50) ---
+
+
+def test_snippet_also_masks_extra_matches():
+    # A50: also_mask masks non-policy matches in redacted_snippet while keeping
+    # dlp_matches and content_hash scoped to the policy-matched list.
+    text = "card 4111 1111 1111 1111 email jane@example.com"
+    card = Match(category="credit_card", value=CARD_DIGITS, start=5, end=24)
+    email = Match(category="email", value="jane@example.com", start=31, end=47)
+    ev = dlp_match_event(
+        agent_id=AGENT_ID,
+        policy_version=POLICY_VERSION,
+        hash_key=HASH_KEY,
+        ai_tool="ChatGPT",
+        domain="chatgpt.com",
+        action_taken="logged",
+        text=text,
+        matches=[card],
+        also_mask=[email],
+    )
+    VALIDATOR.validate(ev)
+    assert "jane@example.com" not in ev["redacted_snippet"]
+    assert CARD_RAW not in ev["redacted_snippet"]
+    assert CARD_DIGITS not in ev["redacted_snippet"]
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert ev["content_hash"] == content_hash([card], HASH_KEY)
+
