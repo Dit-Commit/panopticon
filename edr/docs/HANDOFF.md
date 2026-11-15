@@ -4,6 +4,25 @@ For the next advisor session. **Read this section first**, then `../AGENTS.md` (
 
 ## State at handoff (Sun 15 Nov 2026, ~14:30)
 
+### START HERE (end of advisor session 2, Sun 15 ~20:15; Claude 5-hour window nearly used up)
+
+**First:** `herdr agent list`; for each `blocked` agent read its prompt, and restart its loop (`.advisor/tools/agy-loop.sh NAME WT` for agy, `approve-loop.sh` for Claude Code agents, **by absolute path**: that is what Marios's allow rule covers). Loops from session 2 died with it.
+
+**In flight when session 2 ended:**
+| Agent (tab in w6) | Doing | Next |
+|---|---|---|
+| `t14-tests` (Hydrogen) | T14 fix round 2 tests (Fable re-review of da23b81; findings in `panopticon-T14/edr/docs/REVIEW-latest.md`) | then `t14-sonnet` fixes part A (prompt: the A list in REVIEW-latest; tests must not be edited), then Hydrogen review |
+| `t18-tests` (Hydrogen, worktree `panopticon-T18` from `edr/T17-domains`) | T18 taint tests (card approved) | implementer (Sonnet) **after T3 is on the branch** (T3 is on `edr/T3-chain`, based on the landing branch: land first, then rebase T18 on main) |
+| `t15-tests` (Hydrogen) | T15 tests from Argon's review + E64 (refined) | `t15-sonnet` fixes; Argon re-review |
+
+**Decided this session:** E53–E72 (see DECISIONS). Quiz round 1 (tree.py) **done** by Marios.
+**Approved, ready to land** (squash; Marios reviews each message; messages in `.advisor/logs/msg-*.txt`, drafts exist for T1v2, T2, T5, T7, T8): landing branch `edr/land-T1v2-T2` (`git merge --ff-only`), then T3 (5029ce5), T9 (f055963), T17 (f94cf46), T10 (e27a427), T8 (65cec95), T12 (f8c643f), T14 (after round 2). T9/T10/T17 carry T1's old identity in their base: land only their own files.
+**Fable packet approved by Marios (Sun 15 ~20:30); launch Fable after the landings.** **Landed Sun 15 evening:** docs, T1 v2, T2, T3, T9, T17, T10, T8, T12 (see git log). **Still needs Marios:** quiz round 3 (enrollment T9, canaries T10) before T9/T10 land; Fable packet review (`.advisor/prompts/fable-review.md`, 9 questions); Fable runs after the landings.
+**Next cards to write:** T19 (runner: preflight once per batch with timeout + quota check, stop after 2 failed runs, fetch `~agent/agy-turns/`), T13 (`/proc` fallback), wiring/main loop + compose service (netmap `protect` = `ai_destination_for`, all sending via `EventQueue.flush()`, canary/taint detail ≤ 120 chars), T16 (after Fable, Q-25).
+**VM tonight (E72):** snapshot → check `agent` can't read `/home/dev` → `fakeai-setup.sh off` → one real agy run, check stream format + turns file → fix reducer if needed → agy batch (needs T19 stop-after-failures) + T12 agent-sim acceptance (`fakeai-setup.sh on`, `NET_RESTRICT=1`).
+**Open questions:** Q-10 (team), Q-25 (Fable), Q-40 (Fable).
+**Tools:** `start-claude.sh NAME LABEL CWD MODEL` (new, Sonnet implementers); approve/agy loops now only stop on commands that *run* VM scripts, ssh, sudo, docker, curl/wget, git push/merge/checkout/reset/rebase/switch/stash, or read `.env`; read-only commands skip the VM-script check. Unsent text in a Claude pane is an autocomplete suggestion: never send it.
+
 ### Standing rules (from Marios; also in memory)
 - The advisor may run `dev/vm/vm.sh` (and `tracee.sh`, `scenarios.sh` through it). **Snapshot before any change to the VM**; the VM must be stopped to snapshot. Sub-agents never run vm.sh, ssh, sudo or docker.
 - **No `Co-Authored-By` lines in any commit.** Agents' task-branch commits may carry them, so **merges into `main` are squash merges** with a clean message that Marios reviews first. Push only when he says so.
@@ -23,6 +42,11 @@ Herdr lessons:
 - Give each new agent its own tab (`herdr tab create --workspace w6 --label …`). In narrow panes the loops can't parse prompts.
 - After `herdr agent prompt`, check that the prompt arrived (grep for its first line); about 1 in 5 doesn't, so resend.
 - Unsent text in a Claude pane is usually an autocomplete suggestion, not Marios's.
+- A pane moved to a new tab keeps its old size until the tab is shown once: `herdr tab focus <tab>` (it doesn't switch Marios's workspace).
+- Never wait with `while pgrep -f "<pattern>"` inside a `bash -c`: the waiter's own command line matches, so it waits forever. Use `pgrep -f "[a]gy-loop.sh ..."` or wait on a PID.
+- `fix-chain.sh` now halts if the test writer's loop stops, and gives the implementer its own tab (Sun 15, 16:30).
+- The auto-mode classifier blocks the advisor from pressing Enter on agent prompts directly and from editing its own permission settings. The loops run only with Marios's allow rule in `.claude/settings.local.json`.
+- **Approval loops die with the advisor session** (background jobs are killed, exit 144), and agents then sit at a permission prompt (`agent_status: blocked`). On a new session, first run `herdr agent get <name>` for every agent, read each pending prompt (`herdr agent read <name> --source visible`), approve it if it's safe (`herdr agent send-keys <name> enter`), and restart its loop.
 
 ### Work in flight (workspace `w6` in herdr; one worktree per task in `/home/marios/Projects/panopticon-<T>`)
 Each worktree has uncommitted copies of `edr/docs/*.md` and `AGENTS.md`; refresh them with `cp` from main when cards change, and never commit them.
@@ -50,6 +74,36 @@ Each worktree has uncommitted copies of `edr/docs/*.md` and `AGENTS.md`; refresh
   - T9 finding: agy enrolls on nothing until its credentials rule and the E51 domains (T17) are in.
   - T10 findings: the chain ignores E12; `st_dev` vs Tracee dev encoding (64769 vs 265289729); `borg` is identified as `python3:borg`; a dedupe split on enrollment.
 - **T12** implementer and **T15** test writer: resumed after the filter fix (it now stops only on *running* the VM scripts).
+
+**Update 16:45 (end of the first advisor session):**
+- **T1 v2:** fixed (f293ec7, 78 pass). **T2:** E35 (4) in (2dac012, 55 pass). Both need an Argon re-review, then merge.
+- **T9:** review tests ea7596c (1 failing). **T10:** review tests bd96091 (failing). **T12:** tests only. **Their implementers stopped: agy's Claude/Opus quota is exhausted until ~20:50.** Restart them on Claude Code: `t9-impl` and `t10-impl` panes still have context; T12 needs a new implementer. Hydrogen as implementer is the fallback; then the reviewer must be Argon or Claude.
+- **T8:** implemented (92fecd0), needs a Hydrogen review.
+- **T15:** test writer running.
+- **VM:** idle, running, fake DNS off.
+- **Marios's local settings** (`.claude/settings.local.json`) now allow vm.sh, scenarios.sh, herdr, git (push and destructive git still ask), agy, uv/.venv, the `.advisor` tools, and doc edits.
+
+**Update 16:45 (second advisor session):**
+- Reviews in `.advisor/reviews/`. **T2 approved** (Argon: every counter 0 on 118 recordings). **T1 v2 approved by Argon, but one finding is open:** a binary file named `node:claude` gets identity `node:claude` (fix: `_SAFE_TARGET` at tree.py:286, plus a test); `config.py` edge cases go to BACKLOG. Marios decides: a fix round, or merge now.
+- **T8: changes needed** (Hydrogen, confirmed by the advisor): `flush()` loses a batch on any exception; the 401 flag is set before `_register()` succeeds; and `send()` blocks forever while the server is down → **Q-29**.
+- **T15 tests** done (7352783); the writer's questions are **Q-30** (run root) and **Q-31** (statistics).
+- **T9, T10, T12 implementers** stopped on agy's Opus quota (resets 20:51), at a read-only step. Marios decides: Claude Code now for T9/T10, or wait.
+- The three stuck waiters from session 1 were killed; their logs are in `.advisor/logs/old-session-0ea64efd/`.
+
+**Update 17:10 (second advisor session; Marios agreed to all recommendations → E53–E55, cards updated):**
+- **Ready to land, needs Marios's review:** branch `edr/land-T1v2-T2` (worktree `../panopticon-land`, from main): cbbabdd T1 v2 (incl. the colon fix 63b60ca), ef87353 T2 (T1 v2's `tree.py` + T2's tree section; T1's old identity dropped). 181 pass, both replay tests pass on all 118 recordings. Messages are `.advisor/logs/msg-T1v2.txt` and `msg-T2.txt`. Land with `git merge --ff-only edr/land-T1v2-T2` on main. Follow-up for T3: T2's `_SAFE_NAME` should become T1 v2's check (it still allows `:` in orphan names); not changed during landing.
+- **T10:** fixes 5160a2d, **re-review approve** (73 pass, 0 canary touches on 118 recordings). Open: Q-32–Q-35; then one round: their tests + regression tests for the `~/..` and duplicate-path checks.
+- **T9:** fixes af2ed48 + regression tests 20ead4a (108 pass); all 5 agy runs and both Claude probes now enroll. **Argon re-review `t9-review` running** (also counting shared-IP false enrollments for Q-37). Open: Q-36–Q-39.
+- **T9 re-review (Argon): approve** (`.advisor/reviews/T9-rereview-20ead4a.md`). 0 of 58 benign recordings enroll; all 5 agy and both Claude probes enroll at the agent (uid 1001). Two small untested paths (one Connect to an IP with two unseen AI names; the live magic check at `.safetensors` offset 8) go into the post-Q-36–39 round.
+- **Evaluation gap (for Fable question 3 and the judges):** the scripted benign corpus has **no real internet** (connects only to 127.0.0.53, 10.0.2.15, …), so "0 false enrollments" says nothing about shared IPs (Q-37) or real benign traffic. In the agy recordings, 16 Google anycast IPs carry both AI and non-AI names. Benign runs with real network access (or hand recordings, `driver: human`) are needed before any false-alarm number is claimed.
+- **T8:** E53 tests 45ad6da; interface details settled in the card. **T15:** E54/E55 tests 87ade00.
+- **20:53: `.advisor/tools/start-2051.sh` starts the T8 fix (`t8-impl`), resumes T12 (`t12-impl`) and starts a new T15 implementer (`t15-impl`), all agy Opus, with loops.** It runs as a background job of the advisor session: if the session died, run it by hand. Then reviews: T8 Hydrogen, T12 Hydrogen, T15 Argon (stats).
+- **Update 17:30:** Marios switched T8, T12, T15 implementers to **Claude Code Sonnet** (`t8-sonnet`, `t12-sonnet`, `t15-sonnet`, started with `.advisor/tools/start-claude.sh`); the 20:53 agy job was cancelled. Q-32–Q-39 decided as E56–E63; T9/T10 "fix round 2" rows on the cards, test writers running. **T8 approved** (Hydrogen re-review of 65cec95); message `.advisor/logs/msg-T8.txt`. T8 follow-ups (no blocker): tests for 429/network errors, persistent 401, more malformed bodies, `ready()`, `os_user=`; `policy_version` < 1 and `os_user` > 254 chars accepted; all sending must go through `EventQueue.flush()` (main loop card).
+- **Update 17:45:** implemented by Claude Code Sonnet: **T12** e94f317 (67 pass; Hydrogen review `t12-review` running), **T15** 3f9cf29 (114 pass; Argon review `t15-review` running; its questions are **Q-40–Q-42**), **T9 round 2** f055963 (111 pass; E60, checked by the advisor), **T10 round 2** e27a427 (78 pass; E56, E59; nit: the E59 comment gives the wrong reason). Ready to land after quiz round 3: T9, T10 (they need re-basing on main after T1 v2 + T2 land: their base 9af68c1 has T1's old identity). T8 approved. `approve-loop.sh` dangerous-command checks are now command-position only; read-only commands skip the VM-script check.
+- **Update 18:30:** T12 fixes f8c643f (74 pass) → ready for VM acceptance. **T18 taint-lite card written** (TASKS, test list to approve; Q-43–Q-47; measured on the real-agent recordings: both connect first, read later, no new connect after; agy's child reads 16 s after its last connect). **T15 Argon review: approve with findings** (`.advisor/reviews/T15-review-3f9cf29.md`): E46 leaks (`--plots` uses unfiltered groups; `calibration` list never read, so unknown/`driver: manual` runs pass), KeyError on hand recordings without `run_id`, AI subdomains not matched, `#!` children double-counted, `p = 0.000` printing, LOO nearest-centroid C2ST is biased below 0.5 under the null (report a permutation p for the AUC), and "turns" on real agents are connect bursts until Q-25/T16. Argon refines E64: impute the **training-fold** median (not pooled: no leakage) and only for timing features; counts keep 0. Needs Marios's OK, then one T15 fix round.
+- **Update 19:00:** E66–E70 decided (taint). **RATIONALE.md** caught up (E33–E67). **T17** card written, worktree `panopticon-T17` from `edr/T9-enroll`, `t17-tests` (Hydrogen) writing tests. **T3** worktree from `edr/land-T1v2-T2`, `t3-tests` (Hydrogen) writing tests. **T14** implementer `t14-sonnet` working. **Fable packet:** `.advisor/prompts/fable-review.md` (9 questions); Marios reviews it; **Fable runs after the current tasks land**, in a worktree of the merged state. Loops: `git merge-base` no longer stops them.
+- **Update 19:45 — approved, waiting to land:** T3 (5029ce5, 191 pass; Argon review + cycle fix checked by advisor), T12 (f8c643f), T14 (da23b81, 63 pass; fix round checked by advisor), T17 (f94cf46, Hydrogen approve; branch has advisor base 9a47cb9 with T11b files from main). Earlier: T1 v2 + T2 (landing branch), T8, T9 (f055963), T10 (e27a427). **Open with Marios:** Q-48 (recommend KeyError, already the behaviour), T14's 4 questions (recommend: follow-up runner card for preflight/fetch/stop-on-failures; stream outside cwd done), T18 test list, E64 refinement (T15 fix round waits), Fable packet review, quiz rounds 1 (tree.py: T1 v2, T2, T3) and 3 (T9, T10). **Merge plan:** land-T1v2-T2 → T3 → T9 (rebase) → T17 → T10 (rebase) → T8 → T12 → T14 → T15; each squash, message reviewed by Marios. T9/T10/T17 branches carry T1's old identity (base 9af68c1): take only their own files when landing (`git diff <base> <branch> -- <files> | git apply`).
+- `agy-loop.sh` now waits while agy runs a background task (footer `N task(s)`); before that fix the loop quit early on long pytest runs.
 
 Merge order when reviews pass (squash, message reviewed by Marios): T5, T7, T1 v2, T2 → then T9, T10 (rebase or re-merge onto the new main) → T8 → T12, T14, T15. Delete superseded branches only with Marios: `edr/T1-identity` (v1), `edr/integration-night1`, `edr/T11*` (but keep `edr/T11b-scenarios`: night-1 metadata names its commit f952528).
 
@@ -100,6 +154,8 @@ What the real-agent runs showed: E47 (agy), E49 (Claude Code).
   5. What to cut first if Wed slips.
   6. **Q-25, how to see agent turns** when real agents reuse one HTTPS connection (E47, E49). Options: tool-call children with per-agent patterns, Tracee packet bursts, or a hybrid. How should the T16 benchmark be designed: ground truth, metrics, cost?
   7. The realism gap: agy vs Claude Code vs agent-sim (E47–E49). Which differences matter for each detector?
+  8. **Q-40 (Marios: ask Fable):** robust scale floor σ_min for features in seconds (T15 `act_latency_s` ≈ 0.5 s): one σ_min = 1 for all, or per feature by unit (1 for counts, 0.1 s for times)? Same question will come back for the detectors' robust z.
+  9. **Evaluation gap from the T9 re-review:** the scripted benign corpus has no real network, so false-alarm numbers can't cover shared IPs (E61) or real benign traffic. What is the minimum honest benign corpus by Thu?
 - **Output:** a ranked list of findings, each with a concrete change, put into DECISIONS as Q-n for Marios.
 
 ## 0. Where things stood (Sat 14 Nov 2026, historical)

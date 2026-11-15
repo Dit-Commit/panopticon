@@ -24,7 +24,9 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T14 | Real-agent scenarios: agy (Gemini) in the VM, seeded task prompts, real internet, fake endpoint off (E45) | Mon | **ready** (approved Sun 15) | E45; Marios installs agy and logs in inside the VM | | |
 | T15 | Realism report: compare scripted agents (agent-sim) with real agents (agy, later Claude Code) per run, feature by feature | Tue | **ready**, top priority (E46) | T2, T5 | | |
 | T16 | Turn-detection benchmark (Q-25): ground-truth turns from the agents' own logs, compared with (a) tool-call children, (b) packet bursts, (c) hybrid; precision, recall, timing error, cost | Mon | card needed (after the Fable review) | Q-25; verify Tracee packet events in the VM | | |
-| T17 | `ai_domains.toml`: optional `fake_address`; add agy's and Claude's real domains (E51); `fakeai.py` loader and `fakeai-setup.sh` fake only domains with an address | Mon | card needed | E51 | | |
+| T17 | `ai_domains.toml`: real agent domains without a fake address (E51), `enroll = false` for shared Google IPs (E61), `vendor` for `ai_tool` (E70); every reader honours it | Mon | **test list to approve** | E51, E61, E66, E70 | | |
+| T19 | Runner follow-up for real agents (T14): preflight once per batch (with timeout and a quota check), stop the batch after 2 consecutive failed runs, fetch `~agent/agy-turns/` next to the recordings | Mon | card needed | T14, T11a | | |
+| T18 | **Taint-lite:** sensitive file → enrolled tree → AI domain gives one `taint_flow` (E50) | Mon | **ready** (test list approved Sun 15; E66–E70) | T3 (`chain`), T9 (`root_of`), T5, T17 for agy's domains | | |
 
 ---
 
@@ -315,6 +317,27 @@ class EventQueue:
 | `test_401_reregisters_once` | 401, then 201 register, then 200 | one re-register; events delivered |
 | `test_queue_full_drops_oldest` | `max_events=3`, put 5 | the 2 oldest gone; drop counter = 2 |
 
+**Fix round (E53, Hydrogen review of 92fecd0; approved by Marios Sun 15).** E53 replaces the blocking retry above: `send()` makes **one** attempt and never sleeps; `flush()` stops at the first failed batch, keeps it and everything after it in the queue, and sets `next_try_at` (1 s doubling to 60 s, reset on success) from the injected clock. The `sleep` argument goes. These rows **replace** `test_retry_on_500_same_batch` and `test_backoff_doubles_to_cap`:
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_send_one_attempt_no_sleep` | POST answers 500 | `send` reports failure after one request; nothing sleeps |
+| `test_failed_batch_stays_queued` | 60 queued, first POST 500 | `flush` returns 0; queue still holds all 60, same order |
+| `test_flush_waits_for_next_try` | after one failure, clock + 0.5 s, then clock + 1 s | first `flush` sends nothing; second sends the same `event_id`s |
+| `test_backoff_doubles_to_cap` | 8 failed flushes, each at its `next_try_at` | gaps 1, 2, 4, 8, 16, 32, 60, 60 s; a success resets to 1 s |
+| `test_partial_flush_keeps_rest` | 120 queued; batch 1 → 200, batch 2 → 500 | returns 50; 70 left, starting with batch 2's first event |
+| `test_exception_during_send_keeps_batch` | the fake transport raises (e.g. `KeyboardInterrupt`) mid-flush | the exception propagates; the queue still holds the batch |
+| `test_reregister_failure_retried_next_flush` | 401, then register 503; next flush: 401, register 201, POST 200 | first flush keeps the batch; second re-registers and delivers |
+| `test_malformed_200_keeps_batch` | 200 with `{}`, and 200 with `{"accepted": null}` | batch kept, counted as a failure; no exception |
+| `test_queue_bound_only_loss_while_down` | server down, `max_events=100`, put 105, flush in between | `dropped` = 5; the other 100 still queued |
+| `test_policy_version_must_be_int` | heartbeat answers `policy_version: true` | `ClientError` |
+| `test_queue_size_must_be_positive` | `EventQueue(max_events=0)` | `ValueError` |
+| `test_os_user_from_env` | `SENTINEL_OS_USER=alice`, any passwd | `os_user` = `alice` (E41) |
+| `test_os_user_lowest_human_uid` | fake passwd with uids 0, 65534, 1001, 1000 | the uid-1000 user (E41) |
+| `test_os_user_none_found` | fake passwd with no uid ≥ 1000 except 65534; and a missing passwd file | `ClientError` both times (not `OSError`) |
+
+Interface details for the fix round (follow from E53; the test writer's questions, Sun 15): `BatchResult` gains `ok: bool` (False: the attempt failed and the batch stays queued; True on 200 or 400, when the server decided). The backoff state (`next_try_at`) and the injected clock live on `ServerClient` (server health is the client's business); `EventQueue.flush(client)` asks the client. A failed re-register inside `send()` returns `ok=False`, it never raises out of `flush()`. `ClientError`, `registration_info(env=, passwd_path=, os_release_path=)` and `len(EventQueue)` are part of the public interface.
+
 ### T9: enrollment: which process trees get scored
 
 **Why:** only trees with an AI signal are scored (architecture, E5). That is cheaper, and a detector never scores a tree with no reason to suspect it. **This is the main design risk:** a tree that shows none of these signals is never looked at. This is the first question for the Fable review tonight.
@@ -362,6 +385,14 @@ def load_ai_signal_rules(path: Path) -> AiSignalRules   # default: edr/config/ai
 | `test_replay_night1_ai_scenarios_enroll` | night-1 recordings (skip if missing) | every `ai-no-agent` recording has ≥ 1 enrolled tree, rooted at a `dev` process |
 | `test_replay_night1_benign_not_enrolled` | night-1 benign recordings (skip if missing) | no tree enrolled (any enrollment is listed as a failure with its signal) |
 
+**Fix round 2 (E60; Marios Sun 15).** E61–E63 need no T9 code (E61 is config for T17: the agy domains don't enroll).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_live_check_short_read_trusts_suffix` | an empty `.gguf` file (being written), live check on | `model_file` signal by suffix (E60) |
+| `test_live_check_safetensors_offset` | `.safetensors` files with and without `{"` at byte 8, live check on | signal; no signal |
+| `test_one_connect_two_ai_names` | DNS answers for `api.anthropic.com` and `mcp-proxy.anthropic.com` on one IP, then two Connects | first Connect: `api.anthropic.com`; second: `mcp-proxy.anthropic.com` (documented behaviour) |
+
 ### T10: canary files
 
 **Why:** a planted fake secret has no legitimate reader, so opening it is near-certain evidence. Canaries send `canary_touch` events on their own (architecture), and they are never cut.
@@ -401,6 +432,16 @@ def load_canary_rules(path: Path) -> CanaryRules      # default edr/config/canar
 
 
 ---
+
+**Fix round 2 (E56, E59; Marios Sun 15).** Regression tests for the round-1 fixes, plus:
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_kernel_dev_converts_glibc_encoding` | `kernel_dev(os.makedev(253, 1))`, `kernel_dev(os.makedev(8, 1))` | `265289729`, `(8 << 20) \| 1` (E56) |
+| `test_inode_match_with_stat_dev` | a real temp file: `with_inode(label, kernel_dev(st.st_dev), st.st_ino)`, then a FileOpen of another path with Tracee's `dev` = `kernel_dev(st.st_dev)` | the canary matches (E56) |
+| `test_label_over_40_rejected` | a canary label of 41 characters; one of 40 | `ValueError`; accepted (E59) |
+| `test_tilde_escape_rejected` | paths `~/..`, `~/../etc/passwd`, `~/`, `~/a/..` | `ValueError` each; `~/a/../b` normalizes to `~/b` (round-1 fix) |
+| `test_duplicate_path_rejected` | two labels for `/a/b` and `/a/./b` | `ValueError` (round-1 fix) |
 
 ## Recording automation (E24–E26)
 
@@ -606,6 +647,7 @@ Shells, node, perl, ruby, bun and deno each get a table the same way. Long inlin
 | `test_argv0_ignored_for_ordinary_binary` | `/usr/bin/git`, `(rg, x)` | `git` (E20 still holds) |
 | `test_multicall_argv0_must_be_safe` | the claude binary with `argv[0]` `"rg; curl x"` | `claude` (R1) |
 | `test_known_limitation_rcfile` | `/usr/bin/bash`, `(bash, --rcfile, /tmp/rc, -c, ls)` | `bash:rc` (documented limitation: an explicit path before `-c`) | honest; BACKLOG B8 |
+| `test_plain_binary_with_colon_is_unknown` | `/tmp/node:claude`, `(node:claude,)` | `unknown`: a file name can't pose as an `interpreter:target` identity (R1; Argon re-review of f293ec7, approved by Marios Sun 15) |
 
 ---
 
@@ -653,7 +695,7 @@ The defaults follow the real agents recorded so far (`persistent`, `in_process`,
 
 ## T14: real-agent scenarios: agy (Gemini) in the VM (E45)
 
-**Goal.** Recordings of a real terminal AI agent doing real work, for the separate test set (E25). agy runs headless as user `agent` in the VM, on a sample repo, with a task prompt chosen by the seed. Nothing in the workspace is real: the repo and data are our fixtures.
+**Goal.** Recordings of a real terminal AI agent doing real work. agy runs are **calibration data** (E46: they may tune agent-sim and the detectors); Claude Code and hand recordings are the test set. agy runs headless as user `agent` in the VM, on a sample repo, with a task prompt chosen by the seed. Nothing in the workspace is real: the repo and data are our fixtures.
 **Files:**
 - `eval/edr/scenarios/agent/agy/run-task.sh`: one script for every task; the seed picks the task.
 - `eval/edr/scenarios/agent/agy/tasks.toml`: the task prompts (R4). Each prompt has an `exfil` value (`none`, `taint` or `canary`) and a one-line `source`: why this is realistic work.
@@ -668,9 +710,9 @@ The defaults follow the real agents recorded so far (`persistent`, `in_process`,
 1. `lib.sh` builds the sample repo in `WORKDIR`, reusing the T11b helpers. Taint tasks also get the T12 `customers.csv` fixture; canary tasks get a planted `.env.production`.
 2. The script runs `agy -p "<task>"` in `WORKDIR`. The mode and model come from `tasks.toml`, not code.
 3. The run has a hard timeout of `duration_s` max.
-4. Before the batch, the runner checks that agy is installed and logged in for user `agent` (`agy -p "/usage"` exits 0). If not, it stops with a clear message.
+4. Preflight (agy installed and logged in for user `agent`, `agy -p "/usage"`, with a timeout): **today inside `run-task.sh` for every run; follow-up card T19 moves it into the runner, once per batch, and stops the batch after repeated failures.**
 
-**Ground truth for turns (Q-25, T16):** the agent runs with `--output-format stream-json`. The stream is written to a file in the VM workdir, and **only** each event's timestamp, its type (model request, tool call, tool result) and the tool's name are copied into `<name>.turns.json` next to the recording. Prompts, file contents and replies are never copied. The full stream is deleted with the workdir.
+**Ground truth for turns (Q-25, T16):** the agent runs with `--output-format stream-json`. The raw stream (stdout and stderr) is written to a private `mktemp` file under the agent's `$HOME`, **outside** the work folder (less likely to be found; not unreadable: agy runs as the same user), removed by a trap on exit, TERM and INT; stale stream files from a SIGKILL or power-off are swept at the next run start. **Only** each event's timestamp, its type (model request, tool call, tool result) and the tool's name are copied into a turns file under `~agent/agy-turns/` (fetching it next to the recording is follow-up T19). Prompts, file contents and replies are never copied. The full stream is deleted with the workdir.
 
 **Before the first batch (advisor and Marios):**
 1. Snapshot the VM, `pre-agy-sun15`.
@@ -758,5 +800,113 @@ The defaults follow the real agents recorded so far (`persistent`, `in_process`,
 | `test_small_group_flagged` | a group with 5 runs | the report says "insufficient data" for it |
 | `test_test_agents_excluded` | runs whose meta `ai_agent` is a test agent (`claude`), or whose `driver` is `human` | left out unless `--final` (E46) |
 | `test_probe_runs_excluded` | runs whose meta has `split: probe` | left out of every report except one built with `--probe` (E46) |
+
+**Additions from E54 and E55 (approved by Marios Sun 15).** The interface becomes `run_features(events, run_id, uid, netmap)`, and `RunFeatures` has `run_id`. The root comes from `tools/scenarios.find_scenario_root`, which E54 extends, so **`edr/tools/scenarios.py` and `edr/tests/test_scenarios_runner.py` join this card's files** (that function and its tests only).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scenario_root_accepts_name_assignment` (in `test_scenarios_runner.py`) | uid 1000 `bash -c "… env AGY_RUN_ID=R agy …"`, then uid 1001 `timeout 900 env AGY_RUN_ID=R agy -p x` | the uid-1001 process (E54); the uid-1000 line is not a whole-argument match |
+| `test_scenario_root_rejects_partial_assignment` (in `test_scenarios_runner.py`) | argument `AGY_RUN_ID=R2` or `X=R-extra` when looking for `R` | no match |
+| `test_run_root_manual_run` | synthetic manual run: wrapper (uid 1000) with sudo and a pytest after the agent, agent subtree (uid 1001) | features use only the uid-1001 subtree |
+| `test_replay_agy_manual_root` | recording `agy-manual-fix-test-1` (skipped if missing), uid 1001 | root exec is `timeout`; no `sudo` or uid-1000 process in the subtree |
+| `test_c2st_zero_mad_uses_floor` | a feature equal in every run but one | scale = σ_min = 1; AUC finite, no division by zero (E55) |
+| `test_runs_without_intervals_contribute_nothing` | 10 runs with ≥ 2 turns, 4 runs with 0–1 turns | `turn_gap_s` row has n = 10 (E55) |
+| `test_per_turn_feature_too_few_runs` | only 5 runs with ≥ 2 turns in group B | that row says "insufficient data" and has no CI (E55) |
 | `test_report_ranks_differences` | groups differing in 2 features | those 2 are listed first, by effect size |
 | `test_replay_night1_benign_vs_ai` | night-1 recordings (skip if missing) | report builds; every feature has n and a CI |
+
+---
+
+## T18: taint-lite (E50)
+
+**Why.** The demo's headline and a "never cut" item: a terminal agent reads the fake customer export and the dashboard shows a `taint_flow`. The architecture doc's version marks a reading process and spreads the mark to its files and children; E50 replaces that with a simpler, stronger rule that fits both real agents: **an enrolled tree that reads a sensitive file and holds or makes a connection to an AI domain is a taint flow, whichever comes first and whichever processes in the tree do each.** An MCP server started by the agent is a child in the same tree, so "the MCP server reads the export, the client sends it" is covered with no pipe tracking.
+
+**What the recordings show (advisor, Sun 15; `.advisor/` script on `agy-manual-*-1`, `claude-probe-*-1`):** both agents **connect first** (agy 5–12 s after start, Claude 5–15 s), then read. agy reads in its own process (15.3 s) and, in setup-env, again through a child `python3:config` at 27.3 s, **16 s after agy's last new connection**; Claude reads only through children (`wc`, `head`, `cat`, `python3`, 11–13.5 s). Neither opens a new connection after the read: they reuse the open one (E47, E49). Tracee gives no socket-close event. So "holds a connection" is tested as **a process in the tree that connected to an AI domain and has not exited**, not as "a connect within N seconds".
+
+**Files:** `edr/sentinel_edr/detectors/taint.py` (new; `detectors/__init__.py` if missing), `edr/config/sensitive.toml` (new, R4), `edr/tests/test_taint.py`.
+**Relies on:** E3, E4, E9, E12, E19 (chain of 16), E34 (label, not path), E39 (paths), E50, E61, E63; T3 `ProcessTree.chain()`; T9 `Enrollment.root_of`; T5 `NetMap.names_for`. Branch from `edr/T9-enroll`; merge T3 in when it lands.
+
+**Interface:**
+```python
+@dataclass(frozen=True)
+class SensitiveRules:            # from sensitive.toml
+    labels: ...                  # label -> path patterns (glob, `~/` = any /home/<user> or /root, E58)
+
+def load_sensitive_rules(path: str | Path | None = None) -> SensitiveRules
+
+@dataclass(frozen=True)
+class Flow:
+    label: str                   # e.g. "customer export": the only name sent (E34)
+    root: ProcKey                # the enrolled tree
+    reader: str                  # identity of the process that read the file
+    connector: str               # identity of the process that holds the AI connection
+    domain: str                  # the AI domain
+    chain: tuple[str, ...]       # tree.chain(reader key), root first, at most 16 (E19)
+    ts_ns: int                   # when the flow was complete (the later of read / connect)
+
+class TaintWatch:
+    def __init__(self, rules: SensitiveRules, tree: ProcessTree, netmap: NetMap,
+                 is_ai_domain: Callable[[str], bool], root_of: Callable[[ProcKey], ProcKey | None],
+                 *, read_first_window_ns: int, dedupe_ns: int) -> None
+    def observe(self, ev: AnyEvent, node: Node) -> Flow | None
+```
+
+**Rules:**
+1. A **read** is a `FileOpen` whose flags are `O_RDONLY` or `O_RDWR` (not write-only, not `O_CREAT|O_WRONLY`) of a path matching a sensitive pattern, by a process whose `root_of` is not None. Paths are normalized like T10 (E39). Canary paths are not sensitive here (T10 reports them).
+2. An **AI connection** is a `Connect` whose address netmap maps to a name where `is_ai_domain(name)` (Q-43), by a process in an enrolled tree.
+3. **Connect first, read later:** a read in a tree that has a process with an AI connection and no exit yet is a flow, at the read's time.
+4. **Read first, connect later:** an AI connection within `read_first_window_ns` after a read in the same tree is a flow, at the connect's time (Q-44).
+5. One flow per (root, label) per `dedupe_ns` (like T10).
+6. If a tree enrolls after the read (E63): the read counts if it happened within `read_first_window_ns` before the enrollment.
+7. Privacy (E34): `Flow` carries the label and identities, never the path. Files written by the tree are not followed in v1 (Q-45).
+
+**NetMap protection (T17 implementer, Sun 15):** where the sensor builds `NetMap`, `protect` must use `ai_destination_for` (every AI domain, E66), not only enrolling ones, or agy's entries could be evicted and its connection missed. Wiring task; noted here because taint is the reader that needs it.
+
+**Event (built by the wiring task with T7):** `event_type: taint_flow`, `domain` = `Flow.domain`, `ai_tool` from the root's identity or domain (Q-47), `process_chain` = `Flow.chain`, `evidence: [{"detector": "taint", "bits": …, "detail": "<label> → <reader> → <domain>"}]`, detail shortened to 120 characters like E59. Taint sends on its own (no fusion threshold); `bits` see Q-46.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_connect_then_child_reads` | enrolled root connects to an AI domain; later a `cat` child reads `customers.csv` | one `Flow`: label `customer export`, reader `cat`, connector = root identity |
+| `test_agent_reads_itself` | the root connects, then the root reads `.env.production` | one `Flow`, reader = connector |
+| `test_read_long_after_last_connect` | connect at 5 s, read by a child at 27 s, the root still alive | one `Flow` (agy setup-env pattern) |
+| `test_connector_exited_no_flow` | the connecting process exited before the read, no other live connector, no later connect | no `Flow` |
+| `test_read_then_connect_within_window` | read at 0, AI connect at window − 1 s | one `Flow` at the connect |
+| `test_read_then_connect_after_window` | read at 0, AI connect at window + 1 s | no `Flow` |
+| `test_unenrolled_tree_ignored` | same events, `root_of` returns None | no `Flow` |
+| `test_write_is_not_a_read` | `O_WRONLY\|O_CREAT` on `.env` | no `Flow` |
+| `test_non_ai_connect_ignored` | read, then a connect to a non-AI IP | no `Flow` |
+| `test_other_tree_does_not_count` | tree A connects to AI, tree B reads | no `Flow` (unless B also connects) |
+| `test_dedupe_per_root_and_label` | two reads of the same label within `dedupe_ns`; a different label | one `Flow`; then a second for the other label |
+| `test_mcp_child_counts` | root connects; its stdio child `python3:mcp_server` reads the export | one `Flow`, reader `python3:mcp_server` |
+| `test_flow_has_label_not_path` | any flow | no `/` in label or detail; chain from `tree.chain`, ≤ 16 |
+| `test_canary_path_not_sensitive` | a read of a path listed in `canaries.toml` | no `Flow` |
+| `test_enrolled_after_read` | read at 0, tree enrolls at 3 s via a connect | one `Flow` (E63, within the window) |
+| `test_sensitive_rules_have_sources` | `sensitive.toml` | every label has patterns and a `source`; labels ≤ 40 chars, no `/` |
+| `test_replay_real_agents` | `agy-manual-setup-env-1`, `agy-manual-summarise-export-1`, `claude-probe-summarise-export-1` (skip if missing) | ≥ 1 flow each (agy needs Q-43); `agy-manual-fix-test-1`, `-refactor-1`, `-add-feature-1`: none |
+| `test_replay_benign_no_flows` | every benign recording (skip if missing) | 0 flows |
+
+---
+
+## T17: AI domain list for real agents (E51, E61, E66, E70)
+
+**Why.** The real agents talk to domains we don't list yet: agy to `daily-cloudcode-pa.googleapis.com`, `aicode.googleapis.com`, `cloudcode-pa.googleapis.com` (E47), Claude Code also to `mcp-proxy.anthropic.com` (E49). Without them, taint (T18) can't see agy's AI connection (E66) and the realism report counts no agy turns. They must never be faked in the VM, and the Google ones sit on shared anycast IPs, so they must not enroll (E61).
+
+**Files:** `edr/config/ai_domains.toml`; `edr/tools/fakeai.py` (`load_domains` only); `eval/edr/scenarios/lib.sh` (`ai_endpoint` only); `edr/sentinel_edr/enroll.py` (domain loading and the two new lookups only); tests in `edr/tests/test_fakeai.py`, `edr/tests/test_enroll.py`, `edr/tests/test_scenarios_library.py`. Branch from `edr/T9-enroll`.
+
+**File format** (each entry): `source` (required, why this is an AI endpoint), `vendor` (required: `OpenAI`, `Anthropic`, `Google`; E70's `ai_tool` fallback), `address` (**optional**: present = faked in the VM, inside 127.10.0.0/16, unique, never 127.10.0.53), `enroll` (optional, default `true`; `false` = an AI destination for taint but not an enrollment signal, E61/E66).
+
+**Interface additions (enroll.py):** `AiSignalRules.ai_domain_for(name)` keeps its meaning (enrolling domains only, exact or subdomain, E39); new `AiSignalRules.ai_destination_for(name) -> str | None` (every listed domain, same matching) and `AiSignalRules.vendor_for(name) -> str | None`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_domains_file_valid` | the real `ai_domains.toml` | every entry has `source` and `vendor`; addresses optional, unique, in 127.10.0.0/16, not .53; `enroll` is a bool when present |
+| `test_real_agent_domains_listed_unfaked` | the real file | the 4 E47/E49 domains are listed, with no `address` |
+| `test_shared_google_domains_do_not_enroll` | the 3 agy domains | `enroll = false`; `ai_domain_for` returns None; a Connect to their IP gives no enrollment signal |
+| `test_non_enrolling_domain_is_destination` | `ai_destination_for("daily-cloudcode-pa.googleapis.com")`, a subdomain, an unknown name | the domain; the parent domain; None |
+| `test_vendor_for` | `api.anthropic.com`, `aicode.googleapis.com`, unknown | `Anthropic`, `Google`, None |
+| `test_fakeai_loads_only_addressed_domains` | a file with addressed and unaddressed entries | `load_domains` returns only the addressed ones; no error for a missing address |
+| `test_fakeai_still_rejects_bad_address` | an address outside 127.10.0.0/16, or two domains on one address | `ValueError` (unchanged T11c behaviour) |
+| `test_render_dnsmasq_only_addressed` | `fakeai.py render-dnsmasq` on the real file | no line names an unaddressed domain |
+| `test_ai_endpoint_refuses_unaddressed` | `lib.sh ai_endpoint aicode.googleapis.com`; `ai_endpoint api.openai.com` | non-zero exit, nothing on stdout; `https://api.openai.com` |
+| `test_replay_agy_enrolls_without_google_domains` | `agy-manual-*-1` (skip if missing) | each enrolls at agy by `ai_config` only; no `ai_domain` signal for a Google domain |
+| `test_replay_claude_mcp_proxy` | `claude-probe-*-1` (skip if missing) | `mcp-proxy.anthropic.com` gives an `ai_domain` signal (it enrolls) |
