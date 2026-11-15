@@ -1,8 +1,24 @@
 """Sensitive-data detection. Tier 1: regex + checksum validators. Tier 2: Presidio."""
 
 import re
+from dataclasses import dataclass
 
 from .validators import card_ok
+
+
+@dataclass(frozen=True)
+class Match:
+    """One thing a detector found: what kind, the value, and where it sits in the text (A13).
+
+    events.py turns a list of these plus the text into counts, a masked snippet and
+    a keyed hash. value is raw sensitive data: it stays in memory and never goes
+    into an event, a log line or the queue. frozen=True so nobody changes it on the way.
+    """
+    category: str   # a dlp_category from the contract: "credit_card", "iban", ...
+    value: str      # the matched value as the detector normalises it (card: digits only). Never leaves the machine.
+    start: int      # where the match starts in the scanned text
+    end: int        # one past its last character: text[start:end] is the raw match
+
 
 # A digit, then 12-18 more digits, each optionally preceded by a space or dash
 # (?<!\d) and (?!\d) mean not glued to other digits

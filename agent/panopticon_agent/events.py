@@ -1,1 +1,181 @@
-"""Builds contract-shaped events (contract/schemas/agent-event.schema.json)."""
+"""Builds contract-shaped events (contract/schemas/agent-event.schema.json).
+
+Why it is built this way:
+- One function per event type (A11). Each takes only what its type needs, so a
+  dlp_match without a hash, or an ai_access with a snippet, can't be built by mistake.
+- All functions are pure, like policy.decide(). The only exceptions are the default
+  event_id (a new uuid4) and the default occurred_at (now, in UTC); both can be
+  passed in, so tests use fixed values (A12).
+- DLP hands over Match(category, value, start, end) records and the text (A13).
+  This module turns them into the three things the server may see: counts per
+  category, a masked snippet and a keyed hash. DLP never needs the hash_key.
+- Raw content never leaves the machine (AGENTS.md, "Data and privacy"). The text and
+  Match.value are used here only in memory, to mask and to hash. Nothing in this
+  module logs, and no error message contains them.
+"""
+
+import hashlib
+import hmac
+import uuid
+from datetime import datetime, timezone
+
+from .dlp import Match
+
+# Characters of context kept on each side of the first match.
+# Source: agent-event.schema.json, redacted_snippet: "Up to 40 characters of context
+# around the first match". Sure.
+CONTEXT_CHARS = 40
+
+# Longest snippet the server accepts.
+# Source: agent-event.schema.json, redacted_snippet: "maxLength": 160. Sure.
+MAX_SNIPPET = 160
+
+# Letters/digits left visible at the end of a masked match.
+# Source: the contract example "card **** **** **** 1234 exp 09/28"
+# (contract/examples/events-batch-request.json) and Q-8 as recommended. Sure.
+VISIBLE_TAIL = 4
+
+# A match with this many letters/digits or fewer is masked completely: showing the
+# last 4 of 8 would give away half of it.
+# Source: Q-8 as recommended (docs/DECISIONS.md). Sure it is the rule; not yet
+# confirmed with the extension (Steve's dlp.js must mask the same way).
+FULL_MASK_MAX = 8
+
+# Prefix the contract puts in front of the hex digest.
+# Source: agent-event.schema.json, content_hash pattern "^hmac:[0-9a-f]{64}$". Sure.
+HASH_PREFIX = "hmac:"
+
+
+def count_by_category(matches: list[Match]) -> list[dict]:
+    """[{"category": "credit_card", "count": 2}, ...], categories in order of first appearance."""
+    counts: dict[str, int] = {}
+    for match in matches:
+        # A dict keeps insertion order (Python 3.7+), so the first appearance decides the order
+        counts[match.category] = counts.get(match.category, 0) + 1
+    return [{"category": category, "count": count} for category, count in counts.items()]
+
+
+def _mask_match(chars: list[str], match: Match) -> None:
+    """Write '*' over the letters and digits of one match in chars (Q-8).
+
+    Spaces, dashes and any other character that is not a letter or digit stay, so
+    the shape stays readable ("**** **** **** 1111"). Only stars are ever written,
+    never an original character, so overlapping matches can't un-mask each other.
+    """
+    # Positions inside the match that hold a letter or digit
+    positions = [i for i in range(match.start, match.end) if chars[i].isalnum()]
+
+    # Long match: the last 4 letters/digits stay visible. Short match: nothing does.
+    if len(positions) > FULL_MASK_MAX:
+        positions = positions[:-VISIBLE_TAIL]
+
+    for i in positions:
+        chars[i] = "*"
+
+
+def redacted_snippet(text: str, matches: list[Match]) -> str:
+    """Mask every match in the text (same length), then cut from 40 characters before
+    the first match to 40 after it. Never longer than 160."""
+    # Step 1: mask every match in the whole text. Masking keeps the length,
+    # so the start/end positions of the matches still point at the right place.
+    chars = list(text)
+    for match in matches:
+        _mask_match(chars, match)
+    masked = "".join(chars)
+
+    # Step 2: cut the window around the first match in the text (smallest start),
+    # whatever order the matches were handed over in.
+    first = min(matches, key=lambda m: m.start)
+    begin = max(0, first.start - CONTEXT_CHARS)
+    end = first.end + CONTEXT_CHARS
+    snippet = masked[begin:end]
+
+    # Step 3: a very long match could still make it longer than the schema allows;
+    # keep the start (the context before the match) and drop the end.
+    return snippet[:MAX_SNIPPET]
+
+
+def content_hash(matches: list[Match], hash_key: str) -> str:
+    """"hmac:" + HMAC-SHA256 hex of the values, sorted and joined with "\\n" (Q-9).
+
+    The key is the 32 bytes decoded from the hex hash_key, not the 64-character
+    string. Values are Match.value (as the detector normalises them, card: digits
+    only), and repeated values are kept, so the same data always gives the same hash
+    whatever order it was found in.
+    """
+    key = bytes.fromhex(hash_key)
+    message = "\n".join(sorted(match.value for match in matches)).encode("utf-8")
+    return HASH_PREFIX + hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def _event_id(event_id: str | None) -> str:
+    """The id passed in, or a new random UUID (A12). The server drops repeats of an id."""
+    if event_id is None:
+        return str(uuid.uuid4())
+    return event_id
+
+
+def _occurred_at(occurred_at: datetime | None) -> str:
+    """UTC to the second, ending in Z ("2026-11-16T09:41:07Z"), as the contract's timestamp wants."""
+    if occurred_at is None:
+        occurred_at = datetime.now(timezone.utc)
+    # A naive datetime has no timezone, so we can't know which UTC time it means
+    if occurred_at.tzinfo is None or occurred_at.utcoffset() is None:
+        raise ValueError("occurred_at must be timezone-aware")
+    # Convert to UTC; strftime drops the fraction of a second
+    return occurred_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ai_access_event(*, agent_id: str, policy_version: int, ai_tool: str, domain: str,
+                    action_taken: str, process: str | None = None, event_id: str | None = None,
+                    occurred_at: datetime | None = None) -> dict:
+    """Someone used an AI tool. No DLP fields: empty counts, no snippet, no hash."""
+    # The contract allows "redacted" only on dlp_match (the last rule in agent-event.schema.json)
+    if action_taken == "redacted":
+        raise ValueError("action_taken 'redacted' is only allowed on dlp_match events")
+
+    # Same fields and order as the ai_access event in contract/examples/events-batch-request.json
+    return {
+        "event_id": _event_id(event_id),
+        "agent_id": agent_id,
+        "occurred_at": _occurred_at(occurred_at),
+        "event_type": "ai_access",
+        "ai_tool": ai_tool,
+        "domain": domain,
+        "process": process,
+        "action_taken": action_taken,
+        "dlp_matches": [],
+        "redacted_snippet": None,
+        "content_hash": None,
+        "policy_version": policy_version,
+    }
+
+
+def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_tool: str,
+                    domain: str, action_taken: str, text: str, matches: list[Match],
+                    process: str | None = None, event_id: str | None = None,
+                    occurred_at: datetime | None = None) -> dict:
+    """Sensitive data was found in what went to an AI tool.
+
+    text and matches stay in memory: only the counts, the masked snippet and the
+    hash go into the event.
+    """
+    # The contract wants at least one entry in dlp_matches for a dlp_match event
+    if not matches:
+        raise ValueError("dlp_match event needs at least one match")
+
+    # Same fields and order as the dlp_match events in contract/examples/events-batch-request.json
+    return {
+        "event_id": _event_id(event_id),
+        "agent_id": agent_id,
+        "occurred_at": _occurred_at(occurred_at),
+        "event_type": "dlp_match",
+        "ai_tool": ai_tool,
+        "domain": domain,
+        "process": process,
+        "action_taken": action_taken,
+        "dlp_matches": count_by_category(matches),
+        "redacted_snippet": redacted_snippet(text, matches),
+        "content_hash": content_hash(matches, hash_key),
+        "policy_version": policy_version,
+    }
