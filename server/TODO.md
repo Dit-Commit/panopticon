@@ -10,13 +10,12 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 
 ## Status (Mon 16 Nov)
 
-- **Done and merged to main:** P0 and P1. The sensor API is complete: a real agent can register,
-  heartbeat, pull its policy and send events that get scored and alerted. On schedule for Mon 16.
-- **Tests:** 40 in `server/tests/` (24 pure, 16 need Postgres), all passing.
-- **Next:** P2, starting with what the dashboard's Overview and live feed need: `GET /api/agents`,
-  `GET /api/overview`, `GET /api/events?after_seq=`, alerts.
-- **Routes live:** `GET /api/health`, `POST /api/agents/register`, `POST /api/agents/{id}/heartbeat`,
-  `GET /api/agents/{id}/policy`, `POST /api/events`.
+- **Done and merged to main:** P0 and P1 (sensor API).
+- **Done on branch `server/p2-dashboard-api`, not committed:** P2. Every dashboard endpoint in
+  `contract/openapi.yaml` exists, so Steve can switch the dashboard from mocks to the real server today.
+- **Tests:** 75 in `server/tests/` (45 pure, 30 need Postgres), all passing.
+- **Next:** P3. Settle the open decisions (D3 enroll code, D4 login) with the team first.
+- **Routes live:** every path in `contract/openapi.yaml`.
 
 ## Progress log
 
@@ -25,6 +24,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
 | Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |
+| Mon 16 | P2: all 18 dashboard routes (overview, events + live feed + CSV, alerts, endpoints, policies CRUD, employees, departments, AI tools, analytics) | 75 tests (35 new); 3 deliberate bugs (no version bump on delete, CSV formulas not escaped, `to` defaulting to now) each fail their tests; live container against seed data: "which teams" = Finance 3, Engineering 2, HR 2, Sales 1 |
 
 ## P0 · Database works (step 0) · done Sun 15, merged
 
@@ -73,19 +73,40 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 - Bad batch shape (not an array, 0 or >50 events) → 400; one bad event → `rejected[]`, the rest are stored.
 - Error messages never repeat a field's value (snippets must not reach logs or responses).
 
-## P2 · Dashboard API (Steve needs these Mon–Tue)
+Mon 16 (P2):
+- Events sort by `occurred_at` newest first, `seq` breaking ties; the cursor carries both. Sorting by
+  `seq` (arrival) would scramble the seed's history on the Logs page.
+- `GET /api/events` applies `to` only when sent. A default of "now" would hide events from a sensor
+  whose clock runs fast, so they'd never reach the live feed. Analytics still defaults `to` to now.
+- Deleting an override, or changing an AI tool, gives the default policy the next version, so the
+  version every sensor sees goes up and they re-pull. (A delete alone would lower it: no re-pull.)
+- `sanctioned=false` means "a named tool that isn't sanctioned", tools outside the catalog included.
+- Day buckets and "today" start at 00:00 Europe/Athens (D8); hour buckets are UTC hours (same instants).
+- Breakdown leaves out rows with no value for the dimension (no tool, unknown employee): their key
+  couldn't filter Logs. `by=dlp_category` counts events, not matches.
+- CSV export: UTF-8 BOM so Excel shows Greek; cells starting with `= + - @` get a leading `'`
+  (CSV/formula injection: snippets are text the employee typed).
+- Creating an override needs the department to have employees, or the employee to exist (400 otherwise).
 
-Tests for P2 go in `tests/api_dashboard_test.go` (HTTP) plus a pure-package file for any new logic.
+## P2 · Dashboard API · done Mon 16, on branch `server/p2-dashboard-api`
 
-- [ ] `GET /api/agents` (endpoint: online/degraded/offline from 90 s)
-- [ ] `GET /api/overview` ("today" = Europe/Athens, D8)
-- [ ] `GET /api/events`: live feed `?after_seq=`, filters, cursor paging; `GET /api/events/{id}`
-- [ ] `GET /api/alerts`, `PATCH /api/alerts/{id}`
-- [ ] `GET /api/policies`, `POST /api/policies`, `PUT /api/policies/{id}` (expected_version → 409), `DELETE`
-- [ ] `GET /api/employees`, `GET /api/employees/{id}`, `GET /api/departments`
-- [ ] `GET /api/ai-tools`, `PATCH /api/ai-tools/{name}` (bumps policy version)
-- [ ] `GET /api/analytics/timeseries`, `GET /api/analytics/breakdown` (incl. the "which teams" query)
-- [ ] `GET /api/export/events.csv` (max 50,000 rows)
+Pure logic: `internal/dashboard` (filters, cursors, SQL WHERE, buckets, endpoint status, CSV) → `tests/dashboard_test.go`;
+request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_test.go`. HTTP → `tests/api_dashboard_test.go`.
+
+- [x] `GET /api/agents` (endpoint: online/degraded/offline from 90 s) → `TestEndpointsStatus`
+- [x] `GET /api/overview` ("today" = Europe/Athens, D8) → `TestOverview`
+- [x] `GET /api/events`: live feed `?after_seq=`, filters, cursor paging; `GET /api/events/{id}`
+      → `TestEventsPagingAndLiveFeed`, `TestEventsFilters`, `TestEventsShowAFastClockInTheLiveFeed`, `TestGetEvent`
+- [x] `GET /api/alerts`, `PATCH /api/alerts/{id}` → `TestAlertsReviewReopenAndPaging`
+- [x] `GET /api/policies`, `POST /api/policies`, `PUT /api/policies/{id}` (expected_version → 409), `DELETE`
+      → `TestPoliciesCreateUpdateDelete`
+- [x] `GET /api/employees`, `GET /api/employees/{id}`, `GET /api/departments` → `TestEmployeesDepartmentsAndDetail`
+- [x] `GET /api/ai-tools`, `PATCH /api/ai-tools/{name}` (bumps policy version) → `TestAIToolsListAndUpdate`
+- [x] `GET /api/analytics/timeseries`, `GET /api/analytics/breakdown` (incl. the "which teams" query)
+      → `TestTimeseries`, `TestBreakdown`
+- [x] `GET /api/export/events.csv` (max 50,000 rows) → `TestExportCSV`
+- [x] Every response has the contract examples' keys, on seed data → `TestDashboardShapesMatchTheContractOnSeedData`
+- [ ] Tell Steve: real server is ready; differences from the mocks are the Mon 16 decisions above
 
 ## P3 · Hardening and proposals (Wed 18)
 
@@ -94,6 +115,13 @@ Tests for P2 go in `tests/api_dashboard_test.go` (HTTP) plus a pure-package file
 - [ ] Alert webhook (`ALERT_WEBHOOK_URL`, 3 tries, pseudonymized)
 - [ ] Larger AI tool catalog (~100 tools) in a new migration
 - [ ] `HASH_KEY` out of `docker-compose.yaml` into `.env` / `.env.example` (rules: secrets only via .env)
+- [ ] `employees.risk_score` only changes at ingest, so it never decays as events age past 30 days:
+      recompute it in the nightly job
+- [ ] Demo data: seeded sensors show online for ~90 s after `compose up`, then offline for good (nobody
+      heartbeats for them). The demo services (agent-headless, traffic-gen) are what keep sensors live;
+      check with the agent team that they're in compose by Wed
+- [ ] AI tool inventory lists only catalog tools. Tools seen in events but not in the catalog (shadow AI)
+      could be listed too; needs a contract change (risk_rating/sanctioned for an unrated tool)
 - [ ] Open decisions to settle with the team first: D3 enroll code, D4 dashboard login + pseudonyms,
       silent-sensor events (`sensor_silent` is not in the contract yet), tool attributes / computed rating
 

@@ -1,0 +1,251 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/Dit-Commit/panopticon/server/internal/contract"
+	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
+	"github.com/Dit-Commit/panopticon/server/internal/policy"
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+)
+
+// ---------------------------------------------------------------- employees
+
+// employee is dashboard.schema.json#/$defs/employee.
+type employee struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Email       string  `json:"email"`
+	Department  string  `json:"department"`
+	OSUsername  string  `json:"os_username"`
+	RiskScore   int     `json:"risk_score"`
+	DeviceCount int     `json:"device_count"`
+	LastEventAt *string `json:"last_event_at"`
+}
+
+func (a *API) queryEmployees(ctx context.Context, where string, args []any) ([]employee, error) {
+	rows, err := a.DB.Query(ctx, `
+		SELECT emp.id::text, emp.name, emp.email, emp.department, emp.os_username, emp.risk_score,
+		       (SELECT count(*) FROM agents WHERE employee_id = emp.id),
+		       (SELECT max(occurred_at) FROM events WHERE employee_id = emp.id)
+		FROM employees emp `+where+` ORDER BY emp.risk_score DESC, emp.name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []employee{}
+	for rows.Next() {
+		var e employee
+		var last *time.Time
+		if err := rows.Scan(&e.ID, &e.Name, &e.Email, &e.Department, &e.OSUsername, &e.RiskScore,
+			&e.DeviceCount, &last); err != nil {
+			return nil, err
+		}
+		if last != nil {
+			s := formatTime(*last)
+			e.LastEventAt = &s
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListEmployees is GET /api/employees?department=&q=, highest risk first.
+func (a *API) ListEmployees(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var args dashboard.Args
+	where := "WHERE TRUE"
+	if d := q.Get("department"); d != "" {
+		where += " AND emp.department = " + args.Add(d)
+	}
+	if s := q.Get("q"); s != "" {
+		p := args.Add("%" + dashboard.EscapeLike(s) + "%")
+		where += " AND (emp.name ILIKE " + p + " OR emp.email ILIKE " + p + " OR emp.os_username ILIKE " + p + ")"
+	}
+	list, err := a.queryEmployees(r.Context(), where, args.Values)
+	if err != nil {
+		log.Printf("employees: list: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+// employeeDetail is dashboard.schema.json#/$defs/employee_detail.
+type employeeDetail struct {
+	employee
+	Agents          []endpoint       `json:"agents"`
+	RecentEvents    []storedEvent    `json:"recent_events"`
+	EffectivePolicy policy.Effective `json:"effective_policy"`
+}
+
+// GetEmployee is GET /api/employees/{employee_id}: devices, newest 20 events, effective policy.
+func (a *API) GetEmployee(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "employee_id")
+	if !contract.IsUUID(id) {
+		writeError(w, http.StatusNotFound, "employee not found")
+		return
+	}
+	ctx := r.Context()
+	list, err := a.queryEmployees(ctx, "WHERE emp.id = $1::uuid", []any{id})
+	if err == nil && len(list) == 0 {
+		err = errNotFound
+	}
+	var d employeeDetail
+	if err == nil {
+		d.employee = list[0]
+		d.Agents, err = a.endpoints(ctx, id)
+	}
+	if err == nil {
+		d.RecentEvents, err = a.queryStoredEvents(ctx, "WHERE e.employee_id = $1::uuid"+eventOrder+" LIMIT 20", []any{id})
+	}
+	if err == nil {
+		d.EffectivePolicy, err = a.effectivePolicy(ctx, &id)
+	}
+	if errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "employee not found")
+		return
+	}
+	if err != nil {
+		log.Printf("employees: get: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+type department struct {
+	Name          string `json:"name"`
+	EmployeeCount int    `json:"employee_count"`
+}
+
+// ListDepartments is GET /api/departments, for the policy scope picker.
+func (a *API) ListDepartments(w http.ResponseWriter, r *http.Request) {
+	rows, err := a.DB.Query(r.Context(),
+		`SELECT department, count(*) FROM employees GROUP BY department ORDER BY department`)
+	if err != nil {
+		log.Printf("departments: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer rows.Close()
+	out := []department{}
+	for rows.Next() {
+		var d department
+		if err := rows.Scan(&d.Name, &d.EmployeeCount); err != nil {
+			log.Printf("departments: scan: %v", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		out = append(out, d)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ---------------------------------------------------------------- AI tools
+
+// aiTool is dashboard.schema.json#/$defs/ai_tool.
+type aiTool struct {
+	Name       string   `json:"name"`
+	Domains    []string `json:"domains"`
+	RiskRating string   `json:"risk_rating"`
+	Sanctioned bool     `json:"sanctioned"`
+	FirstSeen  *string  `json:"first_seen"`
+	Events30d  int      `json:"events_30d"`
+	Users30d   int      `json:"users_30d"`
+}
+
+func (a *API) queryTools(ctx context.Context, where string, args ...any) ([]aiTool, error) {
+	rows, err := a.DB.Query(ctx, `
+		SELECT t.name, t.domains, t.risk_rating, t.sanctioned,
+		       (SELECT min(occurred_at) FROM events WHERE ai_tool = t.name),
+		       (SELECT count(*) FROM events WHERE ai_tool = t.name AND occurred_at > now() - interval '30 days') AS n,
+		       (SELECT count(DISTINCT employee_id) FROM events
+		         WHERE ai_tool = t.name AND occurred_at > now() - interval '30 days')
+		FROM ai_tools t `+where+` ORDER BY n DESC, t.name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []aiTool{}
+	for rows.Next() {
+		var t aiTool
+		var first *time.Time
+		if err := rows.Scan(&t.Name, &t.Domains, &t.RiskRating, &t.Sanctioned, &first, &t.Events30d, &t.Users30d); err != nil {
+			return nil, err
+		}
+		if first != nil {
+			s := formatTime(*first)
+			t.FirstSeen = &s
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ListAITools is GET /api/ai-tools: the catalog, busiest first.
+func (a *API) ListAITools(w http.ResponseWriter, r *http.Request) {
+	list, err := a.queryTools(r.Context(), "")
+	if err != nil {
+		log.Printf("ai-tools: list: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+// UpdateAITool is PATCH /api/ai-tools/{name}. Rating, sanctioned flag and domains all change
+// what sensors get (domains build the PAC file and network rules), so the change also gives
+// the default policy a new version in the same transaction, and every sensor re-pulls.
+func (a *API) UpdateAITool(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	if decoded, err := url.PathUnescape(name); err == nil {
+		name = decoded // chi hands over the raw segment when the path had escapes like %2F
+	}
+	var req contract.AIToolUpdateRequest
+	if err := decodeStrict(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx := r.Context()
+	err := pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE ai_tools SET risk_rating = coalesce($2, risk_rating),
+			                    sanctioned  = coalesce($3, sanctioned),
+			                    domains     = coalesce($4, domains)
+			WHERE name = $1`, name, req.RiskRating, req.Sanctioned, req.Domains)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound
+		}
+		return bumpDefaultVersion(ctx, tx)
+	})
+	if errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "no AI tool named "+name)
+		return
+	}
+	if err != nil {
+		log.Printf("ai-tools: update: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	list, err := a.queryTools(ctx, "WHERE t.name = $1", name)
+	if err != nil || len(list) == 0 {
+		log.Printf("ai-tools: reload: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, list[0])
+}
