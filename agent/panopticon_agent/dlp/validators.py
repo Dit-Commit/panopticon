@@ -42,17 +42,34 @@ def card_ok(digits: str)-> bool:
 # [A-Z] and [0-9] on purpose: in Python \d also matches digits from other scripts.
 IBAN_SHAPE = re.compile(r"[A-Z]{2}[0-9]{2}[A-Z0-9]+")
 
-# Shortest and longest IBAN. 15 is Norway, the shortest country format in the SWIFT
-# IBAN registry; 34 is the maximum ISO 13616 allows. Sure.
-IBAN_MIN_LEN = 15
-IBAN_MAX_LEN = 34
+# IBAN length by two-letter country code (89 countries, 15-33 characters; ISO 13616
+# allows up to 34).
+# Source: copied on Sun 15 Nov 2026 from the "IBAN formats by country" table on
+# Wikipedia's "International Bank Account Number" page, which follows the SWIFT IBAN
+# registry (A20). GR, DE, GB, FR, IT, ES, NL, BE, NO, MT, CH, PL, CY were spot-checked
+# against the registry; the remaining 76 entries are UNVERIFIED against the registry
+# itself.
+IBAN_LENGTHS: dict[str, int] = {
+    "AL": 28, "AD": 24, "AT": 20, "AZ": 28, "BH": 22, "BY": 28, "BE": 16, "BA": 20,
+    "BR": 29, "BG": 22, "BI": 27, "CR": 22, "HR": 21, "CY": 28, "CZ": 24, "DK": 18,
+    "DJ": 27, "DO": 28, "TL": 23, "EG": 29, "SV": 28, "EE": 20, "FK": 18, "FO": 18,
+    "FI": 18, "FR": 27, "GE": 22, "DE": 22, "GI": 23, "GR": 27, "GL": 18, "GT": 28,
+    "HN": 28, "HU": 28, "IS": 26, "IQ": 23, "IE": 22, "IL": 23, "IT": 27, "JO": 30,
+    "KZ": 20, "XK": 20, "KW": 30, "LV": 21, "LB": 28, "LY": 25, "LI": 21, "LT": 20,
+    "LU": 20, "MT": 31, "MR": 27, "MU": 30, "MC": 27, "MD": 24, "MN": 20, "ME": 22,
+    "NL": 18, "NI": 28, "MK": 19, "NO": 15, "OM": 23, "PK": 24, "PS": 29, "PL": 28,
+    "PT": 25, "QA": 29, "RO": 24, "RU": 33, "LC": 32, "SM": 27, "ST": 25, "SA": 24,
+    "RS": 22, "SC": 31, "SK": 24, "SI": 19, "SO": 23, "ES": 24, "SD": 18, "SE": 24,
+    "CH": 21, "TN": 24, "TR": 26, "UA": 29, "AE": 23, "GB": 22, "VA": 22, "VG": 24,
+    "YE": 30,
+}
 
 
 def iban_ok(iban: str) -> bool:
-    """15-34 characters, 2 letters + 2 digits + letters/digits, ISO 13616 mod-97 == 1"""
-    if not (IBAN_MIN_LEN <= len(iban) <= IBAN_MAX_LEN):
-        return False
+    """Country in IBAN_LENGTHS at its exact length, 2 letters + 2 digits + letters/digits, ISO 13616 mod-97 == 1 (A20)"""
     if not IBAN_SHAPE.fullmatch(iban):
+        return False
+    if len(iban) != IBAN_LENGTHS.get(iban[:2]):
         return False
 
     # ISO 13616 / ISO 7064 MOD 97-10 (sure):
