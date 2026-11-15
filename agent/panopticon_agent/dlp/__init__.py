@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .validators import afm_ok, amka_ok, card_ok, iban_ok
+from .validators import IBAN_MIN_LEN, afm_ok, amka_ok, card_ok, iban_ok
 
 
 @dataclass(frozen=True)
@@ -50,12 +50,15 @@ def find_cards(text: str) -> list[str]:
 
 # --- scan() and its detectors (T2a) ---
 
-# IBAN candidate: 2 capital letters, 2 digits, then capital letters and digits with
-# single spaces allowed between them ("GR16 0110 1250 ..." or written together).
-# (?<![A-Za-z0-9]) means it doesn't start in the middle of a word or number.
-# " ?" before each character allows one space, never two, and never a trailing space.
-# Source: the T2a card and the architecture doc's DLP table. Sure it is the card's rule.
-IBAN_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9])+")
+# IBAN candidate: 2 letters and 2 digits (not preceded by a letter or digit), then
+# 11 to 30 more letters/digits with at most one space or dash before each one.
+# That bounds each candidate to 15-34 letters/digits (IBAN_MIN_LEN to IBAN_MAX_LEN),
+# so a failed start in long text does bounded work before moving on.
+# Capitals or lowercase are accepted here and uppercased before iban_ok().
+# Source: T2a card ("New IBAN rule") and ISO 13616 length bounds (15-34). Sure.
+IBAN_CANDIDATE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}(?:[ -]?[A-Za-z0-9]){11,30}"
+)
 
 # AFM: exactly 9 digits, AMKA: exactly 11 digits, neither glued to another digit.
 # (?<![0-9]) and (?![0-9]) do the "not glued" part, so a 12-digit number is not an AFM.
@@ -77,22 +80,34 @@ def _card_matches(text: str) -> list[Match]:
 
 
 def _iban_matches(text: str) -> list[Match]:
-    """Valid IBANs with their positions; value in capitals with no spaces."""
+    """Valid IBANs with their positions; value in capitals with no spaces or dashes."""
     found = []
-    for m in IBAN_CANDIDATE.finditer(text):
+    pos = 0
+    while m := IBAN_CANDIDATE.search(text, pos):
         raw = m.group()
-        # A capital word right after the IBAN ("... 695 OK") looks like one more group
-        # and breaks the checksum. So if the whole candidate fails, drop the last
-        # space-separated group and try again, until it passes or nothing is left to drop.
-        # iban_ok itself refuses anything shorter than 15 characters.
+        # A word or a second IBAN right after the first looks like more groups and
+        # breaks the checksum. Try the whole candidate (up to 34 letters/digits), then
+        # shorter ones cut at the last space or dash down to 15 letters/digits.
+        matched = False
         while True:
-            value = raw.replace(" ", "")
+            value = raw.replace(" ", "").replace("-", "").upper()
+            if len(value) < IBAN_MIN_LEN:
+                break
             if iban_ok(value):
-                found.append(Match("iban", value, m.start(), m.start() + len(raw)))
+                end = m.start() + len(raw)
+                found.append(Match("iban", value, m.start(), end))
+                pos = end
+                matched = True
                 break
-            if " " not in raw:
+            cut = max(raw.rfind(" "), raw.rfind("-"))
+            if cut == -1:
                 break
-            raw = raw[:raw.rindex(" ")]
+            raw = raw[:cut]
+
+        # If no prefix passed, move on one position so a failed start like "FY26"
+        # never hides a real IBAN behind it.
+        if not matched:
+            pos = m.start() + 1
     return found
 
 
