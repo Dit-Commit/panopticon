@@ -1,32 +1,198 @@
-"""mitmproxy addon on 127.0.0.1:8899. Hooks: http_connect, request, websocket_message. Decrypts AI domains only.
+"""mitmproxy addon on 127.0.0.1:8899: the proxy pipeline (T6b).
 
-Dev run:  mitmdump --listen-host 127.0.0.1 -p 8899 --flow-detail 0 -s panopticon_agent/proxy_addon.py
+For every request to an AI tool: body text (extract.body) -> dlp.scan() ->
+policy.decide() -> act (pass or 403) -> event (events.py) -> outbox (SQLite queue).
+Only hosts in policy["ai_tool_domains"] are touched; everything else passes as it came.
+
+Why it is built this way:
+- The addon gets `sync` and `outbox` passed in (A41): mitmproxy runs inside our own
+  process, so the policy, the agent id and the hash key are read from the one Sync
+  object, never from disk a second time. Tests pass fakes.
+- The policy is `sync.policy` once the server has sent one, else `fallback_policy`
+  (the example policy, A10). It is read again on every hook, so a new policy
+  applies at once.
+- Blocking never waits for the server (A42): before register there are no events,
+  but a 403 is still a 403.
+- A hook never raises (A50 (1)). mitmproxy catches an exception from an addon,
+  logs it and carries on, which would forward the request unscanned. So any
+  exception counts as "scan failed" and fail_mode decides.
+- Nothing from the body or the Host header goes into a log line or an event:
+  tool, the policy's domain, method, action and category counts only
+  (AGENTS.md, "Data and privacy"; A50 (3)).
+
+Hooks used: http_connect, request. websocket_message (Q-3), tls_failed_client (B2)
+and client_connected (T11) are not in T6b.
+
+Dev run (A41: example policy, no outbox, logs only):
+    mitmdump --listen-host 127.0.0.1 -p 8899 --flow-detail 0 -s panopticon_agent/proxy_addon.py
 """
 import json
+import logging
+import time
+from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import unquote_plus
+from typing import Any
 
 from mitmproxy import http
 
-from panopticon_agent.dlp import find_cards
+from panopticon_agent.dlp import Match, scan
+from panopticon_agent.events import ai_access_event, dlp_match_event
+from panopticon_agent.extract.body import body_text
+from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
 
-# Temporary: the example policy from the contract. Later sync.py downloads the real one.
-POLICY_FILE = Path(__file__).resolve().parents[2] / "contract/examples/policy-effective.json"
-POLICY = json.loads(POLICY_FILE.read_text())
+logger = logging.getLogger(__name__)
+
+# Architecture doc ("scan at most 10 MB", T6b card). A bigger body is not scanned and
+# follows fail_mode. Sure: project constant, not a measured limit.
+MAX_SCAN_BYTES = 10 * 1024 * 1024
+
+# A43: at most one allowed-use ai_access event per tool every 5 minutes. Sure (decided).
+AI_ACCESS_EVERY = 300.0
+
+# A45 / architecture doc ("Working with the agent"): the browser extension sets this
+# header when it has already scanned and reported the prompt. Header names in
+# mitmproxy's Headers are case-insensitive (checked in the venv, mitmproxy 12.3.1:
+# "x-panopticon-ext" in headers is True for "X-Panopticon-Ext"). Sure.
+EXT_HEADER = "X-Panopticon-Ext"
+
+# A9: only these methods carry a prompt body. Sure (decided).
+SCANNED_METHODS = ("POST", "PUT", "PATCH")
+
+# A10: the example policy from the contract, used by the dev run below.
+EXAMPLE_POLICY_FILE = Path(__file__).resolve().parents[2] / "contract/examples/policy-effective.json"
+
+
+class ScanFailed(Exception):
+    """The body can't be scanned (too big, can't be decoded, streamed). fail_mode decides."""
+
+
+def normalise_host(host: str) -> str:
+    """'ChatGPT.com.:443' -> 'chatgpt.com' (A47): lowercase, no :port, no trailing dot."""
+    host = host.strip().lower()
+    # Drop a :port. A host with more than one ":" is a bare IPv6 address, which is
+    # never an AI domain; leave it as it is.
+    if host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    # A trailing dot is the DNS root: "chatgpt.com." is the same name as "chatgpt.com".
+    return host.rstrip(".")
+
+
+def match_host(host: str, policy: dict) -> tuple[str, str] | None:
+    """'api.chatgpt.com' -> ('ChatGPT', 'chatgpt.com'): the tool and the policy domain
+    that matched. None if the host isn't an AI tool.
+
+    A host belongs to a tool when it equals one of its domains or is a subdomain (A8).
+    Both sides are normalised (A47); an empty domain never matches (B28), otherwise
+    "" would match every host that ends in a dot.
+    """
+    host = normalise_host(host)
+    if not host:
+        return None
+    for tool, domains in policy["ai_tool_domains"].items():
+        for domain in domains:
+            d = normalise_host(domain)
+            if not d:
+                continue
+            if host == d or host.endswith("." + d):
+                return tool, d
+    return None
 
 
 def tool_for_host(host: str, policy: dict) -> str | None:
     """'chatgpt.com' -> 'ChatGPT'. None if the host isn't an AI tool."""
-    for tool, domains in policy["ai_tool_domains"].items():
-        for d in domains:
-            if host == d or host.endswith("." + d):
-                return tool
+    found = match_host(host, policy)
+    return found[0] if found else None
+
+
+def find_tool(request: http.Request, policy: dict) -> tuple[str, str] | None:
+    """The (tool, policy domain) of a request, from its real target and its Host header.
+
+    A50 (3): flow.request.host is where mitmproxy actually connects (the CONNECT
+    target, or the server of the decrypted tunnel); the Host header (HTTP/2:
+    :authority) is whatever the client wrote and can be faked. If either one is an
+    AI tool, the request is treated as that tool; the real target is tried first.
+    Checked in the venv (mitmproxy 12.3.1): with a Host header "example.org" on a
+    flow to chatgpt.com, .host is "chatgpt.com", .host_header and .pretty_host are
+    "example.org"; reading http.py, pretty_host prefers the header.
+    """
+    for candidate in (request.host, request.host_header):
+        if candidate:
+            found = match_host(candidate, policy)
+            if found:
+                return found
     return None
 
 
-def block(flow: http.HTTPFlow, reason: str) -> None:
-    """Answer the request ourselves, so it never reaches the AI server."""
+def first_content_type(request: http.Request) -> str:
+    """The first Content-Type header, or "" (A50 (6)).
+
+    mitmproxy's headers.get() joins repeated headers with ", " (checked in the venv,
+    mitmproxy 12.3.1: two Content-Type headers give "a/json, b"), which no media
+    type parser recognises. get_all() returns them one by one.
+    """
+    values = request.headers.get_all("content-type")
+    return values[0] if values else ""
+
+
+def is_json_type(content_type: str) -> bool:
+    """application/json or any "+json" type (RFC 6839, 3.1). Same rule as extract.body."""
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type == "application/json" or media_type.endswith("+json")
+
+
+def read_body(request: http.Request, content_type: str) -> str:
+    """The request body as text. Raises ScanFailed when it is too big or can't be decoded.
+
+    How mitmproxy decodes (checked in the venv, mitmproxy 12.3.1, by running
+    tutils.treq flows and reading mitmproxy/http.py, net/http/headers.py and
+    net/encoding.py):
+    - raw_content is the bytes as sent; None when the body was streamed and never
+      held, so there is nothing to scan.
+    - get_content(strict=True) undoes Content-Encoding (gzip, deflate, br, zstd) and
+      raises ValueError for a broken or unknown encoding. (strict=False would hand
+      back the compressed bytes silently.)
+    - get_text(strict=True) decodes the charset: a BOM first, then the Content-Type
+      charset, then utf-8 for json/html/xml/js/css, else latin-1. It raises
+      ValueError when the bytes don't fit, and returns *bytes* for a bytes-to-bytes
+      "charset" such as identity or quoted-printable (it only casts the result).
+    - Its ValueError message contains the first bytes of the body
+      (net/encoding.py: repr(encoded)[:10]), so the exception is never logged.
+
+    A50 (2): JSON is always UTF-8 (RFC 8259, 8.1), whatever charset says; the AI
+    server reads it as UTF-8, so we decode the bytes as UTF-8 ourselves and never
+    use get_text for JSON. Other types go through get_text, and anything that isn't
+    a str comes back as ScanFailed.
+
+    The size is checked on the raw bytes and again after decompression
+    (unverified: a compression bomb is still decompressed in memory once).
+    """
+    raw = request.raw_content
+    if raw is None or len(raw) > MAX_SCAN_BYTES:
+        raise ScanFailed()
+    try:
+        content = request.get_content(strict=True)
+        if content is None or len(content) > MAX_SCAN_BYTES:
+            raise ScanFailed()
+        if is_json_type(content_type):
+            return content.decode("utf-8")
+        text = request.get_text(strict=True)
+    except ValueError as exc:  # mitmproxy's decode errors, and UnicodeDecodeError (a ValueError)
+        raise ScanFailed() from exc
+    if not isinstance(text, str):
+        raise ScanFailed()
+    return text
+
+
+def refuse(flow: http.HTTPFlow, reason: str) -> None:
+    """Answer the request ourselves with a 403, so it never reaches the AI server.
+
+    Setting flow.response in a request or http_connect hook makes mitmproxy answer
+    the client without contacting the server (mitmproxy docs, "Event Hooks"; the
+    T1 addon already blocked this way). Not re-checked against a live mitmdump in
+    T6b (AGENTS.md: no long-running proxy); the tests only see flow.response set.
+    reason must never contain content from the body.
+    """
     flow.response = http.Response.make(
         403,
         json.dumps({"error": f"Blocked by Panopticon: {reason}"}),
@@ -35,43 +201,215 @@ def block(flow: http.HTTPFlow, reason: str) -> None:
 
 
 class PanopticonAddon:
-    def http_connect(self, flow: http.HTTPFlow) -> None:
-        """Called when a client asks to open a tunnel (CONNECT host:443), before any TLS.
-        Blocked tools are refused here, so we never even connect to them."""
-        host = flow.request.pretty_host
-        tool = tool_for_host(host, POLICY)
-        if tool is None:
-            return
+    """The mitmproxy hooks. One object per process; mitmproxy calls its methods."""
 
-        if decide(POLICY, tool, []) == "blocked":
-            print(f"[{tool}] CONNECT {host} -> blocked at connect")
-            flow.response = http.Response.make(403, b"Blocked by Panopticon")
+    def __init__(
+        self,
+        *,
+        sync: Any,
+        outbox: EventQueue | None,
+        now: Callable[[], float] = time.time,
+        fallback_policy: dict | None = None,
+    ) -> None:
+        # sync: anything with .policy, .agent_id and .hash_key (the real Sync, or a fake)
+        self._sync = sync
+        self._outbox = outbox
+        self._now = now  # the clock for the ai_access cap; tests pass a fake one
+        self._fallback_policy = fallback_policy
+        # tool -> when its last allowed-use ai_access event was due (A43, A49)
+        self._last_access: dict[str, float] = {}
+
+    # --- helpers ---
+
+    def _policy(self) -> dict | None:
+        """The synced policy if there is one, else the fallback (A10, A41)."""
+        policy = self._sync.policy if self._sync is not None else None
+        return policy if policy is not None else self._fallback_policy
+
+    def _credentials(self, kind: str, tool: str) -> tuple[str, str] | None:
+        """(agent_id, hash_key) if an event can be queued now.
+
+        Not registered yet or no outbox: None, and one WARNING without content (A42).
+        """
+        agent_id = self._sync.agent_id if self._sync is not None else None
+        hash_key = self._sync.hash_key if self._sync is not None else None
+        if self._outbox is None or agent_id is None or hash_key is None:
+            logger.warning("%s event for %s skipped: agent not registered or no outbox", kind, tool)
+            return None
+        return agent_id, hash_key
+
+    def _access_event(self, policy: dict, tool: str, domain: str, action: str) -> None:
+        """Queue an ai_access event (no DLP fields)."""
+        creds = self._credentials("ai_access", tool)
+        if creds is None or self._outbox is None:
+            return
+        agent_id, _hash_key = creds
+        self._outbox.put(ai_access_event(
+            agent_id=agent_id,
+            policy_version=policy["policy_version"],
+            ai_tool=tool,
+            domain=domain,
+            action_taken=action,
+        ))
+
+    def _match_event(self, policy: dict, tool: str, domain: str, action: str,
+                     text: str, matches: list[Match], others: list[Match]) -> None:
+        """Queue a dlp_match event: counts, masked snippet, keyed hash (events.py).
+
+        others: matches outside the policy's categories, masked in the snippet but
+        not counted (A46, A50 (4)).
+        """
+        creds = self._credentials("dlp_match", tool)
+        if creds is None or self._outbox is None:
+            return
+        agent_id, hash_key = creds
+        self._outbox.put(dlp_match_event(
+            agent_id=agent_id,
+            policy_version=policy["policy_version"],
+            hash_key=hash_key,
+            ai_tool=tool,
+            domain=domain,
+            action_taken=action,
+            text=text,
+            matches=matches,
+            also_mask=others,
+        ))
+
+    def _scan_failed(self, flow: http.HTTPFlow, hook: str, why: str) -> None:
+        """A50 (1): the scan failed or the hook broke: fail_mode decides (A3 rule 2).
+
+        Sends an ai_access event with the action taken. If even this step raises
+        (policy or outbox broken), the flow is refused: a hook must never end with
+        an unscanned request on its way upstream.
+        """
+        try:
+            policy = self._policy()
+            if policy is None:
+                return
+            found = find_tool(flow.request, policy)
+            if found is None:
+                return  # not AI: leave it
+            tool, domain = found
+            action = decide(policy, tool, [], scan_failed=True)
+            logger.info("[%s] %s %s -> %s (scan failed: %s)", tool, hook, domain, action, why)
+            if action == "blocked":
+                refuse(flow, "the request could not be scanned")
+            self._access_event(policy, tool, domain, action)
+        except Exception as exc:  # noqa: BLE001 - last line of defence, see docstring
+            logger.error("%s hook: fail_mode handling failed (%s); request refused",
+                         hook, type(exc).__name__)
+            refuse(flow, "the request could not be scanned")
+
+    # --- hooks: each one wraps its body so nothing reaches mitmproxy's error handler ---
+
+    def http_connect(self, flow: http.HTTPFlow) -> None:
+        """A client asks to open a tunnel (CONNECT host:443), before any TLS."""
+        try:
+            self._http_connect(flow)
+        except Exception as exc:  # noqa: BLE001 - A50 (1); only the class is logged
+            logger.error("http_connect hook failed (%s)", type(exc).__name__)
+            self._scan_failed(flow, "CONNECT", type(exc).__name__)
 
     def request(self, flow: http.HTTPFlow) -> None:
-        """Called by mitmproxy for every request, before it is sent to the server."""
-        host = flow.request.pretty_host
-        tool = tool_for_host(host, POLICY)
-        if tool is None:
-            return                  # not AI: leave it
+        """Called for every decrypted request, before it is sent to the server."""
+        try:
+            self._request(flow)
+        except Exception as exc:  # noqa: BLE001 - A50 (1); only the class is logged
+            logger.error("request hook failed (%s)", type(exc).__name__)
+            self._scan_failed(flow, flow.request.method, type(exc).__name__)
 
-        # Only requests with a body can contain a prompt
-        if flow.request.method not in ("POST", "PUT", "PATCH"):
-            return                  # GET = loading the page, nothing to scan
+    # --- hook bodies ---
 
-        body = flow.request.get_text(strict=False) or ""
+    def _http_connect(self, flow: http.HTTPFlow) -> None:
+        """Blocked tools are refused here, so nothing is decrypted for them (A4).
+        Allowed tools get an ai_access 'logged' at most once per AI_ACCESS_EVERY (A43)."""
+        policy = self._policy()
+        if policy is None:
+            return
+        found = find_tool(flow.request, policy)
+        if found is None:
+            return  # not AI: leave it
+        tool, domain = found
 
-        # Web forms are URL-encoded ("4111+1111" / "%20"): decode them first
-        if "x-www-form-urlencoded" in flow.request.headers.get("content-type", ""):
-            body = unquote_plus(body)
+        action = decide(policy, tool, [])
+        if action == "blocked":
+            refuse(flow, f"{tool} is not allowed")
+            logger.info("[%s] CONNECT %s -> blocked", tool, domain)
+            self._access_event(policy, tool, domain, "blocked")  # every time (A43)
+            return
 
-        categories = ["credit_card"] if find_cards(body) else []
+        # Allowed use: report it, but not more often than AI_ACCESS_EVERY per tool.
+        # The time is recorded when the event is due, even if it is skipped for not
+        # being registered, so the A42 warning is capped the same way (A49).
+        now = self._now()
+        last = self._last_access.get(tool)
+        if last is None or now - last >= AI_ACCESS_EVERY:
+            self._last_access[tool] = now
+            logger.info("[%s] CONNECT %s -> logged", tool, domain)
+            self._access_event(policy, tool, domain, "logged")
 
-        action = decide(POLICY, tool, categories)
-        print(f"[{tool}] {flow.request.method} {host}{flow.request.path} -> {action}")
+    def _request(self, flow: http.HTTPFlow) -> None:
+        policy = self._policy()
+        if policy is None:
+            return
+        req = flow.request
+        found = find_tool(req, policy)
+        if found is None:
+            return  # not AI: leave it
+        tool, domain = found
+
+        # A50 (5): the tool may have been blocked after its tunnel opened (a new
+        # policy mid-session). Refuse anything on it: any method, header or not.
+        if decide(policy, tool, []) == "blocked":
+            refuse(flow, f"{tool} is not allowed")
+            logger.info("[%s] %s %s -> blocked (tool)", tool, req.method, domain)
+            self._access_event(policy, tool, domain, "blocked")
+            return
+
+        if req.method not in SCANNED_METHODS:
+            return  # A9: a GET loads a page, no prompt
+
+        # A45: the extension already scanned and reported this one. Remove the header
+        # so the AI server never sees it. (Known bypass, see the backlog.)
+        if EXT_HEADER in req.headers:
+            del req.headers[EXT_HEADER]
+            logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
+            return
+
+        content_type = first_content_type(req)
+        try:
+            body = read_body(req, content_type)
+        except ScanFailed:
+            self._scan_failed(flow, req.method, "body too big or not decodable")
+            return
+
+        text = body_text(content_type, body)
+        found_matches = scan(text)
+        # A46: only categories the policy lists are counted and decide the action.
+        # A50 (4): the rest are still masked in the snippet.
+        matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
+        others = [m for m in found_matches if m.category not in policy["dlp_categories"]]
+        categories = sorted({m.category for m in matches})
+
+        action = decide(policy, tool, categories)
+        if action == "redacted":
+            action = "blocked"  # A44: no rewriting before T7, so fail safe
+
+        counts = {c: sum(1 for m in matches if m.category == c) for c in categories}
+        logger.info("[%s] %s %s -> %s %s", tool, req.method, domain, action, counts)
 
         if action == "blocked":
-            block(flow, f"{tool} / {categories or 'tool not allowed'}")
-        # "warned" and "logged": let it through for now (tray notification comes later)
-        # "redacted": needs masking which does not exist now
+            refuse(flow, f"{tool} / {', '.join(categories)}")
+        # "warned" and "logged" pass; the warn notification is T8.
 
-addons = [PanopticonAddon()]
+        if matches:
+            self._match_event(policy, tool, domain, action, text, matches, others)
+
+
+def _dev_addon() -> PanopticonAddon:
+    """`mitmdump -s` run (A41): the example policy, no sync, no outbox, logs only."""
+    policy = json.loads(EXAMPLE_POLICY_FILE.read_text())
+    return PanopticonAddon(sync=None, outbox=None, fallback_policy=policy)
+
+
+addons = [_dev_addon()]

@@ -198,11 +198,16 @@ def ai_access_event(*, agent_id: str, policy_version: int, ai_tool: str, domain:
 def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_tool: str,
                     domain: str, action_taken: str, text: str, matches: list[Match],
                     process: str | None = None, event_id: str | None = None,
-                    occurred_at: datetime | None = None) -> dict:
+                    occurred_at: datetime | None = None,
+                    also_mask: list[Match] | None = None) -> dict:
     """Sensitive data was found in what went to an AI tool.
 
     text and matches stay in memory: only the counts, the masked snippet and the
     hash go into the event.
+
+    also_mask (A50): other matches found in the same text, e.g. categories the
+    policy doesn't list (A46). They are masked in redacted_snippet only; the
+    counts and content_hash come from matches alone.
     """
     # The contract wants at least one entry in dlp_matches for a dlp_match event
     if not matches:
@@ -219,7 +224,7 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
         "process": process,
         "action_taken": action_taken,
         "dlp_matches": count_by_category(matches),
-        "redacted_snippet": redacted_snippet(text, matches),
+        "redacted_snippet": redacted_snippet(text, matches + (also_mask or [])),
         "content_hash": content_hash(matches, hash_key),
         "policy_version": policy_version,
     }

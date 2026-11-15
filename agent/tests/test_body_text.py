@@ -1,0 +1,174 @@
+"""T6a: extracting text from JSON and form request bodies (panopticon_agent/extract/body.py).
+
+The tests follow the T6a card in docs/TASKS.md, one test per row of its test list.
+They check JSON walking, JSON escape decoding (fixing B14), form decoding, nested
+JSON-in-string walking (Gemini's f.req), and fallback to raw text on malformed or
+overly deep JSON.
+
+All test values are published examples or made up.
+"""
+import json
+import time
+from urllib.parse import quote_plus
+
+from panopticon_agent.dlp import Match, scan
+from panopticon_agent.extract.body import MAX_JSON_DEPTH, body_text
+
+
+def test_json_collects_string_values():
+    # JSON strings are collected in document order and joined with "\n"
+    raw = '{"a": "one", "b": {"c": "two"}, "d": ["three"]}'
+    assert body_text("application/json", raw) == "one\ntwo\nthree"
+
+
+def test_json_chatgpt_shape():
+    # ChatGPT-style nested messages/content/parts JSON yields the prompt string
+    payload = {
+        "messages": [
+            {
+                "content": {
+                    "parts": ["my IBAN GR16 0110 1250 0000 0001 2300 695"]
+                }
+            }
+        ]
+    }
+    text = body_text("application/json", json.dumps(payload))
+    assert "GR16 0110 1250 0000 0001 2300 695" in text
+
+
+def test_json_escapes_are_decoded():
+    # B14: a JSON \n escape becomes a real newline so scan() finds the sk- key after it
+    key = "sk-proj-TEST0123456789abcdefXYZ"
+    raw = '{"p": "key:\\n' + key + '"}'
+    text = body_text("application/json", raw)
+    assert "\n" in text
+    assert "\\n" not in text
+    start = text.index(key)
+    assert scan(text) == [Match("api_key", key, start, start + len(key))]
+
+
+def test_json_numbers_are_kept():
+    # Numeric JSON values (int/float) are converted with str() and included in the text
+    raw = '{"card": 4111111111111111}'
+    text = body_text("application/json", raw)
+    assert "4111111111111111" in text
+
+
+def test_json_keys_and_literals_left_out():
+    # Object keys, booleans, and null are excluded from the extracted text
+    raw = '{"secret_key_name": true, "x": null}'
+    assert body_text("application/json", raw) == ""
+
+
+def test_form_values_are_decoded():
+    # application/x-www-form-urlencoded decodes + and %XX in field values
+    raw = "prompt=card+4111+1111+1111+1111&x=%20ok"
+    text = body_text("application/x-www-form-urlencoded", raw)
+    assert "card 4111 1111 1111 1111" in text
+
+
+def test_form_value_with_json_inside_json_string():
+    # Gemini-style f.req form field containing JSON with a string that is itself JSON
+    inner_json_str = '[null,"[[\\"my afm 123456783\\"]]"]'
+    raw = "f.req=" + quote_plus(inner_json_str)
+    text = body_text("application/x-www-form-urlencoded", raw)
+    assert "my afm 123456783" in text
+
+
+def test_content_type_with_charset():
+    # Content-Type with parameters (e.g. charset=utf-8) is still recognised as JSON
+    raw = '{"prompt": "hello world"}'
+    assert body_text("application/json; charset=utf-8", raw) == "hello world"
+
+
+def test_invalid_json_is_scanned_raw():
+    # Truncated/invalid JSON falls back to returning the raw body unchanged
+    raw = '{"p": "4111 1111 1111 1111"'
+    assert body_text("application/json", raw) == raw
+
+
+def test_too_deep_json_is_scanned_raw():
+    # JSON nested deeper than MAX_JSON_DEPTH (20) returns the raw body without raising RecursionError
+    assert MAX_JSON_DEPTH == 20
+    raw = "[" * 10_000 + '"x"' + "]" * 10_000
+    assert body_text("application/json", raw) == raw
+
+
+def test_plain_and_multipart_unchanged():
+    # text/plain, multipart/form-data, and empty content-type return the body unchanged
+    raw = '{"not": "walked"} and card 4111 1111 1111 1111'
+    for content_type in ("text/plain", "multipart/form-data; boundary=x", ""):
+        assert body_text(content_type, raw) == raw
+
+
+# --- Fix round for T6a (decision A48) ----------------------------------------
+
+
+def test_unclosed_quote_with_escapes_is_fast():
+    # A48: unclosed quote followed by many escaped quotes stays linear, under 1 second total
+    body_chatgpt = json.dumps(
+        {"messages": [{"content": {"parts": ['[log] "' + '\\"word\\" ' * 5000]}}]}
+    )
+    body_truncated = '{"a": "' + '\\"' * 20000
+    body_form = 'p="' + '\\"' * 20000
+
+    t0 = time.monotonic()
+    body_text("application/json", body_chatgpt)
+    body_text("application/json", body_truncated)
+    body_text("application/x-www-form-urlencoded", body_form)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.0
+
+
+def test_form_without_equals_keeps_text():
+    # A48: a form segment without "=" still keeps its URL-decoded text
+    t1 = body_text("application/x-www-form-urlencoded", "4111+1111+1111+1111")
+    assert "4111 1111 1111 1111" in t1
+
+    t2 = body_text("application/x-www-form-urlencoded", "a=1&4111+1111+1111+1111")
+    assert "1" in t2
+    assert "4111 1111 1111 1111" in t2
+
+
+def test_form_body_that_is_json_is_walked():
+    # A48: a form-typed body that is actually JSON is walked and its strings scanned
+    text = body_text("application/x-www-form-urlencoded", '{"prompt": "4111 1111 1111 1111"}')
+    assert "4111 1111 1111 1111" in text
+    start = text.index("4111 1111 1111 1111")
+    assert scan(text) == [Match("credit_card", "4111111111111111", start, start + 19)]
+
+
+def test_numbers_keep_their_exact_text():
+    # A48: numbers in forms and JSON keep their exact text without float rounding or overflow
+    t_form = body_text("application/x-www-form-urlencoded", "x=4111111111111111.123456783")
+    assert "4111111111111111.123456783" in t_form
+
+    t_float = body_text("application/json", '{"x": 4111111111111111.123456783}')
+    assert "4111111111111111.123456783" in t_float
+
+    t_long = body_text("application/json", '{"x": 4111111111111111110.0}')
+    assert "4111111111111111110.0" in t_long
+
+    t_exp = body_text("application/json", '{"x": 4111111111111111e500}')
+    assert "4111111111111111e500" in t_exp
+
+
+def test_huge_integer_does_not_break_parsing():
+    # A48: a 5,000-digit integer does not make json.loads fail and fall back to raw JSON
+    key = "sk-proj-TEST0123456789abcdefXYZ"
+    raw = '{"big": ' + "9" * 5000 + ', "p": "key:\\n' + key + '"}'
+    text = body_text("application/json", raw)
+    assert "\n" in text
+    assert "\\n" not in text
+    start = text.index(key)
+    assert scan(text) == [Match("api_key", key, start, start + len(key))]
+
+
+def test_inner_json_with_leading_space_is_walked():
+    # A48: an inner JSON string with leading whitespace is still walked so escapes decode
+    key = "sk-proj-TEST0123456789abcdefXYZ"
+    raw = json.dumps({"p": ' {"k": "key:\\n' + key + '"}'})
+    text = body_text("application/json", raw)
+    start = text.index(key)
+    assert scan(text) == [Match("api_key", key, start, start + len(key))]
+
