@@ -20,9 +20,11 @@ Why it is built this way:
   which would otherwise send our own sync through our own mitmproxy.
 - One state file, mode 0600, written via temp file + rename (A33): no new dependency,
   and a crash never leaves half a file. The OS keyring is in the backlog.
-- Everything the server says is checked before it is used: register answer, heartbeat
-  answer, policy (A37), and the 200 answer to an event batch (B20).
-- On a 401 the token is dropped and the agent registers again on the next tick (A36).
+- Everything from the server or the state file is checked before it is used (A40):
+  register answer and state file (one check for both), heartbeat answer, policy
+  (A37, A40), and the 200 answer to an event batch (B20).
+- On a 401 the token is dropped and the agent registers again REGISTER_RETRY
+  seconds later (A36, A40).
 - Privacy (AGENTS.md): no log line holds the token, the hash_key, a response body or
   an exception message; only status codes, URLs paths we built, and exception class names.
 
@@ -71,6 +73,10 @@ HTTP_TIMEOUT = 10.0
 # Source: register-response.schema.json, hash_key "pattern": "^[0-9a-f]{64}$". Sure.
 _HASH_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 
+# agent_id is a lowercase UUID.
+# Source: common.schema.json, $defs/uuid "pattern". Sure.
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
 # The token has at least 32 characters.
 # Source: register-response.schema.json, token "minLength": 32. Sure.
 _TOKEN_MIN_LEN = 32
@@ -89,6 +95,14 @@ POLICY_REQUIRED_KEYS = (
     "heartbeat_seconds",
     "coach_message",
 )
+
+# Allowed values in a policy (A40).
+# Source: policy.schema.json $defs/effective (heartbeat_seconds "minimum": 30,
+# "maximum": 300) and common.schema.json ($defs/policy_mode, $defs/fail_mode). Sure.
+HEARTBEAT_MIN = 30
+HEARTBEAT_MAX = 300
+POLICY_MODES = ("monitor", "warn", "redact", "block")
+FAIL_MODES = ("open", "closed")
 
 # Length limits from the contract; longer values are cut so the body still validates.
 # Source: register-request.schema.json (hostname 128, os_version 64, os_user 254) and
@@ -207,24 +221,61 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _valid_register_answer(body: Any) -> bool:
-    """A 201 body we can use: agent_id, token, hash_key (64 hex) and policy_version."""
+def _is_version(value: Any) -> bool:
+    """A policy_version: an int >= 1 (contract: "type": "integer", "minimum": 1)."""
+    return _is_int(value) and value >= 1
+
+
+def _is_str_list(value: Any) -> bool:
+    """A list whose items are all strings (an empty list counts)."""
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _valid_credentials(body: Any) -> bool:
+    """A40: the register answer, and the state file, both hold these four values.
+    One check for both, so a state file can never hold what register would refuse:
+    - agent_id: a UUID (common.schema.json, $defs/uuid pattern); it goes into URLs,
+      so "../other" or "" must never get through;
+    - token: a string of at least 32 characters (register-response.schema.json);
+    - hash_key: 64 lowercase hex characters (register-response.schema.json);
+    - policy_version: an int >= 1.
+    fullmatch, not match: with match, "$" also accepts a trailing newline."""
     return (
         isinstance(body, dict)
-        and isinstance(body.get("agent_id"), str) and body["agent_id"] != ""
+        and isinstance(body.get("agent_id"), str) and bool(_UUID_RE.fullmatch(body["agent_id"]))
         and isinstance(body.get("token"), str) and len(body["token"]) >= _TOKEN_MIN_LEN
-        and isinstance(body.get("hash_key"), str) and bool(_HASH_KEY_RE.match(body["hash_key"]))
-        and _is_int(body.get("policy_version"))
+        and isinstance(body.get("hash_key"), str) and bool(_HASH_KEY_RE.fullmatch(body["hash_key"]))
+        and _is_version(body.get("policy_version"))
     )
 
 
 def _valid_policy(body: Any) -> bool:
-    """A37: every required key of policy#effective and an integer policy_version."""
-    return (
-        isinstance(body, dict)
-        and all(key in body for key in POLICY_REQUIRED_KEYS)
-        and _is_int(body["policy_version"])
-    )
+    """A40 (extends A37): a policy is used only when every value has the shape T6 and
+    policy.decide() rely on. Ranges and enums from policy.schema.json $defs/effective and
+    common.schema.json. bool never counts as an int (_is_int)."""
+    if not isinstance(body, dict):
+        return False
+    if not all(key in body for key in POLICY_REQUIRED_KEYS):
+        return False
+    if not _is_version(body["policy_version"]):
+        return False
+    # 30-300 s. Also stops a huge number (10**400) that float() can't convert.
+    seconds = body["heartbeat_seconds"]
+    if not (_is_int(seconds) and HEARTBEAT_MIN <= seconds <= HEARTBEAT_MAX):
+        return False
+    if body["mode"] not in POLICY_MODES or body["fail_mode"] not in FAIL_MODES:
+        return False
+    for key in ("allowed_ai_tools", "blocked_ai_tools", "dlp_categories"):
+        if not _is_str_list(body[key]):
+            return False
+    # Tool name -> a non-empty list of hostnames. The PAC file is built from it.
+    domains = body["ai_tool_domains"]
+    if not isinstance(domains, dict):
+        return False
+    for tool, hosts in domains.items():
+        if not isinstance(tool, str) or not _is_str_list(hosts) or len(hosts) == 0:
+            return False
+    return isinstance(body["coach_message"], str)
 
 
 def _valid_batch_answer(body: Any) -> bool:
@@ -307,10 +358,11 @@ class Sync:
             self._next_heartbeat = now
 
         if now >= self._next_heartbeat:
-            self._next_heartbeat = now + self._heartbeat_interval()
             newer_version = self._heartbeat()
             if newer_version is not None:
                 self._pull_policy()
+            # Scheduled after the pull (A40), so a new heartbeat_seconds applies at once.
+            self._next_heartbeat = now + self._heartbeat_interval()
 
         # Only with a token: without one send() can only fail, and every failure
         # would push the queued events further back (outbox backoff).
@@ -332,7 +384,7 @@ class Sync:
             logger.warning("register: no answer (%s); retry in %.0f s", type(exc).__name__, REGISTER_RETRY)
             return False
 
-        if status != 201 or not _valid_register_answer(answer):
+        if status != 201 or not _valid_credentials(answer):
             self._next_register = now + REGISTER_RETRY
             # Status only: the body could carry a token.
             logger.warning("register failed (status %d); retry in %.0f s", status, REGISTER_RETRY)
@@ -351,11 +403,10 @@ class Sync:
     # --- heartbeat (contract only, unverified against the server) ---
 
     def _heartbeat_interval(self) -> float:
-        """heartbeat_seconds of the cached policy, else HEARTBEAT_DEFAULT."""
+        """heartbeat_seconds of the cached policy, else HEARTBEAT_DEFAULT. A cached
+        policy has passed _valid_policy, so the value is an int from 30 to 300 (A40)."""
         if self._policy is not None:
-            seconds = self._policy.get("heartbeat_seconds")
-            if _is_int(seconds) and seconds > 0:
-                return float(seconds)
+            return float(self._policy["heartbeat_seconds"])
         return float(HEARTBEAT_DEFAULT)
 
     def _heartbeat(self) -> int | None:
@@ -381,7 +432,8 @@ class Sync:
         if status == 401:
             self._drop_token("heartbeat")
             return None
-        if status != 200 or not isinstance(answer, dict) or not _is_int(answer.get("policy_version")):
+        # The answer's policy_version must be an int >= 1 (heartbeat.schema.json; A40).
+        if status != 200 or not isinstance(answer, dict) or not _is_version(answer.get("policy_version")):
             logger.warning("heartbeat failed (status %d)", status)
             return None
 
@@ -410,7 +462,7 @@ class Sync:
             logger.warning("policy pull failed (status %d)", status)
             return
         if not _valid_policy(answer):
-            # The old policy stays (A37). No body in the log.
+            # The old policy stays (A37, A40). No body in the log.
             logger.warning("policy pull: answer is not a valid effective policy; keeping the old one")
             return
 
@@ -448,15 +500,18 @@ class Sync:
     # --- token and state file (A33, A36) ---
 
     def _drop_token(self, where: str) -> None:
-        """A36: forget the token; the next tick registers again (same hostname and
-        os_user, so the server keeps the agent_id, per openapi.yaml)."""
+        """A36: forget the token and register again (same hostname and os_user, so the
+        server keeps the agent_id, per openapi.yaml).
+        A40: wait REGISTER_RETRY first. Without the wait, a server that always answers
+        401 would get a register and a heartbeat every second, and events would never go."""
         self._token = None
-        self._next_register = 0.0
-        logger.warning("%s: 401, registering again on the next tick", where)
+        self._next_register = self._now() + REGISTER_RETRY
+        logger.warning("%s: 401, registering again in %.0f s", where, REGISTER_RETRY)
 
     def _load_state(self) -> None:
-        """Read the state file if there is one. A file with an agent_id, token and
-        hash_key means registered: no register call."""
+        """Read the state file if there is one. Credentials that pass the same check as a
+        register answer (A40) mean registered: no register call. Anything else: the file
+        is ignored and the agent registers again."""
         if not self._state_path.exists():
             return
         try:
@@ -465,19 +520,24 @@ class Sync:
             # Treated as "no state": the agent registers again. No content logged.
             logger.warning("state file unreadable (%s); registering again", type(exc).__name__)
             return
-        if not isinstance(state, dict):
-            logger.warning("state file is not a JSON object; registering again")
+        # A40: the same check as a register answer. An empty token, a hash_key that
+        # isn't hex or an agent_id that isn't a UUID would otherwise count as registered.
+        if not _valid_credentials(state):
+            logger.warning("state file has invalid values; registering again")
             return
 
-        if all(isinstance(state.get(key), str) for key in ("agent_id", "token", "hash_key")):
-            self._agent_id = state["agent_id"]
-            self._token = state["token"]
-            self._hash_key = state["hash_key"]
-        if _is_int(state.get("policy_version")):
-            self._policy_version = state["policy_version"]
-        if _valid_policy(state.get("policy")):
-            self._policy = state["policy"]
-            self._policy_version = self._policy["policy_version"]
+        self._agent_id = state["agent_id"]
+        self._token = state["token"]
+        self._hash_key = state["hash_key"]
+        self._policy_version = state["policy_version"]
+        # The cached policy gets the same check as a pulled one (A40). A bad one is
+        # left out; the first heartbeat then pulls a fresh one.
+        policy = state.get("policy")
+        if _valid_policy(policy):
+            self._policy = policy
+            self._policy_version = policy["policy_version"]
+        elif policy is not None:
+            logger.warning("cached policy in the state file is invalid; pulling a new one")
 
     def _save_state(self) -> None:
         """Write the whole state to a temp file in the same folder, mode 0600, then
