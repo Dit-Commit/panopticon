@@ -11,18 +11,21 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | – | DLP tier 1: credit cards | done (before this board) | | Evgenii | Evgenii |
 | – | PAC server, proxy block at `CONNECT` and on card match | done (before this board), `pac.py` and `proxy_addon.py` have no tests | | | Evgenii |
 | T1 | Tests for `build_pac` and `tool_for_host` (existing code) | done (merged Sun 15 Nov; reviewed by Antigravity `t4`, Gemini 4 Argon) | | Antigravity (`t3`, Claude Opus 5.5) | – (code exists) |
-| T2 | DLP tier 1: `iban`, `afm`, `amka`, `api_key`, `email`, and one `scan(text) -> list[category]` entry point | card needed | | | |
+| T2a | DLP tier 1: `scan(text) -> list[Match]` with `credit_card`, `iban`, `afm`, `amka` | reviewed (Antigravity `t4`: matches the card, but `scan()` misses some IBANs); second fix round (A20): tests `94b480b`, code `ae134be`, 92 passed; reviewed by Claude Code (herdr `t1f`, Opus 5.5): approve; leftovers to A21, B9, B12; rebased onto `main` Sun 15 Nov (head `27fff19`, was `ae134be`; backup branch `backup/T2a-before-rebase`), 99 passed; done (merged Sun 15 Nov, `527686c`) | | Claude Code (`t5`) | Antigravity (`t6`, Claude Opus 5.5) |
+| T2b | DLP tier 1: `api_key` (known prefixes, A18) and `email` | test list approved (Sun 15 Nov), A22–A26; tests `1158f03`, `f0c3822`, `3606d78`; code `0f1388a`; 119 passed; reviewed by Antigravity `t1k` (approve; overlap leak found → A27); fix round (A27): tests `e068e28`, code `6c058ef`, 125 passed; reviewed by Antigravity `t1m`: approve, leftovers B17–B19; done (merged Sun 15 Nov, `f2e080c`) | T2a (branch starts from the rebased T2a branch; merge T2a first) | Antigravity (herdr `t1d`, Gemini 4 Argon) | Claude Code (herdr `t1h`, Opus 5.5) |
 | T3 | `events.py`: build `ai_access` and `dlp_match` payloads, validated against `contract/` | done (merged Sun 15 Nov; two review rounds by Antigravity `t4`, Gemini 4 Argon) | Q-8, Q-9 (as recommended) | Claude Code (`t5`, Fable 5.2) | Antigravity (`t6`, Claude Opus 5.5) |
-| T4 | `queue.py`: SQLite queue, batch flush with backoff | card needed | T3 | | |
-| T5 | `sync.py`: register, heartbeat, policy pull, send batches | card needed | T4; the server must accept requests (ask Dimitris) | | |
-| T6 | Proxy emits events and uses the synced policy instead of the example file | card needed | T3, T5 | | |
+| T4 | `outbox.py` (was `queue.py`, A32): SQLite queue, batch flush with backoff | test list approved (Sun 15 Nov), A28–A32; tests `cf3a33a`, `4ba7119` (cap row corrected); code `a4c2a4d`; 144 passed; reviewed by Antigravity `t1n`: approve, leftovers B20–B23; done (merged Sun 15 Nov) | T3 | Antigravity (herdr `t1d`) | Claude Code (herdr `t1h`) |
+| T5 | `sync.py`: register, heartbeat, policy pull, send batches (covers B20) | test list approved (Sun 15 Nov), A33–A38; tests `0ec5eac`, `dca0f73` (proxy row corrected), `8010374` (A39); code `be375b4`, `b9de37f`; 170 passed; reviewed by Antigravity `t1q`: approve, but 401 loop and bad-policy crash found → A40, B24–B27; fix round (A40): tests `9c4872b`, `37cb8d3`, code `c925a67`, 175 passed; reviewed by Antigravity `t1r`: approve, leftovers B28–B30; done (merged Sun 15 Nov) | T4; server endpoints beyond register **unverified** (ask Dimitris) | Antigravity (herdr `t1d`) | Claude Code (herdr `t1h`) |
+| T6a | `extract/body.py`: text out of JSON and form bodies (fixes B14) | card written, **test list waiting for Evgenii** | | | |
+| T6b | Proxy uses `scan()`, the synced policy and the outbox; emits events (covers B28, Q-6) | card written, **test list and Q-25 to Q-30 waiting for Evgenii** | T5, T6a | | |
 | T7 | `warned` and `redacted` in the proxy | blocked | Q-1, Q-2 | | |
 | T8 | `tray.py`: notifications for warn, redact, block | card needed | Q-1 | | |
 | T9 | `localscan.py`: `POST /scan`, `POST /scan-file` for the extension | card needed | T2; agree the shape with Steve | | |
 | T10 | `osconf/`: system proxy, CA install (commands mocked in tests) | card needed | | | |
 | T11 | `proc.py`, `local_ai.py`, `mcp_scan.py` | card needed | | | |
 | T12 | `extract/`: text from PDF, Office, images (OCR); DLP tier 2 (Presidio) | card needed | dependency approval | | |
-| T13 | `__main__.py`: start PAC server, proxy, sync loop and tray together | card needed | T5, T8 | | |
+| T13 | `__main__.py`: start PAC server, proxy, sync loop and tray together | card needed; **must cover B25, B26** (catch every exception from `Sync.tick()`; monotonic scheduling) | T5, T8 | | |
+| T14 | `events.py`: mask per category (A19) | done (merged Sun 15 Nov; reviewed by Claude Code `t5`) | | Claude Code (`t2`) | Antigravity (`t3`, Gemini 4 Argon) |
 
 ---
 
@@ -145,6 +148,524 @@ Rules added: a character is masked if **any** match masks it, judged on the orig
 | `test_hash_keeps_repeated_values` | two matches with the same value | equals the manual HMAC of `"v\nv"`, and differs from the hash of one (may already pass) |
 | `test_occurred_at_drops_fraction_of_second` | `09:41:07.500000` UTC | `"2026-11-16T09:41:07Z"` (may already pass) |
 | `test_match_repr_hides_value` | the card `Match` | the digits appear in neither `repr(match)` nor `str([match])` |
+
+### T2a: `scan()` and the checksum detectors
+
+**Files:**
+- Test writer: `agent/tests/test_validators.py`, `agent/tests/test_scan.py` (both new).
+- Implementer: `agent/panopticon_agent/dlp/__init__.py`, `agent/panopticon_agent/dlp/validators.py`. Leave `find_cards`, `luhn_ok`, `card_ok` and `Match` as they are (the proxy and `tests/test_dlp.py` use them).
+
+**Relies on:** A6, A7, A13, A16, A17. Rules from the DLP table in `docs/Panopticon_Architecture.html`.
+
+**Interface:**
+```python
+# panopticon_agent/dlp/validators.py   (pure; input is already normalised: no spaces, IBAN in capitals)
+def iban_ok(iban: str) -> bool    # 15-34 characters, 2 letters + 2 digits + letters/digits, ISO 13616 mod-97 == 1
+def afm_ok(digits: str) -> bool   # 9 digits, not all zeros; (sum of digit i x 2^(9-i), i = 1..8) mod 11 mod 10 == digit 9
+def amka_ok(digits: str) -> bool  # 11 digits, the first 6 a real date DDMMYY, Luhn passes on all 11
+
+# panopticon_agent/dlp/__init__.py
+def drop_overlaps(matches: list[Match]) -> list[Match]   # A17: longer wins, tie -> earlier start; result sorted by start
+def scan(text: str) -> list[Match]                        # every detector, then drop_overlaps
+```
+
+**Rules the tests pin down:**
+- `Match.value` is normalised: card, AFM, AMKA as digits only; IBAN in capitals with no spaces. `start`/`end` cover the raw text, separators included.
+- Card: as `find_cards` today (A7).
+- IBAN candidate: 2 capital letters, 2 digits, then capital letters and digits, with single spaces allowed between them. If the whole candidate fails mod-97, drop the last space-separated group and try again, down to 15 characters (so a capital word after the IBAN doesn't hide it).
+- AFM: exactly 9 digits, AMKA: exactly 11 digits, neither glued to another digit.
+- Test values: IBANs `GR16 0110 1250 0000 0001 2300 695`, `DE89 3704 0044 0532 0130 00`, `GB82 WEST 1234 5698 7654 32` (the published examples from the IBAN registry); AFM `123456783` (made up, passes the check); AMKA `01018012342` (made up: 1 Jan 1980, passes Luhn); card `4111 1111 1111 1111`. **The AFM formula is the standard one but unverified against an official source: say so in the code comment.**
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_iban_ok_accepts_registry_examples` | the three IBANs without spaces | `True` each |
+| `test_iban_ok_rejects_wrong_check_digit` | `GR1601101250000000012300696` | `False` |
+| `test_iban_ok_rejects_wrong_shape` | 14 characters; 35 characters; starts with digits; lowercase | `False` each |
+| `test_afm_ok_accepts_valid` | `123456783` | `True` |
+| `test_afm_ok_rejects_wrong_check_digit` | `123456789` | `False` |
+| `test_afm_ok_rejects_all_zeros_and_wrong_length` | `000000000`, 8 digits, 10 digits, letters | `False` each |
+| `test_amka_ok_accepts_valid` | `01018012342` | `True` |
+| `test_amka_ok_rejects_impossible_date` | `32028012345` (32 February; passes Luhn) | `False` |
+| `test_amka_ok_rejects_bad_luhn` | `01018012343` | `False` |
+| `test_amka_ok_rejects_wrong_length` | 10 digits, 12 digits | `False` each |
+| `test_scan_finds_card` | `"card 4111 1111 1111 1111 exp 09/28"` | one `Match("credit_card", "4111111111111111", 5, 24)` |
+| `test_scan_finds_iban_with_spaces` | `"IBAN GR16 0110 1250 0000 0001 2300 695 thanks"` | one `iban` match, value `GR1601101250000000012300695`, `text[start:end]` is the spaced IBAN |
+| `test_scan_finds_iban_without_spaces` | the same IBAN written together | one `iban` match |
+| `test_scan_finds_iban_before_capital_word` | `"GR16 0110 1250 0000 0001 2300 695 OK"` | one `iban` match that ends at `695` |
+| `test_scan_finds_afm` | `"ΑΦΜ 123456783"` | one `afm` match, value `123456783` |
+| `test_scan_finds_amka` | `"ΑΜΚΑ 01018012342"` | one `amka` match |
+| `test_scan_ignores_lookalikes` | `"order 123456789, tel 6912345678, ref 4111111111111112"` | `[]` |
+| `test_scan_number_glued_to_digits_is_not_afm` | a valid AFM inside a 12-digit number | no `afm` match |
+| `test_scan_returns_matches_in_text_order` | AMKA, then card, then IBAN in one text | three matches, sorted by `start` |
+| `test_scan_iban_is_not_also_a_card` | the Greek IBAN with spaces | exactly one match, category `iban` |
+| `test_scan_empty_text` | `""` | `[]` |
+| `test_drop_overlaps_longer_wins` | hand-built matches (0, 19) and (15, 24) | only (0, 19) |
+| `test_drop_overlaps_tie_keeps_earlier` | (0, 9) and (5, 14) | only (0, 9) |
+| `test_drop_overlaps_keeps_separate_matches` | (0, 5) and (5, 10) (touching, not overlapping) | both, sorted by `start` |
+| `test_find_cards_unchanged` | the card text | `find_cards` still returns `["4111111111111111"]` |
+
+**Fix round for T2a (started by the advisor on Evgenii's standing answer from T3, "fix before merge"; the new IBAN rule is the advisor's proposal and Evgenii has not read it yet):** same branch. Tests: Claude Code `t5`. Code: Antigravity `t3` (Gemini 4 Argon), because `t6` ran out of quota. Review: Claude Code `t2`. The review showed the IBAN candidate rule on this card is too weak: a second IBAN right after the first is missed, so is an IBAN after a token like `FY26`, a lowercase IBAN and one written with dashes; and a long text in capitals makes the retry loop slow.
+
+New IBAN rule (replaces the candidate rule above):
+- A candidate may start at every place where 2 letters and 2 digits begin and the character before is not a letter or digit. Capitals or lowercase.
+- From there take letters and digits, with a single space or a single dash allowed between them, up to 34 letters/digits (the longest IBAN).
+- Try the whole candidate, then shorter ones cut at a space or dash, down to 15 letters/digits. The first that passes `iban_ok` is the match.
+- If none passes, move on one position and look again, so a failed start never hides an IBAN after it. After a match, continue after its end.
+- `Match.value` is in capitals without separators. `iban_ok` is unchanged.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_finds_two_ibans_in_a_row` | the Greek IBAN, a space, `DE89 3704 0044 0532 0130 00` | two `iban` matches with the two values |
+| `test_scan_finds_iban_after_code_like_token` | `"FY26 GR16 0110 1250 0000 0001 2300 695"` | one `iban` match starting at 5 |
+| `test_scan_finds_lowercase_iban` | `"gr16 0110 1250 0000 0001 2300 695"` | one match, value `GR1601101250000000012300695` |
+| `test_scan_finds_iban_with_dashes` | `"GR16-0110-1250-0000-0001-2300-695"` | one match, same value |
+| `test_scan_long_capital_text_is_fast` | `"FY26 " + "REPORT " * 5000` | `[]`, in under 1 second |
+| `test_scan_afm_inside_iban_is_reported_once` | `"GB77 WEST 123456783 AB"` (made up: an IBAN-shaped value with a valid AFM inside) | exactly one match, category `iban`, (0, 22) (already passes; pins A17 inside `scan`) |
+| `test_afm_ok_check_digit_zero_when_remainder_is_ten` | `100000090` (made up; its sum mod 11 is 10) | `True` (already passes; pins the `mod 10`) |
+| change `test_scan_finds_iban_without_spaces` and `test_scan_finds_amka` | they check only the category | also check `value`, `start`, `end` |
+
+Not in this round (backlog B9, B10): IBAN glued to capital letters, double spaces or a line break inside an IBAN, AFM/AMKA written with spaces or dashes.
+
+**Second fix round for T2a (A20, decided by Evgenii after the second review):** same branch. Tests: Claude Code `t5`. Code: Antigravity `t3` (Gemini 4 Argon). Review: Claude Code (herdr `t1f`; approved, see A21 and B12). The "New IBAN rule" above is replaced by this one.
+
+IBAN rule (A20):
+- `validators.py` gets a table `IBAN_LENGTHS`: country code -> total length. `iban_ok` now also needs the country to be in the table and the length to be exactly that country's; then mod-97 as before.
+- Detector: a candidate may start wherever 2 letters + 2 digits begin and the character before is not an ASCII letter or digit (capitals or lowercase). The 2 letters must be a country in the table. Take exactly that country's number of letters/digits, with a single space or a single dash allowed between them. The character after the last one must not be an ASCII letter or digit (A21). One try: if it is not there or `iban_ok` fails, move on one position. After a match, continue after its end.
+- The table (89 countries; copied on Sun 15 Nov 2026 from the "IBAN formats by country" table on Wikipedia's "International Bank Account Number" page, which follows the SWIFT IBAN registry; GR, DE, GB, FR, IT, ES, NL, BE, NO, MT, CH, PL, CY spot-checked by the advisor, the rest **unverified** against the registry itself; say so in the comment):
+
+```
+AL=28 AD=24 AT=20 AZ=28 BH=22 BY=28 BE=16 BA=20 BR=29 BG=22 BI=27 CR=22 HR=21 CY=28 CZ=24
+DK=18 DJ=27 DO=28 TL=23 EG=29 SV=28 EE=20 FK=18 FO=18 FI=18 FR=27 GE=22 DE=22 GI=23 GR=27
+GL=18 GT=28 HN=28 HU=28 IS=26 IQ=23 IE=22 IL=23 IT=27 JO=30 KZ=20 XK=20 KW=30 LV=21 LB=28
+LY=25 LI=21 LT=20 LU=20 MT=31 MR=27 MU=30 MC=27 MD=24 MN=20 ME=22 NL=18 NI=28 MK=19 NO=15
+OM=23 PK=24 PS=29 PL=28 PT=25 QA=29 RO=24 RU=33 LC=32 SM=27 ST=25 SA=24 RS=22 SC=31 SK=24
+SI=19 SO=23 ES=24 SD=18 SE=24 CH=21 TN=24 TR=26 UA=29 AE=23 GB=22 VA=22 VG=24 YE=30
+```
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_iban_ok_rejects_unknown_country` | `XX3901101250000000012300695` (passes mod-97; `XX` is no country) | `False` |
+| `test_iban_ok_rejects_wrong_length_for_country` | `GR560110125000000001230069` (26 characters, passes mod-97; GR is 27) | `False` |
+| `test_iban_ok_accepts_norway_15` | `NO9386011117947` | `True` |
+| `test_iban_lengths_table_spot_check` | `IBAN_LENGTHS` | GR 27, DE 22, GB 22, NO 15, MT 31; 89 entries; every length between 15 and 34 |
+| `test_scan_reference_number_before_iban` | `"WN45 6233 3780 GR16 0110 1250 0000 0001 2300 695"` | one `iban`, the Greek value, `start == 15`, `end` at the end of the text |
+| `test_scan_ignores_iban_lookalikes` | `"FY26 REPORT ON SALES AND MARKETING COSTS"`, `"4da60990-bd0d-8cfe-ee59-b397cd751e08"`, `"AB12-3456-7890-1234-5678"` | `[]` each |
+| `test_scan_finds_norwegian_iban` | `"NO93 8601 1117 947 thanks"` | one `iban` at (0, 18) |
+| `test_scan_iban_glued_to_letters_is_not_found` | the Greek IBAN written together, followed directly by `OK` | `[]` (known gap, backlog B9) |
+| change `test_scan_afm_inside_iban_is_reported_once` | the old value is 19 characters, no longer a GB IBAN | text becomes `"GB77 WEST 123456783 ABCDE"` (22 letters/digits), one `iban` at (0, 25) |
+| change `test_scan_long_capital_text_is_fast` | the old input was fast even with the slow code | input becomes `("GR12 " + "C " * 30) * 1500`, `[]` in under 1 second |
+| tighten `test_scan_finds_two_ibans_in_a_row`, `..._lowercase_iban`, `..._with_dashes`, `..._after_code_like_token` | they don't check everything | each also checks `value`, `start` and `end` |
+
+### T2b: `api_key` and `email` detectors
+
+**Branch:** `agent/T2b-apikey-email`, from `agent/T2a-scan-checksum` after its rebase onto `main` (`27fff19`), in the worktree `.worktrees/T2b`. Merge T2a before T2b.
+
+**Files:**
+- Test writer: `agent/tests/test_scan.py` (add the tests below; nothing else in it), `agent/tests/test_events.py` (add the two snippet tests at the end of the list).
+- Implementer: `agent/panopticon_agent/dlp/__init__.py` (two detectors, added to `scan()`), `agent/panopticon_agent/events.py` (one row in `VISIBLE_ENDS`, A25). `validators.py` is not touched: neither category has a checksum.
+
+**Relies on:** A13 (Match), A17 (overlaps), A18 (`api_key` = known prefixes only), A19 (masking; "`api_key` gets its own row with T2b"), Q-9 (hash of `Match.value`). Rows `api_key` and `email` of the DLP table in `docs/Panopticon_Architecture.html`. Decided: A22–A25 (were Q-10 to Q-13 below, all as recommended).
+
+**Interface:** no new public function. `scan(text)` now also returns `Match("api_key", ...)` and `Match("email", ...)`; tests go through `scan()` and `redacted_snippet()` only.
+
+**Rules the tests pin down:**
+
+`api_key`: one regex per prefix. A key may not start right after a letter, digit, `_` or `-` (so `task-…`, `desk-…` and `mask-…` never start a key), and may not be followed by one of those (so a key is taken whole). `Match.value` is the key exactly as written (keys are case-sensitive).
+
+| Prefix | Rest of the key | Source / sure? |
+|---|---|---|
+| `sk-` (OpenAI; also covers `sk-ant-`, `sk-proj-`) | 20 or more of `[A-Za-z0-9_-]`, **at least one digit** (A22) | Architecture doc lists the prefix; the 20 minimum and the digit rule are ours. Real lengths (OpenAI 48+, Anthropic ~100) **unverified** |
+| `AKIA` (AWS access key id) | exactly 16 of `[0-9A-Z]` | Architecture doc; AWS IAM docs (20-character key id). Sure |
+| `ghp_` (GitHub classic token) | exactly 36 of `[A-Za-z0-9]` | GitHub blog "Behind GitHub's new authentication token formats" (2021). **Unverified** length |
+| `github_pat_` (GitHub fine-grained) | 20 or more of `[A-Za-z0-9_]` | Prefix from GitHub docs; minimum is ours. **Unverified** |
+| `xoxb-`, `xoxa-`, `xoxp-` (Slack) | 20 or more of `[A-Za-z0-9-]` | Prefix from the architecture doc; minimum is ours. **Unverified** |
+| `AIza` (Google API key) | exactly 35 of `[A-Za-z0-9_-]` | Common secret-scanner rule (39 characters in all). **Unverified** against Google docs |
+
+`email`: local part `[A-Za-z0-9._%+-]+`, then `@`, then one or more labels each followed by a dot (a label is letters/digits/dashes, not starting or ending with a dash, at most 63), then a top-level domain of **2 to 63 letters** (A23). Not started right after a local-part character, so a long run of letters with no `@` is scanned once (speed test). A sentence's final `.` is not part of the match. `Match.value` is the address in **lowercase** (A24).
+
+Test values: AWS's documented example key `AKIAIOSFODNN7EXAMPLE`; every other key is made up and contains `TEST` (e.g. `sk-proj-TEST0123456789abcdefXYZ`, `ghp_TESTONLY` + 28 zeros, `AIza` + `TESTONLY` + 27 zeros, `xoxb-0000000000-TESTONLYexample`). Emails use `example.com` / `example.org` (reserved for documentation, RFC 2606).
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_finds_openai_key` | `"export OPENAI_KEY=sk-proj-TEST0123456789abcdefXYZ"` | one `api_key`, value the whole key, `start` at the `s` of `sk-`, `end` at the end |
+| `test_scan_finds_anthropic_key` | `"key: sk-ant-api03-TEST0000example0000KEY0000 ok"` | one `api_key` covering the key only |
+| `test_scan_finds_aws_key_id` | `"aws AKIAIOSFODNN7EXAMPLE done"` | one `api_key`, value `AKIAIOSFODNN7EXAMPLE` |
+| `test_scan_finds_github_classic_token` | `ghp_` + 36 made-up characters, in a sentence | one `api_key` |
+| `test_scan_finds_github_fine_grained_token` | `github_pat_` + 30 made-up characters | one `api_key` |
+| `test_scan_finds_slack_token` | `"xoxb-0000000000-TESTONLYexample"` | one `api_key` |
+| `test_scan_finds_google_api_key` | `AIza` + 35 made-up characters | one `api_key` |
+| `test_scan_ignores_sk_words` | `"sk-learn-pipeline-tutorial-notes"`, `"use sk-learn"`, `"task-0123456789abcdefghij"`, `"risk-free-0123456789abcdefghij"` | `[]` each (no digit in the first; too short; glued to a word in the last two) |
+| `test_scan_ignores_wrong_length_fixed_keys` | `AKIA` + 15 characters; `AKIA` + 17 characters; `ghp_` + 35 characters; `AKIA` + 16 with a lowercase letter | `[]` each |
+| `test_scan_card_inside_key_is_reported_once` | `"sk-TEST4111111111111111abcdef"` (made up) | exactly one match, `api_key` (A17: the longer wins) |
+| `test_scan_finds_email` | `"write to jane.doe@example.com today"` | one `email`, value `jane.doe@example.com`, `text[start:end]` the address |
+| `test_scan_email_value_is_lowercase` | `"Jane.Doe@Example.COM"` | value `jane.doe@example.com`, positions cover the raw text |
+| `test_scan_email_without_final_dot` | `"mail jane@example.org."` | `end` is before the final `.` |
+| `test_scan_finds_email_with_subdomain_and_plus` | `"a.b+tag@mail.example.co.uk"` | one `email`, the whole address |
+| `test_scan_ignores_email_lookalikes` | `"@jane"`, `"jane@localhost"`, `"jane@example"`, `"jane@example.c"`, `"jane@example.123"`, `"jane@-example.com"`, `"x @ y.com"` | `[]` each |
+| `test_scan_afm_inside_email_is_reported_once` | `"123456783@example.com"` (made-up AFM as the local part) | exactly one match, `email` |
+| `test_scan_long_text_without_at_is_fast` | `"a" * 200_000`, then `("a." * 100_000)`, then `"x" * 100_000 + "@"` | `[]` each, all three in under 1 second |
+| `test_scan_returns_all_six_categories_in_order` | AMKA, card, IBAN, email, AFM, key in one text | six matches, sorted by `start`, one per category |
+| `test_snippet_api_key_keeps_prefix_and_last_four` (in `test_events.py`) | `"key sk-proj-TEST0123456789abcdefXYZ ok"`, the `api_key` match | `"key sk-****-*******************fXYZ ok"` (A25: `sk` and the last 4 letters/digits visible, dashes kept) |
+| change `test_snippet_nine_char_match_keeps_last_four` and `test_snippet_unknown_category_keeps_last_four` (in `test_events.py`; added Sun 15 Nov, Evgenii approved, found by the test writer) | they use category `api_key` to test the (0, 4) fallback; A25 gives `api_key` (2, 4), which would mask them fully | switch their category to `email` (stays on the fallback, A25); expected strings unchanged; fix the comment that says `api_key` has no row |
+| change `test_snippet_over_160_keeps_the_start` (in `test_events.py`; added Sun 15 Nov, Evgenii approved, found by the implementer) | uses `api_key`, so under A25 the first 2 letters now show | switch its category to `email`; expected string unchanged |
+| `test_snippet_email_keeps_last_four` (in `test_events.py`) | `"to jane@example.com ok"`, the `email` match | `"to ****@******e.com ok"` (fallback (0, 4); `@` and `.` kept; already passes) |
+
+**Questions asked of Evgenii (answered: recommendation taken for all four, now A22–A25):**
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q-10 | `sk-` is also a common word start (`sk-learn`). How do we avoid false alarms? | (a) at least 20 characters after `sk-` and at least one digit; (b) length only; (c) require a context word (`key`, `token`) nearby | (a): random keys almost always contain a digit, words almost never; no context logic (that is tier 2) |
+| Q-11 | "Valid TLD" for `email`: how strict? | (a) 2–63 letters; (b) the full IANA TLD list (~1,450 entries, needs a source and updates) | (a): simple and explainable; `jane@example.c` and `x@y.123` are still rejected |
+| Q-12 | `email` `Match.value`: lowercase or as written? It feeds `content_hash` (Q-9), so Steve's extension must do the same | (a) lowercase all of it; (b) as written | (a): the same address typed twice matches. Add to the Q-9 note for Steve |
+| Q-13 | Masking (A19 promised `api_key` a row): | `api_key` (2, 4) shows the first 2 letters, which for every A18 prefix are part of the fixed prefix (`sk`, `AK`, `gh`, `gi`, `xo`, `AI`), and the last 4, close to the contract's `sk-****…a9f2`; `email` keeps the fallback (0, 4). The contract's shortened forms (`…`, `g***@example.com`) stay in B6/B11 | (2, 4) for `api_key`, no row for `email` |
+
+**Fix round for T2b (A27, decided by Evgenii after the review by Antigravity `t1k`):** same branch and worktree. Tests: Antigravity (`t1d`). Code: Claude Code (`t1h`). Review: a fresh Antigravity session. Files as above; the code change is `drop_overlaps` in `dlp/__init__.py` only.
+
+Rule (A27, replaces A17): sort longest first (same length: earlier start first). Keep a match unless it lies **wholly inside** one already kept (`k.start <= m.start and m.end <= k.end`). An `api_key` is **always** kept. Return sorted by `start`, then longer first. Update the docstring and the `scan()` / module docstring that cite A17.
+
+| Test | Given | Expected |
+|---|---|---|
+| change `test_drop_overlaps_longer_wins` → rename `test_drop_overlaps_partial_overlap_keeps_both` | card (0, 19) and afm (15, 24), handed over afm first | both, sorted by start |
+| change `test_drop_overlaps_tie_keeps_earlier` → rename `test_drop_overlaps_same_length_partial_keeps_both` | afm (0, 9) and afm (5, 14) | both |
+| `test_drop_overlaps_contained_match_is_dropped` | card (0, 19) and afm (5, 14), afm first | only the card |
+| `test_drop_overlaps_never_drops_api_key` | email (0, 40) and api_key (5, 30) | both: email first (same order rule: start, then longer) |
+| `test_scan_key_then_spaced_card_both_found` | `"sk-proj-TEST0123456789abcdef-4111 1111 1111 1111"` | `api_key` (0, 33) and `credit_card` (29, 48); `redacted_snippet(text, scan(text))` is `"sk-****-********************-**** **** **** 1111"` |
+| `test_scan_card_glued_to_email_both_found` | `"4111 1111 1111 1111@mail.example.com"` | `credit_card` (0, 19) and `email` (15, 36); snippet `"**** **** **** ****@****.******e.com"` |
+| `test_scan_key_and_iban_same_length_both_found` | `"sk-proj-TEST0123456789abcdef-GR16 0110 1250 0000 0001 2300 695"` | `api_key` (0, 33) and `iban` (29, 62); snippet `"sk-****-********************-GR16 **** **** **** **** ***0 695"` |
+| `test_scan_key_in_url_credentials_is_reported_as_api_key` | `"https://user:sk-proj-TEST0123456789abcdefXYZ@api.example.com/v1"` | `email` (13, 60) and `api_key` (13, 44), in that order; `count_by_category` has `api_key` 1 |
+
+Unchanged and still expected to pass: `test_scan_card_inside_key_is_reported_once`, `test_scan_afm_inside_email_is_reported_once`, `test_scan_afm_inside_iban_is_reported_once`, `test_scan_iban_is_not_also_a_card` (all wholly-inside cases). Backlog from this review: B13–B16.
+
+### T4: the event queue (never lose an event)
+
+**Goal:** the proxy hands every built event to the queue and moves on. The queue keeps it on disk until the server has taken it, sends in batches the contract allows, and waits longer and longer while the server is down. It does no HTTP itself (A28): `sync.py` (T5) gives it a `send` function.
+
+**Branch:** `agent/T4-queue`, from `main`.
+
+**Files:**
+- Test writer: `agent/tests/test_outbox.py` (new).
+- Implementer: `agent/panopticon_agent/outbox.py` (new); delete the stub `agent/panopticon_agent/queue.py` with `git rm` (A32; nothing imports it).
+
+**Relies on:** A11–A13 (events are plain dicts from `events.py`), A14 (test extra). Contract: `events-batch.schema.json` (1–50 events per request; "send when 50 are queued or 5 seconds after the first one"; on 200 "remove accepted and duplicate ids … drop rejected ones and log them"). Architecture doc, `queue.py` row: table `pending(event_id, body, attempts, next_try)`, backoff 5 s to 5 min, "the server drops duplicates". Decided: A28–A32 (were Q-14 to Q-18 below, all as recommended).
+
+**Interface:**
+```python
+# panopticon_agent/outbox.py
+BATCH_MAX = 50          # contract: maxItems 50
+BATCH_WAIT = 5.0        # seconds; contract: "5 seconds after the first one"
+BACKOFF_FIRST = 5.0     # seconds; architecture doc
+BACKOFF_MAX = 300.0     # seconds (5 min); architecture doc
+QUEUE_CAP = 10_000      # rows; ours (A30)
+
+class BatchRejected(Exception):
+    """send() raises this for a 400: the server will never take this batch (A31)."""
+
+class EventQueue:
+    def __init__(self, path: str | Path, *, now: Callable[[], float] = time.time) -> None
+    def put(self, event: dict) -> None          # store; same event_id twice -> stored once
+    def pending_count(self) -> int
+    def flush(self, send: Callable[[list[dict]], dict]) -> int
+        # Sends at most ONE batch, if one is due; returns how many events left the queue.
+        # send(batch) returns the parsed 200 body {"accepted", "duplicates", "rejected"},
+        # raises BatchRejected for a 400, raises anything else for "try later"
+        # (no network, timeout, 401, 429, 5xx).
+```
+
+**Rules the tests pin down:**
+- **Storage:** one SQLite file at `path`, table `pending(event_id TEXT PRIMARY KEY, body TEXT, created REAL, attempts INTEGER, next_try REAL)`. `body` is the event as JSON, exactly as handed in. Events survive closing and reopening the file. Each call opens its own connection (A29), so the proxy thread and the sync loop can both use the queue.
+- **When a batch is due:** take the due rows (`next_try <= now`), oldest first (by `created`), at most 50. Send them if there are 50, or if the oldest has waited at least 5 s since `put`. Otherwise send nothing.
+- **On a 200:** the whole batch leaves the queue (accepted, duplicates and rejected alike). For each rejected one, log a warning with its `event_id` and the server's `error` text, and nothing from the body.
+- **On `BatchRejected` (400):** drop the batch and log its `event_id`s at error level (A31).
+- **On any other exception:** keep the batch; each of its rows gets `attempts + 1` and `next_try = now + min(5 × 2^(attempts − 1), 300)`, so the waits are 5, 10, 20, 40, 80, 160, 300, 300 … s. Log one warning with the exception's class name only (an exception message could carry a URL or a body).
+- **Cap:** when a `put` would make more than 10,000 rows, delete the oldest first and log how many were dropped (A30).
+- **Privacy:** nothing from an event body reaches a log line. (Bodies are already masked, but the rule in AGENTS.md is "no matched value or snippet in a log".)
+
+**Test list (approve before writing):** every test uses a file under pytest's `tmp_path`, a fake clock (`now` returns a number the test sets) and a fake `send` that records what it got. Events are built with `events.dlp_match_event` / `ai_access_event` from the example policy values, so they are real contract events.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_put_then_pending_count` | 3 events put | `pending_count() == 3` |
+| `test_put_same_event_id_twice_stores_once` | the same event put twice | `pending_count() == 1` |
+| `test_events_survive_reopen` | 2 events put, queue object dropped, a new `EventQueue` on the same file | `pending_count() == 2`, and a flush sends both, unchanged |
+| `test_flush_on_empty_queue_sends_nothing` | empty queue | `send` not called, returns 0 |
+| `test_flush_waits_five_seconds_for_a_small_batch` | 1 event put at t=0 | flush at t=4.9: `send` not called; at t=5.0: called with that one event |
+| `test_flush_sends_at_once_when_fifty_are_queued` | 50 events put at t=0 | flush at t=0 sends all 50 |
+| `test_flush_sends_at_most_fifty_oldest_first` | 60 events put at t=0, 1, 2 … | first flush at t=100 sends the first 50 in put order; `pending_count() == 10` |
+| `test_sent_event_equals_what_was_put` | one `dlp_match` event | the dict `send` gets equals the dict put and validates against `agent-event.schema.json` |
+| `test_ok_response_removes_whole_batch` | 3 events, `send` returns `{"accepted": 2, "duplicates": 1, "rejected": []}` | flush returns 3; `pending_count() == 0` |
+| `test_rejected_events_are_dropped_and_logged_by_id` | 2 events, `send` rejects one with `"error": "bad domain"` | both gone; the log (caplog, WARNING) has that `event_id` and `bad domain`; the event's `redacted_snippet` text is in no log line |
+| `test_batch_rejected_drops_batch_and_logs_ids` | `send` raises `BatchRejected` | queue empty; every `event_id` of the batch in an ERROR log line |
+| `test_send_failure_keeps_events` | `send` raises `ConnectionError` | flush returns 0; `pending_count()` unchanged |
+| `test_failure_log_has_no_exception_message` | `send` raises `ConnectionError("http://srv/?q=SECRETTEXT")` | a WARNING mentions `ConnectionError`; `SECRETTEXT` is in no log line |
+| `test_backoff_waits_five_seconds_after_first_failure` | 1 event due at t=5, `send` fails at t=5 | flush at t=9.9: not called; at t=10: called |
+| `test_backoff_doubles_up_to_five_minutes` | `send` always fails; flush exactly when due, 9 times | the gaps between calls are 5, 10, 20, 40, 80, 160, 300, 300 s |
+| `test_success_after_failure_empties_queue` | fail once, then succeed at the next due time | queue empty |
+| `test_new_events_are_not_held_back_by_an_old_failure` | event A fails at t=5 (waits until t=10); event B put at t=6 | flush at t=11.5: one batch with A and B (both due, A first) |
+| `test_cap_drops_oldest` | `QUEUE_CAP` patched to 3 (monkeypatch), 5 events put | 3 left, the 3 newest; two WARNINGs (the 4th and 5th `put`), each saying 1 was dropped. (Corrected Sun 15 Nov by the advisor after the test writer's question: puts come one at a time, so no single put drops 2; A30 unchanged) |
+| `test_put_from_two_threads` | 2 threads put 100 events each into one queue | `pending_count() == 200` |
+
+**Questions asked of Evgenii (answered: recommendation taken for all five, now A28–A32):**
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q-14 | Who does the HTTP? | (a) the queue takes a `send(batch) -> dict` function; `sync.py` (T5) provides the real one; (b) `queue.py` makes the request itself | (a): the queue is tested without a server or a network library, and all HTTP (token, URL, 401 handling) stays in one module |
+| Q-15 | Threads: the proxy puts events from mitmproxy's thread, the sync loop flushes from another | (a) a new SQLite connection per call (SQLite does the locking); (b) one shared connection plus a `threading.Lock`; (c) puts go through an in-memory `queue.Queue` to one writer thread | (a): no shared state and no extra thread; a few ms per call is nothing next to a network request |
+| Q-16 | The server is down for days: does the queue grow forever? | (a) cap at 10,000 rows, drop the oldest, log how many; (b) no cap; (c) cap at 500 like the extension | (a): about 10–20 MB at most; a demo or a laptop never fills its disk, and the loss is logged |
+| Q-17 | A whole batch gets a 400 (malformed request) | (a) drop the batch and log its ids; (b) keep it and back off | (a): a 400 never passes on retry, and keeping it would block every newer event behind it forever (the oldest-first batch would fail again and again) |
+| Q-18 | mitmproxy puts `panopticon_agent/` first on `sys.path` while it loads the addon (checked: `mitmproxy/addons/script.py:31`). So an `import queue` that runs during that load gets our file instead of the standard library's `queue`. Today it is masked because the standard `queue` is already imported by then (**unverified** that this always holds) | (a) rename to `outbox.py` now, while nothing imports it; (b) keep `queue.py` | (a): a cheap rename removes a trap that would fail in a confusing way; update the architecture doc's module table later |
+
+### T5: `sync.py`, talking to the server
+
+**Goal:** the agent enrolls itself once, says "I'm alive" every 30 s, picks up a newer policy when the server has one, and gives the outbox (T4) the `send` function that posts event batches. Everything the server says is checked before it is used, and the token never reaches a log.
+
+**Branch:** `agent/T5-sync`, from `main`.
+
+**Files:**
+- Test writer: `agent/tests/test_sync.py` (new).
+- Implementer: `agent/panopticon_agent/sync.py` (today a one-line stub). Nothing else: `outbox.py` is used, not changed.
+
+**Relies on:** A28 (the outbox gets `send` from here), A31 (`BatchRejected` for a 400), B20 (check the 200 body), A10 (the example policy stays the fallback until T6 wires the cached one in). Contract: `openapi.yaml` (sensor API), `register-request`, `register-response`, `heartbeat`, `events-batch`, `policy#effective` schemas, README rule 3 (sensors send strictly, responses may gain fields). Decided: A33–A38 (were Q-19 to Q-24 below, all as recommended).
+
+**Server status (checked Sun 15 Nov, read-only):** `server/main.go:54` has `POST /api/agents/register` and `/api/health`. Heartbeat, policy and events are in the contract but **not in the server yet**: everything here is tested against the contract with a fake transport; the live run waits for Dimitris.
+
+**Interface:**
+```python
+# panopticon_agent/sync.py
+SERVER_URL_DEFAULT = "http://localhost:3000"   # contract: openapi.yaml servers
+AGENT_VERSION = "0.1.0"                         # must match ^\d+\.\d+\.\d+$ (register-request)
+HEARTBEAT_DEFAULT = 30                          # seconds, until a policy says heartbeat_seconds
+REGISTER_RETRY = 30.0                           # seconds between failed register attempts (ours)
+HTTP_TIMEOUT = 10.0                             # seconds per request (ours)
+
+class SendFailed(Exception):
+    """Retryable: the outbox keeps the batch and backs off (network error, 401, 429, 5xx, malformed 200)."""
+
+# (method, url, json_body or None, bearer token or None) -> (status, parsed JSON or None).
+# Raises only for "no answer at all" (connection refused, timeout).
+Transport = Callable[[str, str, dict | None, str | None], tuple[int, Any]]
+
+def http_transport(method: str, url: str, body: dict | None, token: str | None) -> tuple[int, Any]
+    # urllib, explicitly NO proxy (A38), HTTP_TIMEOUT. Thin; not unit-tested beyond make_opener().
+def make_opener() -> urllib.request.OpenerDirector   # the opener http_transport uses
+def os_name(system: str) -> str                       # platform.system() -> "macos" | "windows" | "linux"
+
+class Sync:
+    def __init__(self, *, server_url: str, state_path: str | Path, outbox: EventQueue,
+                 transport: Transport = http_transport, now: Callable[[], float] = time.time,
+                 identity: dict | None = None,          # register body; default from socket/platform/getpass
+                 health: Callable[[], tuple[str, str | None]] = lambda: ("ok", None)) -> None
+    agent_id: str | None; hash_key: str | None; policy: dict | None   # read-only properties
+    def tick(self) -> None                     # does whatever is due: register, heartbeat (+ policy), outbox.flush(self.send)
+    def send(self, batch: list[dict]) -> dict  # POST /api/events; the function handed to outbox.flush
+```
+
+**Rules the tests pin down:**
+- **State (A33):** one JSON file at `state_path` with `agent_id`, `token`, `hash_key`, `policy_version` and `policy` (the cached effective policy). Written whole to a temp file then renamed (a crash never leaves half a file), mode `0600`. A state file present at start means no register.
+- **Register:** when there is no state, `POST {server}/api/agents/register` with `kind: "agent"`, `hostname`, `os`, `os_version`, `agent_version`, `os_user`; the body validates against `register-request.schema.json`. On 201 with a body that has `agent_id`, `token`, `hash_key` (64 hex), `policy_version`: save state. Anything else: log the status only, try again `REGISTER_RETRY` s later.
+- **Order inside one `tick()`:** register if needed → heartbeat if due (due at once right after a register or a start, so the policy arrives quickly) → policy fetch if the heartbeat says so → `outbox.flush(self.send)`.
+- **Heartbeat:** every `heartbeat_seconds` (from the cached policy, else 30): `POST /api/agents/{agent_id}/heartbeat` with `Authorization: Bearer <token>` and `{"status", "sent_at", "queue_depth", "detail"?}` from `health()` and `outbox.pending_count()`; validates against the heartbeat request schema. `sent_at` is UTC with `Z`, no fraction.
+- **Policy (A37):** when the heartbeat answer's `policy_version` is higher than the cached one (or there is no cached policy), `GET /api/agents/{agent_id}/policy`. Use it only if it has every key the `effective` schema requires and an integer `policy_version`; otherwise keep the old one and log a warning (no body). Saved to the state file, so it survives a restart.
+- **401 anywhere (A36):** drop the token and register again on the next tick (same `hostname` and `os_user`, so the server returns the same `agent_id`, per `openapi.yaml`).
+- **`send(batch)` (B20):** `POST /api/events` with the token. 200 → return the body **only if** it is a dict with integer `accepted`, integer `duplicates` and a list `rejected` whose items are dicts with `event_id`; otherwise raise `SendFailed`. 400 → raise `BatchRejected`. 401 → raise `SendFailed` and re-register next tick. Anything else, or no answer → raise `SendFailed`. Not registered yet → raise `SendFailed` without a request.
+- **Logs:** never the token, never a response body, never an exception message: status codes and exception class names only.
+- **Proxy (A38):** server calls never go through a proxy, whatever `HTTPS_PROXY` / system settings say.
+
+**Test list (approve before writing):** fake transport (records `(method, url, body, token)`, answers from a script), fake clock, `tmp_path` for the state file and a real `EventQueue`. Request bodies are validated with `jsonschema` against `contract/schemas/`; canned answers come from `contract/examples/`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_first_tick_registers_and_saves_state` | no state file; register answers 201 with `register-response.json` | one `POST …/api/agents/register`; state file has `agent_id`, `token`, `hash_key`; `sync.agent_id` set |
+| `test_register_body_follows_contract` | identity given (`hostname`, `os`, `os_user` …) | body validates against `register-request.schema.json`, `kind == "agent"`, no token sent |
+| `test_state_file_is_private` | after register | file mode is `0o600` (skipped on Windows) |
+| `test_existing_state_skips_register` | state file already there | first tick sends a heartbeat, no register |
+| `test_register_failure_retries_after_30s` | transport raises `ConnectionError` at t=0 | no state; tick at t=29: no request; at t=30: register again |
+| `test_register_bad_answer_is_not_saved` | 201 with `hash_key` too short; then 400 | no state file either time |
+| `test_heartbeat_every_30s_by_default` | registered at t=0 | heartbeats at t=0 and t=30, none at t=29 |
+| `test_heartbeat_uses_policy_interval` | cached policy with `heartbeat_seconds: 10` | heartbeats 10 s apart |
+| `test_heartbeat_body_and_token` | outbox holds 2 events; `health()` returns `("degraded", "proxy down")` | URL `…/api/agents/<agent_id>/heartbeat`, token sent, body validates against the heartbeat request schema with `queue_depth: 2`, `status: "degraded"`, `detail: "proxy down"` |
+| `test_newer_policy_version_fetches_policy` | cached version 4, heartbeat answers 5 | `GET …/api/agents/<agent_id>/policy`; `sync.policy` is the new one; state file has it |
+| `test_same_policy_version_does_not_fetch` | cached 4, heartbeat answers 4 | no `GET` |
+| `test_invalid_policy_keeps_old` | policy answer missing `ai_tool_domains` | `sync.policy` unchanged; a WARNING logged |
+| `test_policy_survives_restart` | policy fetched, then a new `Sync` on the same state file | `sync.policy` equals it with no request |
+| `test_401_on_heartbeat_registers_again` | heartbeat answers 401 | next tick registers; new token saved; `agent_id` unchanged |
+| `test_send_posts_batch_with_token` | 2 events, answer 200 `events-batch-response.json` | `POST …/api/events`, token sent, body is the batch; returns the answer |
+| `test_send_400_raises_batch_rejected` | answer 400 | `BatchRejected` |
+| `test_send_retryable_answers_raise_send_failed` | 401, 429, 500, 503, and `ConnectionError` | `SendFailed` each |
+| `test_send_malformed_ok_raises_send_failed` | 200 with `None`, `[]`, `{}`, `{"accepted": 1, "duplicates": 0, "rejected": None}`, `{"accepted": 1, "duplicates": 0, "rejected": ["x"]}` | `SendFailed` each |
+| `test_malformed_ok_keeps_events_in_outbox` | outbox with 1 due event; send answers 200 `{}`; `tick()` | `outbox.pending_count() == 1` (B20 closed end to end) |
+| `test_send_before_register_raises_without_request` | no state | `SendFailed`; transport not called |
+| `test_tick_flushes_outbox` | registered; 1 event due in the outbox; send answers 200 | event sent and gone from the outbox |
+| `test_token_and_bodies_never_logged` | a full run: register, heartbeat 401, re-register, send with `ConnectionError("…SECRET…")` | no log line contains the token, `SECRET`, or the `hash_key` |
+| `test_opener_ignores_proxy_settings` | `HTTPS_PROXY` and `HTTP_PROXY` set (monkeypatch) | no handler in `make_opener().handlers` is a `ProxyHandler` with non-empty `proxies` (the effect: env proxies are not used). (Corrected Sun 15 Nov by the advisor after the implementer's report: urllib never registers an empty `ProxyHandler`, it only stops the default one, checked in the venv) |
+| `test_os_name_mapping` | `"Darwin"`, `"Windows"`, `"Linux"` | `"macos"`, `"windows"`, `"linux"` |
+
+**Follow-up in T5 (A39, decided by Evgenii after the implementer's question):** same branch. Tests: Antigravity (`t1d`). Code: Claude Code (`t1p`). Code change: `make_opener()` in `sync.py` only.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_opener_does_not_follow_redirects` | `make_opener()` | it has an `HTTPRedirectHandler`, and every `HTTPRedirectHandler` in it returns `None` from `redirect_request(req, fp, 302, "Found", headers, "http://other.example/")` (urllib then reports the 302 instead of following it, so the token never goes to `other.example`) |
+| `test_send_redirect_raises_send_failed` | the transport answers 301, 302, 307, 308 | `SendFailed` each; the token is kept (the next tick does not register) |
+
+**Fix round for T5 (A40, decided by Evgenii after the review by Antigravity `t1q`):** same branch. Tests: Antigravity (`t1d`). Code: Claude Code (`t1p`). Review: a fresh Antigravity session. Code change in `sync.py` only.
+
+| Test | Given | Expected |
+|---|---|---|
+| change `test_heartbeat_uses_policy_interval` | it uses `heartbeat_seconds: 10`, below the contract's minimum 30, which A40 now rejects | use `60`; heartbeats 60 s apart |
+| `test_policy_with_bad_values_keeps_old` | cached valid policy v4; heartbeat says 5; the policy answer is v5 with one bad value, one at a time: `heartbeat_seconds` `10**400`, `10`, `301`, `"60"`, `True`; `mode` `"unknown"`; `fail_mode` `"maybe"`; `ai_tool_domains` `None`, `{"ChatGPT": []}`, `{"ChatGPT": "chatgpt.com"}`; `blocked_ai_tools` `None`; `allowed_ai_tools` `"ChatGPT"`; `dlp_categories` `None`; `coach_message` `None`; `policy_version` `0`, `True` | each time: `tick()` does not raise, `sync.policy` is still v4, a WARNING is logged |
+| `test_register_answer_with_bad_values_is_not_saved` | 201 answers with `agent_id` `"../other"`; `policy_version` `0`; `token` 31 characters | no state file each time; `sync.agent_id` is `None` |
+| `test_bad_state_file_means_register_again` | a state file with, one at a time: `token` `""`, `hash_key` `"not-hex"`, `agent_id` `"../other"`, `policy_version` `0` | the first tick registers |
+| `test_reregister_after_401_waits_30s` | no state file; register always answers 201; heartbeat always answers 401; `tick()` every second from t=0 to t=120 | registers at t=0, 30, 60, 90, 120 only (5 in all), never more than once per 30 s |
+| `test_policy_interval_applies_from_first_pull` | no state file; the policy from the first pull has `heartbeat_seconds: 60` | heartbeats at t=0 and t=60, none at t=30 |
+| change `test_401_on_heartbeat_registers_again` and `test_token_and_bodies_never_logged` (added Sun 15 Nov, found by the test writer) | they re-register 1 s and 5 s after a 401; A40 makes the agent wait 30 s | move the clock of the tick after the 401 to t=30; expectations unchanged |
+
+**Questions asked of Evgenii (answered: recommendation taken for all six, now A33–A38):**
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q-19 | Where do the token, `agent_id`, `hash_key` and the cached policy live? The architecture doc says "OS keyring" | (a) one `state.json`, mode `0600`, path chosen by T13; (b) OS keyring for the token (new dependency `keyring`), file for the rest | (a) for v1: no dependency, easy to show; keyring to the backlog. The doc's module table needs a note |
+| Q-20 | HTTP library | (a) standard library `urllib`; (b) `httpx` or `requests` (new dependency) | (a): four JSON calls don't need a library |
+| Q-21 | Who runs the loop? | (a) `Sync.tick()` does what is due; the loop (a thread calling `tick()` every second) is T13's; (b) `sync.py` starts its own thread | (a): tested with a fake clock, no threads in tests; same shape as `outbox.flush` |
+| Q-22 | What to do on a 401 | (a) register again on the next tick (contract: "Sensors re-register"; same `agent_id`); (b) stop and report degraded | (a): follows the contract; the agent heals after a server reset |
+| Q-23 | How much to check the policy before using it | (a) the `effective` schema's required keys plus an integer `policy_version`, else keep the old one; (b) full JSON Schema check (makes `jsonschema` a runtime dependency); (c) trust the server | (a): a broken policy can't replace a good one, no new dependency |
+| Q-24 | Should server calls follow proxy settings? | (a) never use a proxy for the server; (b) follow `HTTPS_PROXY` / system settings | (a): backlog B1 plans to set `HTTPS_PROXY` for CLI tools, which would send our own sync through our own mitmproxy |
+
+### T6a: text out of a request body
+
+**Goal:** turn a request body into the text `scan()` reads, the way the architecture doc says ("Getting text out of a request"): walk JSON and collect every string, decode forms, and walk JSON hidden inside strings (Gemini's `f.req`). A generic walk survives the providers changing their web APIs. It also fixes B14: JSON escapes like `\n` are decoded, so they no longer glue an `n` onto a key or an email.
+
+**Branch:** `agent/T6a-body-text`, from `main`. Can run at the same time as T6b's tests.
+
+**Files:** test writer `agent/tests/test_body_text.py` (new); implementer `agent/panopticon_agent/extract/body.py` (new). `extract/__init__.py` stays as it is (files and OCR are T12).
+
+**Interface:**
+```python
+# panopticon_agent/extract/body.py   (pure, standard library only)
+MAX_JSON_DEPTH = 20   # ours: deeper nesting is read as plain text instead
+def body_text(content_type: str, body: str) -> str
+```
+
+**Rules:**
+- `application/json` (or any `…+json`): parse; collect every string value and every int/float (as `str()`) in document order, joined with `"\n"`. Keys, `true`, `false`, `null` are left out. If it doesn't parse, or nests deeper than `MAX_JSON_DEPTH`: return the body unchanged (scan the raw text: safer than scanning nothing).
+- `application/x-www-form-urlencoded`: split into fields, URL-decode each value (`+` is a space); a value that is valid JSON is walked as above; values joined with `"\n"`.
+- Any collected string that starts with `[` or `{` and parses as JSON is walked too (Gemini puts JSON inside a string inside a form), within the same depth limit.
+- Anything else (`text/plain`, `multipart/…`, missing): the body unchanged. Multipart is T12.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_json_collects_string_values` | `{"a": "one", "b": {"c": "two"}, "d": ["three"]}` | `"one\ntwo\nthree"` |
+| `test_json_chatgpt_shape` | `{"messages": [{"content": {"parts": ["my IBAN GR16 0110 1250 0000 0001 2300 695"]}}]}` | the text contains the spaced IBAN |
+| `test_json_escapes_are_decoded` | `{"p": "key:\nsk-proj-TEST0123456789abcdefXYZ"}` written with a JSON `\n` escape | text has a real line break, and `scan()` on it finds the `api_key` (B14) |
+| `test_json_numbers_are_kept` | `{"card": 4111111111111111}` | text contains `4111111111111111` |
+| `test_json_keys_and_literals_left_out` | `{"secret_key_name": true, "x": null}` | `""` |
+| `test_form_values_are_decoded` | `prompt=card+4111+1111+1111+1111&x=%20ok` | text contains `card 4111 1111 1111 1111` |
+| `test_form_value_with_json_inside_json_string` | `f.req=` + URL-encoded `[null,"[[\"my afm 123456783\"]]"]` | text contains `my afm 123456783` |
+| `test_content_type_with_charset` | `application/json; charset=utf-8` | parsed as JSON |
+| `test_invalid_json_is_scanned_raw` | content type JSON, body `{"p": "4111 1111 1111 1111"` (cut off) | the body unchanged |
+| `test_too_deep_json_is_scanned_raw` | 10,000 nested lists around `"x"` | the body unchanged, no exception |
+| `test_plain_and_multipart_unchanged` | `text/plain`, `multipart/form-data; boundary=x`, `""` | body unchanged each time |
+
+### T6b: the proxy emits events and uses the synced policy
+
+**Goal:** the proxy becomes the real pipeline: AI host → body text (T6a) → `scan()` → `decide()` → event → outbox, with the policy from `Sync` (T5). No more `print`, no more `find_cards`.
+
+**Branch:** `agent/T6b-proxy-events`, from `main` after T6a is merged (it imports `body_text`).
+
+**Files:** test writer `agent/tests/test_proxy_addon.py` (new; `tests/test_proxy_hosts.py` stays and must keep passing); implementer `agent/panopticon_agent/proxy_addon.py`.
+
+**Relies on:** A1, A3 (`decide()` unchanged), A4 (block at `CONNECT`), A8, A9, A13, A27, A28, A40, Q-6 (decided here), B28. Architecture doc: "mitmproxy hooks" table, "Working with the agent" (`X-Panopticon-Ext`), size cap 10 MB. Not in T6b: warn notification (T8), real redaction (T7, Q-2), `websocket_message` (Q-3), `tls_failed_client` (B2), process name (`process` stays `None` until T11), file uploads (T12). Open: **Q-25 to Q-30; the card assumes the advisor's recommendation for each.**
+
+**Interface:**
+```python
+# panopticon_agent/proxy_addon.py
+MAX_SCAN_BYTES = 10 * 1024 * 1024    # architecture doc: "scan at most 10 MB"; more follows fail_mode
+AI_ACCESS_EVERY = 300.0               # seconds; at most one allowed-use ai_access per tool (Q-27)
+
+def tool_for_host(host: str, policy: dict) -> str | None   # now lowercases, drops a trailing dot and a :port, skips empty domains (Q-6, B28)
+
+class PanopticonAddon:
+    def __init__(self, *, sync, outbox: EventQueue | None,
+                 now: Callable[[], float] = time.time,
+                 fallback_policy: dict | None = None) -> None
+        # sync: anything with .policy, .agent_id, .hash_key (the real Sync, or a fake in tests)
+    def http_connect(self, flow: http.HTTPFlow) -> None
+    def request(self, flow: http.HTTPFlow) -> None
+
+addons = [...]   # dev run with `mitmdump -s`: example policy (A10), no outbox, logs only
+```
+
+**Rules:**
+- **Policy:** `sync.policy` if there is one, else `fallback_policy` (the example policy, A10, until T13 decides). `policy_version` in events comes from the policy used.
+- **`http_connect`:** not an AI host → nothing. Blocked tool → 403 and an `ai_access` event `blocked` (every time). Allowed tool → an `ai_access` event `logged`, at most once per tool per `AI_ACCESS_EVERY` (Q-27).
+- **`request`:** not an AI host, or not `POST`/`PUT`/`PATCH` (A9) → nothing. Header `X-Panopticon-Ext` present → remove it, no scan, no event (Q-29). Body over `MAX_SCAN_BYTES`, or the body can't be decoded → `decide(..., scan_failed=True)`; act on it and send an `ai_access` event with that action. Otherwise `body_text()` → `scan()` → keep only matches whose category is in `policy["dlp_categories"]` (Q-30) → `decide(policy, tool, categories)`.
+- **Acting:** `blocked` → 403 JSON answer, nothing goes upstream. `warned`, `logged` → passes. `redacted` → **blocked** until T7 (Q-28), and the event says `blocked`.
+- **Events:** matches kept → one `dlp_match` event (counts, masked snippet, keyed hash from `sync.hash_key`) with the action actually taken. No matches → no event from `request`. Not registered yet (`sync.agent_id` or `hash_key` is `None`) or no outbox → no event, one WARNING per skipped event without content, and **blocking still works** (Q-26).
+- **Logs:** tool, host, method, action, category names and counts only. Never the body, the text, a value, a snippet or a path with a query string.
+
+**Test list (approve before writing):** flows from `mitmproxy.test.tflow` / `tutils` (shipped with mitmproxy; **unverified** that they build CONNECT flows, the test writer checks and reports), a fake `sync` object, a real `EventQueue` in `tmp_path`, a fake clock, the example policy copied and changed per test. Every queued event validates against `agent-event.schema.json`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_connect_non_ai_host_untouched` | CONNECT `example.org` | no response set, no event |
+| `test_connect_blocked_tool_refused_with_event` | a tool in `blocked_ai_tools` | 403; one `ai_access` `blocked` queued |
+| `test_connect_allowed_tool_logged_once_per_five_minutes` | CONNECT to an allowed tool at t=0, 100, 299, 300 | `ai_access` `logged` at t=0 and t=300 only |
+| `test_host_is_normalised` | `ChatGPT.com`, `chatgpt.com.`, `chatgpt.com:443` | each maps to `ChatGPT` (Q-6) |
+| `test_empty_domain_in_policy_never_matches` | a policy with `{"X": [""]}`; host `evil.` | `None` (B28) |
+| `test_get_is_not_scanned` | GET with a card in the query | passes, no event |
+| `test_monitor_mode_passes_and_reports` | mode `monitor`; POST JSON with the Greek IBAN | passes; one `dlp_match` `logged`; snippet does not contain the full IBAN; `content_hash` starts with `hmac:` |
+| `test_block_mode_refuses_and_reports` | mode `block`; POST with the test card | 403; `dlp_match` `blocked`; nothing upstream (`flow.response` set) |
+| `test_warn_mode_passes_and_reports_warned` | mode `warn` | passes; `dlp_match` `warned` |
+| `test_redact_mode_blocks_until_t7` | mode `redact` | 403; `dlp_match` `blocked` (Q-28) |
+| `test_category_not_in_policy_is_not_reported` | policy without `email`; body with an email only | passes; no event (Q-30) |
+| `test_only_policy_categories_are_counted` | body with a card and an email; policy has `credit_card` only | `dlp_matches == [{"category": "credit_card", "count": 1}]` |
+| `test_json_body_is_walked` | ChatGPT-shaped JSON with an `api_key` after a JSON `\n` | `dlp_match` with `api_key` (T6a + B14) |
+| `test_form_body_is_decoded` | form body `prompt=4111+1111+1111+1111` | `dlp_match` with `credit_card` |
+| `test_extension_header_skips_scan` | header `X-Panopticon-Ext: 1`, body with the card, mode `block` | passes; header removed; no event (Q-29) |
+| `test_oversized_body_follows_fail_mode` | body over `MAX_SCAN_BYTES` (monkeypatch it to 100 bytes); `fail_mode` `closed`, then `open` | closed: 403 + `ai_access` `blocked`; open: passes + `ai_access` `logged` |
+| `test_no_events_before_register_but_block_still_works` | fake sync with `agent_id = None`; mode `block`; card | 403; outbox empty; a WARNING with no card digits |
+| `test_synced_policy_wins_over_fallback` | `sync.policy` blocks ChatGPT, fallback allows it | CONNECT to ChatGPT refused |
+| `test_fallback_policy_used_before_sync_has_one` | `sync.policy = None`, fallback blocks ChatGPT | refused |
+| `test_event_carries_policy_version_and_agent` | synced policy v7, fake agent id | event has `policy_version: 7` and that `agent_id` |
+| `test_nothing_sensitive_in_logs` | a block, a pass and a monitor flow with the card, the IBAN and an `api_key` in JSON | no log line contains any of the three values, the snippet, or the body |
+
+**Open questions (asked of Evgenii; the card assumes the recommendation):**
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q-25 | How does the proxy get the policy, the agent id and the outbox? | (a) the addon object is built with `sync` and `outbox` passed in, mitmproxy runs inside our own process (architecture doc: "mitmproxy embedded with DumpMaster"; how T13 embeds it is **unverified**); (b) `mitmdump` runs as its own process and the addon reads `state.json` and writes `outbox.db` | (a): one process, nothing read twice, and the addon is tested with fakes. A dev `addons = [...]` keeps `mitmdump -s` working with the example policy |
+| Q-26 | Events before the agent has registered (no `agent_id`, no `hash_key`) | (a) skip them, log a WARNING, keep enforcing; (b) hold them in memory until registered | (a): events need both values when they are built; blocking never waits for the server |
+| Q-27 | When is `ai_access` sent? The doc names it only for a blocked `CONNECT` and a pinned app | (a) also for allowed use, at most once per tool every 5 min; (b) only blocked; (c) every `CONNECT` | (a): Firefox, Safari and desktop apps have no extension, so without it the dashboard never sees that they used an AI tool; the cap keeps the volume low |
+| Q-28 | `redact` mode before T7 can rewrite bodies | (a) block, and report `blocked`; (b) let it through and report `logged` | (a): fail safe, and the event tells the truth about what happened |
+| Q-29 | `X-Panopticon-Ext` (the doc: skip the scan, the extension already reported). Any program can send that header to skip the scan | (a) follow the doc now, backlog a signed header; (b) ignore the header and accept double reports from Chrome | (a) for the demo; write the bypass down in the backlog |
+| Q-30 | Matches in categories the policy doesn't list | (a) not reported and not counted; (b) reported with `logged` | (a): the policy says what the company cares about; `decide()` already ignores them, and the event would be noise |
+| Q-6 | (open since T1) normalise the host? | lowercase, drop a trailing dot and a `:port`, skip empty domains (also B28) | decide it here, with the two tests above |
+
+### T14: mask per category in `redacted_snippet`
+
+**Files:**
+- Test writer: `agent/tests/test_events.py` (add the tests below, and change the two existing tests named in the last two rows; nothing else).
+- Implementer: `agent/panopticon_agent/events.py` only.
+
+**Relies on:** A19 (replaces Q-8), A15. No change to any function's signature.
+
+**Rule:** a table in `events.py`, category -> (visible at the start, visible at the end), counted in letters/digits: `iban` (4, 4), `credit_card` (0, 4), `afm` (0, 2), `amka` (0, 2), anything else (0, 4). A match with no more than twice that many letters/digits is masked completely. Everything else in `redacted_snippet` stays as merged (masking judged on the original text, any match hides, window, 160 cap, bad positions raise).
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_snippet_iban_keeps_first_and_last_four` | `"IBAN GR16 0110 1250 0000 0001 2300 695 ok"`, iban match | `"IBAN GR16 **** **** **** **** ***0 695 ok"` |
+| `test_snippet_afm_keeps_last_two` | `"afm 123456783 ok"`, afm match | `"afm *******83 ok"` |
+| `test_snippet_amka_keeps_last_two` | `"amka 01018012342 ok"`, amka match | `"amka *********42 ok"` |
+| `test_snippet_card_keeps_last_four` | the card text | `"card **** **** **** 1111 exp 09/28"` (already passes) |
+| `test_snippet_unknown_category_keeps_last_four` | category `api_key`, 12 letters/digits | last 4 visible (already passes) |
+| `test_snippet_short_iban_shaped_match_fully_masked` | category `iban`, 16 letters/digits (= 2 x 8) | every letter/digit is `*` |
+| `test_snippet_short_afm_shaped_match_fully_masked` | category `afm`, 4 digits (= 2 x 2) | all `*` |
+| change `test_snippet_nine_char_match_keeps_last_four` | it uses category `afm`, which now keeps 2 | switch its category to `api_key`; expected string unchanged |
+| change `test_snippet_overlapping_matches_leak_nothing` | card (0, 19) + afm (15, 24) | expected becomes `"**** **** **** *******455"` in both orders |
 
 ---
 
