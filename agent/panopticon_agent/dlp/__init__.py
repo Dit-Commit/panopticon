@@ -5,8 +5,10 @@ AMKA) a regex finds candidates and a checksum validator from validators.py confi
 them (A6), so a random number that merely looks right is dropped. api_key and email
 (T2b) have no checksum: the regex alone decides, so their rules are strict (known key
 prefixes only, A18; a real-looking domain, A23). Each hit becomes a Match with the
-normalised value and the raw position (A13). When two hits cover the same stretch of
-text, drop_overlaps() keeps one (A17), so each stretch is counted under one category.
+normalised value and the raw position (A13). When a hit lies wholly inside a longer
+one (a card inside a key, an AFM inside an IBAN), drop_overlaps() drops the inner one,
+so it is not counted twice (A27). Hits that only partly overlap are both kept, so both
+get masked, and an api_key is never dropped (A27).
 
 find_cards() is the older card-only function; the proxy still calls it until it
 switches to scan() (T6).
@@ -213,26 +215,36 @@ def _email_matches(text: str) -> list[Match]:
 
 
 def drop_overlaps(matches: list[Match]) -> list[Match]:
-    """Keep one match per stretch of text (A17): longer wins, tie -> earlier start.
-    The result is sorted by start."""
-    # Best first: the longest raw stretch (end - start), and on equal length the one
-    # that starts first. sorted() is stable, so two with the same length and start
-    # keep the order they were handed over in.
+    """Drop a match only when it lies wholly inside a longer one already kept (A27).
+    Matches that only partly overlap are both kept; an api_key is never dropped.
+    The result is sorted by start, then longer first."""
+    # Longest first, so the outer match is always kept before anything inside it is
+    # checked. Same length: the one that starts first. sorted() is stable, so two with
+    # the same length and start keep the order they were handed over in.
     best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start))
 
     kept: list[Match] = []
     for match in best_first:
-        # Two stretches overlap when each starts before the other ends.
-        # end is one past the last character, so (0, 5) and (5, 10) only touch.
-        overlaps = any(match.start < k.end and k.start < match.end for k in kept)
-        if not overlaps:
+        # An api_key is always kept, even inside another match (e.g. a key in a URL
+        # credential "user:sk-...@host" that the email regex also takes): the policy
+        # blocks api_key, so it must be reported as one (A27).
+        if match.category == "api_key":
+            kept.append(match)
+            continue
+        # Wholly inside: starts at or after a kept match's start and ends at or before
+        # its end (end is one past the last character). A partial overlap is not
+        # wholly inside, so both stay and redacted_snippet masks both (A27).
+        inside = any(k.start <= match.start and match.end <= k.end for k in kept)
+        if not inside:
             kept.append(match)
 
-    return sorted(kept, key=lambda m: m.start)
+    # Text order; at the same start, the longer match first (A27)
+    return sorted(kept, key=lambda m: (m.start, -(m.end - m.start)))
 
 
 def scan(text: str) -> list[Match]:
-    """Every tier 1 detector over the text, then drop_overlaps. Sorted by start."""
+    """Every tier 1 detector over the text, then drop_overlaps (A27).
+    Sorted by start, then longer first."""
     matches = (
         _card_matches(text)
         + _iban_matches(text)
