@@ -1,9 +1,20 @@
-"""Sensitive-data detection. Tier 1: regex + checksum validators. Tier 2: Presidio."""
+"""Sensitive-data detection. Tier 1: regex + checksum validators. Tier 2: Presidio.
+
+scan(text) is the entry point (T2a). For every tier 1 category a regex finds
+candidates and a checksum validator from validators.py confirms them (A6), so a
+random number that merely looks right is dropped. Each hit becomes a Match with the
+normalised value and the raw position (A13). When two hits cover the same stretch of
+text, drop_overlaps() keeps one (A17), so each stretch is counted under one category.
+
+find_cards() is the older card-only function; the proxy still calls it until it
+switches to scan() (T6).
+"""
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .validators import card_ok
+from .validators import afm_ok, amka_ok, card_ok, iban_ok
 
 
 @dataclass(frozen=True)
@@ -35,3 +46,92 @@ def find_cards(text: str) -> list[str]:
         if card_ok(digits):
             found.append(digits)
     return found
+
+
+# --- scan() and its detectors (T2a) ---
+
+# IBAN candidate: 2 capital letters, 2 digits, then capital letters and digits with
+# single spaces allowed between them ("GR16 0110 1250 ..." or written together).
+# (?<![A-Za-z0-9]) means it doesn't start in the middle of a word or number.
+# " ?" before each character allows one space, never two, and never a trailing space.
+# Source: the T2a card and the architecture doc's DLP table. Sure it is the card's rule.
+IBAN_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9])+")
+
+# AFM: exactly 9 digits, AMKA: exactly 11 digits, neither glued to another digit.
+# (?<![0-9]) and (?![0-9]) do the "not glued" part, so a 12-digit number is not an AFM.
+# [0-9] instead of \d: in Python \d also matches digits from other scripts.
+# Source: the T2a card; lengths from the architecture doc's DLP table. Sure.
+AFM_CANDIDATE = re.compile(r"(?<![0-9])[0-9]{9}(?![0-9])")
+AMKA_CANDIDATE = re.compile(r"(?<![0-9])[0-9]{11}(?![0-9])")
+
+
+def _card_matches(text: str) -> list[Match]:
+    """Valid card numbers with their positions. Same rule as find_cards (A7)."""
+    found = []
+    for m in CARD_CANDIDATE.finditer(text):
+        digits = m.group().replace(" ", "").replace("-", "")
+        if card_ok(digits):
+            # start/end cover the raw text, spaces and dashes included
+            found.append(Match("credit_card", digits, m.start(), m.end()))
+    return found
+
+
+def _iban_matches(text: str) -> list[Match]:
+    """Valid IBANs with their positions; value in capitals with no spaces."""
+    found = []
+    for m in IBAN_CANDIDATE.finditer(text):
+        raw = m.group()
+        # A capital word right after the IBAN ("... 695 OK") looks like one more group
+        # and breaks the checksum. So if the whole candidate fails, drop the last
+        # space-separated group and try again, until it passes or nothing is left to drop.
+        # iban_ok itself refuses anything shorter than 15 characters.
+        while True:
+            value = raw.replace(" ", "")
+            if iban_ok(value):
+                found.append(Match("iban", value, m.start(), m.start() + len(raw)))
+                break
+            if " " not in raw:
+                break
+            raw = raw[:raw.rindex(" ")]
+    return found
+
+
+def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bool],
+                   category: str) -> list[Match]:
+    """Runs of digits found by `candidate` that pass the checksum `ok` (AFM, AMKA)."""
+    found = []
+    for m in candidate.finditer(text):
+        # The regex only matches plain digits, so the value is already normalised
+        if ok(m.group()):
+            found.append(Match(category, m.group(), m.start(), m.end()))
+    return found
+
+
+def drop_overlaps(matches: list[Match]) -> list[Match]:
+    """Keep one match per stretch of text (A17): longer wins, tie -> earlier start.
+    The result is sorted by start."""
+    # Best first: the longest raw stretch (end - start), and on equal length the one
+    # that starts first. sorted() is stable, so two with the same length and start
+    # keep the order they were handed over in.
+    best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start))
+
+    kept: list[Match] = []
+    for match in best_first:
+        # Two stretches overlap when each starts before the other ends.
+        # end is one past the last character, so (0, 5) and (5, 10) only touch.
+        overlaps = any(match.start < k.end and k.start < match.end for k in kept)
+        if not overlaps:
+            kept.append(match)
+
+    return sorted(kept, key=lambda m: m.start)
+
+
+def scan(text: str) -> list[Match]:
+    """Every tier 1 detector over the text, then drop_overlaps. Sorted by start."""
+    matches = (
+        _card_matches(text)
+        + _iban_matches(text)
+        + _digit_matches(text, AFM_CANDIDATE, afm_ok, "afm")
+        + _digit_matches(text, AMKA_CANDIDATE, amka_ok, "amka")
+    )
+    return drop_overlaps(matches)
