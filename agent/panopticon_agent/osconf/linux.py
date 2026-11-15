@@ -1,0 +1,149 @@
+"""Linux (GNOME) commands for T10: GNOME's proxy settings, and the CA in Chrome's NSS store.
+
+Everything in this file is UNVERIFIED until it runs on a GNOME machine (A56):
+Evgenii's Mac has neither `gsettings` nor `certutil`, and AGENTS.md forbids
+running them anyway. The commands come from the architecture doc's Linux row and
+the T10 card.
+
+What `install` does on Linux:
+1. `gsettings get org.gnome.system.proxy mode` / `autoconfig-url`: the current
+   settings go into osconf.json; then `autoconfig-url` is set to our PAC URL and
+   `mode` to `auto` (URL first, so the mode never points at an old URL).
+2. The CA is added to the user's NSS database `~/.pki/nssdb`, which Chrome and
+   Chromium on Linux use, under the nickname "Panopticon" (trust `C,,`: a CA
+   trusted for TLS servers). If the database doesn't exist it is created empty.
+
+Only GNOME (A56): KDE and other desktops keep their proxy settings elsewhere.
+Not here: the system-wide CA store (needs root) and Firefox's own store.
+"""
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from panopticon_agent.osconf import NOT_FOUND, CommandFailed, Runner
+
+# The certificate's name in the NSS store, used to delete it again. T10 card.
+NSS_NICKNAME = "Panopticon"
+
+# GNOME's proxy schema (architecture doc, Linux row). Unverified until run on GNOME.
+SCHEMA = "org.gnome.system.proxy"
+
+GNOME_MISSING = "GNOME settings not found (only GNOME is supported)"
+CERTUTIL_MISSING = "certutil not found (install libnss3-tools)"
+
+
+def _unquote(value: str) -> str:
+    """gsettings prints strings in single quotes: 'auto' -> auto, '' -> "".
+
+    Unverified: GVariant text format would escape a quote inside the value; PAC
+    URLs and mode names don't contain one.
+    """
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1]
+    return value
+
+
+def read_gnome_proxy(run: Runner) -> tuple[str, str | None]:
+    """(mode, autoconfig URL or None). Raises CommandFailed (127: gsettings missing)."""
+    code, out = run(["gsettings", "get", SCHEMA, "mode"])
+    if code != 0:
+        raise CommandFailed(code)
+    mode = _unquote(out)
+    code, out = run(["gsettings", "get", SCHEMA, "autoconfig-url"])
+    if code != 0:
+        raise CommandFailed(code)
+    url = _unquote(out)
+    return mode, (url or None)
+
+
+def _gsettings_set(run: Runner, key: str, value: str) -> str | None:
+    """Set one key; a problem line or None. Argv, so no extra quotes around value."""
+    code, _ = run(["gsettings", "set", SCHEMA, key, value])
+    if code == NOT_FOUND:
+        return GNOME_MISSING
+    if code != 0:
+        return f"gsettings set failed for {key}"
+    return None
+
+
+def _nss_db(home: Path) -> Path:
+    # Chrome/Chromium's per-user NSS store on Linux (architecture doc). Unverified.
+    return home / ".pki" / "nssdb"
+
+
+def _certutil_problem(code: int, step: str) -> str:
+    return CERTUTIL_MISSING if code == NOT_FOUND else f"certutil {step} failed for the NSS store"
+
+
+# --- install ---
+
+
+def set_proxy(run: Runner, state: dict[str, Any], pac_url: str,
+              save: Callable[[], None]) -> list[str]:
+    """Save GNOME's current mode and URL into state, save(), then set ours."""
+    if "gnome" not in state:  # a second install keeps the first original (A58)
+        try:
+            mode, url = read_gnome_proxy(run)
+        except CommandFailed as exc:
+            # Without the original we could not put it back, so change nothing.
+            return [GNOME_MISSING if exc.code == NOT_FOUND else "gsettings get failed"]
+        if url == pac_url:
+            # Only install sets our URL, so the real original is lost; "none" is the
+            # safe guess. Never save our own URL as an original.
+            mode, url = "none", None
+        state["gnome"] = {"mode": mode, "autoconfig_url": url}
+    save()
+
+    for key, value in (("autoconfig-url", pac_url), ("mode", "auto")):
+        problem = _gsettings_set(run, key, value)
+        if problem:
+            return [problem]
+    return []
+
+
+def trust_ca(run: Runner, state: dict[str, Any], ca_cert: Path, home: Path) -> list[str]:
+    """Add the CA to ~/.pki/nssdb as "Panopticon", creating the database if needed."""
+    db = _nss_db(home)
+    db_arg = f"sql:{db}"  # "sql:" = the SQLite format Chrome uses (architecture doc)
+    if not db.exists():
+        # certutil does not create the folder itself (Chromium's Linux cert docs do
+        # `mkdir -p` first). Unverified until run on Linux.
+        db.mkdir(mode=0o700, parents=True, exist_ok=True)
+        code, _ = run(["certutil", "-d", db_arg, "-N", "--empty-password"])
+        if code != 0:
+            return [_certutil_problem(code, "-N")]
+    code, _ = run(["certutil", "-d", db_arg, "-A", "-t", "C,,", "-n", NSS_NICKNAME,
+                   "-i", str(ca_cert)])
+    if code != 0:
+        return [_certutil_problem(code, "-A")]
+    state["nss_added"] = True
+    return []
+
+
+# --- uninstall ---
+
+
+def restore_proxy(run: Runner, state: dict[str, Any]) -> list[str]:
+    """Put GNOME's saved URL and mode back (URL first, then mode)."""
+    original = state.get("gnome")
+    if original is None:
+        return []
+    for key, value in (("autoconfig-url", original.get("autoconfig_url") or ""),
+                       ("mode", original.get("mode") or "none")):
+        problem = _gsettings_set(run, key, value)
+        if problem:
+            return [problem]
+    del state["gnome"]
+    return []
+
+
+def untrust_ca(run: Runner, state: dict[str, Any], home: Path) -> list[str]:
+    """Remove "Panopticon" from the NSS store, if install added it."""
+    if not state.get("nss_added"):
+        return []
+    code, _ = run(["certutil", "-d", f"sql:{_nss_db(home)}", "-D", "-n", NSS_NICKNAME])
+    if code != 0:
+        return [_certutil_problem(code, "-D")]
+    del state["nss_added"]
+    return []

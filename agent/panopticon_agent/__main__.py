@@ -17,7 +17,11 @@ Why it is built this way:
 - Before the first sync the policy is the contract example file, overridable with
   --fallback-policy; a missing file means no policy until synced (A10, A51).
 
-Not here: the tray (T8), the system proxy and the CA (T10), process names (T11).
+Two more subcommands (T10, A57): `install` / `uninstall` set and undo the system
+proxy and the CA trust once, through osconf; they never start the proxy or the PAC
+server. The default run never touches OS settings.
+
+Not here: the tray (T8), process names (T11).
 """
 import argparse
 import asyncio
@@ -33,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from panopticon_agent import pac
+from panopticon_agent import osconf, pac
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.proxy_addon import EXAMPLE_POLICY_FILE, PanopticonAddon
 from panopticon_agent.sync import HTTP_TIMEOUT, SERVER_URL_DEFAULT, Sync
@@ -81,11 +85,28 @@ def ensure_data_dir(path: Path) -> Path:
     return path
 
 
+# The URL install points the system at (A2: PAC server on 127.0.0.1:8898, path
+# /proxy.pac as served by pac.serve_pac). Sure (decided).
+PAC_URL = f"http://{pac.PAC_HOST}:{pac.PAC_PORT}/proxy.pac"
+
+
+def default_ca_cert(home: Path) -> Path:
+    """mitmproxy's CA certificate file (A57): ~/.mitmproxy/mitmproxy-ca-cert.pem.
+
+    From mitmproxy's defaults: options.py CONF_DIR "~/.mitmproxy" and CONF_BASENAME
+    "mitmproxy"; certs.py create_store names the file "<basename>-ca-cert.pem".
+    Sure (venv source, mitmproxy 12.3.1). Only the path is built here; the file is
+    not read.
+    """
+    return home / ".mitmproxy" / "mitmproxy-ca-cert.pem"
+
+
 @dataclass
 class Config:
     server_url: str
     data_dir: Path
     fallback_policy_path: Path | None
+    command: str = "run"  # "run" (default), "install" or "uninstall" (T10)
 
 
 def parse_args(argv: list[str]) -> Config:
@@ -98,12 +119,17 @@ def parse_args(argv: list[str]) -> Config:
                         help="folder for state.json and outbox.db (default: per-OS user data folder)")
     parser.add_argument("--fallback-policy", type=Path, default=EXAMPLE_POLICY_FILE,
                         help="policy used until the server sends one (default: the contract example)")
+    # Optional positional, so `python -m panopticon_agent [flags]` still means "run".
+    parser.add_argument("command", nargs="?", default="run",
+                        choices=["run", "install", "uninstall"],
+                        help="run the agent (default), or set up / undo the system "
+                             "proxy and CA trust once (T10)")
     args = parser.parse_args(argv)
     data_dir = args.data_dir
     if data_dir is None:
         data_dir = default_data_dir(platform.system(), Path.home(), os.environ)
     return Config(server_url=args.server, data_dir=data_dir,
-                  fallback_policy_path=args.fallback_policy)
+                  fallback_policy_path=args.fallback_policy, command=args.command)
 
 
 # --- wiring ---
@@ -234,16 +260,40 @@ def run_proxy(agent: Agent) -> None:
     asyncio.run(serve())
 
 
+def run_osconf(config: Config) -> int:
+    """`install` / `uninstall` (T10, A57): change OS settings once, start nothing.
+
+    osconf is called through the module (osconf.install), so tests can replace it.
+    Each problem is logged as one line; exit 0 if there were none, else 1.
+    """
+    home = Path.home()
+    if config.command == "install":
+        problems = osconf.install(data_dir=config.data_dir, ca_cert=default_ca_cert(home),
+                                  pac_url=PAC_URL, home=home)
+    else:
+        problems = osconf.uninstall(data_dir=config.data_dir, home=home)
+    for problem in problems:
+        logger.error("%s: %s", config.command, problem)
+    if problems:
+        return 1
+    logger.info("%s: done", config.command)
+    return 0
+
+
 def main(argv: list[str] | None = None, *,
          serve_pac: Callable[[Callable[[], dict | None]], Any] = pac.serve_pac,
          run_proxy: Callable[[Agent], None] = run_proxy) -> int:
     """Build, start the PAC server and the sync loop, run the proxy until stopped.
+
+    `install` / `uninstall` go to run_osconf() instead and start nothing (T10).
 
     Whatever ends the proxy (a normal return after SIGTERM/SIGINT, or Ctrl+C as
     KeyboardInterrupt) the sync thread is stopped and joined and the PAC server shut
     down. Returns 0. A startup error in mitmproxy (SystemExit) still runs the clean-up.
     """
     config = parse_args(sys.argv[1:] if argv is None else argv)
+    if config.command in ("install", "uninstall"):
+        return run_osconf(config)
     agent = build_agent(config)
 
     pac_server = serve_pac(agent.current_policy)

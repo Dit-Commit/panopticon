@@ -296,3 +296,55 @@ def test_pac_follows_the_current_policy() -> None:
     current[0] = updated
     pac_second = pac_for(get_policy)
     assert '"custom-ai.example"' in pac_second
+
+
+def test_main_install_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A57 / T10: `install` subcommand calls osconf.install without starting proxy or PAC server.
+    import panopticon_agent.osconf as osconf
+
+    data_dir = tmp_path / "data"
+    calls: list[dict] = []
+    next_result: list[str] = []
+
+    def fake_install(**kwargs) -> list[str]:
+        calls.append(kwargs)
+        return list(next_result)
+
+    monkeypatch.setattr(osconf, "install", fake_install)
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("proxy/PAC must not start for install subcommand")
+
+    assert main(["install", "--data-dir", str(data_dir)], serve_pac=fail_if_called, run_proxy=fail_if_called) == 0
+    assert len(calls) == 1
+    assert calls[0]["data_dir"] == data_dir
+    assert calls[0]["pac_url"] == "http://127.0.0.1:8898/proxy.pac"
+
+    next_result = ["something failed"]
+    assert main(["install", "--data-dir", str(data_dir)], serve_pac=fail_if_called, run_proxy=fail_if_called) == 1
+
+
+def test_main_uninstall_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A57 / T10: `uninstall` subcommand calls osconf.uninstall without starting proxy or PAC server.
+    import panopticon_agent.osconf as osconf
+
+    data_dir = tmp_path / "data"
+    calls: list[dict] = []
+    next_result: list[str] = []
+
+    def fake_uninstall(**kwargs) -> list[str]:
+        calls.append(kwargs)
+        return list(next_result)
+
+    monkeypatch.setattr(osconf, "uninstall", fake_uninstall)
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("proxy/PAC must not start for uninstall subcommand")
+
+    assert main(["uninstall", "--data-dir", str(data_dir)], serve_pac=fail_if_called, run_proxy=fail_if_called) == 0
+    assert len(calls) == 1
+    assert calls[0]["data_dir"] == data_dir
+
+    next_result = ["something failed"]
+    assert main(["uninstall", "--data-dir", str(data_dir)], serve_pac=fail_if_called, run_proxy=fail_if_called) == 1
+
