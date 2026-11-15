@@ -42,7 +42,8 @@ def test_json_escapes_are_decoded():
     text = body_text("application/json", raw)
     assert "\n" in text
     assert "\\n" not in text
-    assert scan(text) == [Match("api_key", key, 4, 4 + len(key))]
+    start = text.index(key)
+    assert scan(text) == [Match("api_key", key, start, start + len(key))]
 
 
 def test_json_numbers_are_kept():
