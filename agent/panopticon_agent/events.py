@@ -55,33 +55,57 @@ def count_by_category(matches: list[Match]) -> list[dict]:
     return [{"category": category, "count": count} for category, count in counts.items()]
 
 
-def _mask_match(chars: list[str], match: Match) -> None:
-    """Write '*' over the letters and digits of one match in chars (Q-8).
+def _check_positions(text: str, match: Match) -> None:
+    """Raise ValueError if a match does not point at a real stretch of the text (A15).
 
-    Spaces, dashes and any other character that is not a letter or digit stay, so
-    the shape stays readable ("**** **** **** 1111"). Only stars are ever written,
-    never an original character, so overlapping matches can't un-mask each other.
+    Bad positions are the one input that would leave a value unmasked: Python slicing
+    quietly accepts a negative or too-large index, so the mask would land in the
+    wrong place. The message carries only numbers, never the text or the value,
+    because an error can end up in a log.
+    """
+    if match.start < 0 or match.start >= match.end or match.end > len(text):
+        raise ValueError(
+            f"match positions out of range: start={match.start}, end={match.end}, "
+            f"text length={len(text)}"
+        )
+
+
+def _positions_to_mask(text: str, match: Match) -> list[int]:
+    """The positions one match masks, judged on the ORIGINAL text (Q-8).
+
+    Only letters and digits are masked. Spaces, dashes and any other character stay,
+    so the shape stays readable ("**** **** **** 1111").
+
+    This must look at the original text, not at a copy other matches have already
+    starred: a '*' is not a letter or digit, so with overlapping matches the
+    "last 4 visible" window would slide left onto digits that should be hidden.
     """
     # Positions inside the match that hold a letter or digit
-    positions = [i for i in range(match.start, match.end) if chars[i].isalnum()]
+    positions = [i for i in range(match.start, match.end) if text[i].isalnum()]
 
     # Long match: the last 4 letters/digits stay visible. Short match: nothing does.
     if len(positions) > FULL_MASK_MAX:
         positions = positions[:-VISIBLE_TAIL]
-
-    for i in positions:
-        chars[i] = "*"
+    return positions
 
 
 def redacted_snippet(text: str, matches: list[Match]) -> str:
     """Mask every match in the text (same length), then cut from 40 characters before
     the first match to 40 after it. Never longer than 160."""
-    # Step 1: mask every match in the whole text. Masking keeps the length,
-    # so the start/end positions of the matches still point at the right place.
-    chars = list(text)
+    # Step 0: refuse positions that don't fit the text (A15)
     for match in matches:
-        _mask_match(chars, match)
-    masked = "".join(chars)
+        _check_positions(text, match)
+
+    # Step 1: collect every position that ANY match masks. Each match is judged on
+    # the original text, so the result is the same whatever order the matches come in,
+    # and a character one match leaves visible is still hidden if another masks it.
+    hidden: set[int] = set()
+    for match in matches:
+        hidden.update(_positions_to_mask(text, match))
+
+    # Write '*' at those positions. Masking keeps the length, so the start/end
+    # positions of the matches still point at the right place.
+    masked = "".join("*" if i in hidden else ch for i, ch in enumerate(text))
 
     # Step 2: cut the window around the first match in the text (smallest start),
     # whatever order the matches were handed over in.
