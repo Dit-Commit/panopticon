@@ -8,21 +8,10 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"regexp"
 
+	"github.com/Dit-Commit/panopticon/server/internal/contract"
 	"github.com/jackc/pgx/v5"
 )
-
-// registerReq is contract/schemas/register-request.schema.json.
-type registerReq struct {
-	Kind         string  `json:"kind"` // agent | extension | demo | edr
-	Hostname     string  `json:"hostname"`
-	OS           string  `json:"os"`         // windows | macos | linux
-	OSVersion    string  `json:"os_version"` // optional
-	AgentVersion string  `json:"agent_version"`
-	OSUser       string  `json:"os_user"` // agent: OS login; extension: work email
-	Browser      *string `json:"browser"` // extension only: chrome | edge
-}
 
 // registerResp is contract/schemas/register-response.schema.json.
 type registerResp struct {
@@ -33,54 +22,16 @@ type registerResp struct {
 	PolicyVersion int64   `json:"policy_version"`
 }
 
-var versionRe = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
-
-func (req registerReq) validate() error {
-	switch req.Kind {
-	case "agent", "extension", "demo", "edr":
-	default:
-		return errors.New("kind must be agent, extension, demo or edr")
-	}
-	if len(req.Hostname) == 0 || len(req.Hostname) > 128 {
-		return errors.New("hostname must be 1-128 characters")
-	}
-	switch req.OS {
-	case "windows", "macos", "linux":
-	default:
-		return errors.New("os must be windows, macos or linux")
-	}
-	if len(req.OSVersion) > 64 {
-		return errors.New("os_version must be at most 64 characters")
-	}
-	if !versionRe.MatchString(req.AgentVersion) {
-		return errors.New("agent_version must look like 1.2.3")
-	}
-	if len(req.OSUser) == 0 || len(req.OSUser) > 254 {
-		return errors.New("os_user must be 1-254 characters")
-	}
-	if req.Browser != nil {
-		if req.Kind != "extension" {
-			return errors.New("browser is only for kind extension")
-		}
-		switch *req.Browser {
-		case "chrome", "edge":
-		default:
-			return errors.New("browser must be chrome or edge")
-		}
-	}
-	return nil
-}
-
 // Register is POST /api/agents/register. It matches os_user to an employee, creates the
 // agents row (or reuses it when the same kind, hostname and os_user register again) and
 // returns a fresh token. Only the token's SHA-256 is stored.
 func (a *API) Register(w http.ResponseWriter, r *http.Request) {
-	var req registerReq
+	var req contract.RegisterRequest
 	if err := decodeStrict(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	if err := req.validate(); err != nil {
+	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

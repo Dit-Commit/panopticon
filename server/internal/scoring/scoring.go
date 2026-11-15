@@ -1,0 +1,151 @@
+// Package scoring turns one event into a risk score (0-100) and a severity. Pure functions, so
+// the whole table is unit-tested and the server stays the only place that scores.
+//
+// Formula (architecture doc, Go server → Scoring, agreed as D5):
+//
+//	risk = min(100, base(event_type) + tool points + max(data weight) + 5 × (extra categories))
+//
+// action_taken never lowers the score: a blocked attempt is still an attempt.
+package scoring
+
+import "strings"
+
+// base points per event_type. local_ai_exposed isn't in the doc's table; 30 was decided on
+// Sun 15 Nov (medium on its own, no alert unless combined).
+var base = map[string]int{
+	"ai_access":        10,
+	"upload":           15,
+	"dlp_match":        0,
+	"local_ai_exposed": 30,
+	"agent_detected":   25,
+	"taint_flow":       40,
+	"canary_touch":     60,
+	"local_model":      10,
+}
+
+// dataWeight per DLP category. afm and amka are the doc's national_id (40), which the
+// contract split in two.
+var dataWeight = map[string]int{
+	"api_key":     45,
+	"credit_card": 45,
+	"afm":         40,
+	"amka":        40,
+	"iban":        35,
+	"source_code": 30,
+	"email":       10,
+}
+
+// UnknownToolPoints is what a tool that isn't in the ai_tools catalog scores. Decided on
+// Sun 15 Nov: unknown tools are the shadow AI the brief is about, so they count as high risk.
+const UnknownToolPoints = 30
+
+// Tool is what the catalog says about the event's ai_tool.
+type Tool struct {
+	Named      bool   // the event named a tool (ai_tool not null)
+	InCatalog  bool   // the name (or the domain) matched an ai_tools row
+	Sanctioned bool   // ai_tools.sanctioned
+	Rating     string // ai_tools.risk_rating: low | medium | high
+}
+
+// ToolPoints: no tool 0, sanctioned 0, low 10, medium 20, high 30, unknown 30.
+func ToolPoints(t Tool) int {
+	switch {
+	case !t.Named:
+		return 0 // e.g. local_ai_exposed for an unrecognized server: nothing to rate
+	case !t.InCatalog:
+		return UnknownToolPoints
+	case t.Sanctioned:
+		return 0
+	}
+	switch t.Rating {
+	case "low":
+		return 10
+	case "medium":
+		return 20
+	default: // "high", and anything unexpected scores as high rather than low
+		return 30
+	}
+}
+
+// Score returns the risk score and severity for one event. categories may repeat; each
+// distinct category beyond the heaviest adds 5.
+func Score(eventType string, toolPoints int, categories []string) (int, string) {
+	seen := map[string]bool{}
+	heaviest := 0
+	for _, c := range categories {
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		if w := dataWeight[c]; w > heaviest {
+			heaviest = w
+		}
+	}
+	extra := 0
+	if len(seen) > 1 {
+		extra = 5 * (len(seen) - 1)
+	}
+	risk := min(100, base[eventType]+toolPoints+heaviest+extra)
+	return risk, Severity(risk)
+}
+
+// Severity bands: 0-24 low, 25-49 medium, 50-74 high, 75-100 critical.
+func Severity(risk int) string {
+	switch {
+	case risk >= 75:
+		return "critical"
+	case risk >= 50:
+		return "high"
+	case risk >= 25:
+		return "medium"
+	default:
+		return "low"
+	}
+}
+
+// Alerts reports whether a severity raises an alert (high and critical).
+func Alerts(severity string) bool {
+	return severity == "high" || severity == "critical"
+}
+
+// EmployeeRisk is 0.6 × highest event score in the last 30 days
+// + 0.4 × min(100, 5 × high-or-critical events in the last 30 days), rounded.
+func EmployeeRisk(maxScore30d, highOrCritical30d int) int {
+	v := 0.6*float64(maxScore30d) + 0.4*float64(min(100, 5*highOrCritical30d))
+	return int(v + 0.5)
+}
+
+// CatalogTool is one ai_tools row.
+type CatalogTool struct {
+	Name       string
+	Rating     string // low | medium | high
+	Sanctioned bool
+	Domains    []string
+}
+
+// Lookup finds an event's tool in the catalog: by name first, then by domain (exact or a
+// subdomain), so "chatgpt.com" still rates as ChatGPT if a sensor names it differently.
+// A nil name is "no tool"; a name found nowhere is an unknown tool.
+func Lookup(tools []CatalogTool, name, domain *string) Tool {
+	if name == nil {
+		return Tool{}
+	}
+	found := func(t CatalogTool) Tool {
+		return Tool{Named: true, InCatalog: true, Sanctioned: t.Sanctioned, Rating: t.Rating}
+	}
+	for _, t := range tools {
+		if t.Name == *name {
+			return found(t)
+		}
+	}
+	if domain != nil {
+		for _, t := range tools {
+			for _, d := range t.Domains {
+				if *domain == d || strings.HasSuffix(*domain, "."+d) {
+					return found(t)
+				}
+			}
+		}
+	}
+	return Tool{Named: true}
+}

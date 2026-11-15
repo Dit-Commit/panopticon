@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -37,6 +39,11 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, v any) error {
 	return dec.Decode(v)
 }
 
+// formatTime writes a timestamp the way the contract wants it: UTC, seconds, Z.
+func formatTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05Z")
+}
+
 type healthResp struct {
 	Status  string `json:"status"` // ok | degraded
 	DB      string `json:"db"`     // ok | down
@@ -52,4 +59,23 @@ func (a *API) Health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, healthResp{"ok", "ok", a.Version})
+}
+
+// Routes builds the HTTP router. main and the handler tests both use it.
+func (a *API) Routes() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Logger, middleware.Recoverer) // Logger logs method, path, status: no bodies
+
+	r.Get("/api/health", a.Health)
+	r.Post("/api/agents/register", a.Register)
+
+	// sensor API: bearer token from register. Group middleware runs after routing, so
+	// SensorAuth can read {agent_id}.
+	r.Group(func(r chi.Router) {
+		r.Use(a.SensorAuth)
+		r.Post("/api/agents/{agent_id}/heartbeat", a.Heartbeat)
+		r.Get("/api/agents/{agent_id}/policy", a.SensorPolicy)
+		r.Post("/api/events", a.IngestEvents)
+	})
+	return r
 }
