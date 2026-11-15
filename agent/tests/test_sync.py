@@ -302,20 +302,20 @@ def test_heartbeat_every_30s_by_default(tmp_path: Path):
 
 
 def test_heartbeat_uses_policy_interval(tmp_path: Path):
-    # When the cached policy sets heartbeat_seconds=10, heartbeats are sent 10s apart
-    fast_policy = dict(POLICY_EFFECTIVE, heartbeat_seconds=10)
-    write_state(tmp_path / "state.json", policy=fast_policy)
+    # When the cached policy sets heartbeat_seconds=60, heartbeats are sent 60s apart
+    slow_policy = dict(POLICY_EFFECTIVE, heartbeat_seconds=60)
+    write_state(tmp_path / "state.json", policy=slow_policy)
     sync, transport, clock, _, _ = make_sync(tmp_path)
 
     clock.t = 0.0
     sync.tick()
     assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
 
-    clock.t = 9.0
+    clock.t = 59.0
     sync.tick()
     assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
 
-    clock.t = 10.0
+    clock.t = 60.0
     sync.tick()
     assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 2
 
@@ -647,3 +647,143 @@ def test_send_redirect_raises_send_failed(tmp_path: Path):
 
     sync.tick()
     assert [c for c in transport.calls if c.url.endswith("/api/agents/register")] == []
+
+
+# --- Fix round for T5: validate server/state values and 401 retry delay (decision A40) ---
+
+def test_policy_with_bad_values_keeps_old(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    # A40: a v5 policy with any invalid field type/range/enum is rejected with a WARNING and v4 stays
+    bad_mutations: list[tuple[str, Any]] = [
+        ("heartbeat_seconds", 10**400),
+        ("heartbeat_seconds", 10),
+        ("heartbeat_seconds", 301),
+        ("heartbeat_seconds", "60"),
+        ("heartbeat_seconds", True),
+        ("mode", "unknown"),
+        ("fail_mode", "maybe"),
+        ("ai_tool_domains", None),
+        ("ai_tool_domains", {"ChatGPT": []}),
+        ("ai_tool_domains", {"ChatGPT": "chatgpt.com"}),
+        ("blocked_ai_tools", None),
+        ("allowed_ai_tools", "ChatGPT"),
+        ("dlp_categories", None),
+        ("coach_message", None),
+        ("policy_version", 0),
+        ("policy_version", True),
+    ]
+    for i, (field, bad_value) in enumerate(bad_mutations):
+        case_dir = tmp_path / f"case_{i}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        bad_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+        bad_policy[field] = bad_value
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, bad_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            sync.tick()
+
+        assert sync.policy == POLICY_EFFECTIVE, f"accepted bad {field}={bad_value!r}"
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings, f"missing warning for {field}={bad_value!r}"
+
+
+def test_register_answer_with_bad_values_is_not_saved(tmp_path: Path):
+    # A40: 201 register answers with non-UUID agent_id, policy_version 0, or short token are rejected
+    bad_answers = [
+        dict(REGISTER_RESPONSE, agent_id="../other"),
+        dict(REGISTER_RESPONSE, policy_version=0),
+        dict(REGISTER_RESPONSE, token="s" * 31),
+    ]
+    for i, bad_body in enumerate(bad_answers):
+        case_dir = tmp_path / f"reg_{i}"
+        case_dir.mkdir()
+        transport = FakeTransport()
+        transport.on("POST", "/api/agents/register", (201, bad_body))
+
+        sync, _, _, _, state_path = make_sync(case_dir, transport=transport)
+        sync.tick()
+
+        assert not state_path.exists()
+        assert sync.agent_id is None
+
+
+def test_bad_state_file_means_register_again(tmp_path: Path):
+    # A40: a state file with invalid token, hash_key, agent_id, or policy_version is ignored and triggers register
+    bad_overrides = [
+        {"token": ""},
+        {"hash_key": "not-hex"},
+        {"agent_id": "../other"},
+        {"policy_version": 0},
+    ]
+    for i, override in enumerate(bad_overrides):
+        case_dir = tmp_path / f"state_{i}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", **override)
+
+        sync, transport, _, _, _ = make_sync(case_dir)
+        sync.tick()
+
+        reg_calls = [
+            c for c in transport.calls if c.url.endswith("/api/agents/register")
+        ]
+        assert len(reg_calls) == 1, f"did not re-register for {override!r}"
+
+
+def test_reregister_after_401_waits_30s(tmp_path: Path):
+    # A40: when heartbeat always returns 401, ticking every second from t=0..120 registers only at 0, 30, 60, 90, 120
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        *[(401, {"error": "unauthorized"}) for _ in range(130)],
+    )
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    reg_times: list[float] = []
+    seen_regs = 0
+    for sec in range(0, 121):
+        clock.t = float(sec)
+        sync.tick()
+        total_regs = len(
+            [c for c in transport.calls if c.url.endswith("/api/agents/register")]
+        )
+        if total_regs > seen_regs:
+            reg_times.extend([clock.t] * (total_regs - seen_regs))
+            seen_regs = total_regs
+
+    assert reg_times == [0.0, 30.0, 60.0, 90.0, 120.0]
+
+
+def test_policy_interval_applies_from_first_pull(tmp_path: Path):
+    # A40: next heartbeat is scheduled after the first policy pull so heartbeat_seconds=60 applies immediately
+    transport = FakeTransport()
+    transport.on(
+        "GET",
+        "/policy",
+        (200, dict(POLICY_EFFECTIVE, heartbeat_seconds=60)),
+    )
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+
+    clock.t = 30.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+
+    clock.t = 60.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 2
