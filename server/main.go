@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"time"
+	_ "time/tzdata" // Europe/Athens for "today" and chart buckets, without relying on the image
 
 	"github.com/Dit-Commit/panopticon/server/internal/api"
 	"github.com/Dit-Commit/panopticon/server/internal/db"
