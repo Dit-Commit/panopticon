@@ -254,7 +254,7 @@ def test_snippet_overlapping_matches_leak_nothing():
 
 def test_snippet_nine_char_match_keeps_last_four():
     # 9 digits is the shortest match that still shows its last four (8 or fewer: all masked)
-    match = Match(category="api_key", value="123456789", start=4, end=13)
+    match = Match(category="email", value="123456789", start=4, end=13)
     assert redacted_snippet("afm 123456789 ok", [match]) == "afm *****6789 ok"
 
 
@@ -272,7 +272,7 @@ def test_snippet_window_uses_earliest_match():
 def test_snippet_over_160_keeps_the_start():
     value = "A" * 200
     text = "x" * 50 + value + "y" * 50
-    match = Match(category="api_key", value=value, start=50, end=250)
+    match = Match(category="email", value=value, start=50, end=250)
     assert redacted_snippet(text, [match]) == "x" * 40 + "*" * 120
 
 
@@ -337,9 +337,9 @@ def test_snippet_card_keeps_last_four():
 
 
 def test_snippet_unknown_category_keeps_last_four():
-    # api_key has no row of its own in the A19 table yet, so it gets the default: last 4.
+    # email has no row of its own in the A19/A25 table, so it gets the default: last 4.
     # Made-up value, 12 letters/digits.
-    match = Match(category="api_key", value="AB12CD34EF56", start=4, end=16)
+    match = Match(category="email", value="AB12CD34EF56", start=4, end=16)
     assert redacted_snippet("key AB12CD34EF56 end", [match]) == "key ********EF56 end"
 
 
@@ -354,3 +354,21 @@ def test_snippet_short_afm_shaped_match_fully_masked():
     # 4 digits = 2 x 2: showing the last 2 would give away half, so none show
     match = Match(category="afm", value="1234", start=4, end=8)
     assert redacted_snippet("afm 1234 ok", [match]) == "afm **** ok"
+
+
+# --- T2b: api_key and email snippet masking (T2b card in docs/TASKS.md; decision A25) ---
+
+def test_snippet_api_key_keeps_prefix_and_last_four():
+    # A25: api_key keeps first 2 and last 4 letters/digits, leaving dashes in place
+    key = "sk-proj-TEST0123456789abcdefXYZ"
+    text = f"key {key} ok"
+    match = Match(category="api_key", value=key, start=4, end=4 + len(key))
+    assert redacted_snippet(text, [match]) == "key sk-****-*******************fXYZ ok"
+
+
+def test_snippet_email_keeps_last_four():
+    # A25: email uses the default (0, 4) rule, keeping @ and . in place
+    addr = "jane@example.com"
+    text = f"to {addr} ok"
+    match = Match(category="email", value=addr, start=3, end=3 + len(addr))
+    assert redacted_snippet(text, [match]) == "to ****@******e.com ok"

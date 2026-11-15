@@ -1,10 +1,14 @@
 """Sensitive-data detection. Tier 1: regex + checksum validators. Tier 2: Presidio.
 
-scan(text) is the entry point (T2a). For every tier 1 category a regex finds
-candidates and a checksum validator from validators.py confirms them (A6), so a
-random number that merely looks right is dropped. Each hit becomes a Match with the
-normalised value and the raw position (A13). When two hits cover the same stretch of
-text, drop_overlaps() keeps one (A17), so each stretch is counted under one category.
+scan(text) is the entry point (T2a). For the number categories (card, IBAN, AFM,
+AMKA) a regex finds candidates and a checksum validator from validators.py confirms
+them (A6), so a random number that merely looks right is dropped. api_key and email
+(T2b) have no checksum: the regex alone decides, so their rules are strict (known key
+prefixes only, A18; a real-looking domain, A23). Each hit becomes a Match with the
+normalised value and the raw position (A13). When a hit lies wholly inside a longer
+one (a card inside a key, an AFM inside an IBAN), drop_overlaps() drops the inner one,
+so it is not counted twice (A27). Hits that only partly overlap are both kept, so both
+get masked, and an api_key is never dropped (A27).
 
 find_cards() is the older card-only function; the proxy still calls it until it
 switches to scan() (T6).
@@ -134,31 +138,119 @@ def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bo
     return found
 
 
+# --- api_key and email detectors (T2b) ---
+
+# What may sit right before or right after an API key: anything except a letter, digit,
+# "_" or "-". The "before" side keeps task-..., desk-..., mask-... from starting a key at
+# their "sk-"; the "after" side means a key is taken whole, never cut short (A22, T2b card).
+_KEY_BEFORE = r"(?<![A-Za-z0-9_-])"
+_KEY_AFTER = r"(?![A-Za-z0-9_-])"
+
+# One regex per known prefix (A18: known prefixes only, no entropy rule).
+# Keys are case-sensitive, so no re.IGNORECASE.
+API_KEY_PATTERNS: list[re.Pattern[str]] = [
+    # sk- (OpenAI; also sk-ant- Anthropic and sk-proj-): 20 or more of [A-Za-z0-9_-],
+    # at least one of them a digit. The lookahead (?=...[0-9]) checks the digit.
+    # Source: prefix from the architecture doc's DLP table; the 20 minimum and the
+    # digit rule are ours (A22). Real key lengths (OpenAI 48+, Anthropic ~100) unverified.
+    re.compile(_KEY_BEFORE + r"sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}" + _KEY_AFTER),
+    # AKIA (AWS access key id): exactly 16 of [0-9A-Z], 20 characters in all.
+    # Source: architecture doc; AWS IAM docs (example key AKIAIOSFODNN7EXAMPLE). Sure.
+    re.compile(_KEY_BEFORE + r"AKIA[0-9A-Z]{16}" + _KEY_AFTER),
+    # ghp_ (GitHub classic personal access token): exactly 36 of [A-Za-z0-9].
+    # Source: GitHub blog "Behind GitHub's new authentication token formats" (2021).
+    # Length unverified.
+    re.compile(_KEY_BEFORE + r"ghp_[A-Za-z0-9]{36}" + _KEY_AFTER),
+    # github_pat_ (GitHub fine-grained token): 20 or more of [A-Za-z0-9_].
+    # Source: prefix from GitHub docs; the 20 minimum is ours. Unverified.
+    re.compile(_KEY_BEFORE + r"github_pat_[A-Za-z0-9_]{20,}" + _KEY_AFTER),
+    # xoxb-, xoxa-, xoxp- (Slack tokens): 20 or more of [A-Za-z0-9-].
+    # Source: prefix from the architecture doc; the 20 minimum is ours. Unverified.
+    re.compile(_KEY_BEFORE + r"xox[bap]-[A-Za-z0-9-]{20,}" + _KEY_AFTER),
+    # AIza (Google API key): exactly 35 of [A-Za-z0-9_-], 39 characters in all.
+    # Source: a common secret-scanner rule. Unverified against Google docs.
+    re.compile(_KEY_BEFORE + r"AIza[A-Za-z0-9_-]{35}" + _KEY_AFTER),
+]
+
+# Email: local part, "@", one or more labels each followed by a dot, then a top-level
+# domain of 2 to 63 letters (A23, no IANA list).
+# - Local part: [A-Za-z0-9._%+-]+ (T2b card).
+# - A label: letters/digits/dashes, not starting or ending with a dash, at most 63
+#   characters: one letter/digit, then optionally up to 61 more and a final letter/digit.
+# - (?<![A-Za-z0-9._%+-]): the match may not start right after a local-part character.
+#   Without it the regex would retry from every position of a long run with no "@"
+#   (quadratic time); with it only the first character of the run is a start, so the
+#   run is scanned once (speed test in tests/test_scan.py).
+# - A sentence's final "." is left out: after the last label's dot the TLD needs letters,
+#   so a trailing "." can't be the end of a match.
+# - No right-hand boundary (A26): in "jane@ex.co1" the match is "jane@ex.co", so the
+#   address is still found and masked instead of being dropped and left in clear.
+# Source: T2b card, A23. Sure (by project decision); not a full RFC 5322 parser.
+EMAIL_CANDIDATE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])"
+    r"[A-Za-z0-9._%+-]+"
+    r"@"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"[A-Za-z]{2,63}"
+)
+
+
+def _api_key_matches(text: str) -> list[Match]:
+    """Keys with a known prefix (A18). The value is the key exactly as written:
+    keys are case-sensitive."""
+    found = []
+    for pattern in API_KEY_PATTERNS:
+        for m in pattern.finditer(text):
+            found.append(Match("api_key", m.group(), m.start(), m.end()))
+    return found
+
+
+def _email_matches(text: str) -> list[Match]:
+    """Email addresses; value in lowercase (A24) so the same address typed twice gives
+    the same content_hash. start/end cover the raw text as written."""
+    found = []
+    for m in EMAIL_CANDIDATE.finditer(text):
+        found.append(Match("email", m.group().lower(), m.start(), m.end()))
+    return found
+
+
 def drop_overlaps(matches: list[Match]) -> list[Match]:
-    """Keep one match per stretch of text (A17): longer wins, tie -> earlier start.
-    The result is sorted by start."""
-    # Best first: the longest raw stretch (end - start), and on equal length the one
-    # that starts first. sorted() is stable, so two with the same length and start
-    # keep the order they were handed over in.
+    """Drop a match only when it lies wholly inside a longer one already kept (A27).
+    Matches that only partly overlap are both kept; an api_key is never dropped.
+    The result is sorted by start, then longer first."""
+    # Longest first, so the outer match is always kept before anything inside it is
+    # checked. Same length: the one that starts first. sorted() is stable, so two with
+    # the same length and start keep the order they were handed over in.
     best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start))
 
     kept: list[Match] = []
     for match in best_first:
-        # Two stretches overlap when each starts before the other ends.
-        # end is one past the last character, so (0, 5) and (5, 10) only touch.
-        overlaps = any(match.start < k.end and k.start < match.end for k in kept)
-        if not overlaps:
+        # An api_key is always kept, even inside another match (e.g. a key in a URL
+        # credential "user:sk-...@host" that the email regex also takes): the policy
+        # blocks api_key, so it must be reported as one (A27).
+        if match.category == "api_key":
+            kept.append(match)
+            continue
+        # Wholly inside: starts at or after a kept match's start and ends at or before
+        # its end (end is one past the last character). A partial overlap is not
+        # wholly inside, so both stay and redacted_snippet masks both (A27).
+        inside = any(k.start <= match.start and match.end <= k.end for k in kept)
+        if not inside:
             kept.append(match)
 
-    return sorted(kept, key=lambda m: m.start)
+    # Text order; at the same start, the longer match first (A27)
+    return sorted(kept, key=lambda m: (m.start, -(m.end - m.start)))
 
 
 def scan(text: str) -> list[Match]:
-    """Every tier 1 detector over the text, then drop_overlaps. Sorted by start."""
+    """Every tier 1 detector over the text, then drop_overlaps (A27).
+    Sorted by start, then longer first."""
     matches = (
         _card_matches(text)
         + _iban_matches(text)
         + _digit_matches(text, AFM_CANDIDATE, afm_ok, "afm")
         + _digit_matches(text, AMKA_CANDIDATE, amka_ok, "amka")
+        + _api_key_matches(text)
+        + _email_matches(text)
     )
     return drop_overlaps(matches)

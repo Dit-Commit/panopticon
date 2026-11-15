@@ -39,10 +39,14 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     "credit_card": (0, 4),
     "afm": (0, 2),
     "amka": (0, 2),
+    # api_key: the first 2 are always part of the fixed prefix (sk, AK, gh, gi, xo, AI),
+    # so nothing secret shows; the last 4 are like the contract's "sk-****...a9f2".
+    # Source: A25 (docs/DECISIONS.md). Sure.
+    "api_key": (2, 4),
 }
 
 # Fallback (visible at start, visible at end) for any category not in VISIBLE_ENDS
-# (e.g. api_key until T2b gives it its own row, email, personal_name).
+# (e.g. email, which keeps the fallback by A25, and personal_name).
 # Source: A19 (docs/DECISIONS.md). Sure.
 DEFAULT_VISIBLE_ENDS: tuple[int, int] = (0, 4)
 
