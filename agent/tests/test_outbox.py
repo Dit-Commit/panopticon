@@ -427,7 +427,7 @@ def test_new_events_are_not_held_back_by_an_old_failure(tmp_path: Path):
 def test_cap_drops_oldest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
-    # A30: when QUEUE_CAP is 3 and 5 events are put, only the 3 newest remain and a WARNING logs the drop count
+    # A30: when QUEUE_CAP is 3 and 5 events are put one by one, the 4th and 5th puts each drop 1 and log a WARNING
     assert QUEUE_CAP == 10_000
     monkeypatch.setattr(outbox, "QUEUE_CAP", 3)
 
@@ -443,7 +443,8 @@ def test_cap_drops_oldest(
 
     assert queue.pending_count() == 3
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert warnings
+    assert len(warnings) == 2
+    assert all("1" in msg for msg in warnings)
 
     clock.t = 100.0
     batches: list[list[dict]] = []
