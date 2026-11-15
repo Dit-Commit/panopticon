@@ -247,14 +247,14 @@ def test_snippet_overlapping_matches_leak_nothing():
     text = "4111 1111 2222 3333444455"
     card = Match(category="credit_card", value="4111111122223333", start=0, end=19)
     afm = Match(category="afm", value="333344445", start=15, end=24)
-    expected = "**** **** **** *****44455"
+    expected = "**** **** **** *******455"
     assert redacted_snippet(text, [card, afm]) == expected
     assert redacted_snippet(text, [afm, card]) == expected
 
 
 def test_snippet_nine_char_match_keeps_last_four():
     # 9 digits is the shortest match that still shows its last four (8 or fewer: all masked)
-    match = Match(category="afm", value="123456789", start=4, end=13)
+    match = Match(category="api_key", value="123456789", start=4, end=13)
     assert redacted_snippet("afm 123456789 ok", [match]) == "afm *****6789 ok"
 
 
@@ -306,3 +306,51 @@ def test_match_repr_hides_value():
     # repr() is what a log line, a traceback or a debugger prints
     assert CARD_DIGITS not in repr(CARD)
     assert CARD_DIGITS not in str([CARD])
+
+
+# --- T14: mask per category (T14 card in docs/TASKS.md; decision A19) ---
+# A19: iban keeps its first 4 and last 4 letters/digits, credit_card its last 4,
+# afm and amka their last 2, any other category its last 4. Separators stay. A match
+# with no more than twice the visible letters/digits is masked completely.
+
+def test_snippet_iban_keeps_first_and_last_four():
+    # The example Greek IBAN from the IBAN registry (a published example, not a real account)
+    text = "IBAN GR16 0110 1250 0000 0001 2300 695 ok"
+    match = Match(category="iban", value="GR1601101250000000012300695", start=5, end=38)
+    assert redacted_snippet(text, [match]) == "IBAN GR16 **** **** **** **** ***0 695 ok"
+
+
+def test_snippet_afm_keeps_last_two():
+    # Made-up 9 digits, the value on the T14 card
+    match = Match(category="afm", value="123456783", start=4, end=13)
+    assert redacted_snippet("afm 123456783 ok", [match]) == "afm *******83 ok"
+
+
+def test_snippet_amka_keeps_last_two():
+    # Made-up 11 digits, the value on the T14 card
+    match = Match(category="amka", value="01018012342", start=5, end=16)
+    assert redacted_snippet("amka 01018012342 ok", [match]) == "amka *********42 ok"
+
+
+def test_snippet_card_keeps_last_four():
+    assert redacted_snippet(CARD_TEXT, [CARD]) == "card **** **** **** 1111 exp 09/28"
+
+
+def test_snippet_unknown_category_keeps_last_four():
+    # api_key has no row of its own in the A19 table yet, so it gets the default: last 4.
+    # Made-up value, 12 letters/digits.
+    match = Match(category="api_key", value="AB12CD34EF56", start=4, end=16)
+    assert redacted_snippet("key AB12CD34EF56 end", [match]) == "key ********EF56 end"
+
+
+def test_snippet_short_iban_shaped_match_fully_masked():
+    # 16 letters/digits = 2 x (4 + 4): showing 8 of them would give away half, so none show
+    text = "iban GR16 0110 1250 0000 ok"
+    match = Match(category="iban", value="GR16011012500000", start=5, end=24)
+    assert redacted_snippet(text, [match]) == "iban **** **** **** **** ok"
+
+
+def test_snippet_short_afm_shaped_match_fully_masked():
+    # 4 digits = 2 x 2: showing the last 2 would give away half, so none show
+    match = Match(category="afm", value="1234", start=4, end=8)
+    assert redacted_snippet("afm 1234 ok", [match]) == "afm **** ok"
