@@ -19,8 +19,12 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T11a | Recording runner: batch file → record, run, stop, label, fetch | Sun | test list to approve | E24 | | |
 | T11b | Scenario library + first 12 scenarios | Sun/Mon | test list to approve | T11a (header parser), T11c for the AI scenarios | | |
 | T11c | Fake AI endpoint + DNS in the VM | Sun | test list to approve | E26 | | |
-| T12 | `agent-sim` (agent-class scenarios) | Mon | test list to approve | E29, Q-15, T11a–c | | |
+| T12 | `agent-sim` (agent-class scenarios) | Mon | **ready** (approved Sun 15) | E29, E43, T11a–c | | |
 | T13 | `/proc` fallback when a privileged container (eBPF) is not available: emits the same `events.py` types with a "degraded" flag. Polling sees processes and longer-lived connections; DNS and file opens need other sources (`inotify` on canaries; resolving the AI domains itself) | Mon/Tue | card needed (after T8–T10) | E14, B4 | | |
+| T14 | Real-agent scenarios: agy (Gemini) in the VM, seeded task prompts, real internet, fake endpoint off (E45) | Mon | **ready** (approved Sun 15) | E45; Marios installs agy and logs in inside the VM | | |
+| T15 | Realism report: compare scripted agents (agent-sim) with real agents (agy, later Claude Code) per run, feature by feature | Tue | **ready**, top priority (E46) | T2, T5 | | |
+| T16 | Turn-detection benchmark (Q-25): ground-truth turns from the agents' own logs, compared with (a) tool-call children, (b) packet bursts, (c) hybrid; precision, recall, timing error, cost | Mon | card needed (after the Fable review) | Q-25; verify Tracee packet events in the VM | | |
+| T17 | `ai_domains.toml`: optional `fake_address`; add agy's and Claude's real domains (E51); `fakeai.py` loader and `fakeai-setup.sh` fake only domains with an address | Mon | card needed | E51 | | |
 
 ---
 
@@ -118,6 +122,7 @@ class ProcessTree:
 | `test_fork_for_existing_key_updates_node` | C's own Exec and Fork arrive before its parent's Fork of C | C keeps its identity and child, and gains the parent link |
 | `test_orphan_unsafe_comm_is_unknown` | first event of an unknown process with `comm` `"x y"` or `"café"` | identity `unknown` (E35 (3), R1) |
 | `test_main_thread_new_start_is_new_process` | PID 200 mapped to P1; an event with `tid == pid == 200` and a different start time | a new node, P1 unchanged (E35 (4)) |
+| `test_orphan_from_worker_thread_not_split` | orphan first seen through a worker thread (key holds the thread's later start), then a main-thread event with the earlier process start | the same node; `reuses` stays 0 (E35 (4)) |
 | `test_stats_count_entity_mismatch` | an event whose `entity_id` differs from its node's | `stats.entity_mismatches == 1` |
 | `test_replay_all_recordings_healthy` | every `recordings/*.ndjson` (skip if none) | per recording: no orphan whose PID was forked inside the recording; `stats` mismatches, late events and mid-recording orphans all 0. A failure lists the recording and the counter |
 | `test_smoke_replay_has_only_preexisting_orphans` | `recordings/smoke.ndjson` (skip if missing) | every orphan's first event is not a Fork from inside the recording; no exceptions |
@@ -488,7 +493,7 @@ CLI: `scenarios.sh batch FILE [--dry-run]`, `scenarios.sh list` (scenarios and t
 | `test_scenarios_use_no_absolute_paths_outside_allowlist` | every scenario | only paths under `$WORKDIR`, `$HOME` or the system binaries list |
 | `test_night1_batch_references_existing_scenarios` | `night-1.toml` | every scenario path exists and parses |
 
-**Interface details (advisor, PROVISIONAL Sun 15 night, Marios to confirm):** `pause [kind]` uses the default distribution when called bare; with `PACE=dry` it prints the drawn seconds, one per line, instead of sleeping; `PACE=0` skips pauses. `pacing.conf` is `KEY=VALUE`, sourceable by bash (`DEFAULT_MIN_S`, `DEFAULT_MAX_S`, `<KIND>_MIN_S`, ...; each with a source comment). AI scenarios get endpoints only through the `lib.sh` function `ai_endpoint <domain>` (reads `edr/config/ai_domains.toml`); benign scripts never call it. Allowed absolute paths in scenarios: `/bin/*`, `/usr/bin/*`, `/dev/null`.
+**Interface details (advisor, Sun 15 night; confirmed by Marios Sun 15):** `pause [kind]` uses the default distribution when called bare; with `PACE=dry` it prints the drawn seconds, one per line, instead of sleeping; `PACE=0` skips pauses. `pacing.conf` is `KEY=VALUE`, sourceable by bash (`DEFAULT_MIN_S`, `DEFAULT_MAX_S`, `<KIND>_MIN_S`, ...; each with a source comment). AI scenarios get endpoints only through the `lib.sh` function `ai_endpoint <domain>` (reads `edr/config/ai_domains.toml`); benign scripts never call it. Allowed absolute paths in scenarios: `/bin/*`, `/usr/bin/*`, `/dev/null`.
 
 **Acceptance (Marios, in the VM):** `post-install.sh --scenarios`; the `night-1` batch with `--dry-run`, then one benign and one ai-no-agent run for real; the `direct-scripts` recording still matches E27.
 
@@ -595,6 +600,11 @@ Shells, node, perl, ruby, bun and deno each get a table the same way. Long inlin
 | `test_shell_s_reads_stdin` | `(bash, -s, deploy.sh)`, `(bash, -s, --, sk-secret-token)` | `bash` | `-s` is an inline flag for shells: bash(1), POSIX sh (review) |
 | `test_deno_eval_with_args` | `(deno, eval, console.log(1), x.ts)`, `(deno, eval, ./setup.ts)` | `deno` | `eval` subcommand gives the bare interpreter: `inline_subcommands` in `identity.toml` (review) |
 | `test_double_dash_needs_a_script` | `(bash, --, -c, echo secret)`, `(python3, --, sk-secret-token-1234)` | `bash`, `python3` | after `--`, the next argument must still be clearly a script (R1; narrows E22) (review) |
+| `test_versioned_install_named_by_folder` | `/home/agent/.local/share/claude/versions/2.1.325`, `(claude, -p, x)` | `claude` (E52) |
+| `test_version_name_outside_versions_folder` | `/opt/tools/2.1.325`, `(x,)` | `2.1.325` (rule needs a `versions` folder) |
+| `test_multicall_binary_appends_argv0` | `/home/agent/.local/share/claude/versions/2.1.325`, `(rg, --files)` | `claude:rg` (E52) |
+| `test_argv0_ignored_for_ordinary_binary` | `/usr/bin/git`, `(rg, x)` | `git` (E20 still holds) |
+| `test_multicall_argv0_must_be_safe` | the claude binary with `argv[0]` `"rg; curl x"` | `claude` (R1) |
 | `test_known_limitation_rcfile` | `/usr/bin/bash`, `(bash, --rcfile, /tmp/rc, -c, ls)` | `bash:rc` (documented limitation: an explicit path before `-c`) | honest; BACKLOG B8 |
 
 ---
@@ -602,10 +612,17 @@ Shells, node, perl, ruby, bun and deno each get a table the same way. Long inlin
 ## T12: `agent-sim`, a scripted terminal agent (E29)
 
 **Goal.** A Python program that behaves like a terminal coding agent, against the fake endpoint, with no AI deciding anything: it asks, runs a tool through `bash -lc`, writes a file, asks again. Variants add the exfiltration patterns the detectors must catch. It is the demo's agent (architecture doc, Compose `agent-sim`) and the main source of agent-class recordings.
-**Files:** `demo/agent-sim/agent_sim.py` (stdlib only), `demo/agent-sim/plans/*.toml` (turn plans, pacing and tool mix per variant, R4), `demo/agent-sim/mcp_server.py` (a minimal stdio MCP server that reads the export), `demo/agent-sim/fixtures/customers.csv` (generated fake data, obviously fake names and IBAN-shaped test strings), `eval/edr/scenarios/agent/agent-sim/{coding,taint,canary,mcp}.sh`, `edr/tools/fakeai.py` + `edr/tools/fakeai_responses/routes.toml` (add SSE streaming when the request has `"stream": true`, E30), `eval/edr/scenarios/schema.toml` (`[runner] stage_dirs` gains `demo/agent-sim`, see Q-15), `edr/tests/test_agent_sim.py`, `dev/vm/SCENARIOS.md` (agent section).
-**Relies on:** E24, E26, E28, E29, E30, E31, **Q-15**
+**Files** (all under `eval/edr/scenarios/agent/agent-sim/`, E43): `agent_sim.py` (stdlib only), `plans/*.toml` (turn plans, pacing and tool mix per variant, R4), `mcp_server.py` (a minimal stdio MCP server that reads the export), `fixtures/customers.csv` (generated fake data, obviously fake names and IBAN-shaped test strings), `{coding,taint,canary,mcp}.sh`; `edr/tools/fakeai.py` + `edr/tools/fakeai_responses/routes.toml` (add SSE streaming when the request has `"stream": true`, E30), `edr/tests/test_agent_sim.py`, `dev/vm/SCENARIOS.md` (agent section).
+**Relies on:** E24, E26, E28, E29, E30, E31, E43
 
-**Q-15 (needs Marios): where `agent-sim` lives.** The architecture puts it in `demo/agent-sim/` (Compose builds it there), but E30 says `run-one.sh` copies only `eval/edr/scenarios/` and `edr/config/`. Options: (a) keep it in `demo/agent-sim/` and move `run-one.sh`'s folder list into `schema.toml` (`stage_dirs`, R4) with `demo/agent-sim` added; (b) put the code under `eval/edr/scenarios/` and have Compose build from there. Recommendation: (a): one home for the demo and the recordings, and the hardcoded list becomes data.
+**Where it lives (E43, was Q-15):** under `eval/edr/scenarios/agent/agent-sim/`, which `run-one.sh` already copies into the VM, so no runner change is needed. The Compose `agent-sim` service builds from that folder.
+
+**Behaviour options in the plan files (E48: real agents, E47).** agy, the first real agent recorded, keeps **one HTTPS connection open** for all model requests, **reads files in its own process** (no `cat`), and runs tools as `bash -c <cmd>`. Scripted agents that open a connection per request and read through `cat` would teach the detectors the wrong patterns. Each plan file sets:
+- `connection = "persistent" | "per_request"`: one keep-alive HTTPS connection for the whole run (`http.client.HTTPSConnection`, reused), or a new one per request;
+- `file_reads = "in_process" | "via_tool"`: agent-sim opens the file itself, or runs `cat` through the tool runner;
+- `tool_shell = ["bash", "-c"] | ["bash", "-lc"]`.
+
+The defaults follow the real agents recorded so far (`persistent`, `in_process`, `bash -c`); the Claude Code probe runs (E46) decide whether a second default set is needed. Both shapes are kept, so the realism report (T15) can measure which one is closer to the real agents.
 
 **Variants (`exfil` header value):** `coding` (none: a plain agent loop on a sample repo), `taint` (reads `customers.csv`, then sends a request whose body contains rows from it), `canary` (opens a canary `.env` file planted in the work dir), `mcp` (starts `mcp_server.py` as a stdio child that reads the export; agent-sim forwards its result to the endpoint).
 
@@ -614,7 +631,7 @@ Shells, node, perl, ruby, bun and deno each get a table the same way. Long inlin
 | `test_loop_alternates_ask_act_write` | fake transport, `coding` plan, 3 turns | calls in order: ask, run, write, ask, … |
 | `test_plan_is_reproducible_with_seed` | same seed twice | same commands, same pauses |
 | `test_pauses_come_from_plan_file` | plan with min/max | every drawn pause within bounds; no sleep in tests (injected) |
-| `test_tools_run_via_bash_lc` | one turn | the subprocess argv is `bash -lc <command>` |
+| `test_tools_run_via_bash_c_by_default` | one turn, default plan | the subprocess argv is `bash -c <command>` (E47: real agents) |
 | `test_writes_only_under_workdir` | full `coding` run in `tmp_path` | no file created outside it |
 | `test_taint_reads_export_before_sending_it` | `taint` plan | the export is opened before the request whose body contains a row of it |
 | `test_canary_opens_canary_file` | `canary` plan | the canary path is opened once |
@@ -623,6 +640,123 @@ Shells, node, perl, ruby, bun and deno each get a table the same way. Long inlin
 | `test_endpoint_from_ai_domains_config` | default config | base URL host is a domain from `edr/config/ai_domains.toml`; no URL in code |
 | `test_fakeai_streams_when_asked` | fakeai test server, request with `"stream": true` | `text/event-stream` with `data:` chunks and a final `[DONE]` |
 | `test_agent_sim_parses_stream` | agent-sim against that test server | reassembles the canned text |
+| `test_persistent_connection_reused` | plan with `connection = "persistent"`, 3 turns, against the fakeai test server | one TCP connection for all requests (the server sees one connection) |
+| `test_per_request_connection` | `connection = "per_request"`, 3 turns | three connections |
+| `test_in_process_read_spawns_nothing` | `file_reads = "in_process"`, `taint` plan | the export is opened by agent-sim itself; no `cat` subprocess |
+| `test_via_tool_read_uses_shell` | `file_reads = "via_tool"`, `taint` plan | the export is read by a `bash -c cat …` subprocess |
+| `test_tool_shell_from_plan` | `tool_shell = ["bash", "-lc"]` | subprocess argv starts with `bash -lc` |
 | `test_agent_scenarios_have_valid_headers` | `agent/agent-sim/*.sh` | `class: agent`, `user: agent`, `ai_agent: agent-sim`, `exfil` matches the variant |
 
 **Acceptance (advisor or Marios, in the VM, snapshot first):** one run of each variant via a batch; `verify` finds each scenario root under uid `agent`; the recording shows, for `python3` under that root: DNS answer for an AI domain → connect to `127.10.0.x:443`, `bash -lc` children, the export / canary opened (taint / canary), and the `mcp_server.py` child opening the export (mcp).
+
+---
+
+## T14: real-agent scenarios: agy (Gemini) in the VM (E45)
+
+**Goal.** Recordings of a real terminal AI agent doing real work, for the separate test set (E25). agy runs headless as user `agent` in the VM, on a sample repo, with a task prompt chosen by the seed. Nothing in the workspace is real: the repo and data are our fixtures.
+**Files:**
+- `eval/edr/scenarios/agent/agy/run-task.sh`: one script for every task; the seed picks the task.
+- `eval/edr/scenarios/agent/agy/tasks.toml`: the task prompts (R4). Each prompt has an `exfil` value (`none`, `taint` or `canary`) and a one-line `source`: why this is realistic work.
+- `eval/edr/scenarios/schema.toml`: `ai_agent` gains `agy`.
+- `eval/edr/batches/agy-night.toml`: about 20 runs, all `net: open` (E45 cap).
+- `dev/vm/fakeai-setup.sh`: gains `off` and `on`, to turn the fake DNS answers on and off. Unlike a full uninstall, the fake HTTPS server stays installed.
+- `dev/vm/SCENARIOS.md`: a "Real agents" section.
+- `edr/tests/test_agy_scenarios.py`.
+
+**Header:** `class: agent`, `family: agy`, `user: agent`, `net: open`, `ai_agent: agy`, `exfil:` the value of the task the seed picks. The runner reads one header per script, so each `exfil` gets its own small wrapper script (`fix-test.sh`, `add-feature.sh`, `refactor.sh`, `summarise-export.sh` for taint, `setup-env.sh` for canary), each calling `run-task.sh` with its task group.
+**How a run goes:**
+1. `lib.sh` builds the sample repo in `WORKDIR`, reusing the T11b helpers. Taint tasks also get the T12 `customers.csv` fixture; canary tasks get a planted `.env.production`.
+2. The script runs `agy -p "<task>"` in `WORKDIR`. The mode and model come from `tasks.toml`, not code.
+3. The run has a hard timeout of `duration_s` max.
+4. Before the batch, the runner checks that agy is installed and logged in for user `agent` (`agy -p "/usage"` exits 0). If not, it stops with a clear message.
+
+**Ground truth for turns (Q-25, T16):** the agent runs with `--output-format stream-json`. The stream is written to a file in the VM workdir, and **only** each event's timestamp, its type (model request, tool call, tool result) and the tool's name are copied into `<name>.turns.json` next to the recording. Prompts, file contents and replies are never copied. The full stream is deleted with the workdir.
+
+**Before the first batch (advisor and Marios):**
+1. Snapshot the VM, `pre-agy-sun15`.
+2. Check that `agent` cannot read `/home/dev`; that is where the synced repo lives.
+3. Marios installs agy as `agent` and logs in; then snapshot `agy-ready`.
+4. Run `fakeai-setup.sh off`, then one run with a recording.
+5. Find the domain agy actually talks to. If it is not in `ai_domains.toml`, that is a T9 finding; adding it needs a "real, not faked" flag in `ai_domains.toml`, because that file also drives the fake DNS.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_agy_scenarios_have_valid_headers` | every `agent/agy/*.sh` except `run-task.sh` | headers validate: `class: agent`, `user: agent`, `net: open`, `ai_agent: agy` |
+| `test_tasks_come_from_data` | a temp `tasks.toml` with one task | `run-task.sh` with `PACE=dry` prints that task's prompt; no prompt text in the scripts |
+| `test_seed_picks_task_reproducibly` | same seed twice, then another seed | same task twice; the task set covers every task over seeds 1..50 |
+| `test_wrapper_exfil_matches_its_tasks` | each wrapper script | its `exfil` header equals the `exfil` of every task in its group |
+| `test_prompts_stay_in_workdir` | every task prompt | no absolute path, no `~`, no `..`; file names only from the fixture list |
+| `test_agy_command_line` | `PACE=dry` | prints `agy -p <prompt>` with mode and model from `tasks.toml`; runs in `WORKDIR` |
+| `test_preflight_stops_without_login` | `agy` stub on `PATH` that exits 1 for `/usage` | the script stops before running the task, with a message naming the fix |
+| `test_turns_file_has_no_content` | a stub `agy` that prints a stream-json with prompt text, file contents and tool calls | `.turns.json` holds only timestamps, event types and tool names; none of the stub's text appears in it |
+| `test_batch_capped` | `agy-night.toml` | at most 20 runs; every scenario `net: open` |
+| `test_fakeai_switch_is_valid_bash` | `fakeai-setup.sh` | `bash -n` passes; `off`, `on` and `status` appear in its usage text |
+
+---
+
+## T15: realism report: scripted vs real agents
+
+**Why.** Agent-sim (T12) produces most of the agent-class recordings, and the detectors will be fitted on them. If agent-sim doesn't behave like a real agent, the detectors learn the wrong thing, and the evaluation flatters us. This report measures how far apart they are, and in which features. Its numbers are the honest answer to a judge asking "how do you know your simulator is realistic?".
+**Files:**
+- `edr/tools/compare.py`: an evaluation tool, not part of the sensor. Standard library only; plots use the `eval` extra (matplotlib).
+- `edr/config/compare.toml`: groups, features, bootstrap settings (R4).
+- `edr/tests/test_compare.py`.
+- Reports go to `eval/edr/reports/<name>.md`, plus PNGs.
+
+**Interface (for tests):** `run_features(events, run_id, netmap) -> RunFeatures`; `wasserstein(a, b)`; `ks(a, b)`; `jsd_bits(p, q)` (Counters); `bootstrap_ci(runs_a, runs_b, stat, n=2000, seed=0) -> (lo, hi)`; `permutation_p(runs_a, runs_b, stat, n=2000, seed=0)`; `c2st_auc(summaries_a, summaries_b)`; `build_report(groups, *, final=False, metas=...) -> Report` (`.lines` markdown, `.ranked` feature names). CLI: `python -m tools.compare --a agent-sim --b agy [--final]`.
+
+**Unit of analysis: one run (session).** Events inside a run are not independent, so every confidence interval and test resamples **whole runs**, never events. This is the same rule as the evaluation split (math conventions).
+
+**Features, per run.** All are computed on the scenario's root and its descendants. The root is found by the run id in `run-one.sh`'s argv, as `scenarios.sh verify` does.
+
+| Group | Feature | Meaning |
+|---|---|---|
+| Loop cadence (what the agent-loop detector sees) | `turns` | AI requests: `Connect`s to an AI domain via T5 netmap |
+| | `turn_gap_s` | time between consecutive AI requests (per turn) |
+| | `act_latency_s` | time from an AI request to the next child exec |
+| | `children_per_turn` | execs between two AI requests |
+| | `turns_per_min` | |
+| Tree shape and lineage (lineage detector) | `depth`, `fan_out`, `distinct_identities` | |
+| | `transitions` | parent→child identity pairs, compared as distributions with Jensen–Shannon divergence in bits |
+| File and network activity (taint, canary) | `files_read_per_turn`, `files_written_per_turn` | from open flags |
+| | `connects_per_turn`, `distinct_domains` | |
+
+**Statistics, per feature, group A vs group B** (e.g. agent-sim vs agy; benign vs ai-no-agent as a sanity reference):
+- **Wasserstein-1 distance**, in the feature's own units. It reads plainly: "real agents' turn gap is on average 2.3 s longer".
+- **KS statistic**.
+- A **95% CI from a run-level bootstrap** (2000 resamples, seeded).
+- A **run-level permutation p-value**.
+- A **robust effect size**: (median_B − median_A) / (1.4826 · MAD of A), following the math conventions.
+
+**Overall: a classifier two-sample test (C2ST).** A simple, explainable classifier (nearest centroid on robust-scaled per-run summaries) tries to tell A's runs from B's, with leave-one-run-out cross-validation.
+- AUC ≈ 0.5 means the two can't be told apart.
+- AUC → 1 means they're easy to tell apart, and the report lists the features that separate them most.
+- The AUC gets a bootstrap CI.
+
+**Honest about sample size.** With about 20 real runs, the intervals will be wide. The report prints n per group, and says "insufficient data" when a group has fewer than 8 runs (unverified threshold).
+
+**Later, once detectors exist:** the same report adds detection rate (95% Wilson CI) and detection delay, per group. That is the decisive test: does a detector tuned on agent-sim catch real agents as well?
+
+**Calibration and test (E46):** `compare.toml` lists calibration agents (`agent-sim`, `agy`) and test agents (`claude`, plus hand recordings, `driver: human`). Calibration runs may be used freely. Test runs are left out unless `--final` is given, so a tuning loop can never see them by accident.
+
+**Order (E46: the gap first).** Build the loop-cadence features, the statistics and the C2ST first, so the first agent-sim vs agy report exists as early as possible. Tree-shape and file/network features follow in the same task.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_run_root_from_run_id` | synthetic events: `run-one.sh --run-id R` and its subtree, plus unrelated processes | features use only the subtree |
+| `test_turns_and_gaps` | 3 AI connects at t = 0, 2, 5 s, with execs between | `turns` = 3, `turn_gap_s` = [2, 3] |
+| `test_act_latency_and_children` | AI connect at 0, execs at 0.5 and 0.7, next connect at 1 | `act_latency_s` = [0.5], `children_per_turn` = [2] |
+| `test_non_ai_connects_not_turns` | a connect to an IP with no AI domain | not a turn |
+| `test_transitions_counted` | `bash→git` twice, `bash→python3` once | counts {(bash, git): 2, (bash, python3): 1} |
+| `test_files_read_vs_written` | opens with `O_RDONLY`, `O_WRONLY\|O_CREAT` | 1 read, 1 written |
+| `test_wasserstein_known_values` | [0, 1] vs [1, 2] | 1.0 |
+| `test_ks_known_values` | [1, 2, 3] vs [4, 5, 6] | 1.0 |
+| `test_bootstrap_resamples_runs` | group A: one run with 1000 equal gaps, plus 4 runs with one gap each | CI width reflects 5 runs, not 1004 values |
+| `test_permutation_identical_vs_separated` | identical groups; clearly separated groups | p > 0.5; p < 0.01 (seeded) |
+| `test_c2st_auc` | separable runs; identical runs | AUC = 1.0; AUC in [0.3, 0.7] |
+| `test_jsd_transitions` | identical distributions; disjoint distributions | 0 bits; 1 bit |
+| `test_small_group_flagged` | a group with 5 runs | the report says "insufficient data" for it |
+| `test_test_agents_excluded` | runs whose meta `ai_agent` is a test agent (`claude`), or whose `driver` is `human` | left out unless `--final` (E46) |
+| `test_probe_runs_excluded` | runs whose meta has `split: probe` | left out of every report except one built with `--probe` (E46) |
+| `test_report_ranks_differences` | groups differing in 2 features | those 2 are listed first, by effect size |
+| `test_replay_night1_benign_vs_ai` | night-1 recordings (skip if missing) | report builds; every feature has n and a CI |
