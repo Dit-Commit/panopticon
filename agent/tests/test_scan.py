@@ -217,3 +217,149 @@ def test_scan_iban_glued_to_letters_is_not_found():
     # Known gap (backlog B9): the character right after an IBAN must not be a letter
     # or digit, so an IBAN with a word stuck to it is missed. This test records that.
     assert scan("GR1601101250000000012300695OK") == []
+
+
+# --- T2b: api_key and email detectors (T2b card in docs/TASKS.md; decisions A18, A22-A24) ---
+
+def test_scan_finds_openai_key():
+    # OpenAI sk- key: 20+ chars of [A-Za-z0-9_-] after sk- with at least one digit (A22)
+    key = "sk-proj-TEST0123456789abcdefXYZ"
+    text = f"export OPENAI_KEY={key}"
+    assert scan(text) == [Match("api_key", key, 18, len(text))]
+
+
+def test_scan_finds_anthropic_key():
+    # Anthropic sk-ant- key: covered by the sk- rule, span covers only the key
+    key = "sk-ant-api03-TEST0000example0000KEY0000"
+    text = f"key: {key} ok"
+    assert scan(text) == [Match("api_key", key, 5, 5 + len(key))]
+
+
+def test_scan_finds_aws_key_id():
+    # AWS access key id: AKIA followed by 16 uppercase letters/digits (AWS example key)
+    assert scan("aws AKIAIOSFODNN7EXAMPLE done") == [
+        Match("api_key", "AKIAIOSFODNN7EXAMPLE", 4, 24)
+    ]
+
+
+def test_scan_finds_github_classic_token():
+    # GitHub classic token: ghp_ followed by 36 ASCII letters/digits
+    key = "ghp_TESTONLY" + "0" * 28
+    text = f"token {key} here"
+    assert scan(text) == [Match("api_key", key, 6, 6 + len(key))]
+
+
+def test_scan_finds_github_fine_grained_token():
+    # GitHub fine-grained PAT: github_pat_ followed by 20+ of [A-Za-z0-9_]
+    key = "github_pat_TESTONLY_" + "0" * 21
+    assert scan(key) == [Match("api_key", key, 0, len(key))]
+
+
+def test_scan_finds_slack_token():
+    # Slack token: xox[bap]- followed by 20+ of [A-Za-z0-9-]
+    key = "xoxb-0000000000-TESTONLYexample"
+    assert scan(key) == [Match("api_key", key, 0, len(key))]
+
+
+def test_scan_finds_google_api_key():
+    # Google API key: AIza followed by 35 of [A-Za-z0-9_-]
+    key = "AIzaTESTONLY" + "0" * 27
+    assert scan(key) == [Match("api_key", key, 0, len(key))]
+
+
+def test_scan_ignores_sk_words():
+    # A22: sk- without a digit, too short, or glued to a word/dash before sk- is ignored
+    assert scan("sk-learn-pipeline-tutorial-notes") == []
+    assert scan("use sk-learn") == []
+    assert scan("task-0123456789abcdefghij") == []
+    assert scan("risk-free-0123456789abcdefghij") == []
+
+
+def test_scan_ignores_wrong_length_fixed_keys():
+    # Fixed-length prefixes (AKIA = 4+16 uppercase, ghp_ = 4+36) reject wrong length or case
+    assert scan("AKIATEST" + "0" * 11) == []
+    assert scan("AKIATEST" + "0" * 13) == []
+    assert scan("ghp_TESTONLY" + "0" * 27) == []
+    assert scan("AKIATEST" + "0" * 11 + "a") == []
+
+
+def test_scan_card_inside_key_is_reported_once():
+    # A17: a valid card number inside an sk- key overlaps the key, and the longer key wins
+    key = "sk-TEST4111111111111111abcdef"
+    assert scan(key) == [Match("api_key", key, 0, len(key))]
+
+
+def test_scan_finds_email():
+    # Standard email address: value and span cover the address
+    text = "write to jane.doe@example.com today"
+    matches = scan(text)
+    assert matches == [Match("email", "jane.doe@example.com", 9, 29)]
+    assert text[matches[0].start:matches[0].end] == "jane.doe@example.com"
+
+
+def test_scan_email_value_is_lowercase():
+    # A24: Match.value is lowercase while start/end cover the mixed-case raw text
+    text = "Jane.Doe@Example.COM"
+    matches = scan(text)
+    assert matches == [Match("email", "jane.doe@example.com", 0, len(text))]
+    assert text[matches[0].start:matches[0].end] == text
+
+
+def test_scan_email_without_final_dot():
+    # A sentence-ending period after the TLD is not part of the email match
+    text = "mail jane@example.org."
+    matches = scan(text)
+    assert matches == [Match("email", "jane@example.org", 5, 21)]
+    assert text[matches[0].start:matches[0].end] == "jane@example.org"
+
+
+def test_scan_finds_email_with_subdomain_and_plus():
+    # Plus tag in local part and multi-label domain are matched as one email
+    addr = "a.b+tag@mail.example.co.uk"
+    assert scan(addr) == [Match("email", addr, 0, len(addr))]
+
+
+def test_scan_ignores_email_lookalikes():
+    # Missing local part, no dot in domain, 1-char or numeric TLD (A23), leading dash, or spaces
+    assert scan("@jane") == []
+    assert scan("jane@localhost") == []
+    assert scan("jane@example") == []
+    assert scan("jane@example.c") == []
+    assert scan("jane@example.123") == []
+    assert scan("jane@-example.com") == []
+    assert scan("x @ y.com") == []
+
+
+def test_scan_afm_inside_email_is_reported_once():
+    # A17: a valid 9-digit AFM as the email local part is covered by the longer email match
+    addr = "123456783@example.com"
+    assert scan(addr) == [Match("email", addr, 0, len(addr))]
+
+
+def test_scan_long_text_without_at_is_fast():
+    # Long runs of local-part characters without a valid email must not backtrack slowly
+    for text in ("a" * 200_000, "a." * 100_000, "x" * 100_000 + "@"):
+        started = time.perf_counter()
+        matches = scan(text)
+        seconds = time.perf_counter() - started
+        assert matches == []
+        assert seconds < 1
+
+
+def test_scan_returns_all_six_categories_in_order():
+    # All six tier 1 categories found in one string, returned in text order
+    text = (
+        f"ΑΜΚΑ {AMKA}, card {CARD_RAW}, IBAN {IBAN_RAW}, "
+        f"mail jane@example.com, ΑΦΜ {AFM}, key AKIAIOSFODNN7EXAMPLE"
+    )
+    matches = scan(text)
+    assert [m.category for m in matches] == [
+        "amka",
+        "credit_card",
+        "iban",
+        "email",
+        "afm",
+        "api_key",
+    ]
+    starts = [m.start for m in matches]
+    assert starts == sorted(starts)

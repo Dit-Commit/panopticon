@@ -354,3 +354,21 @@ def test_snippet_short_afm_shaped_match_fully_masked():
     # 4 digits = 2 x 2: showing the last 2 would give away half, so none show
     match = Match(category="afm", value="1234", start=4, end=8)
     assert redacted_snippet("afm 1234 ok", [match]) == "afm **** ok"
+
+
+# --- T2b: api_key and email snippet masking (T2b card in docs/TASKS.md; decision A25) ---
+
+def test_snippet_api_key_keeps_prefix_and_last_four():
+    # A25: api_key keeps first 2 and last 4 letters/digits, leaving dashes in place
+    key = "sk-proj-TEST0123456789abcdefXYZ"
+    text = f"key {key} ok"
+    match = Match(category="api_key", value=key, start=4, end=4 + len(key))
+    assert redacted_snippet(text, [match]) == "key sk-****-*******************fXYZ ok"
+
+
+def test_snippet_email_keeps_last_four():
+    # A25: email uses the default (0, 4) rule, keeping @ and . in place
+    addr = "jane@example.com"
+    text = f"to {addr} ok"
+    match = Match(category="email", value=addr, start=3, end=3 + len(addr))
+    assert redacted_snippet(text, [match]) == "to ****@******e.com ok"
