@@ -1,0 +1,9 @@
+{
+  "kind": "extension",
+  "hostname": "browser-k3f9a2",
+  "os": "windows",
+  "os_version": "",
+  "agent_version": "0.1.0",
+  "os_user": "maria.papadopoulou@demo.sentinel",
+  "browser": "chrome"
+}

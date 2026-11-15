@@ -1,0 +1,165 @@
+{
+  "items": [
+    {
+      "id": "df1582b0-eab4-47d2-a415-479c65dc9f50",
+      "status": "new",
+      "severity": "high",
+      "created_at": "2026-11-16T09:58:02Z",
+      "reviewed_by": null,
+      "reviewed_at": null,
+      "note": null,
+      "event": {
+        "event_id": "6b4cb242-4a23-4596-a217-beaddbc496cb",
+        "agent_id": "90c192cf-d3ac-44af-8f21-ddb66cad4a26",
+        "occurred_at": "2026-11-16T09:58:00Z",
+        "event_type": "dlp_match",
+        "ai_tool": "ChatGPT",
+        "domain": "chatgpt.com",
+        "process": "chrome",
+        "action_taken": "redacted",
+        "dlp_matches": [
+          {
+            "category": "iban",
+            "count": 1
+          }
+        ],
+        "redacted_snippet": "Please check IBAN GR16 **** **** **** 4421 before Friday",
+        "content_hash": "hmac:439536b3216fdaeeb975729fae923d5a4fd12aabfe228f219e9cb0eb53f16947",
+        "policy_version": 4,
+        "seq": 1042,
+        "received_at": "2026-11-16T09:58:02Z",
+        "severity": "high",
+        "risk_score": 65,
+        "source": "extension",
+        "employee_id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+        "employee_name": "Maria Papadopoulou",
+        "department": "Finance",
+        "hostname": "browser-k3f9a2",
+        "sanctioned": false,
+        "alert_id": "df1582b0-eab4-47d2-a415-479c65dc9f50"
+      }
+    },
+    {
+      "id": "1a28f7b3-24e4-425a-95fc-899e4fd58dbe",
+      "status": "reviewed",
+      "severity": "critical",
+      "created_at": "2026-11-16T09:54:02Z",
+      "reviewed_by": "Steve (SOC)",
+      "reviewed_at": "2026-11-16T09:59:00Z",
+      "note": "Card was a test number from the QA team.",
+      "event": {
+        "event_id": "72fdf202-2a96-4b1a-94a0-f9e77f1b103c",
+        "agent_id": "8d116ece-1738-47d9-bd9c-172411e20b8f",
+        "occurred_at": "2026-11-16T09:54:00Z",
+        "event_type": "dlp_match",
+        "ai_tool": "Gemini",
+        "domain": "gemini.google.com",
+        "process": "msedge.exe",
+        "action_taken": "blocked",
+        "dlp_matches": [
+          {
+            "category": "credit_card",
+            "count": 1
+          }
+        ],
+        "redacted_snippet": "card **** **** **** 1234 exp 09/28",
+        "content_hash": "hmac:c84d8dbc74254770f58904dba41ecccc3fc1626e53a13043b026c48bbf33feff",
+        "policy_version": 4,
+        "seq": 1041,
+        "received_at": "2026-11-16T09:54:02Z",
+        "severity": "critical",
+        "risk_score": 75,
+        "source": "agent",
+        "employee_id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+        "employee_name": "Maria Papadopoulou",
+        "department": "Finance",
+        "hostname": "FIN-LAPTOP-07",
+        "sanctioned": false,
+        "alert_id": "1a28f7b3-24e4-425a-95fc-899e4fd58dbe"
+      }
+    },
+    {
+      "id": "9c9011ef-256b-4df9-a7e6-529bce76e9f4",
+      "status": "new",
+      "severity": "critical",
+      "created_at": "2026-11-16T09:51:02Z",
+      "reviewed_by": null,
+      "reviewed_at": null,
+      "note": null,
+      "event": {
+        "event_id": "43c71b9a-bd87-4865-97b6-fb7ebfeaa155",
+        "agent_id": "0fd630f1-f29d-4da9-953f-48f1a09f76b5",
+        "occurred_at": "2026-11-16T09:51:00Z",
+        "event_type": "dlp_match",
+        "ai_tool": "Claude",
+        "domain": "claude.ai",
+        "process": "firefox",
+        "action_taken": "warned",
+        "dlp_matches": [
+          {
+            "category": "api_key",
+            "count": 1
+          }
+        ],
+        "redacted_snippet": "export OPENAI_KEY=sk-****…a9f2",
+        "content_hash": "hmac:f506b40928b5b7a767c76fb008f86bebb2737f6a6f0fb23c6f5da2cec255404e",
+        "policy_version": 4,
+        "seq": 1040,
+        "received_at": "2026-11-16T09:51:02Z",
+        "severity": "critical",
+        "risk_score": 75,
+        "source": "agent",
+        "employee_id": "36f675cc-81e7-4ef5-a8e2-5d940ed90475",
+        "employee_name": "Dimitris Lamprou",
+        "department": "Engineering",
+        "hostname": "eng-thinkpad-11",
+        "sanctioned": false,
+        "alert_id": "9c9011ef-256b-4df9-a7e6-529bce76e9f4"
+      }
+    },
+    {
+      "id": "4d82feac-ab62-46cd-b672-d6ae12b80aed",
+      "status": "new",
+      "severity": "critical",
+      "created_at": "2026-11-16T09:42:02Z",
+      "reviewed_by": null,
+      "reviewed_at": null,
+      "note": null,
+      "event": {
+        "event_id": "27e9e06f-59b4-4e92-affd-deeaa842bc19",
+        "agent_id": "8e81973e-0bec-47b0-b898-d190f9ebdacc",
+        "occurred_at": "2026-11-16T09:42:00Z",
+        "event_type": "dlp_match",
+        "ai_tool": "ChatGPT",
+        "domain": "chatgpt.com",
+        "process": "python3",
+        "action_taken": "blocked",
+        "dlp_matches": [
+          {
+            "category": "afm",
+            "count": 1
+          },
+          {
+            "category": "amka",
+            "count": 1
+          }
+        ],
+        "redacted_snippet": "ΑΦΜ *******42, ΑΜΚΑ *********17 του πελάτη",
+        "content_hash": "hmac:40034d6608697a8d41bed440e50454f31af3176813e02ea68ef786e4d3cea27d",
+        "policy_version": 4,
+        "seq": 1038,
+        "received_at": "2026-11-16T09:42:02Z",
+        "severity": "critical",
+        "risk_score": 75,
+        "source": "demo",
+        "employee_id": "6b0d549b-6f03-475a-9600-a35a099950d8",
+        "employee_name": "Sofia Antoniou",
+        "department": "Sales",
+        "hostname": "demo-linux-01",
+        "sanctioned": false,
+        "alert_id": "4d82feac-ab62-46cd-b672-d6ae12b80aed"
+      }
+    }
+  ],
+  "next_cursor": null
+}

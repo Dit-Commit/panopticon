@@ -1,0 +1,8 @@
+{
+  "kind": "agent",
+  "hostname": "FIN-LAPTOP-07",
+  "os": "windows",
+  "os_version": "11 23H2",
+  "agent_version": "0.1.0",
+  "os_user": "mpapadopoulou"
+}

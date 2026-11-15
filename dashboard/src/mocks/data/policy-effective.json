@@ -1,0 +1,40 @@
+{
+  "policy_version": 4,
+  "mode": "warn",
+  "fail_mode": "closed",
+  "allowed_ai_tools": [
+    "Microsoft Copilot"
+  ],
+  "blocked_ai_tools": [
+    "DeepSeek"
+  ],
+  "dlp_categories": [
+    "iban",
+    "credit_card",
+    "afm",
+    "amka",
+    "api_key"
+  ],
+  "ai_tool_domains": {
+    "ChatGPT": [
+      "chatgpt.com",
+      "chat.openai.com",
+      "oaiusercontent.com"
+    ],
+    "Claude": [
+      "claude.ai"
+    ],
+    "Gemini": [
+      "gemini.google.com"
+    ],
+    "Microsoft Copilot": [
+      "copilot.microsoft.com"
+    ],
+    "DeepSeek": [
+      "chat.deepseek.com"
+    ]
+  },
+  "heartbeat_seconds": 30,
+  "coach_message": "Client and payment data must not go into public AI tools. Use Microsoft Copilot with your work account instead.",
+  "approved_alternative": "Microsoft Copilot"
+}

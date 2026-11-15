@@ -1,0 +1,117 @@
+import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useDebounced, useDepartments, useEmployees } from '../api/hooks';
+import { Card, PageHeader } from '../components/Card';
+import { Select, TextField } from '../components/Controls';
+import { RiskMeter } from '../components/RiskMeter';
+import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
+import { formatDateTime, timeAgo, useNow } from '../lib/format';
+
+export default function Employees() {
+  const [params, setParams] = useSearchParams();
+  const department = params.get('department') ?? '';
+  const q = params.get('q') ?? '';
+  const now = useNow();
+
+  const set = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+  };
+
+  const [search, setSearch] = useState(q);
+  const debounced = useDebounced(search);
+  useEffect(() => {
+    if (debounced !== q) set('q', debounced);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debounced]);
+
+  const departments = useDepartments();
+  const query = useEmployees({ department, q });
+  const filtered = !!(department || q);
+
+  return (
+    <>
+      <PageHeader title="Employees">Highest risk first · risk looks at the last 30 days</PageHeader>
+
+      <Card
+        bodyClassName=""
+        title={query.data ? `${query.data.length} ${query.data.length === 1 ? 'employee' : 'employees'}` : 'Employees'}
+        action={
+          <div className="flex flex-wrap items-end gap-2">
+            <TextField id="q" type="search" label="Search" placeholder="Name, email or username" value={search} onChange={setSearch} />
+            <Select
+              id="department"
+              label="Department"
+              value={department}
+              onChange={(v) => set('department', v)}
+              options={(departments.data ?? []).map((d) => ({ value: d.name, label: d.name }))}
+            />
+          </div>
+        }
+      >
+        {query.isLoading ? (
+          <div className="p-4">
+            <SkeletonRows rows={5} />
+          </div>
+        ) : query.isError ? (
+          <ErrorState error={query.error} onRetry={() => query.refetch()} />
+        ) : !query.data?.length ? (
+          filtered ? (
+            <EmptyState title="No employees match">
+              <button
+                type="button"
+                className="text-accent underline"
+                onClick={() => {
+                  setSearch('');
+                  setParams({}, { replace: true });
+                }}
+              >
+                Clear filters
+              </button>
+            </EmptyState>
+          ) : (
+            <EmptyState title="No employees yet">Employees come from the seed data or the company directory.</EmptyState>
+          )
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-sm">
+              <thead className="bg-surface-2 text-xs text-ink-3">
+                <tr>
+                  {['Employee', 'Department', 'Risk', 'Devices', 'Last event'].map((h) => (
+                    <th key={h} scope="col" className="px-4 py-2 font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {query.data.map((e) => (
+                  <tr key={e.id} className="hover:bg-surface-2/60">
+                    <td className="px-4 py-3">
+                      <Link to={`/employees/${e.id}`} className="font-medium text-ink hover:text-accent hover:underline">
+                        {e.name}
+                      </Link>
+                      <span className="block text-xs text-ink-3">{e.email}</span>
+                    </td>
+                    <td className="px-4 py-3 text-ink-2">{e.department}</td>
+                    <td className="px-4 py-3">
+                      <RiskMeter score={e.risk_score} />
+                    </td>
+                    <td className="px-4 py-3 text-ink-2 tabular-nums">{e.device_count}</td>
+                    <td className="px-4 py-3 text-ink-2">
+                      <time dateTime={e.last_event_at ?? undefined} title={formatDateTime(e.last_event_at)}>
+                        {timeAgo(e.last_event_at, now)}
+                      </time>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </>
+  );
+}
