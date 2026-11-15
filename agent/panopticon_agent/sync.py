@@ -110,15 +110,33 @@ class SendFailed(Exception):
 Transport = Callable[[str, str, dict | list | None, str | None], tuple[int, Any]]
 
 
-def make_opener() -> urllib.request.OpenerDirector:
-    """The urllib opener for server calls: an empty ProxyHandler, so no proxy is used
-    whatever HTTPS_PROXY / HTTP_PROXY or the system settings say (A38).
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect (A39).
 
-    build_opener() adds its default ProxyHandler (which reads those settings) only when
-    we don't pass one ourselves (urllib.request docs, build_opener; checked by
-    test_opener_ignores_proxy_settings).
+    urllib's default handler follows a 3xx and sends our headers on, Authorization:
+    Bearer included, so a redirect to another host would leak the token. The contract
+    has no redirects. When redirect_request returns None, urllib raises HTTPError with
+    the 3xx status instead of following it (urllib/request.py, http_error_302; Python
+    docs, HTTPRedirectHandler.redirect_request. Sure). http_transport turns that into
+    (status, body), and send() treats it as SendFailed like any other non-200.
     """
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+def make_opener() -> urllib.request.OpenerDirector:
+    """The urllib opener for server calls:
+    - an empty ProxyHandler, so no proxy is used whatever HTTPS_PROXY / HTTP_PROXY or
+      the system settings say (A38);
+    - a redirect handler that refuses every redirect (A39).
+
+    build_opener() leaves out its own default ProxyHandler (which reads those settings)
+    and its default HTTPRedirectHandler when we pass a handler of that class ourselves
+    (urllib.request docs, build_opener; checked by test_opener_ignores_proxy_settings
+    and test_opener_does_not_follow_redirects).
+    """
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def _parse_json(raw: bytes) -> Any:
