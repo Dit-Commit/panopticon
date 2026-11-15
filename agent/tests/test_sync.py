@@ -612,3 +612,38 @@ def test_os_name_mapping():
     assert os_name("Darwin") == "macos"
     assert os_name("Windows") == "windows"
     assert os_name("Linux") == "linux"
+
+
+# --- Follow-up in T5: never follow redirects (decision A39) ---
+
+def test_opener_does_not_follow_redirects():
+    # A39: every HTTPRedirectHandler in make_opener() returns None from redirect_request so 3xx is not followed
+    opener = make_opener()
+    redirect_handlers = [
+        h for h in opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
+    ]
+    assert redirect_handlers
+    req = urllib.request.Request(f"{SERVER_URL_DEFAULT}/api/events", method="POST")
+    for handler in redirect_handlers:
+        assert (
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "http://other.example/"
+            )
+            is None
+        )
+
+
+def test_send_redirect_raises_send_failed(tmp_path: Path):
+    # A39: 301, 302, 307, 308 raise SendFailed and keep the token (next tick does not re-register)
+    write_state(tmp_path / "state.json")
+    transport = FakeTransport()
+    for code in (301, 302, 307, 308):
+        transport.on("POST", "/api/events", (code, None))
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+
+    for _ in (301, 302, 307, 308):
+        with pytest.raises(SendFailed):
+            sync.send([make_event()])
+
+    sync.tick()
+    assert [c for c in transport.calls if c.url.endswith("/api/agents/register")] == []
