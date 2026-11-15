@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"os"
+	"regexp"
 
+	"github.com/Dit-Commit/panopticon/server/internal/api"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,38 +17,42 @@ import (
 func main() {
 	ctx := context.Background()
 
+	// Fetch the database
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 
-	dbUrl := os.Getenv("DATABASE_URL")
-	if dbUrl == "" {
-		log.Fatal("Could not fetch DATABASE_URL")
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		log.Fatal("DATABASE_URL is not set")
 	}
 
-	pool, err := pgxpool.New(ctx, dbUrl)
+	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
-		log.Fatal("Could not fetch pgxpool")
+		log.Fatalf("could not create pgxpool: %v", err)
 	}
-
-	pool, err = pgxpool.New(ctx, dbUrl)
-	if err != nil {
-		log.Fatal("Could not create pgxpool")
-	}
-	err = pool.Ping(ctx)
-	if err != nil {
-		log.Fatal("Could ping with context")
-	}
-
 	defer pool.Close()
+
+	if err := pool.Ping(ctx); err != nil {
+		log.Fatalf("could not ping database: %v", err)
+	}
+	hk := os.Getenv("HASH_KEY")
+	hkRegex := regexp.MustCompile("^[0-9a-f]{64}$")
+	if !hkRegex.MatchString(hk) {
+		log.Fatal("HASH_KEY must be 64 lowercase hex character")
+	}
+
+	api := &api.API{DB: pool, HashKey: hk}
 
 	router := chi.NewRouter()
 	router.Use(middleware.Logger, middleware.Recoverer)
 	router.Get("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		// TODO: set Content-Type to application/json
-		// TODO: json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
+	router.Post("/api/agents/register", api.Register)
 
-	// TODO: log which port you're on, then log.Fatal(http.ListenAndServe(":"+port, r))
+	log.Printf("listening on :%s", port)
+	log.Fatal(http.ListenAndServe(":"+port, router))
 }

@@ -1,0 +1,27 @@
+#Temporary docker compose file for initial testing
+services:
+  db:
+    image: postgres:16
+    volumes:
+      - ./server/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: sentinel
+      POSTGRES_DB: sentinel
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel"]
+      interval: 2s
+      retries: 15
+    ports:
+      - "5432:5432"
+
+  server:
+    build: ./server
+    environment:
+      DATABASE_URL: postgres://sentinel:sentinel@db:5432/sentinel?sslmode=disable
+      HASH_KEY: 9670911603250151debb67a2bb0ff78800c0ec2e831b4881e56cca199ea03c33
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
