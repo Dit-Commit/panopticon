@@ -430,7 +430,7 @@ def test_401_on_heartbeat_registers_again(tmp_path: Path):
     sync, _, clock, _, state_path = make_sync(tmp_path, transport=transport)
     sync.tick()
 
-    clock.t = 1.0
+    clock.t = 30.0
     sync.tick()
 
     reg_calls = [c for c in transport.calls if c.url.endswith("/api/agents/register")]
@@ -582,7 +582,7 @@ def test_token_and_bodies_never_logged(
     with caplog.at_level(logging.DEBUG):
         clock.t = 0.0
         sync.tick()  # registers, then heartbeat gets 401
-        clock.t = 5.0
+        clock.t = 30.0
         sync.tick()  # re-registers, heartbeat 200, send raises ConnectionError("...SECRET...")
 
     for record in caplog.records:
