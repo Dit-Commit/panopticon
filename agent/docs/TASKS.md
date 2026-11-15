@@ -9,7 +9,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 |---|---|---|---|---|---|
 | – | `policy.decide()` | done (before this board) | | Evgenii | Evgenii |
 | – | DLP tier 1: credit cards | done (before this board) | | Evgenii | Evgenii |
-| – | PAC server, proxy block at `CONNECT` and on card match | done (before this board), `pac.py` and `proxy_addon.py` have no tests | | | Evgenii |
+| – | PAC server, proxy block at `CONNECT` and on card match | done (before this board); tests since T1 (`pac.py`) and T6b (`proxy_addon.py`, rewritten) | | | Evgenii |
 | T1 | Tests for `build_pac` and `tool_for_host` (existing code) | done (merged Sun 15 Nov; reviewed by Antigravity `t4`, Gemini 4 Argon) | | Antigravity (`t3`, Claude Opus 5.5) | – (code exists) |
 | T2a | DLP tier 1: `scan(text) -> list[Match]` with `credit_card`, `iban`, `afm`, `amka` | reviewed (Antigravity `t4`: matches the card, but `scan()` misses some IBANs); second fix round (A20): tests `94b480b`, code `ae134be`, 92 passed; reviewed by Claude Code (herdr `t1f`, Opus 5.5): approve; leftovers to A21, B9, B12; rebased onto `main` Sun 15 Nov (head `27fff19`, was `ae134be`; backup branch `backup/T2a-before-rebase`), 99 passed; done (merged Sun 15 Nov, `527686c`) | | Claude Code (`t5`) | Antigravity (`t6`, Claude Opus 5.5) |
 | T2b | DLP tier 1: `api_key` (known prefixes, A18) and `email` | test list approved (Sun 15 Nov), A22–A26; tests `1158f03`, `f0c3822`, `3606d78`; code `0f1388a`; 119 passed; reviewed by Antigravity `t1k` (approve; overlap leak found → A27); fix round (A27): tests `e068e28`, code `6c058ef`, 125 passed; reviewed by Antigravity `t1m`: approve, leftovers B17–B19; done (merged Sun 15 Nov, `f2e080c`) | T2a (branch starts from the rebased T2a branch; merge T2a first) | Antigravity (herdr `t1d`, Gemini 4 Argon) | Claude Code (herdr `t1h`, Opus 5.5) |
@@ -24,7 +24,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T10 | `osconf/`: system proxy, CA install (commands mocked in tests) | card needed | | | |
 | T11 | `proc.py`, `local_ai.py`, `mcp_scan.py` | card needed | | | |
 | T12 | `extract/`: text from PDF, Office, images (OCR); DLP tier 2 (Presidio) | card needed | dependency approval | | |
-| T13 | `__main__.py`: start PAC server, proxy, sync loop and tray together | card needed; **must cover B25, B26** (catch every exception from `Sync.tick()`; monotonic scheduling) | T5, T8 | | |
+| T13 | `__main__.py`: start the PAC server, embedded mitmproxy and the sync loop in one process (A41; tray is T8, OS settings T10) | test list approved (Sun 15 Nov), A51–A55; tests `7fadb9b`, `a2bcfbf` (no network in `main()` tests); code `f106aa6`; 236 passed; reviewed by Antigravity `t21` (Hydrogen): approve, leftovers B39; done (merged Sun 15 Nov); **next: Evgenii's first live run** | T6b; covers B22, B26 (B25 stays in the backlog, A54) | Antigravity (Hydrogen) | Claude Code |
 | T14 | `events.py`: mask per category (A19) | done (merged Sun 15 Nov; reviewed by Claude Code `t5`) | | Claude Code (`t2`) | Antigravity (`t3`, Gemini 4 Argon) |
 
 ---
@@ -668,6 +668,86 @@ addons = [...]   # dev run with `mitmdump -s`: example policy (A10), no outbox, 
 | Q-29 | `X-Panopticon-Ext` (the doc: skip the scan, the extension already reported). Any program can send that header to skip the scan | (a) follow the doc now, backlog a signed header; (b) ignore the header and accept double reports from Chrome | (a) for the demo; write the bypass down in the backlog |
 | Q-30 | Matches in categories the policy doesn't list | (a) not reported and not counted; (b) reported with `logged` | (a): the policy says what the company cares about; `decide()` already ignores them, and the event would be noise |
 | Q-6 | (open since T1) normalise the host? | lowercase, drop a trailing dot and a `:port`, skip empty domains (also B28) | decide it here, with the two tests above |
+
+### T13: start the agent (`python -m panopticon_agent`)
+
+**Goal:** one command starts the whole agent in one process (A41): the outbox and `Sync` on files in a private data folder, the PAC server on `127.0.0.1:8898` serving the **current** policy, mitmproxy embedded on `127.0.0.1:8899` with our addon, and a sync loop thread calling `Sync.tick()` every second. Ctrl+C or SIGTERM stops everything cleanly. This gives the first live end-to-end run.
+
+**Not in T13:** the tray (T8), setting the system proxy or installing the CA (T10: for the live run Evgenii points the system or browser at `http://127.0.0.1:8898/proxy.pac` by hand), process names (T11).
+
+**Branch:** `agent/T13-main`, from `main`.
+
+**Files:**
+- Test writer: `agent/tests/test_main.py` (new).
+- Implementer: `agent/panopticon_agent/__main__.py` (today a one-line stub), `agent/panopticon_agent/pac.py` (`serve_pac` takes a policy getter, Q-32; `build_pac` unchanged).
+
+**Relies on:** A2 (fixed loopback ports), A10 (example policy until synced, Q-31), A33 (state file), A35 (the loop belongs to T13), A41 (one process, DumpMaster), B22 (private folder), B26 (catch everything from `tick()`). Decided: A51–A55 (were Q-31 to Q-35 below, all as recommended).
+
+**mitmproxy (checked Sun 15 Nov in the venv, mitmproxy 12.3.1):** `mitmproxy.tools.dump.DumpMaster(options, loop=None, with_termlog=True, with_dumper=True)`, `async run()`, `shutdown()` (`tools/dump.py`, `master.py`). Whether it can be built outside a running asyncio loop is **unverified**: the implementer checks and writes down how. No test starts mitmproxy, the PAC server or a real thread that keeps running (AGENTS.md); `main()` takes the starters as parameters so tests pass fakes.
+
+**Interface:**
+```python
+# panopticon_agent/__main__.py
+PROXY_HOST, PROXY_PORT = "127.0.0.1", 8899      # A2
+TICK_SECONDS = 1.0                               # how often the loop calls Sync.tick() (ours)
+
+def default_data_dir(system: str, home: Path, env: Mapping[str, str]) -> Path
+    # Darwin: ~/Library/Application Support/Panopticon; Linux: $XDG_DATA_HOME/panopticon or ~/.local/share/panopticon;
+    # Windows: %LOCALAPPDATA%\Panopticon (A53)
+def ensure_data_dir(path: Path) -> Path           # creates it with mode 0700 (B22), returns it
+def parse_args(argv: list[str]) -> Config         # --server (default sync.SERVER_URL_DEFAULT), --data-dir, --fallback-policy
+@dataclass class Config: server_url: str; data_dir: Path; fallback_policy_path: Path | None
+
+class Agent:                                      # everything wired, nothing started
+    outbox: EventQueue; sync: Sync; addon: PanopticonAddon
+    def current_policy(self) -> dict | None       # sync.policy, else the fallback (A10, Q-31)
+    def proxy_options(self) -> dict               # {"listen_host": "127.0.0.1", "listen_port": 8899, ...}
+def build_agent(config: Config) -> Agent
+
+def run_sync_loop(sync, stop: threading.Event, *, interval: float = TICK_SECONDS,
+                  wait: Callable[[float], bool] | None = None) -> None
+    # until stop is set: sync.tick() inside try/except Exception, log the exception class only (B26)
+
+def main(argv: list[str] | None = None, *, serve_pac=pac.serve_pac, run_proxy=<embeds DumpMaster>) -> int
+    # build → serve_pac(agent.current_policy) → start run_sync_loop in a daemon thread → run_proxy(agent) (blocks)
+    # → on return, KeyboardInterrupt or SIGTERM: stop.set(), join the thread, pac server .shutdown(); returns 0
+
+# panopticon_agent/pac.py
+def serve_pac(get_policy: Callable[[], dict | None]) -> ThreadingHTTPServer
+    # builds the PAC from get_policy() on every GET /proxy.pac (A52); no policy yet -> a PAC that returns "DIRECT"
+def pac_for(get_policy: Callable[[], dict | None]) -> str
+    # what the handler serves: build_pac(policy), or the all-DIRECT PAC when get_policy() is None
+```
+
+**Test list (approve before writing):** `tmp_path` for the data folder, fakes for `serve_pac` and `run_proxy`, a fake `wait` for the loop, `caplog`. No real server, socket or long-running thread.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_default_data_dir_per_os` | `"Darwin"`, `"Linux"` (with and without `XDG_DATA_HOME`), `"Windows"` with `LOCALAPPDATA` | the four paths in the interface comment |
+| `test_data_dir_is_private` | `ensure_data_dir(tmp_path / "p")` | the folder exists, mode `0o700` (skipped on Windows) |
+| `test_parse_args_defaults` | `[]` | `server_url == SERVER_URL_DEFAULT`, `data_dir == default_data_dir(...)` for this machine, fallback = the contract example policy path |
+| `test_parse_args_overrides` | `--server http://srv:3000 --data-dir X --fallback-policy Y` | those values |
+| `test_build_agent_wires_one_outbox_and_one_sync` | a config on `tmp_path` | `outbox.db` and `state.json` paths are in the data folder; `agent.addon` uses the same `sync` and the same outbox object |
+| `test_current_policy_prefers_synced` | `agent.sync.policy` set (monkeypatch the property or use a state file with a valid policy) | `current_policy()` is it; with no synced policy it is the fallback |
+| `test_missing_fallback_file_means_none` | `--fallback-policy` pointing at a missing file | `build_agent` does not raise; `current_policy()` is `None` until synced; a WARNING without the path's contents |
+| `test_proxy_options_are_loopback` | `agent.proxy_options()` | `listen_host == "127.0.0.1"`, `listen_port == 8899` |
+| `test_sync_loop_survives_exceptions` | fake sync whose `tick()` raises `RuntimeError("…SECRET…")` twice, then works; fake `wait` that sets `stop` after 4 calls | `tick()` called 4 times; a WARNING names `RuntimeError`; no log line contains `SECRET` |
+| `test_sync_loop_waits_interval` | fake `wait` recording its arguments | every wait is `TICK_SECONDS` |
+| `test_main_starts_and_stops_everything` | `main([...tmp_path...], serve_pac=fake, run_proxy=fake that returns at once)` | fake PAC server got a getter that returns `current_policy()`; the sync thread was started and has stopped; the PAC server's `shutdown()` was called; returns `0` |
+| `test_main_stops_on_keyboard_interrupt` | `run_proxy` fake raises `KeyboardInterrupt` | same clean stop; returns `0` |
+| change `test_main_starts_and_stops_everything` and `test_main_stops_on_keyboard_interrupt` (added Sun 15 Nov, found by the implementer) | they run the real `Sync`, whose thread may call `tick()` once and reach `http://localhost:3000` | `monkeypatch.setattr(Sync, "tick", <records calls, does nothing>)`, so no test opens a connection |
+| tighten `test_sync_loop_survives_exceptions` (advisor) | it checks only WARNING lines for `SECRET` | no log line of any level contains `SECRET` |
+| `test_pac_follows_the_current_policy` | `serve_pac` given a getter; the getter's policy changes (call the handler's PAC builder through a public helper, e.g. `pac.pac_for(get_policy)`, no socket) | the PAC text changes with the policy; `None` gives a PAC that returns `"DIRECT"` for every host |
+
+**Questions asked of Evgenii (answered: recommendation taken for all five, now A51–A55):**
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Q-31 | Which policy before the first sync? | (a) the contract example file (A10), path overridable with `--fallback-policy`; (b) a copy bundled inside the package; (c) none: the proxy does nothing until synced | (a) for the demo; packaging (b) goes to the backlog |
+| Q-32 | The PAC must follow policy changes (new AI domains, `fail_mode`) | (a) `serve_pac` takes a getter and builds the PAC on every request; (b) restart the PAC server when the policy changes | (a): building it is microseconds, no restart logic |
+| Q-33 | Where do `state.json` and `outbox.db` live, and how is the agent configured? | (a) a per-OS user data folder (mode `0700`) and command-line flags, no config file yet; (b) a config file | (a): nothing to parse or document yet |
+| Q-34 | B25 (monotonic clock for scheduling) is on the T13 row, but fixing it needs `Sync` to split its clock (scheduling vs `sent_at`) | (a) leave it in the backlog; (b) add a `sync.py` change to T13 | (a): low impact (a wall-clock jump back pauses heartbeats), and T13 stays about starting things |
+| Q-35 | Threads | (a) main thread runs mitmproxy's asyncio loop; the sync loop is a daemon thread; the PAC server keeps its own thread; SIGINT/SIGTERM stop all three; (b) everything in asyncio | (a): matches what each piece already is; `Sync` and `EventQueue` are thread-safe by A29 |
 
 ### T14: mask per category in `redacted_snippet`
 
