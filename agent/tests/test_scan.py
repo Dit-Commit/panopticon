@@ -145,8 +145,10 @@ def test_scan_finds_two_ibans_in_a_row():
     # Only a space between them, so the second looks like more groups of the first
     text = IBAN_RAW + " " + DE_IBAN_RAW
     matches = scan(text)
-    assert [m.category for m in matches] == ["iban", "iban"]
-    assert [m.value for m in matches] == [IBAN_VALUE, DE_IBAN_VALUE]
+    assert matches == [
+        Match("iban", IBAN_VALUE, 0, 33),
+        Match("iban", DE_IBAN_VALUE, 34, 61),
+    ]
 
 
 def test_scan_finds_iban_after_code_like_token():
@@ -154,27 +156,25 @@ def test_scan_finds_iban_after_code_like_token():
     # It fails the checksum, and that must not swallow the real IBAN behind it.
     text = "FY26 GR16 0110 1250 0000 0001 2300 695"
     matches = scan(text)
-    assert [m.category for m in matches] == ["iban"]
-    assert matches[0].start == 5
+    assert matches == [Match("iban", IBAN_VALUE, 5, 38)]
 
 
 def test_scan_finds_lowercase_iban():
     matches = scan("gr16 0110 1250 0000 0001 2300 695")
-    assert len(matches) == 1
-    assert matches[0].value == IBAN_VALUE   # the value is always in capitals
+    assert matches == [Match("iban", IBAN_VALUE, 0, 33)]   # the value is always in capitals
 
 
 def test_scan_finds_iban_with_dashes():
     matches = scan("GR16-0110-1250-0000-0001-2300-695")
-    assert len(matches) == 1
-    assert matches[0].value == IBAN_VALUE
+    assert matches == [Match("iban", IBAN_VALUE, 0, 33)]
 
 
 def test_scan_long_capital_text_is_fast():
-    # 35,000 characters of capital words after an IBAN-like start. Nothing in it is an
-    # IBAN; the point is that looking must not take long (the proxy holds the request
-    # while it scans).
-    text = "FY26 " + "REPORT " * 5000
+    # 1500 IBAN-like starts ("GR12"), each followed by 30 single capital letters: about
+    # 97,500 characters. Nothing in it is an IBAN; the point is that looking must not
+    # take long (the proxy holds the request while it scans). The first version of the
+    # detector retried at every space and needed about 12 seconds for this text.
+    text = ("GR12 " + "C " * 30) * 1500
     started = time.perf_counter()
     matches = scan(text)
     seconds = time.perf_counter() - started
@@ -183,7 +183,37 @@ def test_scan_long_capital_text_is_fast():
 
 
 def test_scan_afm_inside_iban_is_reported_once():
-    # Made up: an IBAN-shaped value that passes mod-97 and has the valid AFM 123456783
-    # inside it. Both detectors fire; A17 keeps the longer one, the IBAN.
-    matches = scan("GB77 WEST 123456783 AB")
-    assert matches == [Match("iban", "GB77WEST123456783AB", 0, 22)]
+    # Made up: 22 letters/digits (the UK length) that pass mod-97, with the valid AFM
+    # 123456783 inside. Both detectors fire; A17 keeps the longer one, the IBAN.
+    matches = scan("GB77 WEST 123456783 ABCDE")
+    assert matches == [Match("iban", "GB77WEST123456783ABCDE", 0, 25)]
+
+
+# --- Second fix round for T2a (decision A20) ---
+# An IBAN counts only for a country in the IBAN_LENGTHS table and at exactly that
+# country's length. The detector makes one try per starting place: no retries at
+# other lengths.
+
+def test_scan_reference_number_before_iban():
+    # "WN45 6233 3780" looks like the start of an IBAN, but WN is no country.
+    # It must be skipped, and the match must be the real IBAN, not a stretch before it.
+    text = "WN45 6233 3780 GR16 0110 1250 0000 0001 2300 695"
+    assert scan(text) == [Match("iban", IBAN_VALUE, 15, len(text))]
+
+
+def test_scan_ignores_iban_lookalikes():
+    # All made up: a report title after a code like FY26, a UUID, and a dashed id
+    assert scan("FY26 REPORT ON SALES AND MARKETING COSTS") == []
+    assert scan("4da60990-bd0d-8cfe-ee59-b397cd751e08") == []
+    assert scan("AB12-3456-7890-1234-5678") == []
+
+
+def test_scan_finds_norwegian_iban():
+    # Norway has the shortest IBAN, 15 characters (the example from the IBAN registry)
+    assert scan("NO93 8601 1117 947 thanks") == [Match("iban", "NO9386011117947", 0, 18)]
+
+
+def test_scan_iban_glued_to_letters_is_not_found():
+    # Known gap (backlog B9): the character right after an IBAN must not be a letter
+    # or digit, so an IBAN with a word stuck to it is missed. This test records that.
+    assert scan("GR1601101250000000012300695OK") == []

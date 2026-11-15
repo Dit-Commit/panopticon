@@ -33,6 +33,36 @@ def test_iban_ok_rejects_wrong_shape():
     assert not iban_ok("gr1601101250000000012300695")           # lowercase: not normalised
 
 
+def test_iban_ok_rejects_unknown_country():
+    # The Greek example with the country changed to XX and the check digits worked out
+    # again, so it passes mod-97. Only "XX is no country" stops it (A20).
+    assert not iban_ok("XX3901101250000000012300695")
+
+
+def test_iban_ok_rejects_wrong_length_for_country():
+    # Made up: 26 characters that pass mod-97. A Greek IBAN is always 27 (A20).
+    assert not iban_ok("GR560110125000000001230069")
+
+
+def test_iban_ok_accepts_norway_15():
+    assert iban_ok("NO9386011117947")   # Norway's registry example: the shortest IBAN, 15
+
+
+def test_iban_lengths_table_spot_check():
+    # Imported here, not at the top: until the table exists only this test fails,
+    # and the rest of the file still runs.
+    from panopticon_agent.dlp.validators import IBAN_LENGTHS
+
+    assert IBAN_LENGTHS["GR"] == 27
+    assert IBAN_LENGTHS["DE"] == 22
+    assert IBAN_LENGTHS["GB"] == 22
+    assert IBAN_LENGTHS["NO"] == 15
+    assert IBAN_LENGTHS["MT"] == 31
+    assert len(IBAN_LENGTHS) == 89
+    # ISO 13616 allows at most 34; the shortest country format is 15
+    assert all(15 <= length <= 34 for length in IBAN_LENGTHS.values())
+
+
 # --- afm_ok: 9 digits, not all zeros, check digit = weighted sum mod 11 mod 10 ---
 
 def test_afm_ok_accepts_valid():
