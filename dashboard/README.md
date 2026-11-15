@@ -46,6 +46,9 @@ $env:API_TARGET="http://localhost:8080"; npm run dev:backend   # PowerShell
 
 - **Pages show "Couldn't load this" in `npm run dev`:** mocks didn't start. Open the browser console and look
   for the MSW message. Hard-refresh (Ctrl+Shift+R). Check that `public/mockServiceWorker.js` exists.
+- **"Cannot find native binding" (rolldown) or "tsc is not recognized":** `node_modules` was installed on a
+  different system. Windows and WSL can't share one `node_modules`. Pick one, delete `node_modules`, and run
+  `npm ci` there. Don't delete `package-lock.json`.
 - **Don't put settings in `.env.development`:** the root `.gitignore` ignores `.env.*`, so teammates won't get it.
   Mocks are on by default without any env file.
 - **Don't upgrade TypeScript to 7:** `openapi-typescript` needs the TS 5 compiler API.

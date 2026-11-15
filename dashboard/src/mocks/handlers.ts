@@ -1,181 +1,18 @@
 /**
- * MSW handlers backed by contract/examples (copied to ./data by `npm run sync-mocks`).
+ * MSW handlers: a fake Go server for `npm run dev`. State and data generation live in ./db.ts.
  *
- * - Every timestamp is shifted so the examples look like "just now" instead of 2026-11-16.
- * - The live feed grows: each ?after_seq poll may add a generated event (and an alert if
- *   it is high or critical), so the Overview visibly moves in a demo.
+ * - The live feed grows: each ?after_seq poll may add an event (and an alert when it is
+ *   high or critical), so the Overview visibly moves in a demo.
  * - Add ?mock=error or ?mock=empty to the page URL to force error / empty responses.
+ *
+ * Each handler behaves the way contract/openapi.yaml says the real endpoint should, so this
+ * file doubles as a reference for the backend.
  */
 import { delay, http, HttpResponse } from 'msw';
-import type {
-  AiTool,
-  Alert,
-  AlertList,
-  AlertUpdate,
-  Breakdown,
-  DepartmentList,
-  Employee,
-  EmployeeDetail,
-  Endpoint,
-  EventPage,
-  Overview,
-  PolicyRecord,
-  StoredEvent,
-  Timeseries,
-} from '../api/schema';
-import agentsJson from './data/agents.json';
-import aiToolsJson from './data/ai-tools.json';
-import alertsJson from './data/alerts.json';
-import breakdownDeptJson from './data/breakdown.department.json';
-import breakdownToolJson from './data/breakdown.ai_tool.json';
-import departmentsJson from './data/departments.json';
-import employeeDetailJson from './data/employee-detail.json';
-import employeesJson from './data/employees.json';
-import eventsPageJson from './data/events-page.json';
+import type { AlertList, AlertUpdate, Breakdown, EmployeeDetail, EventPage, Severity, StoredEvent, Timeseries } from '../api/schema';
+import { athensStartOfDay, athensStartOfHour, toIso } from '../lib/format';
+import { db, employeesView, generateLiveEvent, overviewView } from './db';
 import healthJson from './data/health.json';
-import overviewJson from './data/overview.json';
-import policiesJson from './data/policies.json';
-import timeseriesJson from './data/timeseries.json';
-
-// ---------------------------------------------------------------- time shift
-
-const EXAMPLE_NOW = Date.parse('2026-11-16T10:00:00Z');
-const SHIFT = Date.now() - EXAMPLE_NOW;
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
-
-const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
-
-/** Deep-clone and move every UTC timestamp forward so the newest example is "now". */
-function shifted<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value), (_k, v) =>
-    typeof v === 'string' && ISO.test(v) ? iso(Date.parse(v) + SHIFT) : v,
-  ) as T;
-}
-
-// ---------------------------------------------------------------- state
-
-const db = {
-  overview: shifted(overviewJson as Overview),
-  events: shifted((eventsPageJson as EventPage).items),
-  alerts: shifted((alertsJson as AlertList).items),
-  agents: shifted(agentsJson as Endpoint[]),
-  aiTools: shifted(aiToolsJson as AiTool[]),
-  employees: shifted(employeesJson as Employee[]),
-  employeeDetail: shifted(employeeDetailJson as EmployeeDetail),
-  policies: shifted(policiesJson as PolicyRecord[]),
-  departments: departmentsJson as DepartmentList,
-  timeseries: shifted(timeseriesJson as Timeseries),
-  breakdowns: {
-    department: shifted(breakdownDeptJson as Breakdown),
-    ai_tool: shifted(breakdownToolJson as Breakdown),
-  } as Record<string, Breakdown>,
-};
-
-// ---------------------------------------------------------------- live feed generator
-
-const EDR_TEMPLATES: Partial<StoredEvent>[] = [
-  {
-    event_type: 'taint_flow',
-    ai_tool: 'Claude',
-    domain: 'api.anthropic.com',
-    process: 'python3',
-    action_taken: 'logged',
-    dlp_matches: [],
-    redacted_snippet: null,
-    content_hash: null,
-    process_chain: ['bash', 'node:claude', 'python3'],
-    evidence: [
-      { detector: 'taint', bits: 5.2, detail: 'Read label:ssh-keys, then connected to api.anthropic.com' },
-      { detector: 'lineage', bits: 2.1, detail: 'Descends from node:claude' },
-    ],
-    severity: 'high',
-    risk_score: 62,
-    source: 'edr',
-    sanctioned: false,
-  },
-  {
-    event_type: 'agent_detected',
-    ai_tool: null,
-    domain: null,
-    process: 'node',
-    action_taken: 'logged',
-    dlp_matches: [],
-    redacted_snippet: null,
-    content_hash: null,
-    process_chain: ['zsh', 'node:claude', 'mcp:filesystem'],
-    evidence: [
-      { detector: 'agent_loop', bits: 4.0, detail: '38 tool-like exec/read cycles in 60 s' },
-      { detector: 'lineage', bits: 1.5, detail: 'MCP server spawned by node:claude' },
-    ],
-    severity: 'medium',
-    risk_score: 25,
-    source: 'edr',
-    sanctioned: null,
-  },
-  {
-    event_type: 'canary_touch',
-    ai_tool: null,
-    domain: null,
-    process: 'python3',
-    action_taken: 'logged',
-    dlp_matches: [],
-    redacted_snippet: null,
-    content_hash: null,
-    process_chain: ['bash', 'python3'],
-    evidence: [{ detector: 'canary', bits: 8, detail: 'Opened canary label:aws-credentials' }],
-    severity: 'critical',
-    risk_score: 80,
-    source: 'edr',
-    sanctioned: null,
-  },
-];
-
-const EDR_HOST = { agent_id: '0fd630f1-f29d-4da9-953f-48f1a09f76b5', hostname: 'eng-thinkpad-11' };
-
-let tick = 0;
-function generateEvent(): StoredEvent {
-  tick += 1;
-  const now = Date.now();
-  const maxSeq = Math.max(0, ...db.events.map((e) => e.seq));
-  const base: StoredEvent =
-    tick % 3 === 0
-      ? ({ ...db.events.find((e) => e.source === 'agent' && e.event_type === 'ai_access')!, ...EDR_HOST, ...EDR_TEMPLATES[tick % EDR_TEMPLATES.length] } as StoredEvent)
-      : structuredClone(db.events[Math.floor(Math.random() * Math.min(db.events.length, 8))]);
-  const ev: StoredEvent = {
-    ...structuredClone(base),
-    event_id: crypto.randomUUID(),
-    seq: maxSeq + 1,
-    occurred_at: iso(now - 2_000),
-    received_at: iso(now),
-    alert_id: null,
-  };
-  if (ev.event_type !== 'upload') delete ev.upload;
-  if (ev.event_type !== 'local_ai_exposed') delete ev.local_ai;
-
-  const o = db.overview;
-  o.events_today += 1;
-  if (ev.action_taken === 'blocked') o.blocked_today += 1;
-  if (ev.action_taken === 'redacted') o.redacted_today += 1;
-  if (ev.severity === 'high' || ev.severity === 'critical') {
-    o.high_risk_today += 1;
-    o.open_alerts += 1;
-    const alert: Alert = {
-      id: crypto.randomUUID(),
-      status: 'new',
-      severity: ev.severity,
-      created_at: ev.received_at,
-      reviewed_by: null,
-      reviewed_at: null,
-      note: null,
-      event: ev,
-    };
-    ev.alert_id = alert.id;
-    db.alerts.unshift(alert);
-  }
-  db.events.unshift(ev);
-  if (db.events.length > 500) db.events.length = 500;
-  return ev;
-}
 
 // ---------------------------------------------------------------- helpers
 
@@ -189,7 +26,7 @@ const notFound = (what: string) => HttpResponse.json({ error: `${what} not found
 
 const csv = (v: string | null) => (v ? v.split(',').filter(Boolean) : null);
 
-/** Opaque cursor: base64 of the offset. */
+/** Opaque cursor: base64 of the offset. The real server can use anything. */
 const encodeCursor = (offset: number) => btoa(JSON.stringify({ o: offset }));
 const decodeCursor = (c: string | null) => {
   try {
@@ -207,8 +44,8 @@ function paginate<T>(rows: T[], url: URL, defaultLimit = 50) {
   return { items, next_cursor: next };
 }
 
-function filterEvents(url: URL): StoredEvent[] {
-  const p = url.searchParams;
+/** Every filter of GET /api/events, combined with AND. */
+function filterEvents(p: URLSearchParams): StoredEvent[] {
   const sev = csv(p.get('severity'));
   const sanctioned = p.get('sanctioned');
   const q = p.get('q')?.toLowerCase();
@@ -227,8 +64,7 @@ function filterEvents(url: URL): StoredEvent[] {
       (sanctioned === null || String(e.sanctioned) === sanctioned) &&
       (!from || e.occurred_at >= from) &&
       (!to || e.occurred_at < to) &&
-      (!q ||
-        [e.hostname, e.employee_name, e.redacted_snippet].some((s) => s?.toLowerCase().includes(q))),
+      (!q || [e.hostname, e.employee_name, e.redacted_snippet].some((s) => s?.toLowerCase().includes(q))),
   );
 }
 
@@ -236,8 +72,20 @@ function filterEvents(url: URL): StoredEvent[] {
 function touchAgents() {
   const now = Date.now();
   for (const a of db.agents) {
-    if (a.status !== 'offline') a.last_seen = iso(now - Math.floor(Math.random() * 25_000));
+    if (a.status !== 'offline') a.last_seen = toIso(now - Math.floor(Math.random() * 25_000));
   }
+}
+
+/** from / to with the contract defaults: 7 days ago, now. */
+function range(p: URLSearchParams) {
+  const to = p.get('to') ?? toIso(Date.now());
+  const from = p.get('from') ?? toIso(Date.parse(to) - 7 * 86_400_000);
+  return { from, to };
+}
+
+function csvCell(v: unknown) {
+  const s = v === null || v === undefined ? '' : String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 // ---------------------------------------------------------------- handlers
@@ -254,7 +102,7 @@ export const handlers = [
   http.get('/api/overview', () => {
     if (mockMode() === 'empty')
       return HttpResponse.json({
-        ...db.overview,
+        ...overviewView(),
         active_agents: 0,
         total_agents: 0,
         events_today: 0,
@@ -264,26 +112,48 @@ export const handlers = [
         open_alerts: 0,
         top_ai_tools: [],
       });
-    return HttpResponse.json({ ...db.overview, generated_at: iso(Date.now()) });
+    return HttpResponse.json(overviewView());
   }),
+
+  // ------------------------------------------------------------ events
 
   http.get('/api/events', ({ request }) => {
     const url = new URL(request.url);
     if (mockMode() === 'empty') return HttpResponse.json({ items: [], next_cursor: null });
     const after = url.searchParams.get('after_seq');
     if (after !== null) {
-      if (Math.random() < 0.6) generateEvent();
+      if (Math.random() < 0.6) generateLiveEvent();
       const limit = Math.min(200, Number(url.searchParams.get('limit')) || 20);
       const items = db.events.filter((e) => e.seq > Number(after)).slice(0, limit);
       return HttpResponse.json({ items, next_cursor: null } satisfies EventPage);
     }
-    return HttpResponse.json(paginate(filterEvents(url), url) satisfies EventPage);
+    return HttpResponse.json(paginate(filterEvents(url.searchParams), url) satisfies EventPage);
   }),
 
   http.get('/api/events/:id', ({ params }) => {
     const ev = db.events.find((e) => e.event_id === params.id);
     return ev ? HttpResponse.json(ev) : notFound('Event');
   }),
+
+  http.get('/api/export/events.csv', ({ request }) => {
+    const rows = filterEvents(new URL(request.url).searchParams).slice(0, 50_000);
+    const cols = [
+      'event_id', 'occurred_at', 'event_type', 'ai_tool', 'domain', 'process', 'action_taken', 'dlp_matches',
+      'redacted_snippet', 'policy_version', 'seq', 'received_at', 'severity', 'risk_score', 'source',
+      'employee_name', 'department', 'hostname', 'sanctioned', 'alert_id',
+    ] as const;
+    const lines = rows.map((e) =>
+      cols
+        .map((c) => csvCell(c === 'dlp_matches' ? (e.dlp_matches ?? []).map((m) => `${m.category}:${m.count}`).join(';') : e[c]))
+        .join(','),
+    );
+    // BOM so Excel opens Greek snippets as UTF-8.
+    return new HttpResponse('﻿' + [cols.join(','), ...lines].join('\r\n'), {
+      headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="events.csv"' },
+    });
+  }),
+
+  // ------------------------------------------------------------ alerts
 
   http.get('/api/alerts', ({ request }) => {
     const url = new URL(request.url);
@@ -298,20 +168,19 @@ export const handlers = [
     const alert = db.alerts.find((a) => a.id === params.id);
     if (!alert) return notFound('Alert');
     const body = (await request.json()) as AlertUpdate;
-    const wasOpen = alert.status === 'new';
     alert.status = body.status;
-    if (body.note !== undefined) alert.note = body.note;
+    if (body.note !== undefined) alert.note = body.note || null;
     if (body.status === 'new') {
       alert.reviewed_by = null;
       alert.reviewed_at = null;
     } else {
-      alert.reviewed_by = body.reviewed_by ?? 'analyst';
-      alert.reviewed_at = iso(Date.now());
+      alert.reviewed_by = body.reviewed_by || 'analyst';
+      alert.reviewed_at = toIso(Date.now());
     }
-    const isOpen = alert.status === 'new';
-    if (wasOpen !== isOpen) db.overview.open_alerts += isOpen ? 1 : -1;
     return HttpResponse.json(alert);
   }),
+
+  // ------------------------------------------------------------ sensors
 
   http.get('/api/agents', ({ request }) => {
     const url = new URL(request.url);
@@ -322,19 +191,87 @@ export const handlers = [
     return HttpResponse.json(db.agents.filter((a) => (!kind || a.kind === kind) && (!status || a.status === status)));
   }),
 
+  // ------------------------------------------------------------ analytics
+
+  http.get('/api/analytics/timeseries', ({ request }) => {
+    const p = new URL(request.url).searchParams;
+    const { from, to } = range(p);
+    const bucket = p.get('bucket') === 'hour' ? 'hour' : 'day';
+    const start = bucket === 'day' ? athensStartOfDay : athensStartOfHour;
+    const next = (t: number) => (bucket === 'day' ? athensStartOfDay(t, 1) : t + 3_600_000);
+
+    // Every bucket in [from, to) is present, zeros included.
+    const points = new Map<number, Timeseries['points'][number]>();
+    for (let t = start(Date.parse(from)); t < Date.parse(to); t = next(t)) {
+      points.set(t, { t: toIso(t), low: 0, medium: 0, high: 0, critical: 0 });
+    }
+    if (mockMode() !== 'empty') {
+      const type = p.get('event_type');
+      for (const e of db.events) {
+        if (e.occurred_at < from || e.occurred_at >= to || (type && e.event_type !== type)) continue;
+        const pt = points.get(start(Date.parse(e.occurred_at)));
+        if (pt) pt[e.severity as Severity] += 1;
+      }
+    }
+    return HttpResponse.json({ bucket, from, to, points: [...points.values()] } satisfies Timeseries);
+  }),
+
+  http.get('/api/analytics/breakdown', ({ request }) => {
+    const p = new URL(request.url).searchParams;
+    const by = (p.get('by') ?? 'department') as Breakdown['by'];
+    const { from, to } = range(p);
+    const limit = Math.min(50, Number(p.get('limit')) || 10);
+    const counts = new Map<string, { key: string; label: string; count: number }>();
+    const add = (key: string | null | undefined, label?: string | null) => {
+      if (!key) return;
+      const row = counts.get(key) ?? { key, label: label ?? key, count: 0 };
+      row.count += 1;
+      counts.set(key, row);
+    };
+    if (mockMode() !== 'empty') {
+      const filter = new URLSearchParams(p);
+      filter.set('from', from);
+      filter.set('to', to);
+      for (const e of filterEvents(filter)) {
+        if (by === 'ai_tool') add(e.ai_tool);
+        else if (by === 'department') add(e.department);
+        else if (by === 'employee') add(e.employee_id, e.employee_name);
+        else if (by === 'action_taken') add(e.action_taken);
+        else for (const m of e.dlp_matches ?? []) add(m.category);
+      }
+    }
+    const items = [...counts.values()].sort((a, b) => b.count - a.count).slice(0, limit);
+    return HttpResponse.json({ by, from, to, items } satisfies Breakdown);
+  }),
+
+  // ------------------------------------------------------------ people, catalog, policy
+
+  http.get('/api/employees', ({ request }) => {
+    const p = new URL(request.url).searchParams;
+    if (mockMode() === 'empty') return HttpResponse.json([]);
+    const dept = p.get('department');
+    const q = p.get('q')?.toLowerCase();
+    return HttpResponse.json(
+      employeesView().filter(
+        (e) =>
+          (!dept || e.department === dept) &&
+          (!q || [e.name, e.email, e.os_username].some((s) => s.toLowerCase().includes(q))),
+      ),
+    );
+  }),
+
+  http.get('/api/employees/:id', ({ params }) => {
+    const emp = employeesView().find((e) => e.id === params.id);
+    if (!emp) return notFound('Employee');
+    return HttpResponse.json({
+      ...emp,
+      agents: db.agents.filter((a) => a.employee_id === emp.id),
+      recent_events: db.events.filter((e) => e.employee_id === emp.id).slice(0, 20),
+      effective_policy: db.effectivePolicy,
+    } satisfies EmployeeDetail);
+  }),
+
   http.get('/api/ai-tools', () => HttpResponse.json(mockMode() === 'empty' ? [] : db.aiTools)),
-  http.get('/api/employees', () => HttpResponse.json(mockMode() === 'empty' ? [] : db.employees)),
-  http.get('/api/employees/:id', ({ params }) =>
-    params.id === db.employeeDetail.id
-      ? HttpResponse.json(db.employeeDetail)
-      : HttpResponse.json({ ...db.employeeDetail, ...db.employees.find((e) => e.id === params.id) }),
-  ),
   http.get('/api/policies', () => HttpResponse.json(db.policies)),
   http.get('/api/departments', () => HttpResponse.json(db.departments)),
-  http.get('/api/analytics/timeseries', () => HttpResponse.json(db.timeseries)),
-  http.get('/api/analytics/breakdown', ({ request }) => {
-    const by = new URL(request.url).searchParams.get('by') ?? 'department';
-    const sample = db.breakdowns[by] ?? { ...db.breakdowns.department, by, items: [] };
-    return HttpResponse.json(mockMode() === 'empty' ? { ...sample, items: [] } : sample);
-  }),
 ];
