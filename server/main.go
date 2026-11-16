@@ -68,6 +68,8 @@ func main() {
 			log.Fatalf("db: demo seed: %v", err)
 		}
 		log.Print("db: demo seed checked")
+		// DEMO ONLY: keep the seed's fake laptops looking online (see internal/jobs/demo.go).
+		go jobs.RunDemoKeepalive(ctx, pool)
 	}
 
 	// Retention + risk recompute: now, then nightly at 03:00 Athens (D8, D9).

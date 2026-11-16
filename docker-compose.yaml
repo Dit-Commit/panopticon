@@ -80,12 +80,20 @@ services:
     # recreated container keeps its agent id and stays one sensor, demo-linux-01.
     command: ["--server", "http://server:8080", "--upstream-ca", "/certs/mock-ai.pem",
               "--data-dir", "/data"]
+    # A105: register as the seeded employee "Demo Workstation" (os_user "demo"), whose policy
+    # blocks the six tier-1 categories, so traffic-gen's 403s count. getpass.getuser() reads USER first.
+    environment:
+      USER: demo
     volumes:
       - demo-certs:/certs:ro
       # mitmproxy's confdir is ~/.mitmproxy (options.py CONF_DIR); the image runs as root,
       # so that is /root/.mitmproxy. Its CA lands in demo-mitm-ca for traffic-gen (A101).
       - demo-mitm-ca:/root/.mitmproxy
       - demo-agent-data:/data             # state.json and outbox.db (A106)
+      # The agent reads contract/examples/policy-effective.json (its fallback policy, and the dev
+      # addon at import) at /contract/... from /src; the image is built from ./agent only, so
+      # mount it read-only. z: SELinux label for podman on Fedora (Docker accepts it too).
+      - ./contract/examples:/contract/examples:ro,z
     depends_on:
       - server
       - mock-ai

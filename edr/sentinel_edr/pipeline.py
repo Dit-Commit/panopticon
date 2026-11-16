@@ -35,6 +35,7 @@ from sentinel_edr.detectors.taint import (
 )
 from sentinel_edr.enroll import (
     AI_DOMAIN,
+    LOCAL_AI,
     MODEL_FILE,
     AiSignalRules,
     Enrollment,
@@ -132,6 +133,16 @@ class Pipeline:
         self._local_model_sent: set[ProcKey] = set()
         self._last_prune_ns: int | None = None
         self.stats = PipelineStats()
+
+    @property
+    def netmap(self) -> NetMap:
+        """Public accessor for the sensor's IP-to-domain table (startup seeding, E100)."""
+        return self._netmap
+
+    @property
+    def ai_rules(self) -> AiSignalRules:
+        """Public accessor for loaded AI signal and domain rules."""
+        return self._ai_rules
 
     def feed(self, ev: AnyEvent) -> list[dict]:
         """Process one event and return ``agent-event`` payloads ready for ``EventQueue.put``."""
@@ -240,12 +251,14 @@ class Pipeline:
             self.stats.live_roots = len(self._enrolled_roots)
 
     def _tree_ai_tool(self, root: ProcKey | None) -> str | None:
-        """Vendor of the tree's first ``ai_domain`` signal if enrolled, else None."""
+        """Vendor of the tree's first ``ai_domain`` or ``local_ai`` signal if enrolled, else None."""
         if root is None:
             return None
         for sig in self._enroll.signals(root):
             if sig.kind == AI_DOMAIN:
                 return self._ai_rules.vendor_for(sig.label)
+            if sig.kind == LOCAL_AI:
+                return self._ai_rules.local_ai_vendor_for(sig.label)
         return None
 
     def _local_model_finding(self, sig: Signal, root: ProcKey) -> Finding:

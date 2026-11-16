@@ -73,10 +73,28 @@ echo "$S" | grep -q '"login_required":false' && ok "dashboard login off by defau
 
 echo "== demo seed"
 N="$(curl -s localhost:3000/api/employees | json 'len(d)')"
-[ "$N" = 50 ] && ok "50 seeded employees" || bad "employees: $N"
+[ "$N" = 51 ] && ok "51 seeded employees (50 + Demo Workstation)" || bad "employees: $N"
+ON="$(curl -s localhost:3000/api/agents | json 'sum(1 for a in d if a["status"] == "online" and a["detail"] == "demo seed: status simulated")')"
+[ "$ON" = 45 ] && ok "demo keepalive: 45 seeded laptops online, labelled as simulated" || bad "simulated online: $ON"
 T="$(curl -s localhost:3000/api/ai-tools | json 'sum(1 for t in d if t["in_catalog"])')"
 [ "$T" -ge 100 ] && ok "AI tool catalog: $T tools" || bad "catalog: $T"
 [ "$(curl -s localhost:3000/api/overview | json 'd["open_alerts"] > 0')" = True ] && ok "seeded alerts are open" || bad "no open alerts"
+
+echo "== demo services (agent T25): demo-linux-01 behind mock-ai, traffic-gen"
+DEMO=""
+for _ in $(seq 1 60); do
+  DEMO="$(curl -s localhost:3000/api/agents | json '",".join(a["status"] + "/" + str(a["employee_name"]) for a in d if a["hostname"] == "demo-linux-01")')"
+  [ "$DEMO" = "online/Demo Workstation" ] && break
+  sleep 2
+done
+[ "$DEMO" = "online/Demo Workstation" ] && ok "demo-linux-01 online as Demo Workstation" || bad "demo-linux-01: '$DEMO'"
+BLOCKED=0
+for _ in $(seq 1 60); do
+  BLOCKED="$(curl -s 'localhost:3000/api/events?q=demo-linux-01&action_taken=blocked&limit=50' | json 'len(d["items"])')"
+  [ "$BLOCKED" -gt 0 ] && break
+  sleep 2
+done
+[ "$BLOCKED" -gt 0 ] && ok "traffic-gen's sensitive prompts are blocked by the real agent ($BLOCKED so far)" || bad "no blocked events from demo-linux-01"
 
 echo "== a sensor's round trip (register → heartbeat → policy → events)"
 REG="$(curl -s -X POST localhost:3000/api/agents/register -H 'Content-Type: application/json' \

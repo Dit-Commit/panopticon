@@ -525,6 +525,13 @@ Code-only (no new test): `__main__` uses public accessors instead of `pipeline._
 
 Code-only: τ's source says "unverified"; the detail formatter is "take edges while they fit, then `+N more`"; the docstring states the per-root memory bound ((|V|+1)² edges) and that τ is fitted in-sample (leave-one-scenario-out is the guard).
 
+**Wiring (after T38 lands on main; row approved by Marios Mon 16 ~22:50).** `pipeline.py` default detector factory builds `LineageDetector(cfg, model, root_of=self._enroll.root_of)` (E110, E116) when `config/lineage_model.json` exists; without it the sensor runs without lineage and logs one warning (a fresh clone must still start). Files: `edr/sentinel_edr/pipeline.py`, `edr/tests/test_pipeline.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_default_detectors_include_lineage` | default `Pipeline` with a lineage model on disk; an enrolled tree whose children are surprising, and an absorbed (merged) lower tree | lineage is built with enrollment's `root_of`; its finding reaches fusion; the merged tree's state follows the merge (E110) |
+| `test_missing_lineage_model_runs_without_lineage` | no model file | pipeline starts; no lineage findings; one warning logged |
+
 ## T39a: freeze responder (core; test list approved by Marios Mon 16)
 
 **Why.** E106: v1 only logs. On a near-certain trigger (`canary_touch`, `taint_flow`) and only when switched on, the sensor stops the agent's processes with `SIGSTOP`, so the judges see detection **and** containment. Honest limit for the slide: Tracee reports after the fact, so this stops what comes next, not the first leak.
@@ -635,3 +642,18 @@ class Freezer:
 | `test_replay_without_manifest_keeps_old_behaviour` (`test_canary.py`) | replay, no manifest | every configured path counts, as before (old recordings stay comparable) |
 | `test_meta_records_canaries` | a scenario run with a manifest present | `meta.json` has `canaries: [labels]` |
 | `test_wrapper_keeps_arguments` | `plant-canaries.sh --home-root D dev agent` | same files as `canaries plant --home-root D dev agent` |
+
+**T42 fix round (Sonnet review of cba1bfc, Mon 16 ~23:10; advisor's card gap: the wiring files were missing from the card).** Files added: `edr/sentinel_edr/pipeline.py`, `edr/sentinel_edr/procsource.py` (`build_canary_watch`), `edr/sentinel_edr/__main__.py` (pass `<state_dir>/canaries.json` in live modes, never in replay). Rules: check the manifest is writable **before** planting; exit non-zero with one clear line, never leave unrecorded decoys; manifest mode 0644 (paths and hashes of fake content, no secrets) so a non-root sensor can read it; corrupt or partial manifest → warning, treated as empty, never a crash; re-planting a path replaces its entry; `remove` with no manifest prints "nothing planted"; `O_NOFOLLOW` on the decoy's parent walk. Meta `canaries` field: the runner reads the manifest from the VM state dir it already syncs, or the field is dropped (advisor decides in the fix round). Rows written by the advisor next session (glue, E76).
+
+## T40b: wire the live GGUF magic check (core; after T40 lands)
+
+Sonnet review of e31ca63, finding 1: `Pipeline` builds `Enrollment` without `read_file`, so live mode trusts `sha256-*` blob paths alone (design: model files detected by magic bytes). Files: `edr/sentinel_edr/pipeline.py` (pass a reader in live modes only, never in replay), `edr/tests/test_pipeline.py`. Reader reads at most the first 8 bytes; unreadable or short file → trust the path and log once. Also the review's missing tests: IPv4-mapped loopback, the absolute `/usr/share/ollama/...` path, `local_model` asserted for a blob signal. Rows: advisor drafts, Marios approves (core).
+
+## T26 fix round (core; Sonnet review of 88c02f4, Mon 16 ~22:55; E118, E120, E121)
+Rows approved by Marios Mon 16 ~23:40. `assign_split`: class `agent` → tune if bucket < 50 else report (not `bucket % 2`: all four hashes are even); agy → tune; drop `calibration`. False alarms count only E121's types and print the rule; headline = report split (E120), hand recordings on their own line. Plus review findings 4-7 (host-hours from meta start/end, warn on dropped detections, delay clamp only above -1 s with n of m, cost labelled replay speed and peak RSS).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_agent_families_split_tune_report` (parametrised) | metas for agent-sim-coding, -mcp, -taint, -canary, agy | coding, mcp, agy → tune; taint, canary → report; no scripted agent meta → fit |
+| `test_false_alarm_types_e121` | a benign run with one `local_model` and one `canary_touch` | 1 false alarm; `local_model` listed as inventory |
+| `test_headline_false_alarms_report_only` | benign runs in report and test splits | headline counts report only; test (hand) runs on their own line |
