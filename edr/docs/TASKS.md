@@ -37,6 +37,7 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T36 | more varied hard negatives: AI-using processes that spawn many kinds of children | tooling | Mon/Tue | tests |
 | T37 | agent-sim bursts commands like real agents (calibrated on agy recordings) | tooling | Mon | tests |
 | T38 | lineage detector (Fable design, Mon 16) | core | Tue–Wed | tests (list approved by Marios Mon 16) |
+| T41 | `/proc` vs Tracee side by side: dump the `/proc` source's events during a Tracee recording; `tools/compare_sources.py` reports what degraded mode sees (T30 acceptance) | tooling | Tue | card next |
 | T39a | freeze responder `response.py` (pure, injected signal/proc functions) + `response.toml` (E106) | core | Tue | ready (list approved Mon 16) |
 | T39b | wire the freeze: pipeline responder hook, `action_taken`, taint `connector_key`, runner policy mode + thaw, `thaw` CLI, demo overlay (E106) | core | Tue | ready; after T24, T30 land |
 | T40 | local LLMs: Ollama blob paths + loopback `local_ai` ports (E107) | core | Tue/Wed | ready; after T39 |
@@ -386,6 +387,34 @@ Code (implementer): (1) `FusionConfig.weights: Mapping[str, float]` from a `[wei
 | `test_auto_prefers_tracee_then_proc_then_replay` | tracee file present / absent with `/proc` readable / neither | picks `tracee`, `proc`, `replay` |
 
 **Decided:** E100 (enrollment without DNS: sensor-resolved AI domains + env key names), E101 (canaries via `inotify`). Tests for those two: add rows `test_seeded_ai_domain_enrolls_on_connect`, `test_env_key_name_enrolls` (names only, value never stored), `test_inotify_canary_open_gives_canary_event` (advisor-approved, E76).
+
+**Fix round (Mon 16 evening, after the Claude review of d204082; E108, E111; test list approved by the advisor, E76, at Marios's request with extra care: `/proc` mode is what judges see by default).** New rows in `tests/test_procsource.py` (and `test_netmap.py`, `test_main.py` where noted), written by a new test writer:
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_zombie_is_not_exec` | a process in state `Z` between polls (empty cmdline, `exe` unreadable) | no `Exec`; one `Exit` when its directory disappears |
+| `test_unreadable_read_is_unchanged` | `exe` raises `EACCES` in one poll, readable (same value) in the next | no `Exec` in either poll; `proc_errors` counted |
+| `test_transient_stat_failure_is_not_exit` | `stat` unreadable for one poll while `/proc/<pid>` still exists | no `Exit`, `Fork` or `Exec` for that process |
+| `test_file_open_flags_from_fdinfo` | fd opened write-only (fdinfo `flags: 0100001`) | `FileOpen.flags` says `O_WRONLY` (not `O_RDONLY`) |
+| `test_inherited_fds_not_reported_for_child` | a new child holds the same fd → path as its parent | no `FileOpen` for those fds; a new fd in the child is reported |
+| `test_accepted_socket_is_not_connect` | ESTABLISHED socket whose local port has a LISTEN entry | no `Connect` |
+| `test_child_fork_before_parent_exit` | the parent vanished in the same poll as its child appeared | child's `Fork` names the parent's key and comes before the parent's `Exit`; PID reuse still gives `Exit` before the new `Fork` |
+| `test_unknown_parent_follows_reader_convention` | a new process whose parent was never seen | no `ProcKey(0, 0)`; same orphan handling as the Tracee reader (check `reader.py`/`tree.py`; if unclear, STOP and ask) |
+| `test_fork_exec_time_is_process_start` | process started 300 ms before the poll (field 22 + `btime`) | `Fork`/`Exec` timestamp = its start time, clamped to after the previous poll; events of a poll sorted by time (E111) |
+| `test_read_uid_failure_is_unknown` | `status` unreadable | uid unknown (`None`), never 0 |
+| `test_container_root_ignores_sensor_family` | the sensor runs under `sh -c` / `uv run` | the sensor's own ancestors and descendants are never the container root and never polled as agent-sim |
+| `test_env_names_filtered_to_rules` | environ with 30 names, 1 in `ai_signals.toml` | `EnvKey` carries only that 1 name |
+| `test_seed_only_private_addresses` (E108) | names resolving to 10.0.0.5, 127.0.0.2, fd00::1, 142.250.1.1 | first three seeded, the public one not; resolution timeout 2 s per name |
+| `test_seed_requires_resolved_by_sensor` (`test_netmap.py`) | `seed(..., resolved_by_sensor=False)` | `ValueError` (no silent no-op) |
+| `test_names_for_asker_is_required` (`test_netmap.py`) | T33's interface | `names_for` has no default for `asker` again |
+| `test_auto_picks_proc_only_in_shared_namespace` (E111) | `--source auto`, `/proc/1/comm` ≠ `proc_pid1_comm` from settings | not `proc`; the log line says which source and why |
+| `test_auto_can_pick_replay` | no Tracee file, not in the shared namespace, a replay path given | `replay` |
+| `test_auto_missing_file_is_clean_error` (`test_main.py`) | `--source auto` with nothing usable | exit code 2 and one error line, no traceback |
+| `test_min_gap_from_settings` | `proc_min_gap_s` in settings | the source uses it |
+
+Code-only (no new test): `__main__` uses public accessors instead of `pipeline._netmap` / `_ai_rules`; docstrings say why for `pick_source` and `seed`; every "verified" claim cites `dev/vm/TRACEE.md` or says "unverified". **README:** the blind spots (processes and opens shorter than the poll gap; mmapped-then-closed weights; UDP/QUIC; environ is the exec-time environment only; `setproctitle`), and "in degraded mode, canary attribution is by container" (E101).
+
+**Acceptance (advisor, VM, snapshot first): measured against Tracee.** T41 runs Tracee and the `/proc` source side by side on the same agent-sim and hardneg runs and reports, per run: share of processes seen, parent links equal, identities equal, sensitive opens seen, AI connects seen, and whether the agent loop alarms in both modes. Those numbers go in the README ("in degraded mode the sensor sees X% of processes") and on the slide.
 
 ## T35: agent-sim canary scenario opens a real canary (tooling; advisor approves the test list, E76)
 
