@@ -31,6 +31,7 @@ For anything beyond a local demo: `cp .env.example .env`, then set your own `HAS
 | `SEED_DEMO` | `true` | Load 50 fake employees, their laptops and 14 days of events, once. |
 | `DASHBOARD_LOGIN` | `off` | `on`: every dashboard route needs a sign-in, employees are shown as pseudonyms (`emp-3f2a`), reviewers can reveal a name (logged). |
 | `DASHBOARD_USERS` | two demo accounts | `'user:role:bcrypt-hash,…'` (role `analyst` or `reviewer`; keep the single quotes). Make a hash with `cd server && go run ./cmd/hashpw`. Demo: `analyst`/`analyst-demo`, `reviewer`/`reviewer-demo`. |
+| `ENROLL_CODE` | empty (off) | 8–128 characters. When set, sensors must send it to register (`enroll_code`); 401 otherwise, and wrong codes are limited per client IP. |
 | `ALERT_WEBHOOK_URL` | empty (off) | New high and critical alerts are POSTed here as JSON (Slack and Teams show the `text` field). Pseudonymized. |
 | `ALERT_WEBHOOK_SECRET` | empty | Signs each webhook body: `X-Panopticon-Signature: sha256=<HMAC>`. |
 | `RATE_LIMIT_REQUESTS_PER_MIN` / `_BURST` | 60 / 20 | Per sensor, on `POST /api/events`. Over the limit: `429` + `Retry-After`. |
@@ -62,7 +63,7 @@ risk = min(100, base(event_type) + tool points + heaviest data weight + 5 × eac
 | `upload` | 15 | | `afm`, `amka` (Greek tax and social security numbers) | 40 |
 | `dlp_match` | 0 | | `iban` | 35 |
 | `local_ai_exposed` | 30 | | `source_code` | 30 |
-| `mcp_server` | 10 | | `email`, `person_name`, `phone` | 10 |
+| `mcp_server` | 10 (+ rules below) | | `email`, `person_name`, `phone` | 10 |
 | `agent_detected` | 25 | | | |
 | `taint_flow` | 40 | | | |
 | `canary_touch` | 60 | | | |
@@ -72,7 +73,10 @@ risk = min(100, base(event_type) + tool points + heaviest data weight + 5 × eac
 - **Tool points:** sanctioned 0, low 10, medium 20, high 30; a tool not in the catalog counts as
   high (shadow AI). A tool's rating comes from its data facts: trains on your data +15, stored
   outside the EEA +10, keeps prompts over 30 days +5 (unknown counts as yes); 0 is low, 5–15
-  medium, 20+ high. `mcp_server` events add no tool points.
+  medium, 20+ high.
+- **MCP servers:** base 10 + the AI client's tool points + 20 when the server isn't in the
+  policy's `allowed_mcp_servers` (matched by its config name or its URL host / command) + 20 when
+  its config holds a secret. Example: an unlisted server in Claude Desktop (medium) = 50, an alert.
 - **Account**, when a sensor reports it, replaces the tool points: company account 0, personal
   account at least 20, not signed in 30.
 - **Name bonus:** +10 once when a person's name comes with an AFM, AMKA, IBAN or card number.

@@ -43,7 +43,10 @@ Run `npm run types` first.
 ## Agent team (desktop agent, proxy)
 
 - **`mcp_server` events are accepted now.** Before today the server rejected every one
-  (`unknown field "mcp"`). They score 10 and show in `GET /api/mcp-servers`. `mcp` must only be on
+  (`unknown field "mcp"`). They show in `GET /api/mcp-servers`. Score (as in the architecture doc):
+  10 + the client's tool risk + 20 if the server isn't in the policy's new `allowed_mcp_servers`
+  (matched by `mcp.name` or `mcp.target`) + 20 if `secret_in_config` is true. Claude Desktop,
+  Claude Code and VS Code are now catalog tools. `mcp` must only be on
   `mcp_server` events, and only `client`, `name`, `transport`, `target` (anything else is rejected).
 - **`person_name` and `phone`** are accepted: 10 points each, +10 when a name comes with an AFM,
   AMKA, IBAN or card number in the same event.
@@ -55,18 +58,18 @@ Run `npm run types` first.
   personal at least 20, not signed in 30).
 - **429 + `Retry-After`** on `POST /api/events` (60 requests and 1,500 events a minute per sensor,
   with bursts). The outbox already keeps 429'd batches; reading `Retry-After` is optional.
-- **Still open for MCP scoring:** the doc's +20 for a server not in `allowed_mcp_servers` and +20
-  for a secret in its config need a policy field and a flag on `mcp` in the contract. Propose them
-  if you want those points.
+- **New in the contract for you:** `secret_in_config` on `mcp` (please set it), `allowed_mcp_servers`
+  in the policy (you may warn about unlisted servers), and `enroll_code` on register (D3: send it
+  when the deployment has one). A branch with these changes is waiting for Evgenii's review.
 - **Silent sensors:** if the extension stays quiet for 10 minutes while the agent on the same
   employee's laptop heartbeats, the server raises a `sensor_silent` alert. Same for an EDR sensor
   quiet while its host's agent is up. Keep heartbeats going even when idle.
 
 ## EDR (Marios)
 
-- EDR events and scores are unchanged. One small change: the contract's taint example
-  (`ai_tool` "Claude Code", `domain` `api.anthropic.com`) now matches the catalog's
-  "Anthropic API" by domain, so it rates as that tool (high, the same 30 points as before).
+- EDR events are unchanged. One score change: "Claude Code" is a catalog tool now (medium), so
+  the contract's taint example scores 60 instead of 70 (still high).
+- D3: send `enroll_code` at register when the deployment sets one (a branch is waiting for you).
 - An EDR sensor that stops while the desktop agent on the same host is online raises a
   `sensor_silent` alert (see above).
 - 429 + `Retry-After` applies to the EDR sensor too.
@@ -83,8 +86,8 @@ Run `npm run types` first.
 
 ## Still to decide together
 
-- **D3:** should registering a sensor need an enrollment code? (Today anyone who can reach :3000
-  can register.)
+- **D3:** decided: an optional `ENROLL_CODE` (off by default). Sensors need to send it before we
+  switch it on.
 - **Demo data:** seeded laptops show offline about 90 s after start, because nothing heartbeats for
   them. Will agent-headless and traffic-gen be in compose by Wednesday?
 - **When to turn on `DASHBOARD_LOGIN`:** once the login page exists. The pen test will flag

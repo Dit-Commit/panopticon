@@ -166,6 +166,7 @@
       ]
     },
     "heartbeat_seconds": 30,
+    "allowed_mcp_servers": ["filesystem"],
     "coach_message": "Client and payment data must not go into public AI tools. Use Microsoft Copilot with your work account instead.",
     "approved_alternative": "Microsoft Copilot"
   }

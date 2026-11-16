@@ -21,7 +21,7 @@ var base = map[string]int{
 	"taint_flow":       40,
 	"canary_touch":     60,
 	"local_model":      10,
-	"mcp_server":       10, // architecture doc; its +20s (not allowed / secret in config) wait for the contract
+	"mcp_server":       10, // + MCPPoints
 	"sensor_silent":    50, // server-generated (jobs.SilentSensors): always a high alert
 }
 
@@ -91,6 +91,23 @@ func AccountToolPoints(account string, toolPoints int) int {
 	default:
 		return toolPoints
 	}
+}
+
+// MCPPoints are mcp_server's extra points (architecture doc): +20 when the server isn't in the
+// policy's allowed_mcp_servers (an entry matches the server's config name or its target), +20
+// when its config holds a secret.
+func MCPPoints(allowed []string, name, target string, secretInConfig bool) int {
+	p := 20
+	for _, a := range allowed {
+		if a == name || (target != "" && a == target) {
+			p = 0
+			break
+		}
+	}
+	if secretInConfig {
+		p += 20
+	}
+	return p
 }
 
 // Score returns the risk score and severity for one event. categories may repeat; each

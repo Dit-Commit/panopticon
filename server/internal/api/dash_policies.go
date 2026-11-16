@@ -28,6 +28,7 @@ type policyRecord struct {
 	DLPCategories       *[]string `json:"dlp_categories"`
 	CoachMessage        *string   `json:"coach_message"`
 	ApprovedAlternative *string   `json:"approved_alternative"`
+	AllowedMCPServers   *[]string `json:"allowed_mcp_servers"`
 }
 
 const policyCols = `
@@ -36,7 +37,7 @@ const policyCols = `
 	             WHEN 'department' THEN p.scope_id
 	             ELSE coalesce((SELECT name FROM employees WHERE id::text = p.scope_id), p.scope_id) END,
 	p.version, p.updated_at, p.mode, p.fail_mode, p.allowed_ai_tools, p.blocked_ai_tools,
-	p.dlp_categories, p.coach_message, p.approved_alternative`
+	p.dlp_categories, p.coach_message, p.approved_alternative, p.allowed_mcp_servers`
 
 func (a *API) queryPolicies(ctx context.Context, where string, args ...any) ([]policyRecord, error) {
 	rows, err := a.DB.Query(ctx, `SELECT `+policyCols+` FROM policies p `+where+`
@@ -49,11 +50,12 @@ func (a *API) queryPolicies(ctx context.Context, where string, args ...any) ([]p
 	for rows.Next() {
 		var p policyRecord
 		var updated time.Time
-		var allowed, blocked, dlp []string
+		var allowed, blocked, dlp, mcp []string
 		if err := rows.Scan(&p.ID, &p.Scope, &p.ScopeID, &p.ScopeName, &p.Version, &updated, &p.Mode,
-			&p.FailMode, &allowed, &blocked, &dlp, &p.CoachMessage, &p.ApprovedAlternative); err != nil {
+			&p.FailMode, &allowed, &blocked, &dlp, &p.CoachMessage, &p.ApprovedAlternative, &mcp); err != nil {
 			return nil, err
 		}
+		p.AllowedMCPServers = listOrNil(mcp)
 		p.UpdatedAt = formatTime(updated)
 		// nil slice = NULL = inherit; keep it null in JSON, but an empty list stays []
 		p.AllowedAITools, p.BlockedAITools, p.DLPCategories = listOrNil(allowed), listOrNil(blocked), listOrNil(dlp)
@@ -121,10 +123,11 @@ func (a *API) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 	var id string
 	err := a.DB.QueryRow(ctx, `
 		INSERT INTO policies (scope, scope_id, mode, fail_mode, allowed_ai_tools, blocked_ai_tools,
-		                      dlp_categories, coach_message, approved_alternative)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
+		                      dlp_categories, coach_message, approved_alternative, allowed_mcp_servers)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
 		req.Scope, req.ScopeID, req.Mode.Value, req.FailMode.Value, req.AllowedAITools.Value,
 		req.BlockedAITools.Value, req.DLPCategories.Value, req.CoachMessage.Value, req.ApprovedAlternative.Value,
+		req.AllowedMCPServers.Value,
 	).Scan(&id)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation: policies_one_per_scope
@@ -179,16 +182,22 @@ func (a *API) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "the default policy can't inherit: "+field+" needs a value")
 			return
 		}
+		if req.AllowedMCPServers.Set && req.AllowedMCPServers.Value == nil {
+			writeError(w, http.StatusBadRequest, "the default policy can't inherit: allowed_mcp_servers needs a list ([] for none)")
+			return
+		}
 	}
 	tag, err := a.DB.Exec(ctx, `
 		UPDATE policies SET mode = $3, fail_mode = $4, allowed_ai_tools = $5, blocked_ai_tools = $6,
 			dlp_categories = $7, coach_message = $8,
 			approved_alternative = CASE WHEN $9 THEN $10 ELSE approved_alternative END,
+			allowed_mcp_servers = CASE WHEN $11 THEN $12::text[] ELSE allowed_mcp_servers END,
 			version = nextval('policy_version_seq'), updated_at = now()
 		WHERE id = $1::uuid AND version = $2`,
 		id, *req.ExpectedVersion, req.Mode.Value, req.FailMode.Value, req.AllowedAITools.Value,
 		req.BlockedAITools.Value, req.DLPCategories.Value, req.CoachMessage.Value,
-		req.ApprovedAlternative.Set, req.ApprovedAlternative.Value)
+		req.ApprovedAlternative.Set, req.ApprovedAlternative.Value,
+		req.AllowedMCPServers.Set, req.AllowedMCPServers.Value)
 	if err != nil {
 		log.Printf("policies: update: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
