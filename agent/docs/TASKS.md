@@ -1743,7 +1743,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 
 **Status:** card drafted by the advisor, Mon 16 Nov, from the smoke run. **Approved by Evgenii, Mon 16 Nov (A113).** Branch `agent/T23-tier2-per-piece`. The tray and shutdown leftovers of the T22b review moved to T31 (they still need the live run).
 **Files:** `agent/panopticon_agent/extract/body.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/__main__.py` (two log lines), `agent/tests/test_body_text.py`, `agent/tests/test_proxy_addon.py`, `agent/tests/test_main.py`. `localscan.py` is not touched: `/scan` gets one text from the extension, not a body.
-**Relies on:** A62 (redact, then scan again), A80, A91 (tier 2 on the last 64 KB in the proxy), A93 (a tier-2 fault never changes the action), A48 (the JSON walk).
+**Relies on:** A62 (redact, then scan again), A80, A91 (tier 2 on the last 8 KB in the proxy, `PROXY_TIER2_TAIL`), A93 (a tier-2 fault never changes the action), A48 (the JSON walk).
 
 **What is wrong (smoke run, reproduced offline):** `body_text` joins the JSON strings with `\n` and tier 2 reads the joined text, so the model sees `user\nSummarise the Q3 marketing plan…`:
 - "Summarise the Q3 marketing plan in three bullets." → `person_name` = "Summarise" (a false warning). Alone, the sentence gives nothing.
@@ -1756,7 +1756,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 |---|---|---|
 | 1 | What does tier 2 read? | Each extracted string on its own. `body.py` gets `body_pieces(content_type, body) -> list[str]`; `body_text` stays and is exactly `"\n".join(body_pieces(...))`, so tier 1, the snippet, the hash and redaction are unchanged. The proxy runs tier 2 per piece and shifts each match by the piece's offset in the joined text. |
 | 2 | Which pieces? | Only pieces that contain whitespace between two non-space characters (a sentence, "Maria Papadopoulou"). A single token (`user`, a model name, a UUID) is skipped: it is where the false names came from, and it keeps the cost down on bodies with dozens of short fields. Trade-off: a surname alone in its own field is not found. |
-| 3 | A91's 64 KB limit | Kept, counted from the end: pieces are taken from the last one backwards until 64 KB of text has been read; a piece that crosses the limit is read from its tail. |
+| 3 | A91's 8 KB limit (`PROXY_TIER2_TAIL`) | Kept, counted from the end: pieces are taken from the last one backwards until 8 KB of piece text has been read (the `\n` joiners are not counted); a piece that crosses the limit is read from its tail. (The card first said 64 KB, the advisor's mistake: that was A80's old figure, which A91 replaced. Caught by the test writer.) |
 | 4 | The re-scan after redaction finds something new | Tier 2 depends on the words around a name, so replacing one value can still uncover another. Redact what the re-scan found too and scan once more; only if policy matches are left after that second pass does `fail_mode` apply. The event counts every match redacted in either pass. |
 | 5 | Logging | One line at start: "tier 2 ready" or "tier 2 not ready: tier 1 only" (it was silently off in the main venv). The `presidio-analyzer` logger goes to ERROR: its 15 start-up warnings and the per-scan "Entity CARDINAL is not mapped" line bury our own. |
 
@@ -1779,7 +1779,7 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None) -> list[Match]          
 | `test_tier2_runs_per_piece` | fake Tier2 recording its inputs; pieces `["user", "call Maria Papadopoulou now"]` | called once, with the second piece only, never with a text containing `"user\n"` |
 | `test_tier2_skips_single_tokens` | pieces `["user", "gpt-4o", "3f2a…uuid", "  x  "]` | Tier2 never called |
 | `test_tier2_match_offsets_are_in_the_joined_text` | fake Tier2 returning a match at (5, 23) in piece 2 | the `Match` has `start`/`end` shifted by the length of piece 1 plus 1; `joined[start:end]` is the value |
-| `test_tier2_tail_limit_counts_from_the_end` | three pieces of 40 KB each | the last piece whole, the last 24 KB of the middle one, nothing of the first; offsets still right |
+| `test_tier2_tail_limit_counts_from_the_end` | three pieces of 5 KB each | the last piece whole, the last 3 KB of the middle one, nothing of the first; offsets still right |
 | `test_tier2_fault_in_one_piece_keeps_the_others` | fake Tier2 raising on piece 1, one match in piece 2 | that match returned, nothing raised (A93) |
 | `test_request_scans_per_piece` | a flow with the "Summarise…" chat body; fake Tier2 that reports a person only when its text starts with `user\n` | action `logged`, no event |
 | `test_redact_second_pass_takes_a_new_match` | `redact` mode; fake Tier2 that reports the phone first and the name only once the phone is replaced | upstream body has both tokens; action `redacted`; the event counts `phone` and `person_name` |
