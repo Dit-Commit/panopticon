@@ -1492,6 +1492,22 @@ class Tier2:
 | `test_real_english_name_and_phone` | real engine: `"Call John Smith on +1 212 555 0100"` | categories include `person_name` and `phone` |
 | `test_real_greek_name` | real engine: `"Ο Γιώργος Παπαδόπουλος έστειλε"` | `person_name` found (unverified accuracy of the small model: if it fails, report, don't change the row) |
 
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T18 review, A87):** fakes except the `real_` row.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_bare_digit_run_not_phone` | fake PHONE_NUMBER 0.4 over `1731767440` in `{"t": 1731767440}` | `[]` |
+| `test_plus_prefixed_phone_kept` | fake PHONE over `+30 210 6543210` | one `phone` |
+| `test_separated_phone_kept` | fake PHONE over `210-654-3210` | one `phone` |
+| `test_context_word_phone_kept` | `tel 2106543210`, fake PHONE over the digits | one `phone` |
+| `test_greek_context_word_phone_kept` | `τηλ. 2106543210`, fake PHONE over the digits | one `phone` |
+| `test_real_greek_landline` | real engine: `Τηλ: 210 1234567` | a `phone` match |
+| `test_mostly_greek_skips_english` | Greek-only text; fake records languages | only `"el"` |
+| `test_long_text_is_chunked` | 1,200,000 characters, a name near the end; fake records each text length and returns a PERSON in the last chunk | every analyzed text ≤ 500 KB; the Match offset points at the name in the full text |
+| `test_presidio_logger_held_at_warning` | `Tier2(analyzer=fake)` | `logging.getLogger("presidio-analyzer").level >= logging.WARNING` |
+| `test_bad_positions_dropped` | fake results with start -1, start == end, end > len(text) | `[]` |
+| `test_partial_overlap_keeps_both` | PERSON (0, 10, 0.7) and PHONE (5, 12, 0.9, with a `+` at 5) | both kept |
+
 ### T19: MCP project folders and the final `mcp_server` event
 
 **Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T19-mcp-folders`.

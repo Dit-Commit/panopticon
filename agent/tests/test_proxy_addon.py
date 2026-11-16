@@ -1133,3 +1133,93 @@ def test_notify_error_changes_nothing(tmp_path: Path, caplog):
     assert CARD_DIGITS not in caplog.text
     assert "secret prompt" not in caplog.text
 
+
+# --- Process lookup per connection (T15, A65) --------------------------------
+
+
+def test_event_carries_process_name(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    seen_ports: list[int] = []
+
+    def fake_proc(port: int) -> str | None:
+        seen_ports.append(port)
+        return "Safari"
+
+    sync = FakeSync(policy=make_policy(mode="warn"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, process_for_port=fake_proc)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    addon.request(flow)
+    addon.client_disconnected(flow.client_conn)
+
+    assert flow.response is None
+    assert seen_ports == [50123]
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "warned"
+    assert events[0]["process"] == "Safari"
+
+
+def test_process_unknown_is_null(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="warn"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: None,
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    addon.request(flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "warned"
+    assert events[0]["process"] is None
+
+
+def test_process_lookup_error_is_null(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="warn"))
+
+    def bad_proc(_port: int) -> str | None:
+        raise RuntimeError("proc lookup boom")
+
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, process_for_port=bad_proc)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    addon.request(flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "warned"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert events[0]["process"] is None
+
