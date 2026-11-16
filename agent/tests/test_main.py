@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+import panopticon_agent.__main__ as main_mod
 from panopticon_agent.__main__ import (
     PROXY_HOST,
     PROXY_PORT,
@@ -33,10 +34,20 @@ from panopticon_agent.__main__ import (
     parse_args,
     run_sync_loop,
 )
+from panopticon_agent.local_ai import Listener, LocalAIWatch
+from panopticon_agent.mcp_scan import McpServer, McpWatch
 from panopticon_agent.pac import pac_for, serve_pac  # noqa: F401
 from panopticon_agent.sync import SERVER_URL_DEFAULT, Sync
+from panopticon_agent.tray import Notifier
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO / "contract") not in sys.path:
+    sys.path.insert(0, str(REPO / "contract"))
+from validate import validator_for  # noqa: E402
+
+EVENT_VALIDATOR = validator_for("agent-event.schema.json")
+REGISTER = json.loads((REPO / "contract/examples/register-response.json").read_text())
+AGENT_ID = REGISTER["agent_id"]
 EXAMPLE_POLICY_PATH = REPO / "contract/examples/policy-effective.json"
 POLICY = json.loads(EXAMPLE_POLICY_PATH.read_text())
 
@@ -347,4 +358,212 @@ def test_main_uninstall_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     next_result = ["something failed"]
     assert main(["uninstall", "--data-dir", str(data_dir)], serve_pac=fail_if_called, run_proxy=fail_if_called) == 1
+
+
+# --- T15: flags, local scan API, notifier, scanner tick ---
+
+
+class _FakeSyncState:
+    """Minimal stand-in for Sync exposing .agent_id and .policy."""
+
+    def __init__(self, *, agent_id: str | None, policy: dict | None) -> None:
+        self.agent_id = agent_id
+        self.policy = policy
+
+
+class _FakeOutbox:
+    """Minimal stand-in for EventQueue recording queued events."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    def put(self, event: dict) -> None:
+        self.events.append(event)
+
+
+class _FakeMcpWatch:
+    """Minimal stand-in for McpWatch recording changes() calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[McpServer]] = []
+
+    def changes(self, servers: list[McpServer]) -> list[McpServer]:
+        self.calls.append(list(servers))
+        return list(servers)
+
+
+def test_extension_id_flag_repeatable() -> None:
+    # A67 / T15: --extension-id is repeatable and collected as a tuple of ids.
+    cfg = parse_args(["--extension-id", "a", "--extension-id", "b"])
+    assert cfg.extension_ids == ("a", "b")
+
+
+def test_localscan_not_started_without_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A67 / T15: serve_localscan is not started when no --extension-id is given.
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+    calls: list[dict] = []
+
+    def fake_serve_localscan(**kwargs):
+        calls.append(kwargs)
+        return _FakePacServer()
+
+    monkeypatch.setattr(main_mod, "serve_localscan", fake_serve_localscan)
+
+    rc = main(
+        ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=lambda _agent: None,
+    )
+
+    assert rc == 0
+    assert calls == []
+
+
+def test_localscan_started_with_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A67 / T15: --extension-id starts serve_localscan with extension_ids={...} and shuts it down on exit.
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+    localscan_server = _FakePacServer()
+    calls: list[dict] = []
+
+    def fake_serve_localscan(*, extension_ids: set[str], get_policy, **kwargs):
+        calls.append({"extension_ids": extension_ids, "get_policy": get_policy, **kwargs})
+        return localscan_server
+
+    monkeypatch.setattr(main_mod, "serve_localscan", fake_serve_localscan)
+
+    ext_id = "abcdefghijklmnopabcdefghijklmnop"
+    rc = main(
+        [
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+            "--extension-id",
+            ext_id,
+        ],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=lambda _agent: None,
+    )
+
+    assert rc == 0
+    assert len(calls) == 1
+    assert calls[0]["extension_ids"] == {ext_id}
+    assert calls[0]["get_policy"]() == POLICY
+    assert localscan_server.shutdown_called is True
+
+
+def test_addon_gets_notifier(tmp_path: Path) -> None:
+    # A61 / A63 / T15: build_agent wires a tray.Notifier using agent.current_policy into the addon.
+    cfg = Config(server_url="http://localhost:3000", data_dir=tmp_path / "data", fallback_policy_path=EXAMPLE_POLICY_PATH)
+    agent = build_agent(cfg)
+
+    assert isinstance(agent.addon._notify, Notifier)
+    assert agent.addon._notify._get_policy() == POLICY
+
+
+def test_scanner_tick_queues_local_ai_events() -> None:
+    # A65 / T15: registered sync + one exposure queues one schema-valid local_ai_exposed event.
+    sync = _FakeSyncState(agent_id=AGENT_ID, policy=dict(POLICY))
+    outbox = _FakeOutbox()
+    listeners = [Listener("0.0.0.0", 11434, "ollama", "ollama serve")]
+
+    main_mod.scanner_tick(
+        sync=sync,
+        outbox=outbox,
+        local_watch=LocalAIWatch(),
+        mcp_watch=McpWatch(),
+        list_listeners=lambda: listeners,
+        mcp_paths=[],
+    )
+
+    assert len(outbox.events) == 1
+    event = outbox.events[0]
+    assert [e.message for e in EVENT_VALIDATOR.iter_errors(event)] == []
+    assert event["event_type"] == "local_ai_exposed"
+    assert event["agent_id"] == AGENT_ID
+    assert event["policy_version"] == POLICY["policy_version"]
+    assert event["local_ai"] == {
+        "port": 11434,
+        "bind_address": "0.0.0.0",
+        "server": "Ollama",
+    }
+
+
+def test_scanner_tick_skips_when_not_registered() -> None:
+    # A42 / T15: when agent_id is None, scanner_tick queues no event and does not raise.
+    sync = _FakeSyncState(agent_id=None, policy=dict(POLICY))
+    outbox = _FakeOutbox()
+    listeners = [Listener("0.0.0.0", 11434, "ollama", "ollama serve")]
+
+    main_mod.scanner_tick(
+        sync=sync,
+        outbox=outbox,
+        local_watch=LocalAIWatch(),
+        mcp_watch=McpWatch(),
+        list_listeners=lambda: listeners,
+        mcp_paths=[],
+    )
+
+    assert outbox.events == []
+
+
+def test_scanner_tick_mcp_logs_count_only(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    # A64 / T15: MCP server changes are logged as counts only (no server names) and queue no event.
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "secret-a": {"command": "npx"},
+                    "secret-b": {"command": "uvx"},
+                }
+            }
+        )
+    )
+    sync = _FakeSyncState(agent_id=AGENT_ID, policy=dict(POLICY))
+    outbox = _FakeOutbox()
+
+    with caplog.at_level(logging.INFO):
+        main_mod.scanner_tick(
+            sync=sync,
+            outbox=outbox,
+            local_watch=LocalAIWatch(),
+            mcp_watch=McpWatch(),
+            list_listeners=lambda: [],
+            mcp_paths=[("Claude Desktop", cfg)],
+        )
+
+    assert outbox.events == []
+    messages = "\n".join(r.getMessage() for r in caplog.records)
+    assert "2" in messages
+    assert "secret-a" not in messages
+    assert "secret-b" not in messages
+
+
+def test_scanner_tick_survives_errors(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    # T15: an error in list_listeners is caught (class name only) and the MCP scan still runs.
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(json.dumps({"mcpServers": {"fs": {"command": "npx"}}}))
+
+    def broken_listeners() -> list[Listener]:
+        raise RuntimeError("boom SECRET listener")
+
+    sync = _FakeSyncState(agent_id=AGENT_ID, policy=dict(POLICY))
+    outbox = _FakeOutbox()
+    mcp_watch = _FakeMcpWatch()
+
+    with caplog.at_level(logging.INFO):
+        main_mod.scanner_tick(
+            sync=sync,
+            outbox=outbox,
+            local_watch=LocalAIWatch(),
+            mcp_watch=mcp_watch,
+            list_listeners=broken_listeners,
+            mcp_paths=[("Claude Desktop", cfg)],
+        )
+
+    assert len(mcp_watch.calls) == 1
+    assert mcp_watch.calls[0] == [McpServer("Claude Desktop", "fs", "stdio", "npx")]
+    assert any("RuntimeError" in r.getMessage() for r in caplog.records)
+    assert all("SECRET" not in r.getMessage() for r in caplog.records)
 

@@ -30,8 +30,15 @@ Why it is built this way:
   redacted decision, never for logged (A61). It is the tray's job and must never
   change what the proxy does, so its errors are caught and logged on their own.
 
-Hooks used: http_connect, request (T7 redact/warn now done). websocket_message
-(Q-3), tls_failed_client (B2) and client_connected (T11) are not used.
+- The process name (T15, A65) is looked up once per client connection, in
+  client_connected, from the client's source port (proc.process_for_port), and kept
+  until client_disconnected. One connection carries many requests, and the lookup
+  walks the OS socket table, so doing it per request would cost far more. Every
+  event from a flow on that connection carries the name; unknown, refused or a
+  failed lookup gives null, never a guess and never a changed decision.
+
+Hooks used: client_connected, client_disconnected, http_connect, request.
+websocket_message (Q-3) and tls_failed_client (B2) are not used.
 
 Dev run (A41: example policy, no outbox, logs only):
     mitmdump --listen-host 127.0.0.1 -p 8899 --flow-detail 0 -s panopticon_agent/proxy_addon.py
@@ -222,6 +229,7 @@ class PanopticonAddon:
         now: Callable[[], float] = time.time,
         fallback_policy: dict | None = None,
         notify: Callable[[str, str, list[str]], None] | None = None,
+        process_for_port: Callable[[int], str | None] | None = None,
     ) -> None:
         # sync: anything with .policy, .agent_id and .hash_key (the real Sync, or a fake)
         self._sync = sync
@@ -232,6 +240,12 @@ class PanopticonAddon:
         self._notify = notify
         # tool -> when its last allowed-use ai_access event was due (A43, A49)
         self._last_access: dict[str, float] = {}
+        # process_for_port(client port) -> process name or None (proc.py, T11a);
+        # None = no lookup at all (dev run, most tests): events say process null
+        self._process_for_port = process_for_port
+        # client connection id -> its process name, from client_connected until
+        # client_disconnected (T15)
+        self._processes: dict[str, str | None] = {}
 
     # --- helpers ---
 
@@ -252,6 +266,10 @@ class PanopticonAddon:
             return None
         return agent_id, hash_key
 
+    def _process_of(self, flow: http.HTTPFlow) -> str | None:
+        """The process name found for this flow's client connection, or None."""
+        return self._processes.get(flow.client_conn.id)
+
     def _tell(self, tool: str, action: str, categories: list[str]) -> None:
         """Call notify for a blocked / warned / redacted decision (A61); never for logged.
 
@@ -267,7 +285,8 @@ class PanopticonAddon:
         except Exception as exc:  # noqa: BLE001 - see docstring
             logger.warning("[%s] notify failed (%s); %s stands", tool, type(exc).__name__, action)
 
-    def _access_event(self, policy: dict, tool: str, domain: str, action: str) -> None:
+    def _access_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str,
+                      action: str) -> None:
         """Queue an ai_access event (no DLP fields)."""
         creds = self._credentials("ai_access", tool)
         if creds is None or self._outbox is None:
@@ -279,9 +298,10 @@ class PanopticonAddon:
             ai_tool=tool,
             domain=domain,
             action_taken=action,
+            process=self._process_of(flow),
         ))
 
-    def _match_event(self, policy: dict, tool: str, domain: str, action: str,
+    def _match_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str, action: str,
                      text: str, matches: list[Match], others: list[Match]) -> None:
         """Queue a dlp_match event: counts, masked snippet, keyed hash (events.py).
 
@@ -302,6 +322,7 @@ class PanopticonAddon:
             text=text,
             matches=matches,
             also_mask=others,
+            process=self._process_of(flow),
         ))
 
     def _scan_failed(self, flow: http.HTTPFlow, hook: str, why: str) -> None:
@@ -324,13 +345,39 @@ class PanopticonAddon:
             if action == "blocked":
                 refuse(flow, "the request could not be scanned")
             self._tell(tool, action, [])
-            self._access_event(policy, tool, domain, action)
+            self._access_event(flow, policy, tool, domain, action)
         except Exception as exc:  # noqa: BLE001 - last line of defence, see docstring
             logger.error("%s hook: fail_mode handling failed (%s); request refused",
                          hook, type(exc).__name__)
             refuse(flow, "the request could not be scanned")
 
     # --- hooks: each one wraps its body so nothing reaches mitmproxy's error handler ---
+
+    def client_connected(self, client: Any) -> None:
+        """A client opened a TCP connection to the proxy: find its process once (T15).
+
+        client.peername is (ip, port) of the client's side of the socket (mitmproxy
+        connection.py, Client.peername "The client's address"; read in the venv
+        source, mitmproxy 12.3.1). That port is what proc.process_for_port matches
+        (A71). client.id is a uuid per connection (connection.py, Connection.id),
+        used as the cache key. client_connected comes before any request on that
+        connection (mitmproxy docs, "Event Hooks"; not checked in a live run).
+
+        Any error from the lookup gives None: the name is nice to have and must
+        never stop a request. Only the exception class is logged.
+        """
+        if self._process_for_port is None:
+            return
+        try:
+            name = self._process_for_port(client.peername[1])
+        except Exception as exc:  # noqa: BLE001 - see docstring
+            logger.debug("process lookup failed (%s)", type(exc).__name__)
+            name = None
+        self._processes[client.id] = name
+
+    def client_disconnected(self, client: Any) -> None:
+        """The client closed its connection: forget its process name (T15)."""
+        self._processes.pop(client.id, None)
 
     def http_connect(self, flow: http.HTTPFlow) -> None:
         """A client asks to open a tunnel (CONNECT host:443), before any TLS."""
@@ -366,7 +413,7 @@ class PanopticonAddon:
             refuse(flow, f"{tool} is not allowed")
             logger.info("[%s] CONNECT %s -> blocked", tool, domain)
             self._tell(tool, "blocked", [])
-            self._access_event(policy, tool, domain, "blocked")  # every time (A43)
+            self._access_event(flow, policy, tool, domain, "blocked")  # every time (A43)
             return
 
         # Allowed use: report it, but not more often than AI_ACCESS_EVERY per tool.
@@ -377,7 +424,7 @@ class PanopticonAddon:
         if last is None or now - last >= AI_ACCESS_EVERY:
             self._last_access[tool] = now
             logger.info("[%s] CONNECT %s -> logged", tool, domain)
-            self._access_event(policy, tool, domain, "logged")
+            self._access_event(flow, policy, tool, domain, "logged")
 
     def _request(self, flow: http.HTTPFlow) -> None:
         policy = self._policy()
@@ -395,7 +442,7 @@ class PanopticonAddon:
             refuse(flow, f"{tool} is not allowed")
             logger.info("[%s] %s %s -> blocked (tool)", tool, req.method, domain)
             self._tell(tool, "blocked", [])
-            self._access_event(policy, tool, domain, "blocked")
+            self._access_event(flow, policy, tool, domain, "blocked")
             return
 
         if req.method not in SCANNED_METHODS:
@@ -440,7 +487,7 @@ class PanopticonAddon:
         if matches:
             # Built from the original text and matches: the event describes what was
             # found, the snippet masks it (events.py). The rewritten body is not used.
-            self._match_event(policy, tool, domain, action, text, matches, others)
+            self._match_event(flow, policy, tool, domain, action, text, matches, others)
 
     def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
                 body: str, text: str, matches: list[Match]) -> bool:
