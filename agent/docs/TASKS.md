@@ -1449,6 +1449,15 @@ The `ocr` passed to the worker must be picklable: the default `_tesseract` is a 
 | `test_worker_crash_not_scanned` | function that raises `RuntimeError` | raises `_NotScanned`, message has no input content |
 | `test_heavy_single_page_pdf_bounded` | `PDF_SECONDS` monkeypatched to 0.5; a 1-page PDF whose `/Contents` repeats one stream 200 times | `file_text` returns `scanned False` in under 3 s |
 
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T17 review, A89):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_worker_does_not_print_pdf_content` | a PDF whose `/Resources` is the string `SECRET_4111111111111111` (pypdf warns about it); `capfd` | `"SECRET"` not in captured stdout/stderr |
+| `test_timeout_kills_worker_children` | module-level fake `ocr` that starts `python -c "import time; time.sleep(5)"` and writes its pid to a file; budget 0.5 s | after `file_text` returns, that pid is gone within 1 s |
+| `test_huge_page_render_is_capped` | an image-only page of 14400 x 14400 pt; fake `ocr` records the PNG size | width x height <= `MAX_RENDER_PIXELS` |
+| `test_no_ocr_worker_when_budget_spent` | `PDF_OCR_SECONDS` monkeypatched to the time the text pass takes (e.g. 0); count `_run_in_worker` calls | 1 call, `scanned False` |
+
 ### T18: Presidio tier 2, `dlp/tier2.py`
 
 **Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T18-presidio`.
@@ -1459,7 +1468,7 @@ The `ocr` passed to the worker must be picklable: the default `_tesseract` is a 
 ```python
 # panopticon_agent/dlp/tier2.py
 ENTITIES = {"PERSON": "person_name", "PHONE_NUMBER": "phone"}   # A80
-SCORE_MIN = 0.6                                                 # A80
+SCORE_MIN = {"PERSON": 0.6, "PHONE_NUMBER": 0.4}               # A86 (per entity)
 MAX_PROXY_TEXT = 64 * 1024                                      # A80: proxy bodies above this skip tier 2
 GREEK = re.compile("[Ͱ-Ͽἀ-῿]")
 
@@ -1470,7 +1479,7 @@ class Tier2:
         # one WARNING with the exception class only (A80: tier 1 alone then).
     ready: bool
     def scan(self, text: str) -> list[Match]
-        # "en" always, "el" too when GREEK finds a letter; entities ENTITIES, score >= SCORE_MIN;
+        # "en" always, "el" too when GREEK finds a letter; entities ENTITIES, score >= SCORE_MIN[entity];
         # Match(category, value=text[start:end], start, end); overlapping results: keep the
         # higher score, then the longer; sorted by start. Not ready -> []. Never raises (logs class only).
 ```
@@ -1481,7 +1490,8 @@ class Tier2:
 |---|---|---|
 | `test_person_maps_to_person_name` | fake analyzer returns PERSON (0, 10, 0.85) | `[Match("person_name", text[0:10], 0, 10)]` |
 | `test_phone_maps_to_phone` | fake returns PHONE_NUMBER | category `"phone"` |
-| `test_low_score_dropped` | PERSON with score 0.4 | `[]` |
+| `test_low_score_dropped` | PERSON with score 0.5 (below 0.6) | `[]` |
+| `test_phone_kept_at_base_score` | PHONE_NUMBER with score 0.4 (A86) | one `phone` match |
 | `test_other_entities_ignored` | LOCATION, EMAIL_ADDRESS | `[]` |
 | `test_greek_text_also_runs_el` | text with Greek letters; fake records languages | called with `"en"` and `"el"` |
 | `test_latin_text_runs_en_only` | ASCII text | only `"en"` |
@@ -1490,6 +1500,22 @@ class Tier2:
 | `test_not_ready_returns_empty` | analyzer factory raises at init | `ready False`, `scan()` → `[]`, one WARNING |
 | `test_real_english_name_and_phone` | real engine: `"Call John Smith on +1 212 555 0100"` | categories include `person_name` and `phone` |
 | `test_real_greek_name` | real engine: `"Ο Γιώργος Παπαδόπουλος έστειλε"` | `person_name` found (unverified accuracy of the small model: if it fails, report, don't change the row) |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T18 review, A87):** fakes except the `real_` row.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_bare_digit_run_not_phone` | fake PHONE_NUMBER 0.4 over `1731767440` in `{"t": 1731767440}` | `[]` |
+| `test_plus_prefixed_phone_kept` | fake PHONE over `+30 210 6543210` | one `phone` |
+| `test_separated_phone_kept` | fake PHONE over `210-654-3210` | one `phone` |
+| `test_context_word_phone_kept` | `tel 2106543210`, fake PHONE over the digits | one `phone` |
+| `test_greek_context_word_phone_kept` | `τηλ. 2106543210`, fake PHONE over the digits | one `phone` |
+| `test_real_greek_landline` | real engine: `Τηλ: 210 1234567` | a `phone` match |
+| `test_mostly_greek_skips_english` | Greek-only text; fake records languages | only `"el"` |
+| `test_long_text_is_chunked` | 1,200,000 characters, a name near the end; fake records each text length and returns a PERSON in the last chunk | every analyzed text ≤ 500 KB; the Match offset points at the name in the full text |
+| `test_presidio_logger_held_at_warning` | `Tier2(analyzer=fake)` | `logging.getLogger("presidio-analyzer").level >= logging.WARNING` |
+| `test_bad_positions_dropped` | fake results with start -1, start == end, end > len(text) | `[]` |
+| `test_partial_overlap_keeps_both` | PERSON (0, 10, 0.7) and PHONE (5, 12, 0.9, with a `+` at 5) | both kept |
 
 ### T19: MCP project folders and the final `mcp_server` event
 
@@ -1522,6 +1548,13 @@ def default_code_dirs(home: Path) -> list[Path]   # those of DEFAULT_CODE_DIRS t
 | `test_default_code_dirs_only_existing` | home with `code/` and `src/` only | `[home/code, home/src]` |
 | `test_project_servers_parsed` | `.mcp.json` with one stdio server | `scan()` on the found paths returns it with client `"Claude Code"` |
 | `test_mcp_event_validates_against_contract` | load the schema from the contract draft (path in the test, skip if the file lacks `mcp_server`) | `mcp_event(...)` validates |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T19 review, A88):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_mcp_event_cuts_long_name` | server name of 300 characters | event `mcp.name` has 128 characters and validates |
+| `test_mcp_event_cuts_long_target` | target of 300 characters | `mcp.target` has 253 characters and validates |
 
 ### T20: tray icon (`pystray`) and the scan-failed message
 
@@ -1558,6 +1591,16 @@ class TrayIcon:
 | `test_tray_quit_calls_on_quit` | click Quit on the fake | `on_quit` called once, backend stopped |
 | `test_tray_run_without_backend_returns_false` | backend factory raises `ImportError` | `run()` returns `False`, no exception |
 | `test_tray_icon_image_is_drawn` | default image | a Pillow image 64x64, no file read |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T20 review, A90):** fake backend only.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_tray_quit_twice_calls_on_quit_once` | Quit clicked twice | `on_quit` called once |
+| `test_tray_stop_before_run_builds_no_icon` | `stop()` then `run()` | `run()` returns `True`; the fake backend built no Icon |
+| `test_tray_icon_dropped_after_run` | `run()` returns; then `record(...)` | no `update_menu` call on the old icon |
+| `test_unscanned_notice_has_no_coach_message` | `message(..., policy=example, reason="unscanned")` | body is only `"<tool>: the request could not be scanned."` |
+| `test_rate_limit_keys_on_reason` | `blocked` then `blocked` with `reason="unscanned"` for the same tool within 30 s | 2 runs |
 
 ### T21: redacted images, `extract/image_redact.py`
 
