@@ -60,3 +60,4 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - `edr/recordings/`: 316 runs, incl. H1 hand recordings `h1-browse`, `h2-browse` (benign, replay clean on main) (Mon 16 night: +30 hardneg-tue, +24 sim-tue, +3 ollama-run-b*). Never in git. `_discarded/` holds 3 bad Ollama recordings.
 - Clones `sim-1` (node installed; snapshot `pre-tue-hardneg`) and `sim-2` (Ollama installed but disabled, canaries planted; snapshots `pre-tue-ollama`, `pre-tue2-ollama-installed`): both stopped. Scripts: `.advisor/tools/night-tue*.sh`.
 - VM `panopticon` (base) stopped; snapshots `desktop-mon16`, `pre-desktop-mon16`.
+- Clone `compose-test` (SSH 2231, MEM=6G CPUS=4, from the frozen clone base; Docker 29.1.3, Compose 2.40.3): stopped; has `~/composetest` (main + T25 + local include line). Use it for T45/T25 acceptance: `VM_NAME=compose-test SSH_PORT=2231 FORWARDS="" MEM=6G CPUS=4 ./dev/vm/vm.sh start`.
