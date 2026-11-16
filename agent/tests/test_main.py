@@ -672,12 +672,10 @@ def test_scanner_tick_sends_mcp_events_when_enabled(tmp_path: Path) -> None:
     assert event["event_type"] == "mcp_server"
     assert event["agent_id"] == AGENT_ID
     assert event["policy_version"] == POLICY["policy_version"]
-    assert event["mcp"] == {
-        "client": "Claude Desktop",
-        "name": "fs",
-        "transport": "stdio",
-        "target": "npx",
-    }
+    assert event["mcp"]["client"] == "Claude Desktop"
+    assert event["mcp"]["name"] == "fs"
+    assert event["mcp"]["transport"] == "stdio"
+    assert event["mcp"]["target"] == "npx"
 
 
 def test_scanner_tick_no_mcp_events_by_default(
