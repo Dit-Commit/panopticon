@@ -20,14 +20,24 @@ Why it is built this way:
   the proxy.
 - Nothing is kept, logged or sent (A68): no event, no queue. Error bodies are fixed
   strings, so no part of a request can come back in an error or reach a log line.
+- 400, 413 and 503 answers to an allowed origin carry Access-Control-Allow-Origin
+  (A76), so the extension can read which error it got. 403 never does: a caller we
+  refuse learns nothing.
+- The socket layer (LocalScanHandler) is kept thin, but the parts of it that can go
+  wrong are small pure helpers with their own tests (T9 fix round, from the T9
+  review): read_body() reads the body strictly (no guessing on a bad
+  Content-Length, no chunked bodies), single_header() treats a repeated header as
+  missing, and the handler has a 10-second socket timeout (A76).
 """
 
+import email.message
 import json
 import logging
+import re
 import threading
 from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from .dlp import Match, scan
 from .events import count_by_category
@@ -58,7 +68,27 @@ EXTENSION_ORIGIN = "chrome-extension://{id}"
 ALLOW_METHODS = "POST, OPTIONS"
 ALLOW_HEADERS = "Content-Type, X-File-Name"
 
+# A76: seconds a client may stay silent before its socket times out, so a local
+# program that opens a connection and sends nothing can't hold a handler thread
+# forever. socketserver.StreamRequestHandler.setup() applies the class attribute
+# `timeout` with settimeout() (CPython source, sure). It limits each wait for data,
+# not the whole request: a client sending one byte every 9 seconds is not cut off
+# (sure; good enough for a loopback-only API, per A76).
+REQUEST_TIMEOUT = 10.0
+
+# RFC 9110 section 8.6: Content-Length = 1*DIGIT. A sign, a space inside or a
+# non-ASCII digit is not a length. Sure.
+_CONTENT_LENGTH = re.compile(r"[0-9]+")
+
 Response = tuple[int, dict[str, str], bytes]
+
+
+class BadRequest(Exception):
+    """The request's framing is wrong (body length unknown or not what was announced).
+
+    The handler answers 400 with a fixed message and closes the connection. The
+    exception never carries request data (T9 fix round).
+    """
 
 
 class FileTextResult(Protocol):
@@ -79,9 +109,60 @@ def _json(status: int, payload: dict[str, Any], extra: dict[str, str] | None = N
     return status, headers, json.dumps(payload).encode("utf-8")
 
 
-def _error(status: int, message: str) -> Response:
+def _error(status: int, message: str, extra: dict[str, str] | None = None) -> Response:
     """An error response. message is always a fixed string from this module, never request data."""
-    return _json(status, {"error": message})
+    return _json(status, {"error": message}, extra)
+
+
+def _origin_allowed(origin: str | None, extension_ids: set[str]) -> bool:
+    """A67: the Origin is exactly "chrome-extension://<id>" for one of the given ids."""
+    allowed = {EXTENSION_ORIGIN.format(id=ext_id) for ext_id in extension_ids}
+    return origin is not None and origin in allowed
+
+
+def single_header(headers: email.message.Message, name: str) -> str | None:
+    """The header's value if it appears exactly once, else None.
+
+    From the T9 review: dict(headers.items()) keeps only the last of two Origin
+    headers, so "Origin: <web page>" followed by "Origin: <our extension>" would pass
+    the A67 check. A browser sends one Origin; two means someone built the request by
+    hand, so it counts as no Origin (403). Lookup ignores case (email.message, sure).
+    """
+    values = headers.get_all(name)
+    if values is None or len(values) != 1:
+        return None
+    return values[0]
+
+
+def read_body(headers: email.message.Message, rfile: BinaryIO, limit: int) -> bytes:
+    """Read the request body strictly; raise BadRequest when its length is unclear.
+
+    Rules (T9 fix round, from the T9 review; the old code turned a bad length into 0
+    and read on):
+    - Any Transfer-Encoding -> BadRequest. The extension sends fetch() bodies with a
+      Content-Length (unverified for every Chrome version; Evgenii checks in the live
+      run) and http.server does not decode chunked bodies (CPython, sure).
+    - No Content-Length -> b"" (a POST with no body; handle() then answers 400).
+    - Content-Length repeated, negative or not a number -> BadRequest (RFC 9110
+      section 8.6: a server must not guess). Sure.
+    - Reads at most limit + 1 bytes: enough for handle() to see "too big" and answer
+      413, without reading a huge body into memory.
+    - Fewer bytes than announced (and not over the limit) -> BadRequest: the client
+      closed early, so the body is cut.
+    """
+    if headers.get_all("Transfer-Encoding") is not None:
+        raise BadRequest("transfer-encoding not supported")
+    values = headers.get_all("Content-Length")
+    if values is None:
+        return b""
+    if len(values) != 1 or not _CONTENT_LENGTH.fullmatch(values[0].strip()):
+        raise BadRequest("bad content-length")
+    length = int(values[0].strip())
+    to_read = min(length, limit + 1)
+    body = rfile.read(to_read) if to_read else b""
+    if len(body) < to_read:
+        raise BadRequest("body shorter than content-length")
+    return body
 
 
 def _policy_matches(text: str, policy: dict) -> list[Match]:
@@ -108,11 +189,14 @@ def handle(
     lower = {name.lower(): value for name, value in headers.items()}
 
     # 1. Origin (A67): exactly "chrome-extension://<id>" for one of the given ids.
+    # A 403 carries no CORS header (A76).
     origin = lower.get("origin")
-    allowed = {EXTENSION_ORIGIN.format(id=ext_id) for ext_id in extension_ids}
-    if origin is None or origin not in allowed:
+    if not _origin_allowed(origin, extension_ids):
         return _error(403, "forbidden")
-    # Every 2xx answer tells the browser this origin may read it.
+    assert origin is not None  # checked by _origin_allowed; for the type checker
+    # Every 2xx answer, and the 400/413/503 errors (A76), tell the browser this
+    # origin may read the answer. Safe: the origin is already checked and the
+    # error bodies are fixed strings.
     cors = {"Access-Control-Allow-Origin": origin}
 
     # 2. Path. The query string, if any, plays no part.
@@ -134,12 +218,12 @@ def handle(
     # 4. Policy: without one we don't know which categories count.
     policy = get_policy()
     if policy is None:
-        return _error(503, "no policy yet")
+        return _error(503, "no policy yet", cors)
 
     if route == SCAN_FILE_PATH:
         # 5. Size, before the file is read at all.
         if len(body) > MAX_FILE_BYTES:
-            return _error(413, "file too large")
+            return _error(413, "file too large", cors)
         # 6. Text out of the file (T12). It never raises; "not scanned" means the
         # file type is unknown or the reader gave up.
         result = file_text(body, lower.get("x-file-name"))
@@ -152,14 +236,14 @@ def handle(
     # /scan
     # 5. Size of the whole JSON body.
     if len(body) > MAX_TEXT_BYTES:
-        return _error(413, "text too large")
+        return _error(413, "text too large", cors)
     # 6. Parse. A bad body gets a fixed message: the JSON error would quote it.
     try:
         payload = json.loads(body)  # bytes: UTF-8/16/32 detected; bad bytes raise ValueError
     except ValueError:
-        return _error(400, "body must be JSON")
+        return _error(400, "body must be JSON", cors)
     if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
-        return _error(400, "text must be a string")
+        return _error(400, "text must be a string", cors)
     text = payload["text"]
 
     # 7. Scan, then mask only the policy's categories (A46) with the A62 tokens.
@@ -168,6 +252,87 @@ def handle(
         "matches": count_by_category(matches),
         "masked_text": mask_text(text, matches),
     }, cors)
+
+
+class LocalScanHandler(BaseHTTPRequestHandler):
+    """The socket layer: read the request, call handle(), write the answer.
+
+    serve_localscan() makes a subclass with extension_ids, get_policy and file_text
+    filled in. Kept at module level so its settings (timeout) are testable.
+    """
+
+    timeout = REQUEST_TIMEOUT  # A76, see REQUEST_TIMEOUT
+
+    # Filled in by serve_localscan(). staticmethod so a function stored here is not
+    # turned into a bound method.
+    extension_ids: frozenset[str] = frozenset()
+    get_policy: Callable[[], dict | None] = staticmethod(lambda: None)
+    file_text: FileTextFn | None = None
+
+    def _respond(self) -> None:
+        # Origin must appear exactly once (single_header, T9 review). Every other
+        # header goes to handle() as it came.
+        origin = single_header(self.headers, "Origin")
+        req_headers = {name: value for name, value in self.headers.items()
+                       if name.lower() != "origin"}
+        if origin is not None:
+            req_headers["Origin"] = origin
+
+        path = self.path.split("?", 1)[0]
+        limit = MAX_FILE_BYTES if path == SCAN_FILE_PATH else MAX_TEXT_BYTES
+        try:
+            body = read_body(self.headers, self.rfile, limit)
+        except BadRequest:
+            # The body's end is unknown, so the connection can't carry another
+            # request. The origin is still checked first, as in handle(): a refused
+            # caller gets 403, an allowed one 400 with CORS (A76).
+            self.close_connection = True
+            if _origin_allowed(origin, set(self.extension_ids)):
+                assert origin is not None
+                answer = _error(400, "bad request", {"Access-Control-Allow-Origin": origin})
+            else:
+                answer = _error(403, "forbidden")
+        except OSError:
+            # Includes TimeoutError (A76 timeout) and a reset: the client is gone.
+            # Close quietly, no traceback (T9 review).
+            self.close_connection = True
+            return
+        else:
+            if len(body) > limit:
+                # The rest of the body is still on the socket: don't reuse it.
+                self.close_connection = True
+            try:
+                answer = handle(
+                    self.command, self.path, req_headers, body,
+                    extension_ids=set(self.extension_ids), get_policy=self.get_policy,
+                    file_text=self.file_text,  # type: ignore[arg-type]  # set by serve_localscan
+                )
+            except Exception as exc:  # noqa: BLE001 - a bug must not kill the handler
+                # Only the class: the message could quote the request.
+                logger.warning("local scan failed: %s", type(exc).__name__)
+                answer = _error(500, "internal error")
+        self._send(answer)
+
+    def _send(self, answer: Response) -> None:
+        status, headers, payload = answer
+        try:
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+        except OSError:
+            # The client went away (timeout or reset) while we answered: nothing to
+            # do, no traceback (T9 review).
+            self.close_connection = True
+
+    # Every method goes through handle(), which answers 405 for the wrong one.
+    do_GET = do_POST = do_OPTIONS = do_PUT = do_DELETE = do_PATCH = _respond
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - base class name
+        pass  # no request log (A68): the request line holds the path and query
 
 
 def serve_localscan(
@@ -188,48 +353,16 @@ def serve_localscan(
         from .extract.files import file_text as default_file_text
 
         file_text = default_file_text
-    reader: FileTextFn = file_text
 
-    class Handler(BaseHTTPRequestHandler):
-        def _respond(self) -> None:
-            path = self.path.split("?", 1)[0]
-            # Read at most limit + 1 bytes: enough for handle() to see "too big"
-            # and answer 413, without reading a huge body into memory.
-            limit = MAX_FILE_BYTES if path == SCAN_FILE_PATH else MAX_TEXT_BYTES
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                length = 0
-            to_read = max(0, min(length, limit + 1))
-            body = self.rfile.read(to_read) if to_read else b""
-            if to_read < length:
-                # The rest of the body is still on the socket: don't reuse it.
-                self.close_connection = True
+    # A subclass of LocalScanHandler with this server's settings. type() rather than
+    # a class statement: inside a class body, "get_policy = staticmethod(get_policy)"
+    # would not see this function's argument.
+    handler = type("Handler", (LocalScanHandler,), {
+        "extension_ids": frozenset(extension_ids),
+        "get_policy": staticmethod(get_policy),
+        "file_text": staticmethod(file_text),
+    })
 
-            try:
-                status, headers, payload = handle(
-                    self.command, self.path, dict(self.headers.items()), body,
-                    extension_ids=extension_ids, get_policy=get_policy, file_text=reader,
-                )
-            except Exception as exc:  # noqa: BLE001 - a bug must not kill the handler
-                # Only the class: the message could quote the request.
-                logger.warning("local scan failed: %s", type(exc).__name__)
-                status, headers, payload = _error(500, "internal error")
-
-            self.send_response(status)
-            for name, value in headers.items():
-                self.send_header(name, value)
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(payload)
-
-        # Every method goes through handle(), which answers 405 for the wrong one.
-        do_GET = do_POST = do_OPTIONS = do_PUT = do_DELETE = do_PATCH = _respond
-
-        def log_message(self, *args: object) -> None:  # no request log (A68)
-            pass
-
-    server = ThreadingHTTPServer((LOCALSCAN_HOST, LOCALSCAN_PORT), Handler)
+    server = ThreadingHTTPServer((LOCALSCAN_HOST, LOCALSCAN_PORT), handler)
     threading.Thread(target=server.serve_forever, name="panopticon-localscan", daemon=True).start()
     return server
