@@ -8,9 +8,11 @@ returning an object with .text, .scanned and .kind (T12 is not merged yet).
 No test starts serve_localscan() or opens a socket.
 """
 
+import base64
 import io
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from email.message import Message
 from pathlib import Path
@@ -18,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from panopticon_agent import localscan
+from panopticon_agent.dlp import Match
 
 POLICY = json.loads(
     (Path(__file__).resolve().parents[2] / "contract/examples/policy-effective.json").read_text()
@@ -346,3 +349,180 @@ def test_forbidden_has_no_cors():
     )
     assert status == 403
     assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+
+
+# --- T22a: tier 2, redacted images, and T9 review leftovers -------------------
+
+
+class _FakeTier2:
+    """Fake Tier2 exposing .ready and .scan() without loading Presidio."""
+
+    def __init__(
+        self,
+        finder: Callable[[str], list[Match]] | None = None,
+        *,
+        ready: bool = True,
+    ) -> None:
+        self.ready = ready
+        self._finder = finder
+
+    def scan(self, text: str) -> list[Match]:
+        if self._finder is None:
+            return []
+        return self._finder(text)
+
+
+def test_scan_includes_tier2():
+    policy = {**POLICY, "dlp_categories": [*POLICY["dlp_categories"], "phone"]}
+    phone = "+1 212 555 0100"
+
+    def find_phone(text: str) -> list[Match]:
+        idx = text.find(phone)
+        if idx == -1:
+            return []
+        return [Match("phone", phone, idx, idx + len(phone))]
+
+    body = json.dumps({"text": f"Call {phone}"}).encode("utf-8")
+    status, _, resp_body = localscan.handle(
+        "POST",
+        "/scan",
+        {"Origin": ALLOWED_ORIGIN, "Content-Type": "application/json"},
+        body,
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: policy,
+        file_text=_unused_file_text,
+        tier2=_FakeTier2(find_phone),
+    )
+    assert status == 200
+    assert json.loads(resp_body) == {
+        "matches": [{"category": "phone", "count": 1}],
+        "masked_text": "Call [REDACTED:phone]",
+    }
+
+
+def test_scan_file_image_returns_redacted_image():
+    fake_png = b"\x89PNG\r\n\x1a\nredacted-png"
+
+    def fake_file_text(data: bytes, file_name: str | None = None) -> FakeFileText:
+        return FakeFileText(text="pay 4111111111111111", scanned=True, kind="image")
+
+    def fake_redact_image(*_args: object, **_kwargs: object) -> bytes:
+        return fake_png
+
+    status, _, resp_body = localscan.handle(
+        "POST",
+        "/scan-file",
+        {"Origin": ALLOWED_ORIGIN, "X-File-Name": "card.png"},
+        b"\x89PNG\r\n\x1a\nraw-input",
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: POLICY,
+        file_text=fake_file_text,
+        redact_image_fn=fake_redact_image,
+    )
+    assert status == 200
+    assert json.loads(resp_body) == {
+        "matches": [{"category": "credit_card", "count": 1}],
+        "scanned": True,
+        "redacted_image": base64.b64encode(fake_png).decode("ascii"),
+    }
+
+
+def test_scan_file_image_without_matches_has_null_image():
+    def fake_file_text(data: bytes, file_name: str | None = None) -> FakeFileText:
+        return FakeFileText(text="nothing sensitive here", scanned=True, kind="image")
+
+    def fake_redact_image(*_args: object, **_kwargs: object) -> bytes:
+        return b"\x89PNG\r\n\x1a\nshould-not-be-used"
+
+    status, _, resp_body = localscan.handle(
+        "POST",
+        "/scan-file",
+        {"Origin": ALLOWED_ORIGIN, "X-File-Name": "clean.png"},
+        b"\x89PNG\r\n\x1a\nraw-input",
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: POLICY,
+        file_text=fake_file_text,
+        redact_image_fn=fake_redact_image,
+    )
+    assert status == 200
+    assert json.loads(resp_body) == {
+        "matches": [],
+        "scanned": True,
+        "redacted_image": None,
+    }
+
+
+def test_huge_content_length_is_400():
+    headers = Message()
+    headers["Content-Length"] = "1" * 5000
+    with pytest.raises(localscan.BadRequest):
+        localscan.read_body(headers, io.BytesIO(b""), 100)
+
+
+class _TrackingBytesIO(io.BytesIO):
+    """BytesIO that records .read() calls and its cursor position before close()."""
+
+    def __init__(self, initial_bytes: bytes) -> None:
+        super().__init__(initial_bytes)
+        self.read_calls: list[int] = []
+        self.pos_at_close: int | None = None
+
+    def read(self, size: int | None = -1) -> bytes:
+        self.read_calls.append(-1 if size is None else size)
+        return super().read(size)
+
+    def close(self) -> None:
+        if not self.closed:
+            self.pos_at_close = self.tell()
+        super().close()
+
+
+class _FakeSocket:
+    """In-memory socket stand-in for testing LocalScanHandler without networking."""
+
+    def __init__(self, raw_request: bytes) -> None:
+        self.rfile = _TrackingBytesIO(raw_request)
+        self.wbuf = bytearray()
+
+    def makefile(self, mode: str, *_args: object, **_kwargs: object) -> _TrackingBytesIO:
+        return self.rfile
+
+    def sendall(self, data: bytes) -> None:
+        self.wbuf.extend(data)
+
+    def setsockopt(self, *_args: object) -> None:
+        pass
+
+    def settimeout(self, *_args: object) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def test_refused_origin_reads_no_body():
+    body = b"0123456789"
+    head = (
+        b"POST /scan HTTP/1.0\r\n"
+        b"Host: 127.0.0.1:8897\r\n"
+        b"Origin: https://evil.example\r\n"
+        b"Content-Length: 10\r\n"
+        b"\r\n"
+    )
+    sock = _FakeSocket(head + body)
+    handler_cls = type(
+        "RefusedOriginHandler",
+        (localscan.LocalScanHandler,),
+        {
+            "extension_ids": frozenset({ALLOWED_EXT_ID}),
+            "get_policy": staticmethod(lambda: POLICY),
+            "file_text": staticmethod(_unused_file_text),
+        },
+    )
+    handler_cls(sock, ("127.0.0.1", 12345), None)  # type: ignore[arg-type]
+
+    response_text = bytes(sock.wbuf).decode("utf-8")
+    assert response_text.startswith("HTTP/1.0 403 ")
+    assert sock.rfile.read_calls == []
+    assert sock.rfile.pos_at_close == len(head)
+

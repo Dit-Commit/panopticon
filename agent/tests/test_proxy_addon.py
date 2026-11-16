@@ -13,6 +13,7 @@ import gzip
 import json
 import logging
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from mitmproxy.test import tflow, tutils
@@ -24,6 +25,7 @@ sys.path.insert(0, str(REPO / "contract"))
 from validate import validator_for  # noqa: E402
 
 import panopticon_agent.proxy_addon as proxy_addon  # noqa: E402
+from panopticon_agent.dlp import Match  # noqa: E402
 from panopticon_agent.outbox import BATCH_WAIT, EventQueue  # noqa: E402
 from panopticon_agent.policy import decide  # noqa: E402
 from panopticon_agent.proxy_addon import (  # noqa: E402
@@ -1222,4 +1224,134 @@ def test_process_lookup_error_is_null(tmp_path: Path):
     assert events[0]["action_taken"] == "warned"
     assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
     assert events[0]["process"] is None
+
+
+# --- T22a: tier 2 in the proxy (A46, A91) ------------------------------------
+
+
+class FakeTier2:
+    """Fake Tier2 exposing .ready and .scan() without loading Presidio."""
+
+    def __init__(
+        self,
+        finder: Callable[[str], list[Match]] | None = None,
+        *,
+        ready: bool = True,
+    ) -> None:
+        self.ready = ready
+        self.seen: list[str] = []
+        self._finder = finder
+
+    def scan(self, text: str) -> list[Match]:
+        self.seen.append(text)
+        if self._finder is None:
+            return []
+        return self._finder(text)
+
+
+def _match_for_substring(text: str, category: str, needle: str) -> list[Match]:
+    idx = text.find(needle)
+    if idx == -1:
+        return []
+    return [Match(category, needle, idx, idx + len(needle))]
+
+
+def test_proxy_tier2_adds_matches(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    calls: list[tuple[str, str, list[str]]] = []
+    policy = make_policy(
+        mode="warn",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+    sync = FakeSync(policy=policy)
+    tier2 = FakeTier2(lambda t: _match_for_substring(t, "person_name", "John Smith"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        notify=lambda tool, action, cats: calls.append((tool, action, cats)),
+        tier2=tier2,
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": "Send this to John Smith today"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    assert calls == [("ChatGPT", "warned", ["person_name"])]
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["action_taken"] == "warned"
+    assert ev["dlp_matches"] == [{"category": "person_name", "count": 1}]
+    assert "John Smith" not in ev["redacted_snippet"]
+
+
+def test_proxy_tier2_scans_only_the_tail(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+    sync = FakeSync(policy=policy)
+    tier2 = FakeTier2(lambda t: _match_for_substring(t, "person_name", "John Smith"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, tier2=tier2)
+
+    # 20 KB of text with "John Smith" in the last 1 KB
+    prompt = ("a" * (20 * 1024)) + " prefix John Smith suffix"
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": prompt}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    assert len(tier2.seen) == 1
+    assert len(tier2.seen[0]) <= 8 * 1024
+    assert "John Smith" in tier2.seen[0]
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["dlp_matches"] == [{"category": "person_name", "count": 1}]
+    # Offsets shifted back to full text: snippet centers around the tail marker, not "aaaa..."
+    assert "prefix " in ev["redacted_snippet"]
+    assert " suffix" in ev["redacted_snippet"]
+    assert "John Smith" not in ev["redacted_snippet"]
+
+
+def test_proxy_tier2_category_not_in_policy_ignored(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    calls: list[tuple[str, str, list[str]]] = []
+    policy = make_policy(mode="warn", dlp_categories=["credit_card", "iban"])
+    assert "person_name" not in policy["dlp_categories"]
+    sync = FakeSync(policy=policy)
+    tier2 = FakeTier2(lambda t: _match_for_substring(t, "person_name", "John Smith"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        notify=lambda tool, action, cats: calls.append((tool, action, cats)),
+        tier2=tier2,
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": "Hello John Smith"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    assert calls == []
+    assert outbox.pending_count() == 0
+
 
