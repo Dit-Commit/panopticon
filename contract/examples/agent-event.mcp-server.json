@@ -1,0 +1,20 @@
+{
+  "event_id": "6f1c2b9e-3d4a-4c7b-9e21-5a8f0d3c7b11",
+  "agent_id": "0b6f3a52-8c1e-4f7d-a3b9-2e5d7c9f1a04",
+  "occurred_at": "2026-11-16T15:00:00Z",
+  "event_type": "mcp_server",
+  "ai_tool": "Claude Desktop",
+  "domain": null,
+  "process": null,
+  "action_taken": "logged",
+  "dlp_matches": [],
+  "redacted_snippet": null,
+  "content_hash": null,
+  "policy_version": 4,
+  "mcp": {
+    "client": "Claude Desktop",
+    "name": "filesystem",
+    "transport": "stdio",
+    "target": "npx"
+  }
+}
