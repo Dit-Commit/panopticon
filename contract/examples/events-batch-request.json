@@ -16,7 +16,8 @@
     ],
     "redacted_snippet": "Please check IBAN GR16 **** **** **** 4421 before Friday",
     "content_hash": "hmac:439536b3216fdaeeb975729fae923d5a4fd12aabfe228f219e9cb0eb53f16947",
-    "policy_version": 4
+    "policy_version": 4,
+    "account": "personal"
   },
   {
     "event_id": "72fdf202-2a96-4b1a-94a0-f9e77f1b103c",

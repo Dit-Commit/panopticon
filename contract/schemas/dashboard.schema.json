@@ -389,7 +389,7 @@
       }
     },
     "breakdown": {
-      "description": "GET /api/analytics/breakdown?by=ai_tool|department|dlp_category|employee|action_taken. Sorted by count, highest first.",
+      "description": "GET /api/analytics/breakdown?by=ai_tool|department|dlp_category|employee|action_taken|account. Sorted by count, highest first.",
       "type": "object",
       "required": [
         "by",
@@ -404,7 +404,8 @@
             "department",
             "dlp_category",
             "employee",
-            "action_taken"
+            "action_taken",
+            "account"
           ]
         },
         "from": {

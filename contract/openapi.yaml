@@ -199,6 +199,7 @@ paths:
         - { name: employee_id, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
         - { name: department, in: query, schema: { type: string } }
         - { name: source, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/sensor_kind' } }
+        - { name: account, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/account' } }
         - { name: sanctioned, in: query, schema: { type: boolean } }
         - { name: q, in: query, description: 'Text search in hostname, employee name and redacted_snippet', schema: { type: string } }
       responses:
@@ -305,12 +306,13 @@ paths:
         Answers the brief's question "Which teams sent client data to unapproved AI tools this week?":
         ?by=department&event_type=dlp_match&sanctioned=false&from=<Monday 00:00>
       parameters:
-        - { name: by, in: query, required: true, schema: { enum: [ai_tool, department, dlp_category, employee, action_taken] } }
+        - { name: by, in: query, required: true, schema: { enum: [ai_tool, department, dlp_category, employee, action_taken, account] } }
         - { $ref: '#/components/parameters/from' }
         - { $ref: '#/components/parameters/to' }
         - { name: event_type, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/event_type' } }
         - { name: sanctioned, in: query, schema: { type: boolean } }
         - { name: severity, in: query, schema: { type: string } }
+        - { name: account, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/account' } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 10 } }
       responses:
         '200':

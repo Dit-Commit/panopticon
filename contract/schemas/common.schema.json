@@ -40,6 +40,10 @@
       }
     },
     "action_taken": { "enum": ["logged", "warned", "redacted", "blocked"] },
+    "account": {
+      "description": "Which kind of account the AI tool was used with (architecture doc, \"Company accounts\"). corporate: the company's tenant or workspace. personal: a private sign-in. anonymous: not signed in. unknown: the sensor couldn't tell. Sensors report the kind only, never the address.",
+      "enum": ["corporate", "personal", "anonymous", "unknown"]
+    },
     "dlp_category": {
       "description": "OPEN: source_code is a stretch goal. Add a category here first, then in the agent, the extension and the server. person_name and phone come from the agent's tier 2 (Presidio); sensors report them only when the policy lists them.",
       "enum": ["iban", "credit_card", "afm", "amka", "api_key", "email", "source_code", "person_name", "phone"]
