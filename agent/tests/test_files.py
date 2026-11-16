@@ -12,8 +12,12 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import signal
+import struct
 import subprocess
+import sys
 import time
+from typing import Any
 import zipfile
 
 import pytest
@@ -596,3 +600,132 @@ def test_heavy_single_page_pdf_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     assert res.scanned is False
     assert res.kind == "pdf"
     assert elapsed < 3.0
+
+
+# --- T17 fix round (A89) -----------------------------------------------------
+
+_CHILD_PID_ENV = "_PANOPTICON_TEST_CHILD_PID"
+_PNG_SIZE_ENV = "_PANOPTICON_TEST_PNG_SIZE"
+
+
+def _make_pdf_with_bad_resources(resources_text: str) -> bytes:
+    """Build a minimal 1-page PDF whose /Resources is a string (triggers pypdf warning)."""
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        (
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources (" + resources_text.encode("latin-1") + b") >>\nendobj\n"
+        ),
+    ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "ascii"
+        )
+    )
+    return bytes(buf)
+
+
+def _ocr_spawn_child(_data: bytes) -> str:
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    pid_path = os.environ.get(_CHILD_PID_ENV)
+    if pid_path:
+        Path(pid_path).write_text(str(proc.pid), encoding="utf-8")
+    proc.wait()
+    return "ocr"
+
+
+def _ocr_record_png_size(data: bytes) -> str:
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    assert data[12:16] == b"IHDR"
+    w, h = struct.unpack(">II", data[16:24])
+    size_path = os.environ.get(_PNG_SIZE_ENV)
+    if size_path:
+        Path(size_path).write_text(f"{w},{h}", encoding="utf-8")
+    return "card 4111111111111111"
+
+
+def test_worker_does_not_print_pdf_content(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    pdf = _make_pdf_with_bad_resources("SECRET_4111111111111111")
+    file_text(pdf, ocr=_ocr_card_on_png)
+    captured = capfd.readouterr()
+    assert "SECRET" not in captured.out
+    assert "SECRET" not in captured.err
+
+
+def test_timeout_kills_worker_children(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_path = tmp_path / "child.pid"
+    monkeypatch.setenv(_CHILD_PID_ENV, str(pid_path))
+    monkeypatch.setattr(files, "PDF_OCR_SECONDS", 0.5)
+    pdf = _make_image_only_pdf(1)
+    res = file_text(pdf, ocr=_ocr_spawn_child)
+    assert res.scanned is False
+    assert pid_path.exists()
+    pid = int(pid_path.read_text(encoding="utf-8").strip())
+    try:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(f"child process {pid} still alive after 1 s")
+    finally:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_huge_page_render_is_capped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+
+    max_pixels = files.MAX_RENDER_PIXELS
+    size_path = tmp_path / "png_size.txt"
+    monkeypatch.setenv(_PNG_SIZE_ENV, str(size_path))
+    buf = io.BytesIO()
+    # 100 px at 0.5 dpi = 200 in * 72 pt/in = 14400 x 14400 pt without a huge image buffer
+    Image.new("RGB", (100, 100), color="white").save(buf, format="PDF", resolution=0.5)
+    res = file_text(buf.getvalue(), ocr=_ocr_record_png_size)
+    assert res.scanned is True
+    assert size_path.exists()
+    w, h = (int(x) for x in size_path.read_text(encoding="utf-8").split(","))
+    assert w > 0 and h > 0
+    assert w * h <= max_pixels
+
+
+def test_no_ocr_worker_when_budget_spent(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    orig_run_in_worker = files._run_in_worker
+
+    def _counting_worker(
+        fn: Any, args: tuple[Any, ...], seconds: float
+    ) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig_run_in_worker(fn, args, seconds)
+
+    monkeypatch.setattr(files, "PDF_OCR_SECONDS", 0.0)
+    monkeypatch.setattr(files, "_run_in_worker", _counting_worker)
+    pdf = _make_image_only_pdf(1)
+    res = file_text(pdf, ocr=_ocr_card_on_png)
+    assert calls == 1
+    assert res.scanned is False
+    assert res.kind == "pdf"
