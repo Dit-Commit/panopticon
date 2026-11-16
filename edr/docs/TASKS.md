@@ -36,7 +36,7 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T35 | agent-sim canary scenario opens a real `canaries.toml` canary; canaries planted once outside recordings | tooling | Mon | tests |
 | T36 | more varied hard negatives: AI-using processes that spawn many kinds of children | tooling | Mon/Tue | tests |
 | T37 | agent-sim bursts commands like real agents (calibrated on agy recordings) | tooling | Mon | tests |
-| T38 | lineage detector (Fable design, Mon 16) | core | Tue–Wed | test list waits for Marios |
+| T38 | lineage detector (Fable design, Mon 16) | core | Tue–Wed | tests (list approved by Marios Mon 16) |
 | S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | running in throwaway clone `s1-spike` (Hydrogen-medium, `vm-agent-loop.sh`) |
 | H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
 
@@ -432,7 +432,7 @@ class Ledger:
 
 **Acceptance (advisor):** re-record agent-sim (coding, taint, mcp, canary after `plant-canaries.sh`) on the clones; report agent-loop alarms per family, **without** changing any detector constant.
 
-## T38: lineage detector (core; Marios approves the test list)
+## T38: lineage detector (core; test list approved by Marios Mon 16)
 
 **Why.** Marios reversed E73 (Mon 16): lineage goes in, as designed with Fable (`.advisor/reviews/fable-lineage.raw.txt`). It answers "what kind of programs does this AI tree start", which the agent loop (how fast) doesn't. Data since Mon 16: 40 benign enrolled trees with children (ide-helper, pytest-api, commit-message) + T36's varied scenarios.
 
