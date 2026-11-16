@@ -48,6 +48,12 @@ Why it is built this way:
   matches with impossible offsets (dropped), all handled in localscan.tier2_matches,
   which both entry points share (A93).
 
+- Only AI hosts are decrypted (T30, A116, B3). The PAC file sends only AI domains
+  here (A1), but a client can reach the proxy another way (HTTPS_PROXY set by a
+  tool). allow_patterns() turns the same policy list into mitmproxy's `allow_hosts`
+  option, so mitmproxy itself passes any other CONNECT through as a plain tunnel,
+  never opened. __main__.py sets the option and updates it when the policy changes.
+
 Hooks used: client_connected, client_disconnected, http_connect, request.
 websocket_message (Q-3) and tls_failed_client (B2) are not used.
 
@@ -56,6 +62,7 @@ Dev run (A41: example policy, no outbox, logs only):
 """
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -132,6 +139,53 @@ def match_host(host: str, policy: dict) -> tuple[str, str] | None:
             if host == d or host.endswith("." + d):
                 return tool, d
     return None
+
+
+# T30 card / A116: mitmproxy's allow_hosts value when there is nothing to decrypt.
+# An empty allow_hosts list means "no allow-list", i.e. decrypt everything
+# (addons/next_layer.py:212-213 returns "don't ignore" when both ignore_hosts and
+# allow_hosts are empty; venv source, mitmproxy 12.3.1, read). So "nothing" has to be
+# one pattern that matches no host. Every string mitmproxy matches is "host:port"
+# (next_layer.py:219-240, all built as f"{host}:{port}"), never empty, so "^$" never
+# matches. Sure (source read), not run live.
+NO_HOST_PATTERN = r"^$"
+
+
+def allow_patterns(policy: dict | None) -> list[str]:
+    """policy -> mitmproxy allow_hosts: one pattern per policy domain (T30, A116).
+
+    'chatgpt.com' -> the pattern ^(.+[.])?chatgpt[.]com(:[0-9]+)?$ (written here
+    without backslashes; the code builds the same with re.escape): the domain itself
+    or any subdomain (A8, the same rule as match_host), with or without a :port. The domain
+    is normalised like match_host's (A47: lowercase, no trailing dot) and escaped, so
+    its dots match only dots. Empty domains are skipped (B28). No policy, or no
+    domain left, gives [NO_HOST_PATTERN]: nothing is decrypted until a policy exists.
+
+    How mitmproxy uses the list (addons/next_layer.py, venv source, mitmproxy 12.3.1,
+    read, not run live):
+    - next_layer.py:245-252: `re.search(rex, host, re.IGNORECASE)` for every pattern
+      against every string of the connection; if none matches, the connection is
+      "ignored". So the case of the host does not matter, and the patterns are
+      anchored with ^ and $ because search() finds a match anywhere.
+    - next_layer.py:219-240: the strings are "host:port": the server's IP address
+      once connected (peername), the CONNECT target, the Host header of plain HTTP
+      inside the tunnel, the TLS SNI. One match is enough. Our pattern needs to match
+      only the name (the CONNECT target or SNI); an IP never has to match.
+    - next_layer.py:127-132: an ignored connection becomes TCPLayer(ignore=True), a
+      plain tunnel: no TLS interception, no flow, no hooks of ours.
+    """
+    if policy is None:
+        return [NO_HOST_PATTERN]
+    patterns: list[str] = []
+    for domains in policy["ai_tool_domains"].values():
+        for domain in domains:
+            d = normalise_host(domain)
+            if not d:
+                continue  # B28: an empty domain would match any host
+            pattern = r"^(.+\.)?" + re.escape(d) + r"(:\d+)?$"
+            if pattern not in patterns:  # two tools may share a domain
+                patterns.append(pattern)
+    return patterns or [NO_HOST_PATTERN]
 
 
 def tool_for_host(host: str, policy: dict) -> str | None:
