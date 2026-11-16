@@ -6,20 +6,22 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 
 **Pushed:** `origin/main` = 41366cc. Nothing unpushed on `main`. Old session notes: `HANDOFF-history.md` ("Session 6-7 state").
 
-**Landed on main:** T24, T30, T36, T37, T39a, T40. Decisions up to E122; Q-70 open. Quizzes deferred until after Fri 20 (Q&A goes in JUDGE-QA.md; still ask before landing).
+**Landed on main:** T24, T30, T36, T37, T39a, T40. Decisions up to E124; Q-70 open. Quizzes deferred until after Fri 20 (Q&A goes in JUDGE-QA.md; still ask before landing).
 
-**In flight:**
-- **T26** (evaluation, core): fix-round tests 86f0499 (Gemini, 3 rows, 5 cases fail correctly, checked). **`t26-impl` (Hydrogen) running** in `panopticon-T26`. Next: Sonnet re-review, then land.
+**In flight (Tue 17 ~00:15):**
+- **T26** (core): `t26-impl` (Hydrogen) implementing after advisor fixed a stale agy test (3f339ed). Then Sonnet re-review, land.
+- **T25** fix round (E123, E124, `--source auto`): rebased 276fe26; **`t25-ftests` (Hydrogen) running**. Then implementer (another agent), VM `docker compose config` + acceptance.
+- **T42** fix round: rebased on main 28a889c; **`t42-ftests` (Hydrogen) running**. Then implementer.
+- **T38** fix round 2: rows on card, **waiting for Marios's approval**.
 
 **Next, in order:**
-1. **T38** (lineage, core): fix-round rows to draft for Marios (E122 + review in `panopticon-T38/edr/docs/REVIEW-latest.md`). Then wiring rows (on card). Gate Wed 12:00.
-2. **T42** (canary manifest, glue): impl cba1bfc reviewed, changes needed (sensor never reads the manifest). Advisor drafts and approves fix-round rows.
-3. **T40b** (live GGUF magic not wired, core): rows to draft for Marios.
-4. **T25**: full suite, then VM `docker compose up` acceptance. First verify E97 `include:` line is on origin.
-5. Small card: EDR sends `enroll_code` from an env var when set (D3).
-6. After 01:59 (Claude week reset): Claude Code batch for Q-70. T41 (/proc vs Tracee), T39b. Copilot CLI probes when Marios has access.
+1. T38 tests → impl once Marios approves rows.
+2. T25 VM: `docker compose config` with a local `include:` line (E123 unverified point), then acceptance.
+3. **T40b** (live GGUF magic, core): rows to draft for Marios.
+4. T43 `enroll_code` card (glue). T41 card. T39b (first to cut).
+5. After 01:59 (Claude week reset): Claude Code batch for Q-70; Copilot CLI probes when Marios has access.
 
-**Waiting on the team (Marios):** E97 `include:` line (teammate confirmed Mon 16 20:40); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
+**Waiting on the team (Marios):** E97 `include:` line (teammate confirmed Mon 16 20:40; not on origin at 23:45; land T25 fix round first, E123); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
 
 **Measured (Mon 16 night, VM clones):** sim-tue 24 runs: taint/mcp/canary 18/18, agent-loop 15/24, coding 2/6 (honest gap, E46). Hardneg-tue 30 runs: 0 false alarms. Details in history.
 
