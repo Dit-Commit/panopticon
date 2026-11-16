@@ -17,13 +17,13 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T15 | realism report | tooling | Mon | fix round f9d29b2, Argon re-review; then E78 (σ_min) |
 | T16 | turn benchmark | — | — | **dropped** (E75) |
 | T18 | taint-lite | core | Mon | **done** |
-| T18b | taint follow-ups (Argon review of 995fb63, advisor scope E76): a read deduped while connected is still buffered and fires a spurious flow at a later connect; `**/.env` misses `/.env` at the root; `Flow.domain` should be the canonical AI domain (`eu.api.openai.com` → `api.openai.com`, like enroll.py); add `forget(root)` (clears `_last_flow_ns`, `_live_conns`, `_reads`); compile patterns in `load_sensitive_rules` instead of `object.__setattr__`. Canary vs taint on the same open: T20 round 2 skips taint for an event that produced a canary Touch | core | Mon | tests 54fae24 + 849714c (E92); implementer running |
+| T18b | taint follow-ups (Argon review of 995fb63, advisor scope E76): a read deduped while connected is still buffered and fires a spurious flow at a later connect; `**/.env` misses `/.env` at the root; `Flow.domain` should be the canonical AI domain (`eu.api.openai.com` → `api.openai.com`, like enroll.py); add `forget(root)` (clears `_last_flow_ns`, `_live_conns`, `_reads`); compile patterns in `load_sensitive_rules` instead of `object.__setattr__`. Canary vs taint on the same open: T20 round 2 skips taint for an event that produced a canary Touch | core | Mon | code 29bf438 (no questions); review (Claude Code after Tue 02:00, or advisor) → quiz → land; then T33 code |
 | T19 | runner follow-up for real agents: stop after 2 consecutive failures, fetch agy turns files | tooling | Sun night | **done** |
 | **T20** | `Pipeline` (no I/O) + `detectors/base.py` + `replay` command | glue | Mon | **done** |
 | **T21** | event sources: Tracee stream, replay with rebase, `reorder`, `drop_pids` | glue | Mon | **done** |
 | **T22** | settings, main loop (`runner.py`), `run` command | glue | Tue | **done** |
-| T23 | `stats.py` (robust z, CUSUM) + `detectors/agent_loop.py` | core | Mon | tests df7bee9; implementer running (E91) |
-| T24 | fusion ledger, `agent_detected`, `local_model` | core | Wed | test list approved (E93); test writer from T23's branch; code after T23 lands |
+| T23 | `stats.py` (robust z, CUSUM) + `detectors/agent_loop.py` | core | Mon | **done** (1d0f7ca) |
+| T24 | fusion ledger, `agent_detected`, `local_model` | core | Wed | tests 776273d (2 questions for Marios); code after T18b and T33 land (pipeline.py order T18b → T33 → T24 → T26) |
 | T25 | Dockerfile, compose services, demo config overlay (E74); default stack unprivileged, Tracee behind `profiles: [ebpf]` (E88) | glue | Wed | card after S1 |
 | T26 | evaluation harness (`tools/evaluate.py`) | core (method) | Mon | tests committed; code after T23 + T33 (E90) |
 | **T27** | scenarios: real-network benign + hard negatives + Mon-night batch (E77) | tooling | Mon | **done** |
