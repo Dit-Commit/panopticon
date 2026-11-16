@@ -37,6 +37,9 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T36 | more varied hard negatives: AI-using processes that spawn many kinds of children | tooling | Mon/Tue | tests |
 | T37 | agent-sim bursts commands like real agents (calibrated on agy recordings) | tooling | Mon | tests |
 | T38 | lineage detector (Fable design, Mon 16) | core | Tue–Wed | tests (list approved by Marios Mon 16) |
+| T39a | freeze responder `response.py` (pure, injected signal/proc functions) + `response.toml` (E106) | core | Tue | test list awaiting Marios |
+| T39b | wire the freeze: pipeline responder hook, `action_taken`, taint `connector_key`, runner policy mode + thaw, `thaw` CLI, demo overlay (E106) | core | Tue | test list awaiting Marios; after T24, T30 land |
+| T40 | local LLMs: Ollama blob paths + loopback `local_ai` ports (E107) | core | Tue/Wed | test list awaiting Marios; after T39 |
 | S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | running in throwaway clone `s1-spike` (Hydrogen-medium, `vm-agent-loop.sh`) |
 | H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
 
@@ -476,3 +479,82 @@ Code (implementer): (1) `FusionConfig.weights: Mapping[str, float]` from a `[wei
 | `test_weight_from_wilson_bounds` | 7/7 positives, 0/13 negatives | w ≈ 1.49 bits (TPR_lower ≈ 0.65, FPR_upper ≈ 0.23) |
 | `test_leave_one_scenario_out_reports_each_scenario` | 3 benign scenarios | one false-alarm rate per held-out scenario |
 
+## T39a: freeze responder (core; test list awaiting Marios's approval)
+
+**Why.** E106: v1 only logs. On a near-certain trigger (`canary_touch`, `taint_flow`) and only when switched on, the sensor stops the agent's processes with `SIGSTOP`, so the judges see detection **and** containment. Honest limit for the slide: Tracee reports after the fact, so this stops what comes next, not the first leak.
+
+**Files:** `edr/sentinel_edr/response.py` (new), `edr/config/response.toml` (new, each value with a source), `edr/tests/test_response.py` (new). No other file: wiring is T39b.
+
+**Design.**
+- **Target** (E106 (d)): walk up from the triggering process (the canary opener, or the taint connector) to the nearest process that has its **own** enrollment signal (a `Signal.key` in `enroll.signals(root)`, e.g. `node:claude`); stop that process and its descendants. Never anything above it (the merged top root can be an IDE with an AI plugin).
+- **Order:** stop the target first (it can't fork any more), then its descendants from the tree, then re-scan `/proc` for children of stopped PIDs (ppid, field 4 of `/proc/<pid>/stat`) until a scan finds nothing new, at most `max_passes` scans.
+- **PID reuse:** before every signal, read the PID's start time (field 22 of `/proc/<pid>/stat`, parsed after the last `)`) and signal only if it matches the `ProcKey` (E3). Same check before every `SIGCONT`.
+- **Never:** PID 1, the sensor's own PID and its ancestors, identities in `response.toml` `protect` (init, sshd, display servers, terminal emulators, tmux/screen servers).
+- **State file:** every stopped `(pid, start_time)` goes to `<state_dir>/frozen.json` (written atomically), so `thaw` works even after a sensor crash (E106 (e)).
+- **Failure:** a signal that fails (`PermissionError`, `ProcessLookupError`) is logged and skipped; if the target itself could not be stopped, the result says so (T39b reports `logged`, not `blocked`).
+
+**Interface:**
+```python
+@dataclass(frozen=True)
+class ResponseConfig: freeze: bool; protect: frozenset[str]; max_passes: int
+def load_response_config(path: Path | None = None) -> ResponseConfig
+@dataclass(frozen=True)
+class FreezeResult: target: ProcKey | None; stopped: tuple[ProcKey, ...]; blocked: bool   # blocked = target stopped
+class Freezer:
+    def __init__(self, cfg: ResponseConfig, state_path: Path, *, send_signal=os.kill, read_stat=<reads /proc/<pid>/stat>, list_pids=<lists /proc>, own_pid=os.getpid()) -> None
+    def target(self, trigger: ProcKey, tree: ProcessTree, enroll: Enrollment) -> ProcKey | None
+    def freeze(self, trigger: ProcKey, tree: ProcessTree, enroll: Enrollment) -> FreezeResult   # idempotent per target
+    def thaw_all(self) -> list[ProcKey]                                                             # SIGCONT what the state file lists, then clear it
+```
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_target_is_nearest_process_with_own_signal` | IDE (ai_domain signal) → bash → `node:claude` (ai_domain signal) → `bash -c` → `cat` opens a canary | target = `node:claude`; IDE and the first bash untouched |
+| `test_freeze_stops_target_first_then_descendants` | target with 2 children, 1 grandchild; fake `send_signal` records calls | `SIGSTOP` to the target first, then all 3 descendants, each once |
+| `test_rescan_catches_new_child` | fake `/proc`: a new child of a stopped PID appears on the 2nd scan | it is stopped too; scanning ends after a scan finds nothing new |
+| `test_rescan_bounded_by_max_passes` | fake `/proc` that always shows a new child | at most `max_passes` scans, then stop |
+| `test_start_time_checked_before_signal` | target PID now has a different start time (reused) | no signal; `blocked` false |
+| `test_never_signals_protected_processes` | target is PID 1 / the sensor / its ancestor / a `protect` identity | no signal; `blocked` false |
+| `test_freeze_is_idempotent_per_target` | two triggers on the same target | signals sent once; second result still `blocked` |
+| `test_signal_failure_is_logged_not_raised` | `send_signal` raises `PermissionError` for the target | no exception; `blocked` false; warning logged |
+| `test_state_file_lists_stopped_processes` | a freeze of 3 processes | `frozen.json` holds the 3 `(pid, start_time)` pairs |
+| `test_thaw_all_continues_and_clears` | state file with 3 entries, one PID reused | `SIGCONT` to the 2 that match; file emptied |
+| `test_config_values_have_sources` | `response.toml` | every value has a `source`; `freeze` defaults to `false` |
+
+## T39b: wire the freeze into the sensor (core; test list awaiting Marios's approval; after T24 and T30 land)
+
+**Files:** `edr/sentinel_edr/pipeline.py` (optional `responder` hook), `edr/sentinel_edr/report.py` (`action_taken` parameter, default `logged`), `edr/sentinel_edr/detectors/taint.py` (`Flow.connector_key: ProcKey`), `edr/sentinel_edr/runner.py` (fetch the policy once after register; keep `mode`; thaw when it leaves `block`; thaw on clean shutdown), `edr/sentinel_edr/__main__.py` (`thaw` command; build the `Freezer`), `edr/demo/config/response.toml` (`freeze = true`, E74 overlay), `edr/README.md` (what freeze does and can't do; how to recover), tests in `test_pipeline.py`, `test_runner.py`, `test_main.py` (or the existing CLI test file).
+
+**Rule:** the pipeline calls the responder only for `canary_touch` and `taint_flow` payloads in an enrolled tree, and only when `response.toml` `freeze = true` **and** the current policy `mode == "block"`; the payload gets `action_taken: "blocked"` if the target was stopped, else `logged`. `agent_detected` and `local_model` never trigger it (E106 (b)).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_canary_touch_blocked_when_on` | fake responder that stops; freeze on; mode block | `canary_touch` payload `action_taken == "blocked"`; validates against the contract |
+| `test_off_unless_config_and_policy_block` | freeze off + block; freeze on + monitor | responder never called; `action_taken == "logged"` |
+| `test_taint_flow_passes_connector_to_responder` | enrolled tree, read then connect by a child | responder called with the connecting process's key |
+| `test_agent_detected_never_triggers_freeze` | an `agent_detected` with freeze on + block | responder not called |
+| `test_failed_freeze_reports_logged` | responder returns `blocked = False` | `action_taken == "logged"` |
+| `test_runner_fetches_policy_after_register` | fake client | `policy()` called once after `register`; mode kept |
+| `test_runner_thaws_when_policy_leaves_block` | policy version bump with `mode: monitor` | `thaw_all` called once |
+| `test_runner_thaws_on_clean_shutdown` | `stop()` | `thaw_all` called |
+| `test_thaw_command_reads_state_file` | `python -m sentinel_edr thaw --state-dir D` with a fake signal function | `SIGCONT` for the listed processes |
+
+**Acceptance (advisor, in the VM, snapshot first):** compose up; set the policy to `block` through the server API; agent-sim touches the canary → its python process and children in state `T`; the server shows `action_taken: blocked`; set `monitor` → they continue.
+
+## T40: local LLMs: Ollama blobs and loopback model servers (core; test list awaiting Marios's approval; after T39)
+
+**Why.** E107. Ollama stores weights as `sha256-*` blobs without a `.gguf` suffix, so the suffix rule misses them; and an agent that talks only to a local model server is never enrolled, so neither the agent loop nor taint sees it.
+
+**Files:** `edr/sentinel_edr/enroll.py` (path patterns on `model_file` rules; new signal kind `local_ai`), `edr/config/ai_signals.toml` (Ollama blob paths; `[local_ai.<label>] ports = [...]`, `vendor`, `source`), `edr/tests/test_enroll.py`, one agent-sim plan + scenario pointing at the fake AI on port 11434 (`eval/edr/scenarios/agent/agent-sim/`), `edr/tests/test_agent_sim.py` row.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_ollama_blob_path_enrolls` | `FileOpen` of `/home/dev/.ollama/models/blobs/sha256-ab12…` | `model_file` signal, label `gguf` |
+| `test_ollama_blob_magic_checked_live` | same path, injected reader returns non-GGUF bytes (a template blob) | no signal |
+| `test_loopback_listed_port_enrolls_client` | connect to `127.0.0.1:11434` | `local_ai` signal, label `ollama`; `ai_tool` = `Ollama` on later payloads |
+| `test_loopback_ipv6_and_127_range` | `::1:11434`, `127.0.0.2:1234` | signals |
+| `test_unlisted_or_remote_port_ignored` | `127.0.0.1:8080`; `10.0.0.5:11434` | no signal |
+| `test_local_ai_ports_have_sources` | `ai_signals.toml` | every `[local_ai.*]` has ports, vendor, source |
+| `test_local_agent_plan_uses_port_11434` | the new agent-sim plan | endpoint `127.0.0.1:11434`, fake AI only |
+
+**Acceptance (advisor):** in a VM clone, real Ollama with the smallest model: the server's blob open enrolls it (`local_model`), and `ollama run` (client) enrolls via `local_ai`. Replay of the new agent-sim plan: the agent loop scores it like any agent-sim run.
