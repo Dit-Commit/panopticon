@@ -16,6 +16,7 @@ import zipfile
 
 import pytest
 
+from panopticon_agent.extract import files
 from panopticon_agent.extract.files import (
     MAX_FILE_BYTES,
     MAX_UNZIPPED_BYTES,
@@ -23,6 +24,7 @@ from panopticon_agent.extract.files import (
     OCR_SECONDS,
     FileText,
     file_text,
+    sniff,
 )
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -53,6 +55,53 @@ def _make_pdf(text: str) -> bytes:
         ),
         b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
     ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "ascii"
+        )
+    )
+    return bytes(buf)
+
+
+def _make_pdf_pages(pages: list[str]) -> bytes:
+    """Build a minimal valid multi-page PDF with Helvetica text streams."""
+    objs: list[bytes] = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"",  # placeholder for /Pages once page object numbers are known
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    kids: list[str] = []
+    for text in pages:
+        page_num = len(objs) + 1
+        stream_num = page_num + 1
+        kids.append(f"{page_num} 0 R")
+        stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+        objs.append(
+            f"{page_num} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Contents {stream_num} 0 R /Resources << /Font << /F1 3 0 R >> >> >>\nendobj\n".encode(
+                "ascii"
+            )
+        )
+        objs.append(
+            f"{stream_num} 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+            + stream
+            + b"\nendstream\nendobj\n"
+        )
+    kids_str = " ".join(kids)
+    objs[1] = (
+        f"2 0 obj\n<< /Type /Pages /Kids [{kids_str}] /Count {len(pages)} >>\nendobj\n".encode(
+            "ascii"
+        )
+    )
     buf = bytearray(b"%PDF-1.4\n")
     offsets: list[int] = []
     for obj in objs:
@@ -338,3 +387,48 @@ def test_nothing_logged_has_content(caplog: pytest.LogCaptureFixture) -> None:
     assert "4111" not in caplog.text
     for record in caplog.records:
         assert "4111" not in record.getMessage()
+
+
+def test_pdf_time_budget_not_scanned(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(files, "PDF_SECONDS", 0.0)
+    pdf = _make_pdf_pages(["page 1 card 4111111111111111", "page 2 text", "page 3 text"])
+    res = file_text(pdf)
+    assert res.scanned is False
+    assert res.kind == "pdf"
+
+
+def test_pdf_text_cap_not_scanned(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(files, "MAX_TEXT_CHARS", 10)
+    pdf = _make_pdf("card 4111111111111111")
+    res = file_text(pdf)
+    assert res.scanned is False
+    assert res.kind == "pdf"
+
+
+def test_too_big_file_is_not_sniffed(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = False
+
+    def _boom(_data: bytes) -> str:
+        nonlocal called
+        called = True
+        raise RuntimeError("sniff must not be called")
+
+    monkeypatch.setattr(files, "sniff", _boom)
+    res = file_text(b"a" * (MAX_FILE_BYTES + 1))
+    assert not called
+    assert res.scanned is False
+
+
+def test_sniff_zip_entry_cap() -> None:
+    entries: dict[str, bytes] = {
+        "word/document.xml": (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<w:document xmlns:w="{_W_NS}">'
+            "<w:body><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:body>"
+            "</w:document>"
+        ).encode("utf-8"),
+    }
+    for i in range(MAX_ZIP_ENTRIES):
+        entries[f"word/e_{i}.txt"] = b""
+    data = _make_zip(entries)
+    assert sniff(data) == "unknown"
