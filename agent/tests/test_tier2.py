@@ -183,3 +183,118 @@ def test_real_greek_name(real_tier2: Tier2) -> None:
     matches = real_tier2.scan(text)
     categories = {m.category for m in matches}
     assert "person_name" in categories
+
+
+# --- Fix round (A87) ---
+
+
+def test_bare_digit_run_not_phone() -> None:
+    text = '{"t": 1731767440}'
+    start = text.index("1731767440")
+    fake = _FakeAnalyzer([_FakeResult("PHONE_NUMBER", start, start + 10, 0.4)])
+    assert Tier2(analyzer=fake).scan(text) == []
+
+
+def test_plus_prefixed_phone_kept() -> None:
+    text = "+30 210 6543210"
+    fake = _FakeAnalyzer([_FakeResult("PHONE_NUMBER", 0, len(text), 0.4)])
+    assert Tier2(analyzer=fake).scan(text) == [Match("phone", text, 0, len(text))]
+
+
+def test_separated_phone_kept() -> None:
+    text = "210-654-3210"
+    fake = _FakeAnalyzer([_FakeResult("PHONE_NUMBER", 0, len(text), 0.4)])
+    assert Tier2(analyzer=fake).scan(text) == [Match("phone", text, 0, len(text))]
+
+
+def test_context_word_phone_kept() -> None:
+    text = "tel 2106543210"
+    start = text.index("2106543210")
+    fake = _FakeAnalyzer([_FakeResult("PHONE_NUMBER", start, len(text), 0.4)])
+    assert Tier2(analyzer=fake).scan(text) == [
+        Match("phone", "2106543210", start, len(text))
+    ]
+
+
+def test_greek_context_word_phone_kept() -> None:
+    text = "τηλ. 2106543210"
+    start = text.index("2106543210")
+    fake = _FakeAnalyzer([_FakeResult("PHONE_NUMBER", start, len(text), 0.4)])
+    assert Tier2(analyzer=fake).scan(text) == [
+        Match("phone", "2106543210", start, len(text))
+    ]
+
+
+def test_real_greek_landline(real_tier2: Tier2) -> None:
+    matches = real_tier2.scan("Τηλ: 210 1234567")
+    assert any(m.category == "phone" for m in matches)
+
+
+def test_mostly_greek_skips_english() -> None:
+    text = "Ο Γιώργος έστειλε μήνυμα"
+    fake = _FakeAnalyzer()
+    Tier2(analyzer=fake).scan(text)
+    assert fake.languages == ["el"]
+
+
+def test_long_text_is_chunked() -> None:
+    name = "John Smith"
+    filler = "word " * 239_998
+    text = filler + name
+    assert len(text) == 1_200_000
+
+    class _ChunkRecordingAnalyzer:
+        def __init__(self) -> None:
+            self.lengths: list[int] = []
+
+        def analyze(
+            self,
+            text: str,
+            language: str = "en",
+            entities: list[str] | None = None,
+            **kwargs: object,
+        ) -> list[_FakeResult]:
+            self.lengths.append(len(text))
+            pos = text.find(name)
+            if pos != -1:
+                return [_FakeResult("PERSON", pos, pos + len(name), 0.85)]
+            return []
+
+    fake = _ChunkRecordingAnalyzer()
+    matches = Tier2(analyzer=fake).scan(text)
+
+    assert len(fake.lengths) >= 3
+    assert all(length <= 500 * 1024 for length in fake.lengths)
+    expected_start = len(filler)
+    assert matches == [Match("person_name", name, expected_start, expected_start + len(name))]
+
+
+def test_presidio_logger_held_at_warning() -> None:
+    Tier2(analyzer=_FakeAnalyzer())
+    assert logging.getLogger("presidio-analyzer").level >= logging.WARNING
+
+
+def test_bad_positions_dropped() -> None:
+    text = "John Smith"
+    fake = _FakeAnalyzer(
+        [
+            _FakeResult("PERSON", -1, 4, 0.9),
+            _FakeResult("PERSON", 5, 5, 0.9),
+            _FakeResult("PERSON", 0, len(text) + 1, 0.9),
+        ]
+    )
+    assert Tier2(analyzer=fake).scan(text) == []
+
+
+def test_partial_overlap_keeps_both() -> None:
+    text = "John +301234"
+    fake = _FakeAnalyzer(
+        [
+            _FakeResult("PERSON", 0, 10, 0.7),
+            _FakeResult("PHONE_NUMBER", 5, 12, 0.9),
+        ]
+    )
+    assert Tier2(analyzer=fake).scan(text) == [
+        Match("person_name", text[0:10], 0, 10),
+        Match("phone", text[5:12], 5, 12),
+    ]
