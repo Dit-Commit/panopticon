@@ -919,7 +919,7 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str
 | `test_redact_body_json_value` | body `{"prompt": "pay 4111111111111111 now"}`, text from `body_text("application/json", body)` | `json.loads` of the result gives `"pay [REDACTED:credit_card] now"` |
 | `test_redact_body_every_occurrence` | the same card twice in the body | both replaced; `4111` not in the result |
 | `test_redact_body_form_encoded_value` | body `q=card+4111+1111+1111+1111`, text from `body_text("application/x-www-form-urlencoded", body)` | `"q=card+[REDACTED:credit_card]"` |
-| `test_redact_body_value_not_found_raises` | JSON body with the card written as `4111111111111111` | `RedactFailed` |
+| `test_redact_body_value_not_found_raises` | JSON body with the card's **second** digit as a JSON escape: `4\u0031` followed by fourteen `1` (corrected Mon 16 Nov: escaping the first digit, `\u0034…`, leaves `4111111111111111` in the raw body) | `RedactFailed` |
 | `test_redact_failed_message_has_no_value` | the case above | `"4111" not in str(exc)` and not in `repr(exc)` |
 | `test_redact_body_without_matches_unchanged` | any body, `[]` | the body, unchanged |
 
