@@ -26,6 +26,8 @@ internal/contract/      request types + validation for sensor and dashboard bodi
 internal/dashboard/     dashboard query logic: filters, cursors, SQL WHERE, buckets, endpoint status, CSV (pure)
 internal/scoring/       risk score + severity + employee risk + catalog lookup (pure)
 internal/policy/        effective policy from default/department/employee records (pure)
+internal/ratelimit/     per-agent token buckets for POST /api/events (pure, fake clock in tests)
+internal/jobs/          nightly retention + employee risk recompute (at startup, then 03:00 Athens)
 internal/db/            embedded migration runner + demo seed loader
 internal/dbtest/        fresh migrated DB per test (needs TEST_DATABASE_URL)
 tests/                  ALL tests, one package, one file per area (see Tests below)
@@ -62,21 +64,22 @@ podman compose logs -f server
 ## Tests
 
 - **Every test lives in `server/tests/`** (package `tests`), not next to the code. One file per area:
-  `scoring_test.go`, `policy_test.go`, `contract_test.go`, `contract_dashboard_test.go`, `dashboard_test.go`
-  (pure); `db_test.go`, `api_sensor_test.go`, `api_dashboard_test.go` (need Postgres). New areas get a new file.
+  `scoring_test.go`, `policy_test.go`, `contract_test.go`, `contract_dashboard_test.go`, `dashboard_test.go`,
+  `ratelimit_test.go` (pure); `db_test.go`, `api_sensor_test.go`, `api_dashboard_test.go`, `jobs_test.go`
+  (need Postgres). New areas get a new file.
 - **Every TODO item lands with its tests.** Add them in the same change; the TODO line names the file.
 - Tests see only exported APIs: pure packages directly, HTTP through `api.Routes()`. If logic is worth
   testing on its own, put it in a pure exported package (like `internal/contract`), don't export handler internals.
 - Response shapes in tests are declared in `tests/helpers_test.go` from the contract, not imported from
   handlers. `sameKeys(...)` checks a response has exactly a contract example's keys.
-- DB tests: `newEnv(t)` = fresh migrated DB + router + one Finance employee matching the agent
+- DB tests: `newEnvWith(t, func(*api.API))` sets optional parts (rate limit, webhook); `newEnv(t)` = fresh migrated DB + router + one Finance employee matching the agent
   register example. `newDashEnv(t)` adds that agent and the contract's 5-event batch, sent through
   the real ingest. Each test gets its own database, so tests never share state.
 - Test data: published test values only (card `4111111111111111`, IBAN `GR16 0110 1250 0000 0001 2300 695`).
 
 ## Conventions
 
-- Go 1.26, chi router, pgx/v5 pool. No ORM. New dependencies: ask first.
+- Go 1.26, chi router, pgx/v5 pool, golang.org/x/time/rate. No ORM. New dependencies: ask first.
 - Errors: `writeError(w, status, msg)` → `{"error": "..."}`. Log the cause server-side, keep 500s generic.
 - Timestamps out: UTC RFC 3339 ending in `Z`. "Today" and chart buckets: Europe/Athens (D8).
 - Never log tokens, the hash key, snippets or request bodies.

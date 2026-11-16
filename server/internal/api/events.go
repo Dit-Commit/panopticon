@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/contract"
+	"github.com/Dit-Commit/panopticon/server/internal/jobs"
 	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
 	"github.com/Dit-Commit/panopticon/server/internal/scoring"
 	"github.com/jackc/pgx/v5"
@@ -95,7 +96,7 @@ func (a *API) IngestEvents(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if resp.Accepted > 0 && s.EmployeeID != nil {
-			return updateEmployeeRisk(ctx, tx, *s.EmployeeID)
+			return jobs.UpdateEmployeeRisk(ctx, tx, *s.EmployeeID, now)
 		}
 		return nil
 	})
@@ -190,21 +191,4 @@ func jsonOrNil[T any](v *T) (json.RawMessage, error) {
 		return nil, nil
 	}
 	return json.Marshal(v)
-}
-
-// updateEmployeeRisk recomputes employees.risk_score from the last 30 days of events.
-func updateEmployeeRisk(ctx context.Context, tx pgx.Tx, employeeID string) error {
-	var maxScore, highOrCritical int
-	if err := tx.QueryRow(ctx, `
-		SELECT coalesce(max(risk_score), 0),
-		       count(*) FILTER (WHERE severity IN ('high', 'critical'))
-		FROM events
-		WHERE employee_id = $1 AND occurred_at > now() - interval '30 days'`,
-		employeeID,
-	).Scan(&maxScore, &highOrCritical); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `UPDATE employees SET risk_score = $2 WHERE id = $1`,
-		employeeID, scoring.EmployeeRisk(maxScore, highOrCritical))
-	return err
 }

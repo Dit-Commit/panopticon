@@ -113,14 +113,17 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] Rate limit per agent on `/api/events` (429 + `Retry-After`): two token buckets per agent, requests
       (60/min, burst 20) and events (1,500/min, burst 1,000), `RATE_LIMIT_*` env; in memory
       (`internal/ratelimit`, golang.org/x/time/rate) → `tests/ratelimit_test.go`, `TestIngestRateLimitIs429`
-- [ ] Nightly retention: events 90 d, reviewed alerts 180 d (D9)
+- [x] Nightly job (`internal/jobs`), at startup and 03:00 Athens: retention (D9) deletes reviewed/dismissed
+      alerts 180 d after `reviewed_at`, then events older than 90 d with no alert; open alerts and
+      their events stay → `tests/jobs_test.go`
 - [ ] Alert webhook (`ALERT_WEBHOOK_URL`, 3 tries, pseudonymized)
 - [ ] Larger AI tool catalog (~100 tools) in a new migration
 - [x] `HASH_KEY` out of `docker-compose.yaml` into `.env` / `.env.example` (rules: secrets only via .env).
       Compose loads `.env.example` (public demo key, so a fresh clone works) then `.env` on top if present
       → checked with `podman compose config`, with and without `.env`
-- [ ] `employees.risk_score` only changes at ingest, so it never decays as events age past 30 days:
-      recompute it in the nightly job
+- [x] `employees.risk_score` only changes at ingest, so it never decays as events age past 30 days:
+      recomputed for every employee in the nightly job (ingest shares `jobs.UpdateEmployeeRisk`)
+      → `TestRecomputeRiskDecaysOldEvents`
 - [ ] Demo data: seeded sensors show online for ~90 s after `compose up`, then offline for good (nobody
       heartbeats for them). The demo services (agent-headless, traffic-gen) are what keep sensors live;
       check with the agent team that they're in compose by Wed

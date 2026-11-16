@@ -11,7 +11,9 @@ import (
 	_ "time/tzdata" // Europe/Athens for "today" and chart buckets, without relying on the image
 
 	"github.com/Dit-Commit/panopticon/server/internal/api"
+	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
 	"github.com/Dit-Commit/panopticon/server/internal/db"
+	"github.com/Dit-Commit/panopticon/server/internal/jobs"
 	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
 )
 
@@ -65,6 +67,9 @@ func main() {
 		}
 		log.Print("db: demo seed checked")
 	}
+
+	// Retention + risk recompute: now, then nightly at 03:00 Athens (D8, D9).
+	go jobs.Nightly(ctx, pool, dashboard.Athens)
 
 	a := &api.API{DB: pool, HashKey: hk, Version: version, Limit: ratelimit.New(limits)}
 
