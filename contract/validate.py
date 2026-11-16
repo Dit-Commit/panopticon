@@ -52,6 +52,7 @@ LISTS = {
     "employees.json": ("dashboard.schema.json", "/$defs/employee"),
     "agents.json":    ("dashboard.schema.json", "/$defs/endpoint"),
     "ai-tools.json":  ("dashboard.schema.json", "/$defs/ai_tool"),
+    "mcp-servers.json": ("dashboard.schema.json", "/$defs/mcp_server"),
 }
 
 

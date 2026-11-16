@@ -471,6 +471,28 @@ paths:
             application/json:
               schema: { $ref: './schemas/dashboard.schema.json#/$defs/ai_tool' }
 
+  /api/mcp-servers:
+    get:
+      tags: [dashboard]
+      summary: MCP servers configured in employees' AI clients (from mcp_server events), most widespread first
+      description: |
+        Deduplicated by client + name + transport + target. A server counts as long as an
+        mcp_server event for it is within retention. At most 500 rows.
+      parameters:
+        - { name: employee_id, in: query, description: Only servers seen on this employee's devices, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
+        - { name: client, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: './schemas/dashboard.schema.json#/$defs/mcp_server' }
+              examples:
+                list: { externalValue: './examples/mcp-servers.json' }
+        '400': { $ref: '#/components/responses/Error' }
+
   # ---------------------------------------------------------------- dashboard login (D4)
   /api/login:
     post:

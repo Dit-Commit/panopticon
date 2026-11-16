@@ -930,6 +930,53 @@
           "type": "string"
         }
       }
+    },
+    "mcp_server": {
+      "description": "One row of GET /api/mcp-servers: an MCP server configured in an AI client, as the desktop agents report it in mcp_server events, deduplicated by client + name + transport + target. Never arguments, env values, headers or URL paths (the agent doesn't send them).",
+      "type": "object",
+      "required": [
+        "client",
+        "name",
+        "transport",
+        "target",
+        "employee_count",
+        "device_count",
+        "first_seen",
+        "last_seen"
+      ],
+      "properties": {
+        "client": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "transport": {
+          "enum": [
+            "stdio",
+            "http",
+            "sse"
+          ]
+        },
+        "target": {
+          "description": "stdio: the command's file name; http/sse: the URL host. Empty when the command holds arguments.",
+          "type": "string"
+        },
+        "employee_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "device_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "first_seen": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "last_seen": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      }
     }
   }
 }
