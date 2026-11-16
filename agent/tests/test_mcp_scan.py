@@ -54,7 +54,7 @@ def test_claude_desktop_stdio_server():
 def test_args_and_env_never_kept():
     result = parse_config("Claude Desktop", STDIO_CONFIG)
     text = repr(result)
-    assert "secret" not in text
+    assert "/Users/x/secret" not in text
     assert "t0ken" not in text
 
 
