@@ -1459,7 +1459,7 @@ The `ocr` passed to the worker must be picklable: the default `_tesseract` is a 
 ```python
 # panopticon_agent/dlp/tier2.py
 ENTITIES = {"PERSON": "person_name", "PHONE_NUMBER": "phone"}   # A80
-SCORE_MIN = 0.6                                                 # A80
+SCORE_MIN = {"PERSON": 0.6, "PHONE_NUMBER": 0.4}               # A86 (per entity)
 MAX_PROXY_TEXT = 64 * 1024                                      # A80: proxy bodies above this skip tier 2
 GREEK = re.compile("[Ͱ-Ͽἀ-῿]")
 
@@ -1470,7 +1470,7 @@ class Tier2:
         # one WARNING with the exception class only (A80: tier 1 alone then).
     ready: bool
     def scan(self, text: str) -> list[Match]
-        # "en" always, "el" too when GREEK finds a letter; entities ENTITIES, score >= SCORE_MIN;
+        # "en" always, "el" too when GREEK finds a letter; entities ENTITIES, score >= SCORE_MIN[entity];
         # Match(category, value=text[start:end], start, end); overlapping results: keep the
         # higher score, then the longer; sorted by start. Not ready -> []. Never raises (logs class only).
 ```
@@ -1481,7 +1481,8 @@ class Tier2:
 |---|---|---|
 | `test_person_maps_to_person_name` | fake analyzer returns PERSON (0, 10, 0.85) | `[Match("person_name", text[0:10], 0, 10)]` |
 | `test_phone_maps_to_phone` | fake returns PHONE_NUMBER | category `"phone"` |
-| `test_low_score_dropped` | PERSON with score 0.4 | `[]` |
+| `test_low_score_dropped` | PERSON with score 0.5 (below 0.6) | `[]` |
+| `test_phone_kept_at_base_score` | PHONE_NUMBER with score 0.4 (A86) | one `phone` match |
 | `test_other_entities_ignored` | LOCATION, EMAIL_ADDRESS | `[]` |
 | `test_greek_text_also_runs_el` | text with Greek letters; fake records languages | called with `"en"` and `"el"` |
 | `test_latin_text_runs_en_only` | ASCII text | only `"en"` |

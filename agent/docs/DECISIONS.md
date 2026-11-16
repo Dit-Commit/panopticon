@@ -95,6 +95,7 @@ A1–A10 were written down on Sun 15 Nov from what the code on `main` and the ar
 | A83 | MCP project folders (closes B48): defaults `~/code`, `~/workspace`, `~/projects`, `~/src`, `~/dev`, `~/Developer` (those that exist); `--code-dir` (repeatable) replaces them; depth 3; skip `.git`, `node_modules`, `.venv` and hidden folders; at most 2,000 folders per scan; files `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` | (Evgenii, Mon 16 Nov) |
 | A84 | Contract changes drafted by the advisor on branch `contract/mcp-and-pii` (Evgenii starts them, contract rule 1): event type `mcp_server` + `mcp` object (A64), `dlp_category` gains `person_name` and `phone` (A80). The agent sends `mcp_server` events only with `--send-mcp-events` until Dimitris's server accepts them | The server rejects unknown fields and enums. (Evgenii, Mon 16 Nov) |
 | A85 | `/scan-file` on an image with policy matches returns `redacted_image` (base64 PNG): tesseract word boxes (TSV) of the matched words painted black with Pillow; `null` when tesseract is missing or nothing matched. Replaces A68's "no redacted image" (closes B47). **Confirm with Steve** | (Evgenii, Mon 16 Nov) |
+| A86 | Presidio cutoffs per entity (replaces A80's single 0.6): `PERSON` ≥ 0.6, `PHONE_NUMBER` ≥ 0.4 | Presidio scores a plain phone number 0.4 (raised only by context words like "call"); tested Mon 16 Nov with presidio-analyzer and en_core_web_sm: "Call John Smith on +1 212 555 0100" gave PERSON 0.85, PHONE 0.4. (Evgenii, Mon 16 Nov) |
 
 ## Open
 
