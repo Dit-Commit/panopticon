@@ -41,7 +41,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T23 | Follow-up: tier 2 inside JSON bodies (false name, missed name, redact → block), tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card needed; smoke run done by the advisor Mon 16 Nov (findings under the T23 heading); Evgenii's `install` run still to do | | | |
 | T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98, confirmed by A107; after T25 | Dimitris's branch `server/mcp-align-t24` (contract + server, follows our draft) merged | | |
 | T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; reviewed by Antigravity (Hydrogen): approve with leftovers; fix round (five tests, approved Mon 16 Nov): tests | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
-| T26 | `enroll_code` at register (D3): adopt Dimitris's proposal branch `agent/d3-enroll-code` | card drafted; decisions and test list wait for Evgenii | | proposal: Claude (for Dimitris) | proposal: the same agent, so it needs an independent review |
+| T26 | `enroll_code` at register (D3): adopt Dimitris's proposal branch `agent/d3-enroll-code` | test list approved (Mon 16 Nov), A108; branch `agent/T26-enroll-code` (starts from Dimitris's `agent/d3-enroll-code`); tests; the Compose row waits for T25 on main | | proposal: Claude (for Dimitris) | proposal: the same agent, so it needs an independent review |
 
 ---
 
@@ -1884,11 +1884,11 @@ Not in the fix round (backlog): the fixed temp-file name and folder mode in `ens
 
 ### T26: `enroll_code` at register (D3)
 
-**Status:** card drafted by the advisor, Mon 16 Nov. **Decisions and test list wait for Evgenii.** Dimitris pushed a proposal branch, `agent/d3-enroll-code` (`8f87b33`): code, three tests and `agent/docs/PROPOSAL-d3-enroll-code.md`. His own note says it skipped the loop: no card, and one agent wrote both tests and code. This card puts it through the loop: Evgenii approves the list, a different model reviews the branch, then merge.
+**Status:** card drafted by the advisor, Mon 16 Nov. **Approved by Evgenii, Mon 16 Nov (A108).** Branch `agent/T26-enroll-code`, started from the proposal. Dimitris pushed a proposal branch, `agent/d3-enroll-code` (`8f87b33`): code, three tests and `agent/docs/PROPOSAL-d3-enroll-code.md`. His own note says it skipped the loop: no card, and one agent wrote both tests and code. This card puts it through the loop: Evgenii approves the list, a different model reviews the branch, then merge.
 **Files:** `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/__main__.py`, `agent/tests/test_sync.py`, `agent/tests/test_main.py`; for the demo, `docker-compose.yaml` (one line on agent-headless).
 **Relies on:** contract `register-request.schema.json` (`enroll_code`, optional string, 1–128, on `main`); D3 (server answers 401 without the code when `ENROLL_CODE` is set, 429 after 5 wrong codes from one IP); A36, A40 (register retry every 30 s).
 
-**Decisions to confirm:**
+**Decisions (A108):**
 
 | # | Question | Proposal |
 |---|---|---|
