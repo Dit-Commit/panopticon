@@ -447,7 +447,7 @@ paths:
   /api/ai-tools/{name}:
     patch:
       tags: [dashboard]
-      summary: Sanction a tool, change its risk rating or its domains
+      summary: Sanction a tool, set its data attributes (the risk rating follows) or its domains
       parameters:
         - { name: name, in: path, required: true, description: URL-encoded tool name, schema: { type: string } }
       requestBody:

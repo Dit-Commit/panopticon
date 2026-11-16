@@ -51,6 +51,7 @@ contract/
 | `edr` in `sensor_kind`; event types `agent_detected`, `taint_flow`, `canary_touch`, `local_model`; optional `process_chain` and `evidence` (required on those four types) | The Linux EDR sensor (architecture doc, open decisions 17–18). It uses the same four calls. Base scores for the server: 25 / 40 / 60 / 10. |
 | `alert-webhook.schema.json` and `webhooks: alertCreated` in openapi.yaml | The server posts new high/critical alerts to `ALERT_WEBHOOK_URL` (SIEM or chat), pseudonymized. Outbound only: no sensor or dashboard change. |
 | `mcp_server` event type and `mcp` object; `person_name` and `phone` in `dlp_category` | The agent lists MCP servers from AI clients' config files (architecture doc, "MCP servers") and finds names and phone numbers with Presidio (tier 2). Server: store `mcp` and show MCP servers; accept the two categories (agent A64, A80, A84) |
+| `ai_tool`: `trains_on_data`, `data_region`, `retention_days`, `rating_reasons`; `risk_rating` computed, no longer in the PATCH body | Tool risk from facts instead of a hand-picked label (architecture doc, "tool ratings"). **Dashboard:** the AI tools page edits the three attributes instead of the rating, and can show `rating_reasons`. |
 
 ## Decisions to agree today
 
