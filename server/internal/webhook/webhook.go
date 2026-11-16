@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Dit-Commit/panopticon/server/internal/privacy"
 )
 
 // Match is one DLP category and its count.
@@ -60,17 +62,8 @@ type Payload struct {
 	Text        string  `json:"text"`
 }
 
-// Pseudonym is "emp-" + the first 4 hex characters of HMAC-SHA256(hash key, employee id).
-// hashKey is the deployment's HASH_KEY (64 hex characters); its bytes are the HMAC key.
-func Pseudonym(hashKey, employeeID string) string {
-	key, err := hex.DecodeString(hashKey)
-	if err != nil {
-		key = []byte(hashKey) // main only starts with a valid hex key
-	}
-	m := hmac.New(sha256.New, key)
-	m.Write([]byte(employeeID))
-	return "emp-" + hex.EncodeToString(m.Sum(nil))[:4]
-}
+// Pseudonym is privacy.Pseudonym (kept here for callers of this package).
+func Pseudonym(hashKey, employeeID string) string { return privacy.Pseudonym(hashKey, employeeID) }
 
 // maxText is the schema's maxLength for text.
 const maxText = 300

@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/contract"
 	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
 	"github.com/Dit-Commit/panopticon/server/internal/policy"
+	"github.com/Dit-Commit/panopticon/server/internal/privacy"
 	"github.com/Dit-Commit/panopticon/server/internal/scoring"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -23,9 +25,9 @@ import (
 type employee struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
-	Email       string  `json:"email"`
+	Email       *string `json:"email"` // null when pseudonymized
 	Department  string  `json:"department"`
-	OSUsername  string  `json:"os_username"`
+	OSUsername  *string `json:"os_username"` // null when pseudonymized
 	RiskScore   int     `json:"risk_score"`
 	DeviceCount int     `json:"device_count"`
 	LastEventAt *string `json:"last_event_at"`
@@ -53,6 +55,10 @@ func (a *API) queryEmployees(ctx context.Context, where string, args []any) ([]e
 			s := formatTime(*last)
 			e.LastEventAt = &s
 		}
+		if a.pseudonymous(ctx) {
+			e.Name = privacy.Pseudonym(a.HashKey, e.ID)
+			e.Email, e.OSUsername = nil, nil
+		}
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -66,8 +72,10 @@ func (a *API) ListEmployees(w http.ResponseWriter, r *http.Request) {
 	if d := q.Get("department"); d != "" {
 		where += " AND emp.department = " + args.Add(d)
 	}
-	if s := q.Get("q"); s != "" {
-		p := args.Add("%" + dashboard.EscapeLike(s) + "%")
+	search := strings.TrimSpace(q.Get("q"))
+	pseudo := a.pseudonymous(r.Context())
+	if search != "" && !pseudo {
+		p := args.Add("%" + dashboard.EscapeLike(search) + "%")
 		where += " AND (emp.name ILIKE " + p + " OR emp.email ILIKE " + p + " OR emp.os_username ILIKE " + p + ")"
 	}
 	list, err := a.queryEmployees(r.Context(), where, args.Values)
@@ -75,6 +83,17 @@ func (a *API) ListEmployees(w http.ResponseWriter, r *http.Request) {
 		log.Printf("employees: list: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	// With pseudonyms, search matches the pseudonym only: matching the real name would tell who
+	// is behind "emp-3f2a".
+	if search != "" && pseudo {
+		kept := []employee{}
+		for _, e := range list {
+			if strings.Contains(e.Name, strings.ToLower(search)) {
+				kept = append(kept, e)
+			}
+		}
+		list = kept
 	}
 	writeJSON(w, http.StatusOK, list)
 }

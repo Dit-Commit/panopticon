@@ -89,20 +89,21 @@ func Time(q url.Values, name string) (*time.Time, error) {
 // EventFilter is every filter GET /api/events takes. Breakdown, timeseries and the CSV export
 // use subsets of it. Zero values mean "no filter".
 type EventFilter struct {
-	From        *time.Time
-	To          *time.Time
-	AfterSeq    *int64
-	Severities  []string
-	EventType   string
-	ActionTaken string
-	AITool      string
-	DLPCategory string
-	EmployeeID  string
-	Department  string
-	Source      string
-	Account     string
-	Sanctioned  *bool
-	Q           string
+	From         *time.Time
+	To           *time.Time
+	AfterSeq     *int64
+	Severities   []string
+	EventType    string
+	ActionTaken  string
+	AITool       string
+	DLPCategory  string
+	EmployeeID   string
+	Department   string
+	Source       string
+	Account      string
+	Sanctioned   *bool
+	Q            string
+	NoNameSearch bool // q doesn't match employee names (pseudonyms on: a match would reveal who is who)
 }
 
 // ParseEventFilter reads and validates the filters. from defaults to DefaultRange before now;
@@ -257,7 +258,11 @@ func (f EventFilter) Where(args *Args) string {
 	}
 	if f.Q != "" {
 		p := args.Add("%" + EscapeLike(f.Q) + "%")
-		c = append(c, "(a.hostname ILIKE "+p+" OR emp.name ILIKE "+p+" OR e.redacted_snippet ILIKE "+p+")")
+		if f.NoNameSearch {
+			c = append(c, "(a.hostname ILIKE "+p+" OR e.redacted_snippet ILIKE "+p+")")
+		} else {
+			c = append(c, "(a.hostname ILIKE "+p+" OR emp.name ILIKE "+p+" OR e.redacted_snippet ILIKE "+p+")")
+		}
 	}
 	if len(c) == 0 {
 		return "TRUE"

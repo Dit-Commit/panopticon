@@ -9,6 +9,7 @@ import (
 
 	"github.com/Dit-Commit/panopticon/server/internal/contract"
 	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
+	"github.com/Dit-Commit/panopticon/server/internal/privacy"
 )
 
 // analyticsRange reads from/to for the charts: from defaults to 7 days ago, to to now.
@@ -207,6 +208,9 @@ func (a *API) Breakdown(w http.ResponseWriter, r *http.Request) {
 			log.Printf("breakdown: scan: %v", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
+		}
+		if by == "employee" && a.pseudonymous(r.Context()) {
+			it.Label = privacy.Pseudonym(a.HashKey, it.Key)
 		}
 		resp.Items = append(resp.Items, it)
 	}

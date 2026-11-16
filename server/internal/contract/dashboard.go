@@ -217,3 +217,21 @@ func (r AIToolUpdateRequest) Validate() error {
 	}
 	return nil
 }
+
+// ---------------------------------------------------------------- login (D4)
+
+// LoginRequest is POST /api/login (dashboard.schema.json#/$defs/login_request).
+type LoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (r LoginRequest) Validate() error {
+	if r.Username == "" || r.Password == "" {
+		return errors.New("username and password are required")
+	}
+	if utf8.RuneCountInString(r.Username) > 64 || utf8.RuneCountInString(r.Password) > 200 {
+		return errors.New("username or password too long")
+	}
+	return nil
+}

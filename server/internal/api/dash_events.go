@@ -94,6 +94,7 @@ func (a *API) queryStoredEvents(ctx context.Context, tail string, args []any) ([
 		if err != nil {
 			return nil, err
 		}
+		e.EmployeeName = a.pseudoName(ctx, e.EmployeeID, e.EmployeeName)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -115,6 +116,7 @@ func (a *API) ListEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	f.NoNameSearch = a.pseudonymous(r.Context())
 	limit, err := dashboard.Limit(q, 50, 200)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -185,6 +187,7 @@ func (a *API) ExportEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	f.NoNameSearch = a.pseudonymous(r.Context())
 	var args dashboard.Args
 	items, err := a.queryStoredEvents(r.Context(),
 		"WHERE "+f.Where(&args)+eventOrder+" LIMIT "+strconv.Itoa(maxExportRows), args.Values)
