@@ -40,7 +40,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
 | T23 | Follow-up: tier 2 inside JSON bodies (false name, missed name, redact → block), tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card needed; smoke run done by the advisor Mon 16 Nov (findings under the T23 heading); Evgenii's `install` run still to do | | | |
 | T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98; after T25 | contract review by Dimitris | | |
-| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; review running (Antigravity); then a fix round (A106 volume + review findings) | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
+| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; reviewed by Antigravity (Hydrogen): approve with leftovers; fix round: A106 volume approved, four more tests wait for Evgenii | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
 
 ---
 
@@ -1869,6 +1869,17 @@ def run_once(prompts, send, mode) -> dict                   # send(text) -> stat
 | Test | Given | Expected |
 |---|---|---|
 | `test_compose_agent_data_on_volume` | `docker-compose.yaml` | agent-headless mounts the named volume `demo-agent-data` at `/data`, the volume is declared at the top level, and `--data-dir /data` is in its command (A106) |
+
+Review (Antigravity, Hydrogen, Mon 16 Nov): **approve with leftovers** (`.worktrees/T25-review.md`). Proposed for the same fix round, **waiting for Evgenii**:
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_outcome_other_status_is_error` | `outcome(502, ["credit_card"], "block")`, `outcome(502, [], "block")`, also 404 and 500 | `"error"` each time: only 403 (stopped) and 200 (passed) are judged |
+| `test_run_once_counts_error_outcomes` | fake `send` returning 502 for one labelled and one clean prompt | both under `errors`; `tp`, `fp`, `tn`, `fn` unchanged, precision and recall not affected |
+| `test_send_survives_bad_response` | `send_through_proxy` with a fake opener whose `open()` raises `http.client.BadStatusLine`, then `IncompleteRead` | returns `None` (counted as an error by `run_once`); nothing raised |
+| `test_empty_upstream_ca_refused` | `--upstream-ca ""` | `SystemExit` (argparse error), like `--extension-id ""` |
+
+Not in the fix round (backlog): the fixed temp-file name and folder mode in `ensure_certificate`; a recreated mock-ai needs an agent-headless restart (A104) and a recreated agent-headless needs traffic-gen recreated (shared namespace): for the README's demo notes.
 
 ---
 
