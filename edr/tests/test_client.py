@@ -838,3 +838,29 @@ def test_queue_full_drops_oldest(fake_server: FakeServer, tmp_path: Path) -> Non
     event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
     assert len(event_reqs) == 1
     assert [e["event_id"] for e in event_reqs[0].body] == [e["event_id"] for e in events[2:]]
+
+
+# D3 enrollment code (contract, Mon 16 Nov): sent when configured, left out otherwise.
+
+def test_enroll_code_from_env(tmp_path: Path) -> None:
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 24.04"\n', encoding="utf-8")
+    info = registration_info(env={"SENTINEL_OS_USER": "alice", "SENTINEL_ENROLL_CODE": "demo-enroll-code"},
+                             passwd_path=tmp_path / "unused", os_release_path=os_rel)
+    assert info["enroll_code"] == "demo-enroll-code"
+    validator_for("register-request.schema.json").validate(info)
+
+
+def test_enroll_code_argument_beats_env(tmp_path: Path) -> None:
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 24.04"\n', encoding="utf-8")
+    info = registration_info(env={"SENTINEL_OS_USER": "alice", "SENTINEL_ENROLL_CODE": "from-env-code"},
+                             passwd_path=tmp_path / "unused", os_release_path=os_rel, enroll_code="from-arg-code")
+    assert info["enroll_code"] == "from-arg-code"
+
+
+def test_no_enroll_code_left_out(tmp_path: Path) -> None:
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 24.04"\n', encoding="utf-8")
+    info = registration_info(env={"SENTINEL_OS_USER": "alice"}, passwd_path=tmp_path / "unused", os_release_path=os_rel)
+    assert "enroll_code" not in info
