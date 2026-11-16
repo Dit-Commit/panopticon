@@ -38,6 +38,7 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T37 | agent-sim bursts commands like real agents (calibrated on agy recordings) | tooling | Mon | tests |
 | T38 | lineage detector (Fable design, Mon 16) | core | Tue–Wed | tests (list approved by Marios Mon 16) |
 | T41 | `/proc` vs Tracee side by side: dump the `/proc` source's events during a Tracee recording; `tools/compare_sources.py` reports what degraded mode sees (T30 acceptance) | tooling | Tue | card next |
+| T42 | canary lifecycle: manifest, `sentinel_edr canaries plant\|list\|remove`, sensor alarms only on planted decoys, `meta.json` labels (E112) | glue | Tue | card below; after T39a |
 | T39a | freeze responder `response.py` (pure, injected signal/proc functions) + `response.toml` (E106) | core | Tue | ready (list approved Mon 16) |
 | T39b | wire the freeze: pipeline responder hook, `action_taken`, taint `connector_key`, runner policy mode + thaw, `thaw` CLI, demo overlay (E106) | core | Tue | ready; after T24, T30 land |
 | T40 | local LLMs: Ollama blob paths + loopback `local_ai` ports (E107) | core | Tue/Wed | ready; after T39 |
@@ -508,7 +509,7 @@ Code-only (no new test): `__main__` uses public accessors instead of `pipeline._
 | `test_weight_from_wilson_bounds` | 7/7 positives, 0/13 negatives | w ≈ 1.49 bits (TPR_lower ≈ 0.65, FPR_upper ≈ 0.23) |
 | `test_leave_one_scenario_out_reports_each_scenario` | 3 benign scenarios | one false-alarm rate per held-out scenario |
 
-**Fix round (Mon 16 evening, after the Claude review of 8093f1a; E109, E110). Test rows awaiting Marios's approval.**
+**Fix round (Mon 16 evening, after the Claude review of 8093f1a; E109, E110). Test rows approved by Marios Mon 16.**
 
 | Test | Given | Expected |
 |---|---|---|
@@ -603,3 +604,25 @@ class Freezer:
 | `test_local_agent_plan_uses_port_11434` | the new agent-sim plan | endpoint `127.0.0.1:11434`, fake AI only |
 
 **Acceptance (advisor):** in a VM clone, real Ollama with the smallest model: the server's blob open enrolls it (`local_model`), and `ollama run` (client) enrolls via `local_ai`. Replay of the new agent-sim plan: the agent loop scores it like any agent-sim run.
+
+## T42: canary lifecycle (glue; advisor approves the test list, E76; after T39a)
+
+**Why.** E112: today nothing records which decoys we planted, nothing removes them, and the sensor alarms on a configured path even when it is the user's real file (with E106, that could freeze the user's own editor).
+
+**Files:** `edr/sentinel_edr/canaries_admin.py` (new: plant, list, remove; stdlib), `edr/sentinel_edr/canary.py` (load the manifest; alarm only on planted decoys), `edr/sentinel_edr/__main__.py` (`canaries` command), `dev/vm/plant-canaries.sh` (thin wrapper over `python3 -m sentinel_edr canaries plant`), `edr/demo/agent-sim/Dockerfile` (unchanged call, if the wrapper keeps its arguments), `eval/edr/scenarios/` runner meta writing (`canaries` field), `edr/tests/test_canaries_admin.py` (new), `edr/tests/test_canary.py` (new rows).
+
+**Manifest** `<state_dir>/canaries.json` (written atomically): one entry per planted decoy: `label`, `path`, `user`, `dev`, `inode`, `sha256` of the content, `planted_at`. Never contains secrets (the decoy content is fake and fixed).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_plant_writes_manifest` | 3 configured canaries, empty home | 3 files (mode 0600, fake content) and 3 manifest entries with inode and hash |
+| `test_plant_skips_existing_file_and_says_so` | a real file already at one path | not overwritten, not in the manifest; the command prints that it was skipped |
+| `test_plant_is_idempotent` | plant twice | same files, same manifest |
+| `test_remove_deletes_only_matching_decoys` | manifest of 3; one decoy edited by the user, one replaced by another file (new inode) | only the untouched decoy is deleted; the other two stay and are reported |
+| `test_remove_never_touches_unlisted_files` | a configured path with a real file not in the manifest | untouched |
+| `test_list_shows_planted` | manifest of 2 | 2 lines: label and status (present / changed / missing), no paths unless `--paths` |
+| `test_sensor_alarms_only_on_planted` (`test_canary.py`) | manifest lists 2 of 3 configured paths; opens of all 3 | `canary_touch` for the 2 planted; warning at startup for the third |
+| `test_sensor_ignores_replaced_decoy` (`test_canary.py`, live mode with an injected `stat`) | planted path now has a different inode | no alarm; warning |
+| `test_replay_without_manifest_keeps_old_behaviour` (`test_canary.py`) | replay, no manifest | every configured path counts, as before (old recordings stay comparable) |
+| `test_meta_records_canaries` | a scenario run with a manifest present | `meta.json` has `canaries: [labels]` |
+| `test_wrapper_keeps_arguments` | `plant-canaries.sh --home-root D dev agent` | same files as `canaries plant --home-root D dev agent` |
