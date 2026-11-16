@@ -164,10 +164,12 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] From the build plan (Wed 18): tool attributes and computed rating (contract first; migration 004,
       `scoring.RateTool`, PATCH sets attributes, `risk_rating` read-only, `rating_reasons`). The domain map was
       already built from the catalog (P1) → `TestRateTool`, `TestAIToolsListAndUpdate`, `TestCatalogRatingsMatchAttributes`
-- [ ] Tell the team (P3 part 2): AI tool PATCH takes attributes not `risk_rating` (Steve's dropdown 400s until
+- [x] Tell the team: written up per team in `docs/SERVER_CHANGES_2026-11-16.md` (post the link in the chat).
+      Covers the items below and the MCP/DB notes
+- [x] ~~Tell the team (P3 part 2):~~ AI tool PATCH takes attributes not `risk_rating` (Steve's dropdown 400s until
       changed); `in_catalog`, `account`, `sensor_silent`, login endpoints in the contract; agent team: bigger
       `ai_tool_domains`, optional `account` on events. Details: `server/docs/P3_REVIEW.md` part 2
-- [ ] Tell the team: new `contract/` webhook schema (outbound only, no client changes); compose now reads
+- [x] ~~Tell the team: new `contract/` webhook schema~~ (outbound only, no client changes); compose now reads
       `.env.example` / `.env`; sensors may get 429 + `Retry-After` on `/api/events` (the agent's outbox already retries)
 - [x] Silent sensors (contract first; migration 007): every minute, an extension quiet 10 min while the
       employee's agent heartbeats, or an EDR sensor quiet while its host's agent is up → one server-side
@@ -186,10 +188,12 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       device counts, first/last seen; `?employee_id=`, `?client=` → `TestMCPServerEventsAndInventory`
 - [ ] MCP +20 if not in the policy's `allowed_mcp_servers`, +20 if a secret is in its config: needs both in the
       contract (policy field, a flag on `mcp`) and the agent to send the flag. Agent team.
-- [ ] Tell the DB team: migration 003's comment lists `mcp` fields (command, package, env names, secret flag)
+- [x] (in the team doc) Tell the DB team: migration 003's comment lists `mcp` fields (command, package, env names, secret flag)
       that aren't in the contract (client, name, transport, target). Harmless (JSONB), but misleading.
 
 ## P4 · Ship (Thu 19)
 
-- [ ] Fresh clone `docker compose up --build` on a clean Linux VM
-- [ ] Server section of the README: endpoints, env vars, scoring table
+- [x] `scripts/fresh-clone-check.sh`: clone, build with no cache and no `.env`, 15 checks (health, dashboard,
+      seed, sensor round trip, scoring, CSV, no secrets in logs). 15/15 under podman on Mon 16
+- [ ] Run it on a clean Linux VM with Docker (Thu)
+- [x] Server section of the README: run, settings, endpoints, scoring table, privacy and retention, jobs
