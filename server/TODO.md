@@ -8,15 +8,29 @@ the `→ tests/...` note on each line says where they live.
 Where the plan says we should be: **Sat 14** migrations, register, heartbeat, ingest ·
 **Sun 15** scoring, alerts, policy resolver · **Mon 16** first end-to-end run (agent + extension → dashboard).
 
-## Status (Mon 16 Nov)
+## Status (end of Mon 16 Nov)
 
-- **Done:** P0, P1 (sensor API), P2 (dashboard API), P3 part 1 (merged); P3 part 2 on branch
-  `server/p3-tools-and-catalog`: tool ratings, catalog, account, shadow AI, silent sensors, login (D4).
-- **Tests:** 104 in `server/tests/`, all passing, also with `-race`.
-- **`mcp_server`** events, `person_name`/`phone` and `GET /api/mcp-servers`: done on branch `server/mcp-servers`.
-- **Next:** P4 (fresh-clone test, README). MCP's +20s wait for the agent team (allowed list, secret flag).
-  Still open with the team: D3 enroll code.
-- **Routes live:** every path in `contract/openapi.yaml`.
+- **Server: everything planned through P4's docs is done and on `main`** (P0–P3, MCP, D3, D4 behind a
+  flag, demo keepalive, README server section, fresh-clone script). Every path in `contract/openapi.yaml` exists.
+- **Tests:** 114 in `server/tests/`, all passing, also with `-race`. `scripts/fresh-clone-check.sh`: 15/15
+  under podman (needs a re-run: the demo services and the 51st employee changed since).
+- **Full demo stack verified under podman:** `demo-linux-01` (agent T25) registers as Demo Workstation, its
+  proxy blocks card/IBAN/API-key prompts to Mock AI (traffic-gen: 5 tp, 6 tn, 0 fp/fn after 11 prompts),
+  events and alerts reach the dashboard; 45 seeded laptops shown online, labelled as simulated.
+
+### Waiting on others (nothing server-side blocks them)
+
+| Who | What | Where |
+|---|---|---|
+| **Steve** | **AI tools rating dropdown is broken on `main`** (sends `risk_rating`, now a 400): switch to the three attributes + `rating_reasons`. Then the rest of his list (account, shadow AI, MCP page, `person_name`/`phone`, allow list, login page) | `dashboard/docs/REVIEW_2026-11-16.md`; `npm run types` first |
+| **Evgenii (agent)** | T26: our `agent/d3-enroll-code` adopted (A108). T24 agent part (`allowed`/`has_secret`) ready. Replace the compose mount of `contract/examples` with a proper fix in `agent/Dockerfile` | `agent/docs/TASKS.md` |
+| **Marios (EDR)** | review `edr/d3-enroll-code` (noted in `edr/docs/HANDOFF.md` as a task to card) | branch |
+| **DB team** | `docs/DATABASE.md` (compose points to it, missing); migration 003's comment lists `mcp` fields that aren't in the contract | `docs/SERVER_CHANGES_2026-11-16.md` |
+| **Everyone, Thu** | `scripts/fresh-clone-check.sh` on a clean Linux VM with Docker | P4 |
+
+### Decisions still to take together
+- When to set `ENROLL_CODE` (after the sensors send it) and `DASHBOARD_LOGIN=on` (after the login page).
+- `SEED_DEMO` stays `true` for the judges' demo; `false` for anything real (README).
 
 ## Progress log
 
@@ -25,6 +39,10 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
 | Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |
+| Mon 16 | Compose: `agent-headless` gets `USER=demo` (A105) and a read-only mount of `contract/examples` (it crash-looped without it) | full stack under podman after `down -v`: `demo-linux-01` online as Demo Workstation (policy block), traffic-gen 5 tp / 6 tn / 0 fp / 0 fn, 5 blocked events with alerts and masked snippets |
+| Mon 16 | DEMO ONLY keepalive for the seed's laptops (`demo_status`, migration 010, labelled "demo seed: status simulated"); Demo Workstation employee with a block policy (A105) | 114 tests; live: 45 online labelled, 5 offline on purpose, a real sensor untouched, Overview 45/51 |
+| Mon 16 | MCP scoring aligned with the agent team's T24 (`allowed`, `has_secret`; list optional), Mock AI in the catalog (migration 009, A102) | 112 tests; contract identical to their draft but for "PUT keeps the list" |
+| Mon 16 | P4 docs: README server section, `scripts/fresh-clone-check.sh`, team changes doc | fresh-clone check 15/15 under podman (no cache, no `.env`) |
 | Mon 16 | D3 enrollment code; MCP scoring per the doc (allow list in the policy, secret flag, client tool risk; Claude Desktop/Code, VS Code in the catalog) | 111 tests, all pass with `-race` |
 | Mon 16 | MCP: `mcp_server` events stored and scored, `person_name`/`phone` weights + name bonus, `GET /api/mcp-servers` | 106 tests (2 new, several extended); live container accepts the contract's `mcp_server` example (rejected before) and lists it in the inventory |
 | Mon 16 | P3 part 2 (contract first for each): computed tool ratings, 104-tool catalog, account, shadow AI, silent sensors, dashboard login + pseudonyms + reveal | 104 tests (11 new), all pass with `-race`; mutation checks (shadow domain rule, silent dedupe, event pseudonyms, name search) each fail their test; live container with `DASHBOARD_LOGIN=on`: 401 without cookie, demo reviewer signs in through nginx, employees as `emp-xxxx`, reveal returns the name and logs it |
@@ -183,8 +201,8 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] D3 enrollment code (contract first): optional `ENROLL_CODE`; register needs `enroll_code` when set (401),
       constant-time compare, wrong codes limited per client IP (`ratelimit.Attempts`, shared with login)
       → `TestRegisterEnrollmentCode`, `TestAttempts`
-- [ ] Sensors send `enroll_code`: branches `agent/d3-enroll-code` (Evgenii) and `edr/d3-enroll-code` (Marios),
-      pushed, not merged. The extension isn't in the repo yet
+- [~] Sensors send `enroll_code`: `agent/d3-enroll-code` adopted by the agent team as T26 (A108);
+      `edr/d3-enroll-code` waiting for Marios. The extension isn't in the repo yet
 
 ## MCP servers and tier-2 categories (Mon 16, after P3)
 
@@ -208,5 +226,6 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 
 - [x] `scripts/fresh-clone-check.sh`: clone, build with no cache and no `.env`, 15 checks (health, dashboard,
       seed, sensor round trip, scoring, CSV, no secrets in logs). 15/15 under podman on Mon 16
+- [ ] Re-run `scripts/fresh-clone-check.sh` locally (demo services and the 51st employee landed since 15/15)
 - [ ] Run it on a clean Linux VM with Docker (Thu)
 - [x] Server section of the README: run, settings, endpoints, scoring table, privacy and retention, jobs
