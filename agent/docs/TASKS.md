@@ -878,7 +878,7 @@ def pac_for(get_policy: Callable[[], dict | None]) -> str
 
 **Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T7a-redact`.
 **Files:** `agent/panopticon_agent/redact.py` (new), `agent/tests/test_redact.py` (new).
-**Relies on:** A62 (token, replace + rescan), A27 (`scan()` already drops overlaps), `Match` from `dlp/__init__.py`.
+**Relies on:** A62 (token, replace + rescan), A70 (two body forms only), A27 (`scan()` already drops overlaps), `Match` from `dlp/__init__.py`.
 **Why first:** T7b (proxy) and T9 (local scan API) both use these two functions, so they must agree on the token.
 
 **Interface:**
@@ -901,8 +901,8 @@ def mask_text(text: str, matches: list[Match]) -> str
 def redact_body(body: str, text: str, matches: list[Match]) -> str
     # body: the decoded request body (proxy_addon.read_body). text: body_text(...) of it,
     # which the matches point into. For each match, raw = text[m.start:m.end]; the body
-    # forms tried, in this order: raw, urllib.parse.quote_plus(raw) (form bodies),
-    # json.dumps(raw)[1:-1] (JSON-escaped). Every occurrence of the first form found is
+    # forms tried, in this order: raw, urllib.parse.quote_plus(raw) (form bodies).
+    # (A70: the JSON-escaped form was dropped). Every occurrence of the first form found is
     # replaced with token(m.category). None found -> RedactFailed. No matches -> body unchanged.
 ```
 
@@ -919,7 +919,6 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str
 | `test_redact_body_json_value` | body `{"prompt": "pay 4111111111111111 now"}`, text from `body_text("application/json", body)` | `json.loads` of the result gives `"pay [REDACTED:credit_card] now"` |
 | `test_redact_body_every_occurrence` | the same card twice in the body | both replaced; `4111` not in the result |
 | `test_redact_body_form_encoded_value` | body `q=card+4111+1111+1111+1111`, text from `body_text("application/x-www-form-urlencoded", body)` | `"q=card+[REDACTED:credit_card]"` |
-| `test_redact_body_json_escaped_value` | JSON body whose string holds `a/b@example.com` written as `a\/b@example.com` | the escaped form is replaced; `example.com` not in the result |
 | `test_redact_body_value_not_found_raises` | JSON body with the card written as `4111111111111111` | `RedactFailed` |
 | `test_redact_failed_message_has_no_value` | the case above | `"4111" not in str(exc)` and not in `repr(exc)` |
 | `test_redact_body_without_matches_unchanged` | any body, `[]` | the body, unchanged |
