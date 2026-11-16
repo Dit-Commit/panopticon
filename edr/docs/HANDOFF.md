@@ -45,5 +45,6 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - Loops die with the advisor session: on a new session check `herdr agent list` for `blocked` agents, approve safe prompts, restart loops by absolute path.
 
 ## Data and VM
-- `edr/recordings/`: 223 runs, incl. the Mon-night open-network batch and its 13 re-runs (all ok). No agent-sim recordings yet. Never in git.
-- VM `panopticon` stopped; snapshot `pre-night-open-sun15`. Night clones destroyed. Clone `s1-spike` running (S1).
+- `edr/recordings/`: 316 runs (Mon 16 night: +30 hardneg-tue, +24 sim-tue, +3 ollama-run-b*). Never in git. `_discarded/` holds 3 bad Ollama recordings.
+- Clones `sim-1` (node installed; snapshot `pre-tue-hardneg`) and `sim-2` (Ollama installed but disabled, canaries planted; snapshots `pre-tue-ollama`, `pre-tue2-ollama-installed`): both stopped. Scripts: `.advisor/tools/night-tue*.sh`.
+- VM `panopticon` (base) stopped; snapshots `desktop-mon16`, `pre-desktop-mon16`.
