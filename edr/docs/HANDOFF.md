@@ -9,7 +9,7 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 **Landed on main:** T24, T30, T36, T37, T39a, T40. Decisions up to E125; Q-70 open. Quizzes deferred until after Fri 20 (Q&A goes in JUDGE-QA.md; still ask before landing).
 
 **In flight (Tue 17 ~00:35):** all four fix rounds implemented (Hydrogen); **Claude reviews start by themselves at 02:01** (`.advisor/tools/start-0201.sh`, log `logs/start-0201.log`; prompts `prompts/T26-rereview`, `T38-review3`, `T25-review2`, `T42-review2`). Approve loops start with them.
-- **T26**: squashed onto main as `edr/T26-on-main` b14fa87 (original branch sat on old T24); full suite on main run by advisor (check). Fix 5bcb27e, advisor test fix 3f339ed.
+- **T26**: squashed onto main as `edr/T26-on-main` b14fa87 (original branch sat on old T24); full suite on main **561 passed, 0 failed** (the 9 "pre-existing" failures came from the stale base). Fix 5bcb27e, advisor test fix 3f339ed.
 - **T38** fix round 2: 5eb3b2d (tests a4c64f8, advisor ff523bd). 1 full-suite failure (ollama-run-b*) expected to pass on main (branch predates T40): check after rebase.
 - **T25** fix round: a9c6fc1, 561/561 (advisor test fix 6f1ac4e). Known gap E125 → T44.
 - **T42** fix round: 3b76e7e (advisor helper fix 61a7f16), implementer full suite clean after the fix.
