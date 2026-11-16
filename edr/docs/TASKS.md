@@ -16,6 +16,7 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T40b | wire the live GGUF magic check | core | **rows waiting for Marios** (card below) |
 | T39b | wire the freeze (E106) | core | ready (T24, T30 landed); first to cut |
 | T41 | `/proc` vs Tracee side by side (T30 acceptance) | tooling | card next |
+| T44 | canary manifest path separate from sensor state (E125) | glue | rows approved (advisor); after T42 + T25 land |
 | T43 | EDR sends `enroll_code` (D3) | glue | Dimitris's proposal on `edr/T43-enroll-code` (00d602e), 27/27 on 3.11, advisor reviewed; **ready to land on Marios's OK** |
 | T15 | realism report | tooling | fix round f9d29b2; re-review pending (Argon out of quota) |
 | T28 | long agy tasks | tooling | not started; superseded by Q-70 Claude Code batch if (B) |
@@ -693,6 +694,16 @@ Dimitris's proposal `origin/edr/d3-enroll-code` (2a8da73), cherry-picked onto `e
 | `test_reader_reads_at_most_8_bytes` | the real reader on a large temp file | returns ≤ 8 bytes |
 | `test_ipv4_mapped_loopback_is_local_ai` | connect to `::ffff:127.0.0.1:11434` | `local_ai` signal (same as `127.0.0.1`) |
 | `test_absolute_ollama_blob_path` | open of `/usr/share/ollama/.ollama/models/blobs/sha256-<64 hex>` | matches the blob rule (the path seen in `ollama-run-b*`) |
+
+## T44: canary manifest path separate from sensor state (glue; advisor approves rows, E76; E125; after T42 and T25 land)
+Files: `sentinel_edr/settings.py` (`canary_manifest`), `sentinel_edr/__main__.py` (`run` uses it in live modes), `edr/compose.yaml`, `edr/demo/agent-sim/loop.sh`, `edr/README.md`, tests.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_canary_manifest_defaults_to_state_dir` | no env | `<state_dir>/canaries.json` |
+| `test_canary_manifest_env_overrides` | `SENTINEL_EDR_CANARY_MANIFEST=/x/c.json` | live `run` passes `/x/c.json` to the pipeline; replay passes none |
+| `test_edr_state_private_and_writable` | compose | `edr` has its own named volume at its state dir, not mounted in agent-sim, not `:ro` |
+| `test_manifest_volume_read_only_in_edr` | compose | `canary-state` at `/var/lib/sentinel-canaries`: read-write in agent-sim (plants there), `:ro` in edr; edr's `SENTINEL_EDR_CANARY_MANIFEST` points into it |
 
 ## T26 fix round (core; Sonnet review of 88c02f4, Mon 16 ~22:55; E118, E120, E121)
 Rows approved by Marios Mon 16 ~23:40. `assign_split`: class `agent` → tune if bucket < 50 else report (not `bucket % 2`: all four hashes are even); agy → tune; drop `calibration`. False alarms count only E121's types and print the rule; headline = report split (E120), hand recordings on their own line. Plus review findings 4-7 (host-hours from meta start/end, warn on dropped detections, delay clamp only above -1 s with n of m, cost labelled replay speed and peak RSS).
