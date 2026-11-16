@@ -8,9 +8,11 @@ returning an object with .text, .scanned and .kind (T12 is not merged yet).
 No test starts serve_localscan() or opens a socket.
 """
 
+import io
 import json
 import logging
 from dataclasses import dataclass
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -254,3 +256,93 @@ def test_nothing_logged_has_content(caplog: pytest.LogCaptureFixture):
 def test_listens_on_loopback_8897():
     assert localscan.LOCALSCAN_HOST == "127.0.0.1"
     assert localscan.LOCALSCAN_PORT == 8897
+
+
+# --- Fix round (T9 review and A76) ---
+
+
+def test_read_body_negative_length():
+    headers = Message()
+    headers["Content-Length"] = "-5"
+    with pytest.raises(localscan.BadRequest):
+        localscan.read_body(headers, io.BytesIO(b""), 100)
+
+
+def test_read_body_non_numeric_length():
+    headers = Message()
+    headers["Content-Length"] = "abc"
+    with pytest.raises(localscan.BadRequest):
+        localscan.read_body(headers, io.BytesIO(b""), 100)
+
+
+def test_read_body_repeated_length():
+    headers = Message()
+    headers["Content-Length"] = "5"
+    headers["Content-Length"] = "5"
+    with pytest.raises(localscan.BadRequest):
+        localscan.read_body(headers, io.BytesIO(b"hello"), 100)
+
+
+def test_read_body_chunked():
+    headers = Message()
+    headers["Transfer-Encoding"] = "chunked"
+    with pytest.raises(localscan.BadRequest):
+        localscan.read_body(headers, io.BytesIO(b"0\r\n\r\n"), 100)
+
+
+def test_read_body_truncated():
+    headers = Message()
+    headers["Content-Length"] = "10"
+    with pytest.raises(localscan.BadRequest):
+        localscan.read_body(headers, io.BytesIO(b"abcd"), 100)
+
+
+def test_read_body_missing_length_is_empty():
+    headers = Message()
+    assert localscan.read_body(headers, io.BytesIO(b""), 100) == b""
+
+
+def test_read_body_over_limit_reads_limit_plus_one():
+    headers = Message()
+    headers["Content-Length"] = "100"
+    data = localscan.read_body(headers, io.BytesIO(b"x" * 100), 10)
+    assert data == b"x" * 11
+
+
+def test_two_origin_headers_count_as_none():
+    headers = Message()
+    headers["Origin"] = "https://chatgpt.com"
+    headers["Origin"] = ALLOWED_ORIGIN
+    assert localscan.single_header(headers, "Origin") is None
+
+
+def test_handler_timeout_is_ten_seconds():
+    assert localscan.LocalScanHandler.timeout == 10
+
+
+def test_errors_carry_cors_for_allowed_origin():
+    bad_json_status, bad_json_headers, _ = _call("POST", "/scan", b"{bad")
+    assert bad_json_status == 400
+    assert _lower_headers(bad_json_headers)["access-control-allow-origin"] == ALLOWED_ORIGIN
+
+    oversized = b"x" * (localscan.MAX_TEXT_BYTES + 1)
+    too_big_status, too_big_headers, _ = _call("POST", "/scan", oversized)
+    assert too_big_status == 413
+    assert _lower_headers(too_big_headers)["access-control-allow-origin"] == ALLOWED_ORIGIN
+
+    no_policy_status, no_policy_headers, _ = _call(
+        "POST", "/scan", b'{"text": "hello"}', policy=None
+    )
+    assert no_policy_status == 503
+    assert _lower_headers(no_policy_headers)["access-control-allow-origin"] == ALLOWED_ORIGIN
+
+
+def test_forbidden_has_no_cors():
+    status, resp_headers, _ = _call(
+        "POST",
+        "/scan",
+        b'{"text": "hello"}',
+        origin="chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    )
+    assert status == 403
+    assert "access-control-allow-origin" not in _lower_headers(resp_headers)
