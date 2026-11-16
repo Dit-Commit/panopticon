@@ -9,10 +9,21 @@ are ever read.
 """
 
 import json
+import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from panopticon_agent.mcp_scan import (
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+
+# contract/ is not a Python package, so its folder goes on the path to import validate.py
+sys.path.insert(0, str(REPO / "contract"))
+from validate import validator_for  # noqa: E402
+
+from panopticon_agent import mcp_scan  # noqa: E402
+from panopticon_agent.mcp_scan import (  # noqa: E402
     McpServer,
     McpWatch,
     config_paths,
@@ -194,3 +205,120 @@ def test_empty_command_falls_back_to_url():
     data = {"mcpServers": {"r": {"command": "", "url": "https://mcp.example.com/x"}}}
     result = parse_config("Claude Desktop", data)
     assert result == [McpServer("Claude Desktop", "r", "http", "mcp.example.com")]
+
+
+# --- T19: MCP project folders and the final mcp_server event ---
+
+
+def test_finds_project_files(tmp_path: Path):
+    root = tmp_path / "code"
+    f1 = root / "app" / ".mcp.json"
+    f2 = root / "web" / ".cursor" / "mcp.json"
+    f3 = root / "x" / ".vscode" / "mcp.json"
+    for path in (f1, f2, f3):
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+
+    found = mcp_scan.project_config_paths([root])
+    assert set(found) == {
+        ("Claude Code", f1),
+        ("Cursor", f2),
+        ("VS Code", f3),
+    }
+    assert len(found) == 3
+
+
+def test_depth_limit(tmp_path: Path):
+    root = tmp_path / "code"
+    too_deep = root / "a" / "b" / "c" / "d" / ".mcp.json"
+    too_deep.parent.mkdir(parents=True)
+    too_deep.write_text("{}")
+
+    assert mcp_scan.project_config_paths([root]) == []
+
+
+def test_skips_node_modules_git_venv_hidden(tmp_path: Path):
+    root = tmp_path / "code"
+    for folder in ("node_modules", ".git", ".venv", ".cache"):
+        target = root / "app" / folder / ".mcp.json"
+        target.parent.mkdir(parents=True)
+        target.write_text("{}")
+
+    assert mcp_scan.project_config_paths([root]) == []
+
+
+def test_does_not_follow_symlinks(tmp_path: Path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ".mcp.json").write_text("{}")
+
+    root = tmp_path / "code"
+    root.mkdir()
+    (root / "linked").symlink_to(outside, target_is_directory=True)
+
+    assert mcp_scan.project_config_paths([root]) == []
+
+
+def test_folder_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    root = tmp_path / "code"
+    root.mkdir()
+    for i in range(2100):
+        (root / f"proj_{i:04d}").mkdir()
+    (root / "proj_2099" / ".mcp.json").write_text("{}")
+
+    visited = 0
+    real_scandir = os.scandir
+    real_listdir = os.listdir
+
+    def counted_scandir(path="."):
+        nonlocal visited
+        visited += 1
+        return real_scandir(path)
+
+    def counted_listdir(path="."):
+        nonlocal visited
+        visited += 1
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "scandir", counted_scandir)
+    monkeypatch.setattr(os, "listdir", counted_listdir)
+
+    mcp_scan.project_config_paths([root])
+    assert 0 < visited <= mcp_scan.MAX_FOLDERS
+
+
+def test_default_code_dirs_only_existing(tmp_path: Path):
+    (tmp_path / "code").mkdir()
+    (tmp_path / "src").mkdir()
+
+    assert mcp_scan.default_code_dirs(tmp_path) == [
+        tmp_path / "code",
+        tmp_path / "src",
+    ]
+
+
+def test_project_servers_parsed(tmp_path: Path):
+    root = tmp_path / "code"
+    app = root / "app"
+    app.mkdir(parents=True)
+    (app / ".mcp.json").write_text(json.dumps({"mcpServers": {"fs": {"command": "npx"}}}))
+
+    paths = mcp_scan.project_config_paths([root])
+    assert scan(paths) == [McpServer("Claude Code", "fs", "stdio", "npx")]
+
+
+def test_mcp_event_validates_against_contract():
+    common = json.loads((REPO / "contract/schemas/common.schema.json").read_text())
+    if "mcp_server" not in common["$defs"]["event_type"]["enum"]:
+        pytest.skip("contract schema does not yet include mcp_server")
+
+    validator = validator_for("agent-event.schema.json")
+    server = McpServer("Claude Code", "fs", "stdio", "npx")
+    event = mcp_event(
+        agent_id=AGENT_ID,
+        policy_version=1,
+        server=server,
+        event_id="11111111-2222-4333-8444-555555555555",
+        occurred_at=datetime(2026, 11, 16, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    validator.validate(event)
