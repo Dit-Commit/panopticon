@@ -42,6 +42,14 @@ send an mcp_server event only with --send-mcp-events (A84) and once registered
 (A42); otherwise a change is logged as a count per client, never a server name,
 command or URL. The MCP scan reads the clients' global files and the project files
 under --code-dir (A83).
+
+--upstream-ca FILE (T25, A100) is for the Compose demo only: mitmproxy then trusts
+that one PEM file (the demo mock-ai's self-signed certificate) when it checks the
+AI server's certificate, through its option ssl_verify_upstream_trusted_ca.
+Verification stays on; ssl_insecure is never set. With the flag, that file
+replaces mitmproxy's default trust list (certifi) instead of adding to it
+(net/tls.py, create_proxy_server_context: certifi is used only when no CA file
+or folder is given; venv source, mitmproxy 12.3.1), so it is not for a laptop.
 """
 import argparse
 import asyncio
@@ -142,6 +150,8 @@ class Config:
     code_dirs: tuple[Path, ...] = ()
     # Queue mcp_server events (A84); off until the server accepts them
     send_mcp_events: bool = False
+    # Extra CA file for the AI server's certificate (A100, T25 demo); None = mitmproxy's default
+    upstream_ca: Path | None = None
 
 
 def _extension_id(value: str) -> str:
@@ -153,6 +163,18 @@ def _extension_id(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("must not be empty")
     return value
+
+
+def _upstream_ca(value: str) -> Path:
+    """argparse type for --upstream-ca: an empty path is refused (T25 review).
+
+    Path("") is Path("."), the current folder: mitmproxy would only fail on the
+    first upstream TLS connection, far from the mistake (an unset shell variable).
+    Checked: `Path("") == Path(".")` in Python 3.11+. Sure.
+    """
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return Path(value)
 
 
 def parse_args(argv: list[str]) -> Config:
@@ -177,6 +199,9 @@ def parse_args(argv: list[str]) -> Config:
     parser.add_argument("--send-mcp-events", action="store_true",
                         help="send an event for each new or changed MCP server (A84); "
                              "off by default until the server accepts them")
+    parser.add_argument("--upstream-ca", type=_upstream_ca, default=None, metavar="FILE",
+                        help="PEM file mitmproxy trusts for the AI server's certificate, "
+                             "instead of the usual CA list. Demo only (T25, A100)")
     # Optional positional, so `python -m panopticon_agent [flags]` still means "run".
     parser.add_argument("command", nargs="?", default="run",
                         choices=["run", "install", "uninstall"],
@@ -193,7 +218,7 @@ def parse_args(argv: list[str]) -> Config:
     return Config(server_url=args.server, data_dir=data_dir,
                   fallback_policy_path=args.fallback_policy, command=args.command,
                   extension_ids=tuple(args.extension_ids), code_dirs=tuple(code_dirs),
-                  send_mcp_events=args.send_mcp_events)
+                  send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca)
 
 
 # --- wiring ---
@@ -218,12 +243,14 @@ class Agent:
     """Everything wired, nothing started."""
 
     def __init__(self, *, outbox: EventQueue, sync: Sync, addon: PanopticonAddon | None,
-                 fallback_policy: dict | None, tier2: Tier2 | None = None) -> None:
+                 fallback_policy: dict | None, tier2: Tier2 | None = None,
+                 upstream_ca: Path | None = None) -> None:
         self.outbox = outbox
         self.sync = sync
         self.addon = addon
         self.tier2 = tier2
         self._fallback_policy = fallback_policy
+        self._upstream_ca = upstream_ca
         # A92: run_proxy sets stop_proxy once mitmproxy is built; None before.
         # _stop_requested remembers a stop that came before that, so it is not lost.
         self._lock = threading.Lock()
@@ -267,8 +294,18 @@ class Agent:
         return policy if policy is not None else self._fallback_policy
 
     def proxy_options(self) -> dict[str, Any]:
-        """mitmproxy options: loopback only, fixed port (A2)."""
-        return {"listen_host": PROXY_HOST, "listen_port": PROXY_PORT}
+        """mitmproxy options: loopback only, fixed port (A2), plus the demo CA (A100).
+
+        ssl_verify_upstream_trusted_ca is a mitmproxy option of type Optional[str],
+        "Path to a PEM formatted trusted CA certificate" (options.py; venv source,
+        mitmproxy 12.3.1). The file is read on the first upstream TLS connection, not
+        here (net/tls.py loads it in create_proxy_server_context, which is cached per
+        path). Sure (source), not run live. ssl_insecure is never set (A100).
+        """
+        options: dict[str, Any] = {"listen_host": PROXY_HOST, "listen_port": PROXY_PORT}
+        if self._upstream_ca is not None:
+            options["ssl_verify_upstream_trusted_ca"] = str(self._upstream_ca)
+        return options
 
 
 def build_agent(config: Config) -> Agent:
@@ -287,7 +324,8 @@ def build_agent(config: Config) -> Agent:
     sync = Sync(server_url=config.server_url, state_path=data_dir / STATE_FILE, outbox=outbox)
     fallback = load_fallback_policy(config.fallback_policy_path)
     tier2 = Tier2()
-    agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback, tier2=tier2)
+    agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback, tier2=tier2,
+                  upstream_ca=config.upstream_ca)
     agent.addon = PanopticonAddon(
         sync=sync, outbox=outbox, fallback_policy=fallback,
         notify=tray.Notifier(get_policy=agent.current_policy),
