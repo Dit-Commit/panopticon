@@ -1,11 +1,17 @@
-"""Entry point: `python -m panopticon_agent` starts the whole agent in one process (T13).
+"""Entry point: `python -m panopticon_agent` starts the whole agent in one process (T13, T15).
 
-What runs, and in which thread (A55):
+What runs, and in which thread (A55, extended in T15):
 - main thread: mitmproxy's asyncio loop (DumpMaster embedded, A41) on 127.0.0.1:8899
-  with our PanopticonAddon;
+  with our PanopticonAddon. The addon shows notices through tray.Notifier (T8, A63)
+  and names the client process of each connection through proc.py (T11a, A65);
 - a daemon thread: the sync loop, calling Sync.tick() every TICK_SECONDS (A35, B26);
 - the PAC server's own thread on 127.0.0.1:8898, building proxy.pac from the
-  current policy on every request (A52).
+  current policy on every request (A52);
+- the local scan API's own thread on 127.0.0.1:8897 for the browser extension (T9),
+  started only when at least one --extension-id is given (A67);
+- a daemon thread: the scanner loop, calling scanner_tick() at start and then every
+  SCAN_EVERY seconds: exposed local AI servers (T11b) and MCP servers (T11c).
+SIGINT/SIGTERM end the proxy; then every other part is stopped.
 
 Why it is built this way:
 - One EventQueue and one Sync are shared by the addon and the sync loop, so the
@@ -21,7 +27,11 @@ Two more subcommands (T10, A57): `install` / `uninstall` set and undo the system
 proxy and the CA trust once, through osconf; they never start the proxy or the PAC
 server. The default run never touches OS settings.
 
-Not here: the tray (T8), process names (T11).
+Local AI events are queued only once the agent is registered (A42). MCP servers
+send no event until the contract has one (A64, A84): a change is logged as a count
+per client, never a server name, command or URL.
+
+Not here: a tray icon (A82, later task).
 """
 import argparse
 import asyncio
@@ -37,7 +47,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from panopticon_agent import osconf, pac
+from panopticon_agent import local_ai, localscan, mcp_scan, osconf, pac, proc, tray
+from panopticon_agent.events import local_ai_event
+from panopticon_agent.local_ai import Listener, LocalAIWatch
+from panopticon_agent.localscan import serve_localscan
+from panopticon_agent.mcp_scan import McpWatch
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.proxy_addon import EXAMPLE_POLICY_FILE, PanopticonAddon
 from panopticon_agent.sync import HTTP_TIMEOUT, SERVER_URL_DEFAULT, Sync
@@ -54,6 +68,10 @@ TICK_SECONDS = 1.0
 # HTTP call that takes up to HTTP_TIMEOUT (sync.py); one interval on top. Ours.
 # The thread is a daemon, so the process still exits if it is not done by then.
 JOIN_SECONDS = HTTP_TIMEOUT + TICK_SECONDS
+
+# How often the local AI and MCP scans run: architecture doc, local_ai.py and
+# mcp_scan.py rows ("every 5 min"). Sure that the doc says so.
+SCAN_EVERY = 300.0
 
 # File names inside the data folder (A33: state.json; T4: outbox.db). Ours.
 STATE_FILE = "state.json"
@@ -107,6 +125,8 @@ class Config:
     data_dir: Path
     fallback_policy_path: Path | None
     command: str = "run"  # "run" (default), "install" or "uninstall" (T10)
+    # Browser extension ids allowed to call the local scan API (A67); empty = API off
+    extension_ids: tuple[str, ...] = ()
 
 
 def parse_args(argv: list[str]) -> Config:
@@ -119,6 +139,10 @@ def parse_args(argv: list[str]) -> Config:
                         help="folder for state.json and outbox.db (default: per-OS user data folder)")
     parser.add_argument("--fallback-policy", type=Path, default=EXAMPLE_POLICY_FILE,
                         help="policy used until the server sends one (default: the contract example)")
+    parser.add_argument("--extension-id", action="append", default=[], dest="extension_ids",
+                        metavar="ID",
+                        help="Chrome extension id allowed to use the local scan API on "
+                             "127.0.0.1:8897; repeatable. Without it the API is not started (A67)")
     # Optional positional, so `python -m panopticon_agent [flags]` still means "run".
     parser.add_argument("command", nargs="?", default="run",
                         choices=["run", "install", "uninstall"],
@@ -129,7 +153,8 @@ def parse_args(argv: list[str]) -> Config:
     if data_dir is None:
         data_dir = default_data_dir(platform.system(), Path.home(), os.environ)
     return Config(server_url=args.server, data_dir=data_dir,
-                  fallback_policy_path=args.fallback_policy, command=args.command)
+                  fallback_policy_path=args.fallback_policy, command=args.command,
+                  extension_ids=tuple(args.extension_ids))
 
 
 # --- wiring ---
@@ -153,7 +178,7 @@ def load_fallback_policy(path: Path | None) -> dict | None:
 class Agent:
     """Everything wired, nothing started."""
 
-    def __init__(self, *, outbox: EventQueue, sync: Sync, addon: PanopticonAddon,
+    def __init__(self, *, outbox: EventQueue, sync: Sync, addon: PanopticonAddon | None,
                  fallback_policy: dict | None) -> None:
         self.outbox = outbox
         self.sync = sync
@@ -171,13 +196,23 @@ class Agent:
 
 
 def build_agent(config: Config) -> Agent:
-    """One outbox, one Sync, one addon sharing both (A29, A33, A41)."""
+    """One outbox, one Sync, one addon sharing both (A29, A33, A41).
+
+    The addon gets the notifier (T8), which reads the current policy for its coach
+    text, and the process lookup (T11a). The Agent is made first so the notifier can
+    be handed agent.current_policy: the same policy rule everywhere.
+    """
     data_dir = ensure_data_dir(config.data_dir)
     outbox = EventQueue(data_dir / OUTBOX_FILE)
     sync = Sync(server_url=config.server_url, state_path=data_dir / STATE_FILE, outbox=outbox)
     fallback = load_fallback_policy(config.fallback_policy_path)
-    addon = PanopticonAddon(sync=sync, outbox=outbox, fallback_policy=fallback)
-    return Agent(outbox=outbox, sync=sync, addon=addon, fallback_policy=fallback)
+    agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback)
+    agent.addon = PanopticonAddon(
+        sync=sync, outbox=outbox, fallback_policy=fallback,
+        notify=tray.Notifier(get_policy=agent.current_policy),
+        process_for_port=proc.process_for_port,
+    )
+    return agent
 
 
 # --- the three running parts ---
@@ -199,6 +234,63 @@ def run_sync_loop(sync: Any, stop: threading.Event, *, interval: float = TICK_SE
         except Exception as exc:  # noqa: BLE001 - B26: the loop must go on
             logger.warning("sync tick failed: %s", type(exc).__name__)
         if wait(interval):
+            break
+
+
+def scanner_tick(*, sync: Any, outbox: Any, local_watch: LocalAIWatch, mcp_watch: McpWatch,
+                 list_listeners: Callable[[], list[Listener]],
+                 mcp_paths: list[tuple[str, Path]]) -> None:
+    """One round of the local AI scan and the MCP scan. Never raises.
+
+    The two parts have their own try/except, so a failing local AI scan still lets
+    the MCP scan run. Only an exception's class is logged: its message could name a
+    process, a path or a command line.
+
+    Local AI (T11b, A65): one local_ai_exposed event per new exposure. Before
+    register (no agent_id or no policy) nothing is scanned at all (A42), so the
+    watch remembers nothing yet and an exposure found before register is still
+    reported once the agent is registered.
+
+    MCP (T11c): no event until the contract has one (A64, A84). When the servers
+    change, one line per client with its number of servers, nothing else: the
+    server names and commands may say what the employee works on.
+    """
+    try:
+        agent_id = sync.agent_id
+        policy = sync.policy
+        if agent_id is None or policy is None:
+            logger.debug("local AI scan skipped: agent not registered")
+        else:
+            for exposure in local_watch.new_exposures(list_listeners()):
+                outbox.put(local_ai_event(agent_id=agent_id,
+                                          policy_version=policy["policy_version"],
+                                          exposure=exposure))
+                logger.info("local AI server exposed: %s on port %d",
+                            exposure.server, exposure.port)
+    except Exception as exc:  # noqa: BLE001 - the scanner loop must go on
+        logger.warning("local AI scan failed: %s", type(exc).__name__)
+
+    try:
+        servers = mcp_scan.scan(mcp_paths)
+        changed = mcp_watch.changes(servers)
+        for client in sorted({s.client for s in changed}):
+            # Client is one of our own fixed labels (mcp_scan.config_paths), not file content.
+            count = sum(1 for s in servers if s.client == client)
+            logger.info("%s: %d MCP servers", client, count)
+    except Exception as exc:  # noqa: BLE001 - the scanner loop must go on
+        logger.warning("MCP scan failed: %s", type(exc).__name__)
+
+
+def run_scanner_loop(tick: Callable[[], None], stop: threading.Event, *,
+                     interval: float = SCAN_EVERY) -> None:
+    """Call tick() at once and then every `interval` seconds until `stop` is set.
+
+    tick is scanner_tick with its arguments bound; it never raises, so no
+    try/except here.
+    """
+    while not stop.is_set():
+        tick()
+        if stop.wait(interval):
             break
 
 
@@ -283,13 +375,18 @@ def run_osconf(config: Config) -> int:
 def main(argv: list[str] | None = None, *,
          serve_pac: Callable[[Callable[[], dict | None]], Any] = pac.serve_pac,
          run_proxy: Callable[[Agent], None] = run_proxy) -> int:
-    """Build, start the PAC server and the sync loop, run the proxy until stopped.
+    """Build, start the PAC server, the local scan API (if any extension id), the
+    sync loop and the scanner loop, run the proxy until stopped.
 
     `install` / `uninstall` go to run_osconf() instead and start nothing (T10).
 
     Whatever ends the proxy (a normal return after SIGTERM/SIGINT, or Ctrl+C as
-    KeyboardInterrupt) the sync thread is stopped and joined and the PAC server shut
-    down. Returns 0. A startup error in mitmproxy (SystemExit) still runs the clean-up.
+    KeyboardInterrupt) both threads are stopped and joined and the PAC server and
+    local scan API shut down. Returns 0. A startup error in mitmproxy (SystemExit)
+    still runs the clean-up.
+
+    serve_localscan is looked up in this module at call time (imported at the top),
+    so a test can replace it with monkeypatch.
     """
     config = parse_args(sys.argv[1:] if argv is None else argv)
     if config.command in ("install", "uninstall"):
@@ -299,10 +396,31 @@ def main(argv: list[str] | None = None, *,
     pac_server = serve_pac(agent.current_policy)
     logger.info("PAC on http://%s:%d/proxy.pac", pac.PAC_HOST, pac.PAC_PORT)
 
+    # A67: no extension id, no local scan API at all.
+    localscan_server = None
+    if config.extension_ids:
+        localscan_server = serve_localscan(extension_ids=set(config.extension_ids),
+                                           get_policy=agent.current_policy)
+        logger.info("local scan API on http://%s:%d for %d extension id(s)",
+                    localscan.LOCALSCAN_HOST, localscan.LOCALSCAN_PORT,
+                    len(config.extension_ids))
+
     stop = threading.Event()
     sync_thread = threading.Thread(target=run_sync_loop, args=(agent.sync, stop),
                                    name="panopticon-sync", daemon=True)
     sync_thread.start()
+
+    local_watch, mcp_watch = LocalAIWatch(), McpWatch()
+    mcp_paths = mcp_scan.config_paths(platform.system(), Path.home(), os.environ)
+
+    def tick() -> None:
+        scanner_tick(sync=agent.sync, outbox=agent.outbox, local_watch=local_watch,
+                     mcp_watch=mcp_watch, list_listeners=local_ai.list_listeners,
+                     mcp_paths=mcp_paths)
+
+    scanner_thread = threading.Thread(target=run_scanner_loop, args=(tick, stop),
+                                      name="panopticon-scanner", daemon=True)
+    scanner_thread.start()
 
     try:
         run_proxy(agent)
@@ -311,10 +429,14 @@ def main(argv: list[str] | None = None, *,
     finally:
         logger.info("stopping")
         stop.set()
-        sync_thread.join(JOIN_SECONDS)
-        if sync_thread.is_alive():
-            logger.warning("sync thread still busy after %.0f s; exiting anyway", JOIN_SECONDS)
+        for thread in (sync_thread, scanner_thread):
+            thread.join(JOIN_SECONDS)
+            if thread.is_alive():
+                logger.warning("%s still busy after %.0f s; exiting anyway",
+                               thread.name, JOIN_SECONDS)
         pac_server.shutdown()
+        if localscan_server is not None:
+            localscan_server.shutdown()
     return 0
 
 
