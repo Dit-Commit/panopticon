@@ -87,7 +87,7 @@ def test_redact_body_form_encoded_value():
 
 
 def test_redact_body_value_not_found_raises():
-    body = r'{"prompt": "\u0034111111111111111"}'
+    body = r'{"prompt": "4\u0031' + '1' * 14 + '"}'
     text = body_text("application/json", body)
     matches = scan(text)
     with pytest.raises(RedactFailed):
@@ -95,7 +95,7 @@ def test_redact_body_value_not_found_raises():
 
 
 def test_redact_failed_message_has_no_value():
-    body = r'{"prompt": "\u0034111111111111111"}'
+    body = r'{"prompt": "4\u0031' + '1' * 14 + '"}'
     text = body_text("application/json", body)
     matches = scan(text)
     with pytest.raises(RedactFailed) as exc_info:
