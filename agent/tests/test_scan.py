@@ -429,3 +429,127 @@ def test_scan_key_in_url_credentials_is_reported_as_api_key():
         Match("api_key", "sk-proj-TEST0123456789abcdefXYZ", 13, 44),
     ]
     assert {"category": "api_key", "count": 1} in count_by_category(matches)
+
+
+# --- T28: separators inside numbers (T28 card in docs/TASKS.md; decision A114) ---
+
+def test_afm_grouped_3_3_3():
+    # A114: AFM is accepted in 3-3-3 grouping with space, "-", or "."; span covers the grouped text
+    for sep in (" ", "-", "."):
+        grouped = f"123{sep}456{sep}783"
+        text = f"ΑΦΜ {grouped}"
+        matches = scan(text)
+        assert matches == [Match("afm", AFM, 4, 4 + len(grouped))]
+        assert text[matches[0].start:matches[0].end] == grouped
+
+
+def test_afm_other_groupings_not_matched():
+    # A114: only 9 digits or 3-3-3 are matched for AFM; other groupings must not match
+    for text in ("12 34 56 78 3", "1234 56783"):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_amka_date_dash_rest():
+    # A114: AMKA is accepted in 6-5 grouping (date then rest) with "-" or space, using published test value
+    for sep in ("-", " "):
+        text = f"ΑΜΚΑ 150385{sep}00003"
+        matches = scan(text)
+        assert matches == [Match("amka", "15038500003", 5, 17)]
+
+
+def test_iban_nbsp_tab_en_dash():
+    # A114: IBAN accepts \u00a0 (NO-BREAK SPACE), \t (TAB), and \u2013 (EN DASH) between groups
+    for sep in ("\u00a0", "\t", "\u2013"):
+        iban = IBAN_RAW.replace(" ", sep)
+        assert scan(iban) == [Match("iban", IBAN_VALUE, 0, len(iban))]
+
+
+def test_iban_double_space_and_space_after_country():
+    # A114: IBAN allows up to two separators between characters, including after the country code
+    double_space = "GR16  0110 1250 0000 0001 2300 695"
+    space_after_country = "GR 16 0110 1250 0000 0001 2300 695"
+    assert scan(double_space) == [Match("iban", IBAN_VALUE, 0, len(double_space))]
+    assert scan(space_after_country) == [Match("iban", IBAN_VALUE, 0, len(space_after_country))]
+
+
+def test_card_nbsp_and_dots():
+    # A114: credit_card accepts \u00a0 (NO-BREAK SPACE) and "." between digit groups
+    nbsp_card = CARD_RAW.replace(" ", "\u00a0")
+    dot_card = CARD_RAW.replace(" ", ".")
+    assert scan(nbsp_card) == [Match("credit_card", CARD_DIGITS, 0, len(nbsp_card))]
+    assert scan(dot_card) == [Match("credit_card", CARD_DIGITS, 0, len(dot_card))]
+
+
+def test_zero_width_inside_a_number():
+    # A114: \u200b (ZERO WIDTH SPACE) inside card, IBAN, or AFM is allowed and stripped from Match.value
+    card = "4111\u200b111111111111"
+    iban = "GR16\u200b01101250000000012300695"
+    afm = "1234\u200b56783"
+    assert scan(card) == [Match("credit_card", CARD_DIGITS, 0, len(card))]
+    assert scan(iban) == [Match("iban", IBAN_VALUE, 0, len(iban))]
+    assert scan(afm) == [Match("afm", AFM, 0, len(afm))]
+
+
+def test_fullwidth_digits():
+    # A114: full-width digits (\uff10-\uff19: FULLWIDTH DIGIT ZERO through NINE) map 1-to-1 so start/end stay raw
+    fw_card = "\uff14\uff11\uff11\uff11 \uff11\uff11\uff11\uff11 \uff11\uff11\uff11\uff11 \uff11\uff11\uff11\uff11"
+    card_text = f"card {fw_card} ok"
+    card_matches = scan(card_text)
+    assert card_matches == [Match("credit_card", CARD_DIGITS, 5, 5 + len(fw_card))]
+    assert card_text[card_matches[0].start:card_matches[0].end] == fw_card
+
+    fw_afm = "\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff13"
+    afm_text = f"ΑΦΜ {fw_afm} ok"
+    afm_matches = scan(afm_text)
+    assert afm_matches == [Match("afm", AFM, 4, 4 + len(fw_afm))]
+    assert afm_text[afm_matches[0].start:afm_matches[0].end] == fw_afm
+
+
+def test_line_break_does_not_join_numbers():
+    # A114: line breaks never join numbers across separate lines/fields
+    assert [m for m in scan("4111 1111\n1111 1111") if m.category == "credit_card"] == []
+    # Two 9-digit numbers that fail afm_ok individually, joined would pass card_ok if "\n" were a separator
+    assert scan("411111111\n111111118") == []
+
+
+def test_three_separators_do_not_match():
+    # A114: at most two separators between characters, so three spaces must not match
+    assert [m for m in scan("4111   1111 1111 1111") if m.category == "credit_card"] == []
+
+
+def test_positions_are_raw_positions():
+    # A114: Match start/end slice the exact typed IBAN in the raw text, including special separators:
+    # \u00a0 (NO-BREAK SPACE), \u2013 (EN DASH), \u202f (NARROW NO-BREAK SPACE), \t (TAB), \u200b (ZERO WIDTH SPACE)
+    typed_iban = "GR16\u00a00110\u20131250\u202f0000\t0001\u200b2300.695"
+    text = f"please pay {typed_iban} tomorrow"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "iban"
+    assert matches[0].value == IBAN_VALUE
+    assert text[matches[0].start:matches[0].end] == typed_iban
+
+
+def test_look_alikes_still_rejected():
+    # Regression guard: every look-alike in test_scan.py and test_dlp.py stays unmatched
+    lookalikes = [
+        "order 123456789, tel 6912345678, ref 4111111111111112",
+        "ref 123456783000",
+        "FY26 REPORT ON SALES AND MARKETING COSTS",
+        "4da60990-bd0d-8cfe-ee59-b397cd751e08",
+        "AB12-3456-7890-1234-5678",
+        "GR1601101250000000012300695OK",
+        "order number 4111111111111112",
+        "call me on 6912345678",
+    ]
+    for text in lookalikes:
+        assert scan(text) == []
+    assert find_cards("order number 4111111111111112") == []
+    assert find_cards("call me on 6912345678") == []
+
+
+def test_published_values_unchanged():
+    # Regression guard: the four published values in dev/test-chat/README.md keep the same matches, values, and spans
+    assert scan(IBAN_RAW) == [Match("iban", IBAN_VALUE, 0, 33)]
+    assert scan(CARD_RAW) == [Match("credit_card", CARD_DIGITS, 0, 19)]
+    assert scan("123456783") == [Match("afm", "123456783", 0, 9)]
+    assert scan("15038500003") == [Match("amka", "15038500003", 0, 11)]
