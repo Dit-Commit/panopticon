@@ -1,4 +1,4 @@
-"""OS notifications for warn, redact and block, and the tray icon (A61, A63, A82).
+"""OS notifications for warn, redact and block, and the tray icon (A61, A63, A82, A90).
 
 When the proxy warns about, redacts or blocks a request, the employee gets a
 desktop notification that names the AI tool, what happened and which kinds of
@@ -12,6 +12,11 @@ status, the last action and Quit. It runs `pystray` on the main thread (moving
 mitmproxy off the main thread is T22). pystray is imported only inside
 `TrayIcon.run()`, so a machine without it, or without a display, still runs
 the agent headless: `run()` then returns False instead of raising.
+
+The T20 fix round (A90, from the T20 review) tightened the edges: Quit calls
+`on_quit` once, `stop()` before `run()` builds no icon, the icon reference is
+dropped when `run()` ends, a "could not be scanned" notice carries no coach
+message, and the 30 s limit keys on (tool, action, reason).
 
 Layout: two pure functions, `message()` (the text) and `command_for()` (the
 command line), a thin `Notifier` that adds the 30 s limit and starts the
@@ -30,8 +35,11 @@ from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
-# A63: at most one notice per (tool, action) every 30 seconds, so a chat that
-# retries or streams many requests doesn't flood the screen.
+# A63: at most one notice per (tool, action, reason) every 30 seconds, so a chat
+# that retries or streams many requests doesn't flood the screen. The reason is
+# part of the key since A90 (T20 review): a "could not be scanned" block and a
+# policy block of the same tool say different things, so one must not hide the
+# other.
 NOTIFY_EVERY = 30.0
 
 # The word in the title for each action that gets a notice. "logged" is absent
@@ -67,8 +75,12 @@ def message(
     if reason == REASON_UNSCANNED:
         # A82 (T7b review): the tool is allowed, the scan failed. Saying "not
         # allowed" here would tell the employee something untrue.
-        body = f"{tool}: the request could not be scanned."
-    elif categories:
+        # A90 (T20 review): no coach message either. A90 records the rule, not
+        # the reason; my reading: the coach text is advice about what was
+        # typed, and here nothing was found. Returned early so the coach line
+        # below is never added.
+        return title, f"{tool}: the request could not be scanned."
+    if categories:
         # sorted + unique so the same finding always reads the same way.
         body = ", ".join(sorted(set(categories)))
     else:
@@ -147,8 +159,9 @@ class Notifier:
         self._run = run if run is not None else _popen
         self._now = now
         self._get_policy = get_policy
-        # (tool, action) -> time of the last notice, for the 30 s limit.
-        self._last: dict[tuple[str, str], float] = {}
+        # (tool, action, reason) -> time of the last notice, for the 30 s
+        # limit (A63; reason added by A90). reason is None for a normal notice.
+        self._last: dict[tuple[str, str, str | None], float] = {}
         # Set after the first failure, so the warning is logged only once.
         self._warned = False
 
@@ -177,7 +190,7 @@ class Notifier:
         if cmd is None:  # unsupported OS: nothing at all
             return
 
-        key = (tool, action)
+        key = (tool, action, reason)
         t = self._now()
         last = self._last.get(key)
         if last is not None and t - last < NOTIFY_EVERY:
@@ -263,6 +276,10 @@ class TrayIcon:
         self._last = NO_ACTION_TEXT
         self._icon: Any = None
         self._stopped = False
+        # A90 (T20 review): set by the first Quit click, so a second click
+        # (or a click that lands while the icon is going away) does not call
+        # on_quit again and start a second shutdown.
+        self._quit_done = False
 
     def record(self, tool: str, action: str, categories: list[str]) -> None:
         """Remember the last action and refresh the menu. Never raises."""
@@ -270,8 +287,8 @@ class TrayIcon:
         with self._lock:
             self._last = text
             icon = self._icon
-        if icon is None:  # not running yet: the menu reads _last when built
-            return
+        if icon is None:  # not running (yet, or any more since A90): the
+            return  # menu reads _last when it is built
         try:
             # pystray docs (Icon.update_menu): needed when callable menu texts
             # change outside a menu click, since some platforms build the menu
@@ -298,17 +315,32 @@ class TrayIcon:
         )
 
     def _quit(self) -> None:
-        """Quit menu item: stop the icon, then let the caller stop the rest."""
+        """Quit menu item: stop the icon, then let the caller stop the rest.
+
+        on_quit runs at most once (A90): the flag is checked and set under the
+        lock, so two clicks can't both get past it.
+        """
+        with self._lock:
+            if self._quit_done:
+                return
+            self._quit_done = True
         self.stop()
         self._on_quit()
 
     def run(self) -> bool:
         """Show the icon and block until it is stopped (main thread).
 
-        Returns True after a normal stop. Returns False when pystray can't be
-        imported or started (no GUI, Linux without AppIndicator), so the
-        caller runs headless (A82). Never raises.
+        Returns True after a normal stop, and at once (building nothing) when
+        stop() came first (A90). Returns False when pystray can't be imported
+        or started (no GUI, Linux without AppIndicator), so the caller runs
+        headless (A82). Never raises.
         """
+        with self._lock:
+            # A90 (T20 review): a SIGINT/SIGTERM before run() means the agent
+            # is already shutting down, so don't import pystray or build an
+            # icon that would only be torn down again.
+            if self._stopped:
+                return True
         try:
             pystray = self._backend()
             icon = pystray.Icon(
@@ -318,7 +350,9 @@ class TrayIcon:
                 menu=self._build_menu(pystray),
             )
             with self._lock:
-                if self._stopped:  # stop() came before the icon existed
+                # stop() can still land while the icon is being built (from a
+                # signal handler); it then found no icon to stop, so check again.
+                if self._stopped:
                     return True
                 self._icon = icon
             # pystray docs (Icon.run): blocks until stop(); must be called on
@@ -330,6 +364,12 @@ class TrayIcon:
             # Class name only, like Notifier: the text could hold anything.
             log.warning("tray icon unavailable, running headless: %s", type(exc).__name__)
             return False
+        finally:
+            # A90 (T20 review): once run() is over the icon is gone, so drop
+            # the reference. record() then skips update_menu() and stop()
+            # skips icon.stop() instead of calling into a dead icon.
+            with self._lock:
+                self._icon = None
 
     def stop(self) -> None:
         """Remove the icon and make run() return. Safe to call more than once,
