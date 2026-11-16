@@ -71,7 +71,8 @@ func (a *API) Register(w http.ResponseWriter, r *http.Request) {
 		ON CONFLICT ON CONSTRAINT agents_identity_uniq DO UPDATE SET
 			browser = EXCLUDED.browser, employee_id = EXCLUDED.employee_id, os = EXCLUDED.os,
 			os_version = EXCLUDED.os_version, agent_version = EXCLUDED.agent_version,
-			token_hash = EXCLUDED.token_hash, status = 'ok', detail = NULL, last_seen = now()
+			token_hash = EXCLUDED.token_hash, status = 'ok', detail = NULL, last_seen = now(),
+			demo_status = NULL -- a real sensor took over a seeded row: stop simulating it
 		RETURNING id::text`,
 		req.Kind, req.Browser, employeeID, req.Hostname, req.OS, req.OSVersion, req.AgentVersion,
 		req.OSUser, tokenHash,

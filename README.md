@@ -28,7 +28,7 @@ For anything beyond a local demo: `cp .env.example .env`, then set your own `HAS
 |---|---|---|
 | `HASH_KEY` | public demo key | 64 hex characters. HMAC key for content hashes (`hmac:…`) and employee pseudonyms. Sensors receive it at register; it is never stored in PostgreSQL. |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `sentinel` | Database login; the server's `DATABASE_URL` is built from them. |
-| `SEED_DEMO` | `true` | Load 50 fake employees, their laptops and 14 days of events, once. |
+| `SEED_DEMO` | `true` | **Demo only.** Load 50 fake employees, their laptops and 14 days of events, once, and keep 45 of those laptops looking online (the other 5 are offline on purpose). Nothing real talks for them: the server refreshes their status every 30 s, and the Endpoints page labels each one "demo seed: status simulated". Real sensors are never touched. Also seeds "Demo Workstation" (OS user `demo`, a block policy) for the demo services. Set `false` for anything real. |
 | `DASHBOARD_LOGIN` | `off` | `on`: every dashboard route needs a sign-in, employees are shown as pseudonyms (`emp-3f2a`), reviewers can reveal a name (logged). |
 | `DASHBOARD_USERS` | two demo accounts | `'user:role:bcrypt-hash,…'` (role `analyst` or `reviewer`; keep the single quotes). Make a hash with `cd server && go run ./cmd/hashpw`. Demo: `analyst`/`analyst-demo`, `reviewer`/`reviewer-demo`. |
 | `ENROLL_CODE` | empty (off) | 8–128 characters. When set, sensors must send it to register (`enroll_code`); 401 otherwise, and wrong codes are limited per client IP. |
@@ -103,6 +103,8 @@ Examples: an IBAN pasted into ChatGPT = 30 + 35 = 65 (high); a card number = 75 
 
 - **Nightly** (03:00 Europe/Athens, and once at startup): retention, then every employee's risk
   score is recomputed so it falls as events age.
+- **Every 30 s, demo only (`SEED_DEMO=true`):** refresh the seeded fake laptops' status (labelled
+  as simulated). No events, no scores.
 - **Every minute:** silent sensors. An extension quiet for 10 minutes while the same employee's
   agent is online, or an EDR sensor quiet while its host's agent is up, gets one `sensor_silent`
   event (a high alert).

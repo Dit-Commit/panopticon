@@ -6,10 +6,15 @@ package tests
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
+	"github.com/Dit-Commit/panopticon/server/internal/db"
+	"github.com/Dit-Commit/panopticon/server/internal/dbtest"
 	"github.com/Dit-Commit/panopticon/server/internal/jobs"
 )
 
@@ -235,5 +240,95 @@ func TestSilentSensors(t *testing.T) {
 	e.get("/api/events?event_type=sensor_silent", &page)
 	if len(page.Items) != 3 {
 		t.Errorf("?event_type=sensor_silent: %d, want 3", len(page.Items))
+	}
+}
+
+// DEMO ONLY keepalive: the seed's 45 "online" laptops show online with a label, the 5 offline ones
+// stay offline, real sensors are never touched, and a real register into a seeded row stops it.
+func TestDemoKeepalive(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	script, err := os.ReadFile(filepath.Join(dbtest.ServerDir(), "seed", "demo.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Seed(ctx, e.pool, string(script)); err != nil {
+		t.Fatal(err)
+	}
+	real := e.registerAgent() // FIN-LAPTOP-07, a real sensor
+	long := time.Now().Add(-time.Hour)
+	if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $1`, long); err != nil { // everyone silent
+		t.Fatal(err)
+	}
+
+	n, err := jobs.DemoKeepalive(ctx, e.pool, time.Now())
+	if err != nil || n != 45 {
+		t.Fatalf("keepalive refreshed %d (%v), want 45", n, err)
+	}
+	var list []map[string]any
+	e.get("/api/agents", &list)
+	count := map[string]int{}
+	for _, a := range list {
+		count[a["status"].(string)]++
+		switch {
+		case a["id"] == real.AgentID:
+			if a["status"] != "offline" || a["detail"] != nil {
+				t.Errorf("real sensor touched: %v", a)
+			}
+		case a["status"] == "online" && a["detail"] != "demo seed: status simulated":
+			t.Errorf("simulated row without its label: %v", a)
+		case a["status"] == "offline" && a["detail"] != "demo seed: offline on purpose":
+			t.Errorf("seeded offline row without its label: %v", a)
+		}
+	}
+	if count["online"] != 45 || count["offline"] != 6 {
+		t.Errorf("statuses %v, want 45 online, 6 offline (5 seeded + the real one)", count)
+	}
+
+	// a real sensor registering as a seeded laptop takes the row over: no more simulation
+	if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $1`, long); err != nil {
+		t.Fatal(err)
+	}
+	e.register(`{"kind":"agent","hostname":"NET-LIN-003","os":"linux","os_version":"x","agent_version":"0.1.0","os_user":"netemployee3"}`)
+	if s := e.scalar(`SELECT coalesce(demo_status, 'real') FROM agents WHERE hostname = 'NET-LIN-003'`); s != "real" {
+		t.Errorf("seeded row taken over by a real register still demo_status %v", s)
+	}
+	if n, _ := jobs.DemoKeepalive(ctx, e.pool, time.Now()); n != 44 {
+		t.Errorf("after the takeover: %d refreshed, want 44", n)
+	}
+}
+
+// A105: the demo services' agent (os_user "demo") gets a block policy for the six tier-1 categories.
+func TestDemoWorkstationPolicyBlocks(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	script, _ := os.ReadFile(filepath.Join(dbtest.ServerDir(), "seed", "demo.sql"))
+	if err := db.Seed(ctx, e.pool, string(script)); err != nil {
+		t.Fatal(err)
+	}
+	ag := e.register(`{"kind":"agent","hostname":"demo-linux-01","os":"linux","os_version":"x","agent_version":"0.1.0","os_user":"demo"}`)
+	if ag.EmployeeID == nil {
+		t.Fatal("os_user demo matched no employee")
+	}
+	var eff struct {
+		Mode          string              `json:"mode"`
+		DLPCategories []string            `json:"dlp_categories"`
+		AIToolDomains map[string][]string `json:"ai_tool_domains"`
+	}
+	e.do("GET", "/api/agents/"+ag.AgentID+"/policy", ag.Token, nil, &eff)
+	if eff.Mode != "block" || strings.Join(eff.DLPCategories, ",") != "iban,credit_card,afm,amka,api_key,email" {
+		t.Errorf("demo workstation policy: mode %s, categories %v", eff.Mode, eff.DLPCategories)
+	}
+	if len(eff.AIToolDomains["Mock AI"]) != 1 {
+		t.Error("Mock AI missing from the demo agent's domain map")
+	}
+	// everyone else keeps the default (warn)
+	var def struct {
+		Mode string `json:"mode"`
+	}
+	other := e.registerAgent()
+	e.do("GET", "/api/agents/"+other.AgentID+"/policy", other.Token, nil, &def)
+	if def.Mode != "warn" {
+		t.Errorf("other employees' mode %s, want the default warn", def.Mode)
 	}
 }

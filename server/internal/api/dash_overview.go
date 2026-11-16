@@ -102,7 +102,8 @@ type endpoint struct {
 func (a *API) endpoints(ctx context.Context, employeeID string) ([]endpoint, error) {
 	sql := `
 		SELECT a.id::text, a.kind, a.browser, a.hostname, a.os, a.os_version, a.agent_version,
-		       a.employee_id::text, emp.name, a.last_seen, a.status, a.detail, a.policy_version
+		       a.employee_id::text, emp.name, a.last_seen, a.status, a.detail, a.policy_version,
+		       a.demo_status IS NOT NULL
 		FROM agents a LEFT JOIN employees emp ON emp.id = a.employee_id`
 	var args []any
 	if employeeID != "" {
@@ -120,8 +121,9 @@ func (a *API) endpoints(ctx context.Context, employeeID string) ([]endpoint, err
 		var e endpoint
 		var lastSeen *time.Time
 		var status string
+		var demo bool
 		if err := rows.Scan(&e.ID, &e.Kind, &e.Browser, &e.Hostname, &e.OS, &e.OSVersion, &e.AgentVersion,
-			&e.EmployeeID, &e.EmployeeName, &lastSeen, &status, &e.Detail, &e.PolicyVersion); err != nil {
+			&e.EmployeeID, &e.EmployeeName, &lastSeen, &status, &e.Detail, &e.PolicyVersion, &demo); err != nil {
 			return nil, err
 		}
 		e.EmployeeName = a.pseudoName(ctx, e.EmployeeID, e.EmployeeName)
@@ -130,9 +132,9 @@ func (a *API) endpoints(ctx context.Context, employeeID string) ([]endpoint, err
 			s := formatTime(*lastSeen)
 			e.LastSeen = &s
 		}
-		if e.Status != "degraded" {
+		if e.Status != "degraded" && !demo {
 			e.Detail = nil // a reason only means something while the sensor is degraded
-		}
+		} // demo seed rows always show their label ("demo seed: status simulated")
 		out = append(out, e)
 	}
 	return out, rows.Err()

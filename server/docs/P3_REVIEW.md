@@ -461,3 +461,28 @@ follows it (I reviewed their contract draft, `contract/mcp-allowed-and-secret`):
   VS Code in the catalog (008).
 - **Mock AI** (`mock-ai`) is a catalog tool (009), so the demo agent's proxy watches traffic-gen's
   prompts to the mock-ai container (agent T25, A102). Unreviewed, so high.
+
+## 17. DEMO ONLY: seeded laptops kept looking online; the demo workstation's block policy
+
+**Why.** The seed's 50 fake laptops have no running sensor (their tokens are thrown away), so 90 s
+after `compose up` every one showed offline (Overview: 0 / 51). The agent team's T25 brings one
+real sensor (`demo-linux-01`) and leaves the rest to the server.
+
+**Decision (team lead): simulate, and say so.**
+- Migration 010 adds `agents.demo_status` (`online` / `offline`, NULL for every real sensor) and
+  marks already-seeded databases by the seed's hostname pattern. The seed sets it for new ones:
+  45 `online`, 5 `offline` (offline on purpose, as before).
+- Only with `SEED_DEMO=true`, `jobs.RunDemoKeepalive` moves `last_seen` to now every 30 s for
+  `demo_status = 'online'`. Nothing else: no events, alerts, scores or employee risk.
+- **Labelled:** those rows' `detail` reads "demo seed: status simulated" (or "offline on purpose"),
+  and the Endpoints API returns it even while they're online, so the page shows it under the
+  status. The server logs "demo keepalive: on ... simulated" at start. README and `.env.example`
+  say `SEED_DEMO` is demo-only.
+- **Never a real sensor:** the job only touches marked rows, and a real register into a seeded row
+  (same hostname and OS user) clears the mark.
+
+**A105 (agent T25).** traffic-gen counts a prompt as caught only on a 403, so the seed adds the
+employee "Demo Workstation" (OS user `demo`, department "Demo") with an employee override: mode
+`block`, the six tier-1 categories. Everyone else keeps the default (warn). The agent team sets
+`USER=demo` on `agent-headless` (`getpass.getuser()` reads `USER` first), so the container
+registers as that employee.

@@ -148,9 +148,13 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       → `TestRecomputeRiskDecaysOldEvents`
 - [x] Demo seed: agents had no `policy_version`, so Endpoints showed "—" for every seeded sensor; now the
       default policy's version → `TestDemoSeedLoadsOnceAndMatchesSchema`
-- [ ] Demo data: seeded sensors show online for ~90 s after `compose up`, then offline for good (nobody
-      heartbeats for them). The demo services (agent-headless, traffic-gen) are what keep sensors live;
-      check with the agent team that they're in compose by Wed
+- [x] Demo data, DEMO ONLY: `agents.demo_status` (migration 010) marks the seed's laptops; with `SEED_DEMO=true`
+      `jobs.DemoKeepalive` refreshes the 45 "online" ones every 30 s, the 5 "offline" ones stay offline; the
+      Endpoints page shows "demo seed: status simulated". No events or scores; real sensors untouched; a real
+      register into a seeded row stops it → `TestDemoKeepalive`. The real live sensor is agent T25's `demo-linux-01`
+- [x] A105 (agent T25): seed employee "Demo Workstation" (os_user `demo`, department Demo) with a block override for
+      the six tier-1 categories, so traffic-gen's 403s count → `TestDemoWorkstationPolicyBlocks`.
+      **Agent team:** set `USER=demo` on `agent-headless` (getpass reads it)
 - [x] Shadow AI in the inventory: GET /api/ai-tools also lists tools seen in events that match no catalog
       tool by name or domain (`in_catalog: false`, rated high, not PATCHable) → `TestAIToolsListShadowAI`.
       Follow-up if wanted: POST /api/ai-tools to add a shadow tool to the catalog (not in the contract)
