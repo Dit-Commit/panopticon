@@ -29,15 +29,16 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T12 | `extract/files.py` (A66, A74, A75) | tests `cc35d0c`; code `9543569`; review: changes needed (PDF stall); fix round: tests `02afbf2`, code `4ef5a9c`; 279 passed; re-review: approve, leftovers B53, B56; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
 | T13 | `__main__.py`: start the PAC server, embedded mitmproxy and the sync loop in one process (A41; tray is T8, OS settings T10) | test list approved (Sun 15 Nov), A51–A55; tests `7fadb9b`, `a2bcfbf` (no network in `main()` tests); code `f106aa6`; 236 passed; reviewed by Antigravity `t21` (Hydrogen): approve, leftovers B39; done (merged Sun 15 Nov); **next: Evgenii's first live run** | T6b; covers B22, B26 (B25 stays in the backlog, A54) | Antigravity (Hydrogen) | Claude Code |
 | T14 | `events.py`: mask per category (A19) | done (merged Sun 15 Nov; reviewed by Claude Code `t5`) | | Claude Code (`t2`) | Antigravity (`t3`, Gemini 4 Argon) |
-| T15 | Wire T7b–T12 into `__main__` (notifier, local scan API, 5-minute scanner, process names) | test list approved (Mon 16 Nov) | all of the above | | |
-| T16 | Contract draft: `mcp_server` event, `person_name` / `phone` (A84) | drafted by the advisor on `contract/mcp-and-pii`; needs Evgenii's PR + Dimitris | | advisor | advisor |
-| T17 | PDF page OCR + worker-process timeout (A81, closes B53) | test list waiting for approval (Mon 16 Nov) | | | |
-| T18 | Presidio tier 2 `dlp/tier2.py` (A80) | test list waiting for approval (Mon 16 Nov) | | | |
-| T19 | MCP project folders + final `mcp_server` event (A83, A84) | test list waiting for approval (Mon 16 Nov) | T16 | | |
-| T20 | Tray icon + scan-failed message (A82) | test list waiting for approval (Mon 16 Nov) | | | |
-| T21 | Redacted images `extract/image_redact.py` (A85) | test list waiting for approval (Mon 16 Nov) | | | |
-| T22a | Tier 2 + redacted images in proxy and `:8897`; T9/T21 leftovers | test list approved (Mon 16 Nov), A91 | T17, T18 | | |
-| T22b | Tray on the main thread, Presidio load, `--code-dir`, `--send-mcp-events`; T15/T20 leftovers | test list approved (Mon 16 Nov) | T17, T18 | | |
+| T15 | Wire T7b–T12 into `__main__` | review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
+| T16 | Contract: `mcp_server` event, `person_name` / `phone` (A84) | drafted by the advisor; merged into main with T19 (Evgenii, Mon 16 Nov); **server side: Dimitris** | | advisor | advisor |
+| T17 | PDF page OCR + worker-process timeout (A81, A89; closes B53) | tests, code, review: changes needed; fix round (A89) finished by Gemini after a Claude quota stop; Claude re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code, then Gemini |
+| T18 | Presidio tier 2 `dlp/tier2.py` (A80, A86, A87) | review: changes needed; fix round (A87); re-review: approve, leftovers B58; **merged** | | Antigravity (Hydrogen) | Claude Code + Antigravity (Claude) |
+| T19 | MCP project folders + `mcp_server` event (A83, A84, A88) | review: changes needed; fix round (A88); re-review: approve; **merged** (with the contract) | T16 | Antigravity (Hydrogen) | Claude Code |
+| T20 | Tray icon + scan-failed message (A82, A90) | review: changes needed; fix round (A90); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code + Antigravity (Claude) |
+| T21 | Redacted images `extract/image_redact.py` (A85) | review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
+| T22a | Tier 2 + redacted images in proxy and `:8897` (A91, A93) | review: changes needed; fix round (A93); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
+| T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
+| T23 | Follow-up: tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card after the live run | live run | | |
 
 ---
 
