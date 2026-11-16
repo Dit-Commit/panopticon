@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
+	"github.com/Dit-Commit/panopticon/server/internal/webhook"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +20,7 @@ type API struct {
 	HashKey string // per-deployment HMAC key handed to sensors at register; never stored in the DB
 	Version string
 	Limit   *ratelimit.Limiter // per-agent cap on POST /api/events; nil = no limit
+	Webhook *webhook.Sender    // new high/critical alerts go here; nil = ALERT_WEBHOOK_URL unset
 }
 
 // maxBody caps sensor request bodies. 50 events with 160-character snippets fit easily.

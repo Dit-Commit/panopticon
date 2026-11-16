@@ -28,6 +28,7 @@ internal/scoring/       risk score + severity + employee risk + catalog lookup (
 internal/policy/        effective policy from default/department/employee records (pure)
 internal/ratelimit/     per-agent token buckets for POST /api/events (pure, fake clock in tests)
 internal/jobs/          nightly retention + employee risk recompute (at startup, then 03:00 Athens)
+internal/webhook/       alert webhook: body, pseudonym, signature (pure) + background sender with 3 tries
 internal/db/            embedded migration runner + demo seed loader
 internal/dbtest/        fresh migrated DB per test (needs TEST_DATABASE_URL)
 tests/                  ALL tests, one package, one file per area (see Tests below)
@@ -66,7 +67,7 @@ podman compose logs -f server
 - **Every test lives in `server/tests/`** (package `tests`), not next to the code. One file per area:
   `scoring_test.go`, `policy_test.go`, `contract_test.go`, `contract_dashboard_test.go`, `dashboard_test.go`,
   `ratelimit_test.go` (pure); `db_test.go`, `api_sensor_test.go`, `api_dashboard_test.go`, `jobs_test.go`
-  (need Postgres). New areas get a new file.
+  (need Postgres); `webhook_test.go` (both: a local httptest receiver, plus one ingest test). New areas get a new file.
 - **Every TODO item lands with its tests.** Add them in the same change; the TODO line names the file.
 - Tests see only exported APIs: pure packages directly, HTTP through `api.Routes()`. If logic is worth
   testing on its own, put it in a pure exported package (like `internal/contract`), don't export handler internals.

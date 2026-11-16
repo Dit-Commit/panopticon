@@ -12,8 +12,8 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 
 - **Done and merged to main:** P0, P1 (sensor API) and P2 (dashboard API). Every path in
   `contract/openapi.yaml` exists; Steve has been told the real server is ready.
-- **Tests:** 75 in `server/tests/` (45 pure, 30 need Postgres), all passing (rechecked Mon 16 against
-  the compose Postgres).
+- **Tests:** 93 in `server/tests/`, all passing, also with `-race`.
+- **P3 in progress** on branch `server/p3-hardening`: rate limit, `.env`, nightly job, webhook done.
 - **Next:** P3. Settle the open decisions (D3 enroll code, D4 login) with the team first.
 - **Routes live:** every path in `contract/openapi.yaml`.
 
@@ -24,6 +24,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
 | Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |
+| Mon 16 | P3 part 1: `.env.example`, per-agent rate limit, nightly job (retention + risk decay), alert webhook (contract + server) | 93 tests (18 new); deliberate bugs (no token refund on refusal, retention ignoring alerts) fail their tests; live container: 4th batch over a burst of 3 → 429 `Retry-After: 10`, 3 alerts reached a local receiver with valid signatures, nightly job ran at startup |
 | Mon 16 | P2: all 18 dashboard routes (overview, events + live feed + CSV, alerts, endpoints, policies CRUD, employees, departments, AI tools, analytics) | 75 tests (35 new); 3 deliberate bugs (no version bump on delete, CSV formulas not escaped, `to` defaulting to now) each fail their tests; live container against seed data: "which teams" = Finance 3, Engineering 2, HR 2, Sales 1 |
 
 ## P0 · Database works (step 0) · done Sun 15, merged
@@ -88,6 +89,17 @@ Mon 16 (P2):
   (CSV/formula injection: snippets are text the employee typed).
 - Creating an override needs the department to have employees, or the employee to exist (400 otherwise).
 
+Mon 16 (P3, agreed with the team lead):
+- Rate limit counts both requests (60/min, burst 20) and events (1,500/min, burst 1,000) per agent; a
+  refused batch takes nothing from either bucket. In memory: a restart resets it.
+- `.env.example` holds a public demo `HASH_KEY` so a fresh clone works without `.env`; `.env` overrides it.
+- Retention keeps every event that has an alert. Closed alerts go 180 d after `reviewed_at`, then their
+  event with the 90-day rule. Open alerts are never deleted.
+- Nightly job runs at startup and at 03:00 Athens.
+- Webhook body: generic JSON plus a `text` line for Slack/Teams. Employee pseudonym = `emp-` + 4 hex of
+  HMAC(`HASH_KEY`, employee id) (architecture doc proposal; D4 may reuse it). Signed with HMAC when a
+  secret is set. Hostname, OS user, name, email and snippets never go out.
+
 ## P2 · Dashboard API · done Mon 16, merged
 
 Pure logic: `internal/dashboard` (filters, cursors, SQL WHERE, buckets, endpoint status, CSV) → `tests/dashboard_test.go`;
@@ -116,7 +128,10 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] Nightly job (`internal/jobs`), at startup and 03:00 Athens: retention (D9) deletes reviewed/dismissed
       alerts 180 d after `reviewed_at`, then events older than 90 d with no alert; open alerts and
       their events stay → `tests/jobs_test.go`
-- [ ] Alert webhook (`ALERT_WEBHOOK_URL`, 3 tries, pseudonymized)
+- [x] Alert webhook (`ALERT_WEBHOOK_URL`, 3 tries, pseudonymized): contract first
+      (`contract/schemas/alert-webhook.schema.json` + example + `webhooks:` in openapi.yaml); posted after commit,
+      in the background; optional `ALERT_WEBHOOK_SECRET` signs the body (`X-Panopticon-Signature: sha256=…`)
+      → `tests/webhook_test.go`
 - [ ] Larger AI tool catalog (~100 tools) in a new migration
 - [x] `HASH_KEY` out of `docker-compose.yaml` into `.env` / `.env.example` (rules: secrets only via .env).
       Compose loads `.env.example` (public demo key, so a fresh clone works) then `.env` on top if present
@@ -132,6 +147,8 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [ ] From the build plan (Tue 17), missing until now: `account` in scoring and as a breakdown filter
 - [ ] From the build plan (Tue 17): dashboard login and reviewer reveal (blocked on D4)
 - [ ] From the build plan (Wed 18): tool attributes and the catalog-built domain map
+- [ ] Tell the team: new `contract/` webhook schema (outbound only, no client changes); compose now reads
+      `.env.example` / `.env`; sensors may get 429 + `Retry-After` on `/api/events` (the agent's outbox already retries)
 - [ ] Open decisions to settle with the team first: D3 enroll code, D4 dashboard login + pseudonyms,
       silent-sensor events (`sensor_silent` is not in the contract yet), tool attributes / computed rating
 

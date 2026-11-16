@@ -15,6 +15,7 @@ import (
 	"github.com/Dit-Commit/panopticon/server/internal/db"
 	"github.com/Dit-Commit/panopticon/server/internal/jobs"
 	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
+	"github.com/Dit-Commit/panopticon/server/internal/webhook"
 )
 
 // The schema and the demo data are compiled into the binary, so the image needs no extra files
@@ -72,6 +73,13 @@ func main() {
 	go jobs.Nightly(ctx, pool, dashboard.Athens)
 
 	a := &api.API{DB: pool, HashKey: hk, Version: version, Limit: ratelimit.New(limits)}
+	if u := os.Getenv("ALERT_WEBHOOK_URL"); u != "" {
+		if err := webhook.CheckURL(u); err != nil {
+			log.Fatal(err)
+		}
+		a.Webhook = &webhook.Sender{URL: u, Secret: os.Getenv("ALERT_WEBHOOK_SECRET"), HashKey: hk}
+		log.Print("alert webhook: on") // never log the URL: it is often the secret
+	}
 
 	log.Printf("listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, a.Routes()))
