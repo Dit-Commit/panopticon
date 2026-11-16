@@ -1271,7 +1271,7 @@ def mcp_event(*, agent_id: str, policy_version: int, server: McpServer,
 ```python
 # panopticon_agent/extract/files.py
 MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_UNZIPPED_BYTES = 50 * 1024 * 1024   # ours: sum of declared sizes of the entries read
+MAX_UNZIPPED_BYTES = 50 * 1024 * 1024   # ours: sum of declared sizes of all entries (A75)
 MAX_ZIP_ENTRIES = 2000                  # ours
 OCR_SECONDS = 3.0                        # architecture doc
 OCR_LANG = "eng+ell"                     # architecture doc; unverified that ell is installed
@@ -1321,6 +1321,15 @@ def file_text(data: bytes, file_name: str | None = None, *,
 | `test_too_big_not_scanned` | `MAX_FILE_BYTES + 1` bytes | `scanned False` |
 | `test_binary_unknown` | `b"\x00\x01\x02"` | `scanned False`, kind `"unknown"` |
 | `test_nothing_logged_has_content` | docx with a card, `caplog` at DEBUG | no record contains `4111` |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T12 review, A74, A75):** new constants `PDF_SECONDS = 3.0` and `MAX_TEXT_CHARS = 2_000_000`, read from the module at call time so tests can change them with `monkeypatch`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_pdf_time_budget_not_scanned` | `monkeypatch.setattr(files, "PDF_SECONDS", 0.0)`; a valid 3-page PDF with text | `scanned False`, kind `"pdf"` |
+| `test_pdf_text_cap_not_scanned` | `monkeypatch.setattr(files, "MAX_TEXT_CHARS", 10)`; a PDF whose text is longer | `scanned False`, kind `"pdf"` |
+| `test_too_big_file_is_not_sniffed` | `MAX_FILE_BYTES + 1` bytes; `files.sniff` monkeypatched to raise | no exception, `scanned False` |
+| `test_sniff_zip_entry_cap` | a zip with `word/document.xml` plus `MAX_ZIP_ENTRIES` other entries | `sniff()` returns `"unknown"` |
 
 ### T15: wire it all into `python -m panopticon_agent`
 
