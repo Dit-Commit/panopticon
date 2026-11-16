@@ -9,10 +9,10 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 |---|---|---|---|
 | T1–T5, T7–T12, T14, T17–T24, T27, T29–T33, T35–T37, T39a, T40 | tree, enrollment, canaries, taint, agent loop, fusion, `/proc` source, freeze responder, local LLMs, scenarios, tooling | — | **done** (on main) |
 | T6, T13, T16 | replay CLI, host `/proc` poller, turn benchmark | — | superseded / roadmap / dropped |
-| **T25** | Dockerfile, compose services, demo overlay (E74, E88) | glue | rebased on main (276fe26), 553/554: the failure is E123 (name clash with root `mock-ai`). Fix round (E123, E124, `--source auto`): rows approved (advisor); **tests running**. Then VM `docker compose config` + acceptance. Root `include:` line not on origin yet |
+| **T25** | Dockerfile, compose services, demo overlay (E74, E88) | glue | rebased on main (276fe26), 553/554: the failure is E123 (name clash with root `mock-ai`). Fix round (E123, E124, `--source auto`): tests 886f629; **`t25-impl` running**. Then VM `docker compose config` + acceptance. Root `include:` line not on origin yet |
 | **T26** | evaluation harness | core (method) | fix-round tests 86f0499 (checked); **`t26-impl` running** (Hydrogen); then Sonnet re-review |
-| **T38** | lineage detector | core | fix round de5da2c; review: changes needed (small). **Fix round 2 rows waiting for Marios** (card below). Sweep: min_edges 2, τ 5 → 24/37 vs 0/39, 2.44 bits. Wiring rows on card |
-| T42 | canary manifest, `canaries plant\|list\|remove` (E112) | glue | impl cba1bfc; review: changes needed. Fix-round rows approved (advisor); **tests running** |
+| **T38** | lineage detector | core | fix round de5da2c; review: changes needed (small). Fix round 2 rows approved Tue 17 00:00; **tests running** (`t38-ftests2`). Sweep: min_edges 2, τ 5 → 24/37 vs 0/39, 2.44 bits. Wiring rows on card |
+| T42 | canary manifest, `canaries plant\|list\|remove` (E112) | glue | impl cba1bfc; review: changes needed. Fix-round tests a58dda0; **`t42-impl2` running** |
 | T40b | wire the live GGUF magic check | core | rows to draft for Marios |
 | T39b | wire the freeze (E106) | core | ready (T24, T30 landed); first to cut |
 | T41 | `/proc` vs Tracee side by side (T30 acceptance) | tooling | card next |
@@ -657,7 +657,7 @@ Files: `sentinel_edr/canaries_admin.py`, `sentinel_edr/canary.py`, `sentinel_edr
 | `test_manifest_world_readable` | after plant | mode 0644 |
 | `test_plant_refuses_symlinked_parent` | `~/.aws` is a symlink | that decoy is skipped with a warning; nothing written through the link |
 
-## T38 fix round 2 (core; **rows for Marios to approve**; E122 + Claude review of de5da2c)
+## T38 fix round 2 (core; rows approved by Marios Tue 17 00:00; E122 + Claude review of de5da2c)
 Files: `sentinel_edr/detectors/lineage.py`, `tools/fit_lineage.py`, `config/lineage.toml`, `tests/test_lineage.py`. Grid (E122, 12 points): τ ∈ {2, 3, 4, 5, 6, fitted 95th percentile} × `min_edges` ∈ {2, 3}; ties → higher τ, then higher `min_edges` (fewer false alarms). Code-only: docstring says a merge-completed alarm appears on the root's next event (review 2e).
 
 | Test | Given | Expected |
