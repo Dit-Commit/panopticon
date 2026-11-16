@@ -21,9 +21,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose)
-elif podman compose version >/dev/null 2>&1; then COMPOSE=(podman compose)
-else echo "need docker compose or podman compose" >&2; exit 2; fi
+# A docker CLI without a reachable daemon (e.g. podman's docker plugin) doesn't count.
+if docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose)
+elif podman info >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then COMPOSE=(podman compose)
+else echo "need docker compose or podman compose, with a running daemon / socket" >&2; exit 2; fi
+echo "== using: ${COMPOSE[*]}"
 for tool in git curl python3; do
   command -v "$tool" >/dev/null || { echo "need $tool" >&2; exit 2; }
 done
@@ -46,7 +48,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== clone $REPO ($BRANCH) into $WORK"
-git clone --quiet --depth 1 --branch "$BRANCH" "$REPO" "$WORK/repo"
+git clone --quiet --branch "$BRANCH" "$REPO" "$WORK/repo"
 cd "$WORK/repo"
 [ ! -e .env ] && ok "no .env in a fresh clone (the demo must work from .env.example alone)"
 
