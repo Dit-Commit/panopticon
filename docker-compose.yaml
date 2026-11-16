@@ -5,6 +5,11 @@
 #   * .env.example (public demo values) and then .env (yours, git-ignored) are passed to the server.
 #   * ${POSTGRES_...} below are filled from .env if it exists, otherwise from the defaults after ":-".
 #     The defaults are the same demo values as in .env.example, so a fresh clone works as is.
+#
+# Demo services (agent team, T25): mock-ai (fake AI endpoint over HTTPS), agent-headless (the
+# real desktop agent, hostname demo-linux-01) and traffic-gen (labelled prompts through the
+# agent's proxy). No profiles, so a plain `up` starts them. mock-ai only shows up in the
+# agent's policy once the server catalog has the "Mock AI" tool with domain mock-ai (A102).
 services:
   db:
     image: postgres:16                    # official image (hackathon rule); data format is tied to 16
@@ -53,8 +58,57 @@ services:
       - server
     networks: [panopticon-net]
 
+  # Fake AI endpoint (T25). Makes its self-signed certificate with openssl at first start
+  # into demo-certs (A101); its private key stays inside this container, not in the volume.
+  mock-ai:
+    build: ./demo/mock-ai
+    restart: unless-stopped
+    environment:
+      MOCK_AI_CERT_DIR: /certs
+    volumes:
+      - demo-certs:/certs                 # writes mock-ai.pem here; agent-headless reads it
+    networks: [panopticon-net]            # no ports: only containers reach it, as https://mock-ai
+
+  # The real desktop agent in a container (T25). Tier 1 only, headless (no display, A82).
+  # It registers with the server like a laptop called demo-linux-01 and sends real events.
+  agent-headless:
+    build: ./agent
+    restart: unless-stopped
+    hostname: demo-linux-01
+    # --upstream-ca: mitmproxy trusts mock-ai's certificate, verification stays on (A100).
+    # --data-dir: state.json and outbox.db inside the container, so a new container
+    # registers again as a new agent.
+    command: ["--server", "http://server:8080", "--upstream-ca", "/certs/mock-ai.pem",
+              "--data-dir", "/data"]
+    volumes:
+      - demo-certs:/certs:ro
+      # mitmproxy's confdir is ~/.mitmproxy (options.py CONF_DIR); the image runs as root,
+      # so that is /root/.mitmproxy. Its CA lands in demo-mitm-ca for traffic-gen (A101).
+      - demo-mitm-ca:/root/.mitmproxy
+    depends_on:
+      - server
+      - mock-ai
+    networks: [panopticon-net]
+
+  # Labelled prompts through the agent's proxy, one every few seconds (T25). It shares
+  # agent-headless's network namespace (A99), so the proxy stays on 127.0.0.1:8899 (A2).
+  # PANOPTICON_MODE: the policy mode it judges against; only "block" is supported.
+  traffic-gen:
+    build: ./demo/traffic-gen
+    restart: unless-stopped
+    network_mode: "service:agent-headless"
+    environment:
+      MITM_CA_FILE: /mitm/mitmproxy-ca-cert.pem
+      PANOPTICON_MODE: block
+    volumes:
+      - demo-mitm-ca:/mitm:ro
+    depends_on:
+      - agent-headless
+
 networks:
   panopticon-net:
 
 volumes:
   pgdata:
+  demo-certs:      # mock-ai's certificate (T25, A101)
+  demo-mitm-ca:    # agent-headless's ~/.mitmproxy: the mitmproxy CA (T25, A101)

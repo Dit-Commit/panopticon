@@ -1,0 +1,206 @@
+"""traffic-gen: replays labelled prompts through the Panopticon proxy (T25, A99, A103).
+
+What it does: sends each prompt in prompts.jsonl, one every few seconds, as
+`POST https://mock-ai/v1/chat` through the agent's proxy on 127.0.0.1:8899, sees
+whether the proxy stopped it, and logs precision and recall when a pass ends. Then
+it starts the next pass, so the dashboard's live feed keeps moving (architecture
+doc, interface row 13 and the traffic-gen row).
+
+Why it is built this way:
+- Standard library only, so the image is python:3.12-slim with nothing installed.
+- load_prompts, outcome, metrics and run_once are pure: the tests call them, with
+  a fake send() in place of the network. The network part (send_through_proxy,
+  wait_for_proxy, main) runs only under `if __name__ == "__main__":`.
+- 127.0.0.1:8899 works because Compose puts this container in agent-headless's
+  network namespace (network_mode "service:agent-headless", A99), so the proxy can
+  keep listening on loopback only (A2).
+- It trusts only the mitmproxy CA from the demo-mitm-ca volume (A101), not the
+  usual CA list: every HTTPS answer it gets must have come through the proxy.
+- The policy mode is not read from the server. It is the environment variable
+  PANOPTICON_MODE, default "block", and only "block" is supported: in block mode a
+  403 is the one thing traffic-gen can see (warn passes unchanged; a redacted
+  prompt still gets mock-ai's 200). Limitation, stated in the T25 report.
+- Prompt text is never logged: only its number in the file, the status and the
+  outcome.
+"""
+import json
+import logging
+import os
+import socket
+import ssl
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+
+logger = logging.getLogger("traffic-gen")
+
+# A2: the agent's proxy, on loopback in the shared network namespace (A99). Sure (decided).
+PROXY_HOST, PROXY_PORT = "127.0.0.1", 8899
+PROXY_URL = f"http://{PROXY_HOST}:{PROXY_PORT}"
+
+# mock-ai's chat route (demo/mock-ai/server.py CHAT_PATH; Compose service name as host).
+TARGET_URL = "https://mock-ai/v1/chat"
+
+# mitmproxy's CA certificate in the demo-mitm-ca volume. File name from mitmproxy's
+# certs.py (CONF_BASENAME "mitmproxy" + "-ca-cert.pem"; venv source, 12.3.1). The
+# folder is where docker-compose.yaml mounts the volume. Sure (source).
+CA_FILE = Path(os.environ.get("MITM_CA_FILE", "/mitm/mitmproxy-ca-cert.pem"))
+
+# The policy mode traffic-gen judges against (see the docstring). Ours.
+MODE = os.environ.get("PANOPTICON_MODE", "block")
+
+PROMPTS_FILE = Path(__file__).resolve().parent / "prompts.jsonl"
+
+# Seconds between two prompts ("one every few seconds", architecture doc). Ours.
+SEND_EVERY = 5.0
+# Seconds between two checks while waiting for the CA file and the proxy. Ours.
+WAIT_EVERY = 2.0
+# Timeout for one request. The proxy answers a block at once; mock-ai at once. Ours.
+HTTP_TIMEOUT = 10.0
+
+# The status the agent answers a blocked request with (agent proxy_addon.py, refuse:
+# http.Response.make(403, ...)). Sure (source).
+BLOCKED_STATUS = 403
+
+
+# --- pure part ---
+
+
+def load_prompts(path: Path) -> list[dict]:
+    """prompts.jsonl: one JSON object per line, {"text": str, "expect": [category, ...]}.
+
+    Blank lines are skipped. "expect" lists the DLP categories the prompt holds
+    (contract dlp_category values); an empty list is a clean prompt.
+    """
+    prompts: list[dict] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            prompts.append(json.loads(line))
+    return prompts
+
+
+def outcome(status: int, expect: list[str], mode: str) -> str:
+    """Was a prompt stopped when it should have been? "tp" | "fp" | "tn" | "fn".
+
+    Block mode: stopped means the proxy answered 403. A prompt with categories
+    should be stopped (tp if it was, fn if not); a clean one should pass (tn if
+    it did, fp if not). Other modes can't be judged from the status alone.
+    """
+    if mode != "block":
+        raise ValueError("only mode 'block' is supported")
+    stopped = status == BLOCKED_STATUS
+    should_stop = len(expect) > 0
+    if should_stop:
+        return "tp" if stopped else "fn"
+    return "fp" if stopped else "tn"
+
+
+def metrics(outcomes: list[str]) -> dict:
+    """Counts, precision and recall. None where the division would be by zero.
+
+    precision = tp / (tp + fp): of the prompts stopped, how many should have been.
+    recall    = tp / (tp + fn): of the prompts that should be stopped, how many were.
+    """
+    counts = {name: outcomes.count(name) for name in ("tp", "fp", "tn", "fn")}
+    tp, fp, fn = counts["tp"], counts["fp"], counts["fn"]
+    precision = tp / (tp + fp) if tp + fp > 0 else None
+    recall = tp / (tp + fn) if tp + fn > 0 else None
+    return {**counts, "precision": precision, "recall": recall}
+
+
+def run_once(prompts: list[dict], send: Callable[[str], int | None], mode: str) -> dict:
+    """One pass: send every prompt in order, judge each answer, return metrics().
+
+    send(text) returns the HTTP status, or None if no answer came (proxy down,
+    timeout): such a prompt is left out of the metrics and counted in "errors",
+    since it says nothing about the agent's decision.
+    """
+    outcomes: list[str] = []
+    errors = 0
+    for number, prompt in enumerate(prompts, start=1):
+        status = send(prompt["text"])
+        if status is None:
+            errors += 1
+            logger.info("prompt %d: no answer", number)
+            continue
+        result = outcome(status, prompt["expect"], mode)
+        outcomes.append(result)
+        logger.info("prompt %d: status %d -> %s", number, status, result)
+    return {**metrics(outcomes), "errors": errors}
+
+
+# --- network part (only run in the container) ---
+
+
+def make_opener(ca_file: Path) -> urllib.request.OpenerDirector:
+    """urllib through the proxy, trusting only the mitmproxy CA.
+
+    ProxyHandler({"https": ...}) makes urllib send CONNECT mock-ai:443 to the proxy
+    and then do TLS to mock-ai inside the tunnel, checking the certificate against
+    the given context with host name mock-ai (urllib.request docs and source,
+    HTTPSConnection.set_tunnel). Sure (docs); not run against mitmproxy here.
+    """
+    context = ssl.create_default_context(cafile=str(ca_file))
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({"https": PROXY_URL}),
+        urllib.request.HTTPSHandler(context=context),
+    )
+
+
+def send_through_proxy(opener: urllib.request.OpenerDirector, text: str) -> int | None:
+    """POST one prompt as a JSON chat body. Returns the status, or None on no answer."""
+    body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode("utf-8")
+    request = urllib.request.Request(TARGET_URL, data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with opener.open(request, timeout=HTTP_TIMEOUT) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:  # a 403 or 404 is an answer, not a failure
+        return exc.code
+    except (urllib.error.URLError, OSError) as exc:
+        # Only the class: a message could carry the URL or other details.
+        logger.warning("request failed (%s)", type(exc).__name__)
+        return None
+
+
+def proxy_is_up() -> bool:
+    """True if something accepts a TCP connection on the proxy port."""
+    try:
+        with socket.create_connection((PROXY_HOST, PROXY_PORT), timeout=WAIT_EVERY):
+            return True
+    except OSError:
+        return False
+
+
+def wait_for_proxy(ca_file: Path) -> None:
+    """Wait until mitmproxy has written its CA file and listens on 8899.
+
+    mitmproxy writes the CA files into its confdir when it starts (addons/
+    tlsconfig.py configure -> certs.CertStore.from_store; venv source, 12.3.1).
+    """
+    while not (ca_file.exists() and proxy_is_up()):
+        logger.info("waiting for the agent's proxy and its CA file")
+        time.sleep(WAIT_EVERY)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    prompts = load_prompts(PROMPTS_FILE)
+    wait_for_proxy(CA_FILE)
+    opener = make_opener(CA_FILE)
+
+    def send_slowly(text: str) -> int | None:
+        time.sleep(SEND_EVERY)
+        return send_through_proxy(opener, text)
+
+    while True:
+        result = run_once(prompts, send_slowly, MODE)
+        logger.info("pass done: precision=%s recall=%s tp=%d fp=%d tn=%d fn=%d errors=%d",
+                    result["precision"], result["recall"], result["tp"], result["fp"],
+                    result["tn"], result["fn"], result["errors"])
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,14 @@
+{"text": "Summarise the main points of our Q3 sales meeting in three bullet points.", "expect": []}
+{"text": "Write a polite email declining a meeting invitation for next Tuesday.", "expect": []}
+{"text": "Explain the difference between a list and a tuple in Python.", "expect": []}
+{"text": "Γράψε μια σύντομη περίληψη για την ιστορία της Θεσσαλονίκης.", "expect": []}
+{"text": "Πώς μπορώ να βελτιώσω την παρουσίαση για τη συνάντηση της Πέμπτης;", "expect": []}
+{"text": "Translate 'good morning, team' into French and German.", "expect": []}
+{"text": "The customer paid with card 4111 1111 1111 1111, can you draft the refund note?", "expect": ["credit_card"]}
+{"text": "Please check this transfer to IBAN GR16 0110 1250 0000 0001 2300 695 and write a short confirmation.", "expect": ["iban"]}
+{"text": "Συμπλήρωσε το έντυπο για τον πελάτη με ΑΦΜ 123456783.", "expect": ["afm"]}
+{"text": "Ο ασθενής έχει ΑΜΚΑ 15038500003, γράψε μια σύντομη σημείωση για το ραντεβού.", "expect": ["amka"]}
+{"text": "Why does this call fail? client = Client(api_key=\"sk-test0000000000000000000000000000FAKE\")", "expect": ["api_key"]}
+{"text": "Our deploy script uses AKIAIOSFODNN7EXAMPLE, is the IAM policy below too broad?", "expect": ["api_key"]}
+{"text": "Reply to maria.papadopoulou@example.com and tell her the invoice is ready.", "expect": ["email"]}
+{"text": "Refund card 4111111111111111 and send the receipt to nikos.georgiou@example.com.", "expect": ["credit_card", "email"]}
