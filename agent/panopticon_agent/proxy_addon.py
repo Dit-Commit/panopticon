@@ -1,7 +1,8 @@
-"""mitmproxy addon on 127.0.0.1:8899: the proxy pipeline (T6b).
+"""mitmproxy addon on 127.0.0.1:8899: the proxy pipeline (T6b, T7b).
 
 For every request to an AI tool: body text (extract.body) -> dlp.scan() ->
-policy.decide() -> act (pass or 403) -> event (events.py) -> outbox (SQLite queue).
+policy.decide() -> act (pass, warn, redact or 403) -> notify (tray, T8) ->
+event (events.py) -> outbox (SQLite queue).
 Only hosts in policy["ai_tool_domains"] are touched; everything else passes as it came.
 
 Why it is built this way:
@@ -16,12 +17,21 @@ Why it is built this way:
 - A hook never raises (A50 (1)). mitmproxy catches an exception from an addon,
   logs it and carries on, which would forward the request unscanned. So any
   exception counts as "scan failed" and fail_mode decides.
-- Nothing from the body or the Host header goes into a log line or an event:
-  tool, the policy's domain, method, action and category counts only
-  (AGENTS.md, "Data and privacy"; A50 (3)).
+- Nothing from the body or the Host header goes into a log line, an event or the
+  notify call: tool, the policy's domain, method, action and category names or
+  counts only (AGENTS.md, "Data and privacy"; A50 (3)).
+- "warned" passes and calls notify (A61). "redacted" (A62, replaces A44) replaces
+  each matched value in the body with "[REDACTED:<category>]" (redact.redact_body,
+  two body forms only, A70), sets the body back and scans the rewritten body again.
+  Anything of the policy's categories left, or a body that can't be rewritten or
+  read again, counts as scan failed and fail_mode decides. The event says
+  "redacted" only when the rewritten body goes upstream.
+- notify(tool, action, categories) is called for every blocked / warned /
+  redacted decision, never for logged (A61). It is the tray's job and must never
+  change what the proxy does, so its errors are caught and logged on their own.
 
-Hooks used: http_connect, request. websocket_message (Q-3), tls_failed_client (B2)
-and client_connected (T11) are not in T6b.
+Hooks used: http_connect, request (T7 redact/warn now done). websocket_message
+(Q-3), tls_failed_client (B2) and client_connected (T11) are not used.
 
 Dev run (A41: example policy, no outbox, logs only):
     mitmdump --listen-host 127.0.0.1 -p 8899 --flow-detail 0 -s panopticon_agent/proxy_addon.py
@@ -40,6 +50,7 @@ from panopticon_agent.events import ai_access_event, dlp_match_event
 from panopticon_agent.extract.body import body_text
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
+from panopticon_agent.redact import RedactFailed, redact_body
 
 logger = logging.getLogger(__name__)
 
@@ -210,12 +221,15 @@ class PanopticonAddon:
         outbox: EventQueue | None,
         now: Callable[[], float] = time.time,
         fallback_policy: dict | None = None,
+        notify: Callable[[str, str, list[str]], None] | None = None,
     ) -> None:
         # sync: anything with .policy, .agent_id and .hash_key (the real Sync, or a fake)
         self._sync = sync
         self._outbox = outbox
         self._now = now  # the clock for the ai_access cap; tests pass a fake one
         self._fallback_policy = fallback_policy
+        # notify(tool, action, categories): the tray notifier (T8, A61); None = no notices
+        self._notify = notify
         # tool -> when its last allowed-use ai_access event was due (A43, A49)
         self._last_access: dict[str, float] = {}
 
@@ -237,6 +251,21 @@ class PanopticonAddon:
             logger.warning("%s event for %s skipped: agent not registered or no outbox", kind, tool)
             return None
         return agent_id, hash_key
+
+    def _tell(self, tool: str, action: str, categories: list[str]) -> None:
+        """Call notify for a blocked / warned / redacted decision (A61); never for logged.
+
+        Own try/except: a broken notifier is logged (class name only, never the
+        message, which we don't control) and changes nothing. It must not reach the
+        hook's except, which would turn it into a "scan failed" (A50 (1)).
+        categories holds category names only, never content.
+        """
+        if self._notify is None or action == "logged":
+            return
+        try:
+            self._notify(tool, action, list(categories))
+        except Exception as exc:  # noqa: BLE001 - see docstring
+            logger.warning("[%s] notify failed (%s); %s stands", tool, type(exc).__name__, action)
 
     def _access_event(self, policy: dict, tool: str, domain: str, action: str) -> None:
         """Queue an ai_access event (no DLP fields)."""
@@ -294,6 +323,7 @@ class PanopticonAddon:
             logger.info("[%s] %s %s -> %s (scan failed: %s)", tool, hook, domain, action, why)
             if action == "blocked":
                 refuse(flow, "the request could not be scanned")
+            self._tell(tool, action, [])
             self._access_event(policy, tool, domain, action)
         except Exception as exc:  # noqa: BLE001 - last line of defence, see docstring
             logger.error("%s hook: fail_mode handling failed (%s); request refused",
@@ -335,6 +365,7 @@ class PanopticonAddon:
         if action == "blocked":
             refuse(flow, f"{tool} is not allowed")
             logger.info("[%s] CONNECT %s -> blocked", tool, domain)
+            self._tell(tool, "blocked", [])
             self._access_event(policy, tool, domain, "blocked")  # every time (A43)
             return
 
@@ -363,6 +394,7 @@ class PanopticonAddon:
         if decide(policy, tool, []) == "blocked":
             refuse(flow, f"{tool} is not allowed")
             logger.info("[%s] %s %s -> blocked (tool)", tool, req.method, domain)
+            self._tell(tool, "blocked", [])
             self._access_event(policy, tool, domain, "blocked")
             return
 
@@ -392,18 +424,64 @@ class PanopticonAddon:
         categories = sorted({m.category for m in matches})
 
         action = decide(policy, tool, categories)
-        if action == "redacted":
-            action = "blocked"  # A44: no rewriting before T7, so fail safe
+
+        if action == "redacted" and not self._redact(flow, policy, content_type, body, text, matches):
+            return  # could not redact: _scan_failed already acted (A62)
 
         counts = {c: sum(1 for m in matches if m.category == c) for c in categories}
         logger.info("[%s] %s %s -> %s %s", tool, req.method, domain, action, counts)
 
         if action == "blocked":
             refuse(flow, f"{tool} / {', '.join(categories)}")
-        # "warned" and "logged" pass; the warn notification is T8.
+        # "warned", "redacted" and "logged" pass (A61, A62).
+
+        self._tell(tool, action, categories)
 
         if matches:
+            # Built from the original text and matches: the event describes what was
+            # found, the snippet masks it (events.py). The rewritten body is not used.
             self._match_event(policy, tool, domain, action, text, matches, others)
+
+    def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
+                body: str, text: str, matches: list[Match]) -> bool:
+        """A62: rewrite the body with each policy match replaced, then scan it again.
+
+        True: the rewritten body is set and clean, the request may pass as
+        "redacted". False: it could not be done (RedactFailed, ScanFailed on the
+        re-read, or a policy-category match left); _scan_failed has already applied
+        fail_mode, and the caller must stop.
+
+        Only the policy's matches are replaced (A46): other categories stay as sent.
+        """
+        req = flow.request
+        try:
+            new_body = redact_body(body, text, matches)
+        except RedactFailed:
+            # Nothing has been set yet, so with fail_mode "open" the body goes as sent.
+            self._scan_failed(flow, req.method, "value not found for redaction")
+            return False
+
+        # Setting the body back (checked in the venv, mitmproxy 12.3.1, on tutils.treq
+        # requests): .content = bytes re-applies Content-Encoding (a gzip body stays
+        # gzip, header kept) and updates Content-Length; .text = str encodes with the
+        # Content-Type charset (latin-1 stayed latin-1) and then does the same. JSON
+        # is UTF-8 whatever charset says (A50 (2)), so it is encoded here, as read_body
+        # decoded it.
+        if is_json_type(content_type):
+            req.content = new_body.encode("utf-8")
+        else:
+            req.text = new_body
+
+        # Scan what will actually go upstream, read back the same way as the first time.
+        try:
+            again = scan(body_text(content_type, read_body(req, content_type)))
+        except ScanFailed:
+            self._scan_failed(flow, req.method, "rewritten body not readable")
+            return False
+        if any(m.category in policy["dlp_categories"] for m in again):
+            self._scan_failed(flow, req.method, "match left after redaction")
+            return False
+        return True
 
 
 def _dev_addon() -> PanopticonAddon:
