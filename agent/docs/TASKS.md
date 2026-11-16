@@ -30,6 +30,13 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T13 | `__main__.py`: start the PAC server, embedded mitmproxy and the sync loop in one process (A41; tray is T8, OS settings T10) | test list approved (Sun 15 Nov), A51–A55; tests `7fadb9b`, `a2bcfbf` (no network in `main()` tests); code `f106aa6`; 236 passed; reviewed by Antigravity `t21` (Hydrogen): approve, leftovers B39; done (merged Sun 15 Nov); **next: Evgenii's first live run** | T6b; covers B22, B26 (B25 stays in the backlog, A54) | Antigravity (Hydrogen) | Claude Code |
 | T14 | `events.py`: mask per category (A19) | done (merged Sun 15 Nov; reviewed by Claude Code `t5`) | | Claude Code (`t2`) | Antigravity (`t3`, Gemini 4 Argon) |
 | T15 | Wire T7b–T12 into `__main__` (notifier, local scan API, 5-minute scanner, process names) | test list approved (Mon 16 Nov) | all of the above | | |
+| T16 | Contract draft: `mcp_server` event, `person_name` / `phone` (A84) | drafted by the advisor on `contract/mcp-and-pii`; needs Evgenii's PR + Dimitris | | advisor | advisor |
+| T17 | PDF page OCR + worker-process timeout (A81, closes B53) | test list waiting for approval (Mon 16 Nov) | | | |
+| T18 | Presidio tier 2 `dlp/tier2.py` (A80) | test list waiting for approval (Mon 16 Nov) | | | |
+| T19 | MCP project folders + final `mcp_server` event (A83, A84) | test list waiting for approval (Mon 16 Nov) | T16 | | |
+| T20 | Tray icon + scan-failed message (A82) | test list waiting for approval (Mon 16 Nov) | | | |
+| T21 | Redacted images `extract/image_redact.py` (A85) | test list waiting for approval (Mon 16 Nov) | | | |
+| T22 | Wave B: wire T17–T21 into proxy, `:8897`, `__main__` (mitmproxy thread, `--code-dir`, `--send-mcp-events`) | card after T15 merges | T15, T17–T21 | | |
 
 ---
 
@@ -1400,6 +1407,191 @@ class PanopticonAddon:
 | `test_event_carries_process_name` | `process_for_port` fake returns `"Safari"`; `client_connected`, then a warn-mode request with a card | the `dlp_match` event has `process: "Safari"` |
 | `test_process_unknown_is_null` | fake returns `None` | `process: null` |
 | `test_process_lookup_error_is_null` | fake raises | `process: null`; request handled as usual |
+
+
+### T16: contract draft, `mcp_server` event and `person_name` / `phone` (advisor)
+
+**Status:** drafted by the advisor on branch `contract/mcp-and-pii` (A84). Needs Evgenii's PR and Dimitris's server change before the agent sends either.
+**Files:** `contract/schemas/common.schema.json`, `contract/schemas/agent-event.schema.json`, `contract/examples/`, `contract/README.md` (changes table). Checked with `python contract/validate.py`.
+
+### T17: OCR of scanned PDF pages, and a hard PDF timeout
+
+**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T17-pdf-ocr`.
+**Files:** `agent/panopticon_agent/extract/files.py`, `agent/tests/test_files.py`, `agent/pyproject.toml` (add `pypdfium2`, A79).
+**Relies on:** A66, A74, A79, A81. Closes B53.
+
+**Interface (changes only):**
+```python
+PDF_OCR_PAGES = 10          # A81 / architecture doc
+PDF_OCR_SECONDS = 10.0      # A81
+PDF_RENDER_DPI = 200        # A81
+def _pdf(data: bytes, ocr) -> FileText
+    # Pages with no text from pypdf are rendered with pypdfium2 at PDF_RENDER_DPI to PNG
+    # bytes and passed to ocr(); at most PDF_OCR_PAGES; text-only PDFs keep PDF_SECONDS (A74),
+    # PDFs needing OCR get PDF_OCR_SECONDS. Over a budget -> scanned False.
+def _run_in_worker(fn, args, seconds: float) -> object
+    # Runs fn(*args) in a separate process (multiprocessing "spawn" context) and kills it
+    # after `seconds`; raises _NotScanned on timeout or a crash in the worker. Used for the
+    # whole PDF extraction so one heavy page can't stall the caller (B53).
+```
+The `ocr` passed to the worker must be picklable: the default `_tesseract` is a module-level function; tests pass module-level fakes.
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scanned_pdf_page_is_ocred` | a PDF page with an image only and no text (built with pypdfium2 or a hand-written PDF); `ocr` fake returns `"card 4111111111111111"` | `scanned True`, text holds the card, the fake got PNG bytes (`\x89PNG`) |
+| `test_text_pages_are_not_ocred` | a text-layer PDF; `ocr` fake that records calls | `ocr` never called |
+| `test_ocr_page_limit` | 12 image-only pages, fake `ocr` | `ocr` called 10 times; `scanned False` |
+| `test_no_ocr_available_pdf_not_scanned` | image-only PDF, `ocr` returns `None` | `scanned False`, kind `"pdf"` |
+| `test_worker_timeout_kills` | `_run_in_worker` with a module-level function that sleeps 5 s, budget 0.5 s | raises within 2 s |
+| `test_worker_returns_result` | `_run_in_worker` with a function returning `"ok"` | `"ok"` |
+| `test_worker_crash_not_scanned` | function that raises `RuntimeError` | raises `_NotScanned`, message has no input content |
+| `test_heavy_single_page_pdf_bounded` | `PDF_SECONDS` monkeypatched to 0.5; a 1-page PDF whose `/Contents` repeats one stream 200 times | `file_text` returns `scanned False` in under 3 s |
+
+### T18: Presidio tier 2, `dlp/tier2.py`
+
+**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T18-presidio`.
+**Files:** `agent/panopticon_agent/dlp/tier2.py` (new), `agent/tests/test_tier2.py` (new), `agent/pyproject.toml` (add `presidio-analyzer`, `spacy`; the two model wheels go in a `tier2` extra with their URLs, A79). Wiring into the proxy and `:8897` is T22.
+**Relies on:** A46, A79, A80.
+
+**Interface:**
+```python
+# panopticon_agent/dlp/tier2.py
+ENTITIES = {"PERSON": "person_name", "PHONE_NUMBER": "phone"}   # A80
+SCORE_MIN = 0.6                                                 # A80
+MAX_PROXY_TEXT = 64 * 1024                                      # A80: proxy bodies above this skip tier 2
+GREEK = re.compile("[Ͱ-Ͽἀ-῿]")
+
+class Tier2:
+    def __init__(self, analyzer=None) -> None
+        # analyzer=None -> build presidio AnalyzerEngine with an NlpEngineProvider for
+        # en_core_web_sm ("en") and el_core_news_sm ("el"). Any failure -> self.ready False,
+        # one WARNING with the exception class only (A80: tier 1 alone then).
+    ready: bool
+    def scan(self, text: str) -> list[Match]
+        # "en" always, "el" too when GREEK finds a letter; entities ENTITIES, score >= SCORE_MIN;
+        # Match(category, value=text[start:end], start, end); overlapping results: keep the
+        # higher score, then the longer; sorted by start. Not ready -> []. Never raises (logs class only).
+```
+
+**Test list (approve before writing):** fakes for the analyzer, except the two `real_` tests (skipped when the models aren't installed).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_person_maps_to_person_name` | fake analyzer returns PERSON (0, 10, 0.85) | `[Match("person_name", text[0:10], 0, 10)]` |
+| `test_phone_maps_to_phone` | fake returns PHONE_NUMBER | category `"phone"` |
+| `test_low_score_dropped` | PERSON with score 0.4 | `[]` |
+| `test_other_entities_ignored` | LOCATION, EMAIL_ADDRESS | `[]` |
+| `test_greek_text_also_runs_el` | text with Greek letters; fake records languages | called with `"en"` and `"el"` |
+| `test_latin_text_runs_en_only` | ASCII text | only `"en"` |
+| `test_overlap_keeps_higher_score` | two PERSON results over the same span, 0.7 and 0.9 | one match (the 0.9 span) |
+| `test_analyzer_error_returns_empty` | fake raises `RuntimeError("John Smith")` | `[]`; log has `RuntimeError`, not `John` |
+| `test_not_ready_returns_empty` | analyzer factory raises at init | `ready False`, `scan()` → `[]`, one WARNING |
+| `test_real_english_name_and_phone` | real engine: `"Call John Smith on +1 212 555 0100"` | categories include `person_name` and `phone` |
+| `test_real_greek_name` | real engine: `"Ο Γιώργος Παπαδόπουλος έστειλε"` | `person_name` found (unverified accuracy of the small model: if it fails, report, don't change the row) |
+
+### T19: MCP project folders and the final `mcp_server` event
+
+**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T19-mcp-folders`.
+**Files:** `agent/panopticon_agent/mcp_scan.py`, `agent/tests/test_mcp_scan.py`. Sending the events (`--send-mcp-events`) and `--code-dir` are wired in T22.
+**Relies on:** A64, A73, A83, A84 (the schema on branch `contract/mcp-and-pii`).
+
+**Interface (changes only):**
+```python
+DEFAULT_CODE_DIRS = ("code", "workspace", "projects", "src", "dev", "Developer")   # under home, A83
+PROJECT_FILES = ((".mcp.json", "Claude Code"), (".cursor/mcp.json", "Cursor"), (".vscode/mcp.json", "VS Code"))
+MAX_DEPTH = 3; MAX_FOLDERS = 2000; SKIP = {".git", "node_modules", ".venv"}        # + any name starting with "."
+def project_config_paths(roots: list[Path]) -> list[tuple[str, Path]]
+    # Walk each root to MAX_DEPTH (root = depth 0), skipping SKIP and hidden folders, never
+    # following symlinks, stopping after MAX_FOLDERS folders in total; return (client, file) for
+    # every PROJECT_FILES entry that exists. Unreadable folders skipped.
+def default_code_dirs(home: Path) -> list[Path]   # those of DEFAULT_CODE_DIRS that exist
+# mcp_event: shape exactly as contract/schemas/agent-event.schema.json on branch contract/mcp-and-pii
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_finds_project_files` | `tmp/code/app/.mcp.json`, `tmp/code/web/.cursor/mcp.json`, `tmp/code/x/.vscode/mcp.json` | three `(client, path)` pairs with the right clients |
+| `test_depth_limit` | `.mcp.json` at depth 4 | not found |
+| `test_skips_node_modules_git_venv_hidden` | `.mcp.json` inside `node_modules/`, `.git/`, `.venv/`, `.cache/` | none found |
+| `test_does_not_follow_symlinks` | a symlinked folder pointing outside the root | not walked |
+| `test_folder_cap` | 2,100 folders, the file in the last one | stops; at most `MAX_FOLDERS` folders visited (count via a monkeypatched counter or by the result) |
+| `test_default_code_dirs_only_existing` | home with `code/` and `src/` only | `[home/code, home/src]` |
+| `test_project_servers_parsed` | `.mcp.json` with one stdio server | `scan()` on the found paths returns it with client `"Claude Code"` |
+| `test_mcp_event_validates_against_contract` | load the schema from the contract draft (path in the test, skip if the file lacks `mcp_server`) | `mcp_event(...)` validates |
+
+### T20: tray icon (`pystray`) and the scan-failed message
+
+**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T20-tray-icon`.
+**Files:** `agent/panopticon_agent/tray.py`, `agent/tests/test_tray.py`, `agent/pyproject.toml` (add `pystray`, `Pillow`, A79). Moving mitmproxy to a thread is T22.
+**Relies on:** A63, A77, A82.
+
+**Interface (changes only):**
+```python
+def message(tool, action, categories, policy, *, reason: str | None = None) -> tuple[str, str]
+    # reason "unscanned": body "<tool>: the request could not be scanned." (A82; T7b review)
+class TrayIcon:
+    def __init__(self, *, on_quit: Callable[[], None], status: Callable[[], str],
+                 backend=None) -> None
+        # backend=None -> pystray (imported lazily). Icon image drawn with Pillow (a 64x64
+        # circle; no files). Menu: status() text (disabled item), last action (disabled), Quit.
+    def record(self, tool: str, action: str, categories: list[str]) -> None
+        # last action text "<tool>: <action>, <cats>" (never a value); menu refreshed
+    def run(self) -> bool
+        # blocks on the main thread; returns False at once if the backend can't start
+        # (ImportError, no display) so the caller runs headless (A82). Never raises.
+    def stop(self) -> None
+# Notifier gains reason passthrough: __call__(tool, action, categories, reason=None)
+```
+
+**Test list (approve before writing):** fake backend, never a real icon.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_message_unscanned_reason` | `("Claude", "blocked", [], None, reason="unscanned")` | body starts `"Claude: the request could not be scanned."`, no "not allowed" |
+| `test_notifier_passes_reason` | `Notifier(...)("Claude", "blocked", [], reason="unscanned")` with fake run | the command's body has "could not be scanned" |
+| `test_tray_menu_has_status_last_and_quit` | fake backend | menu texts: status(), "No action yet", "Quit" |
+| `test_tray_record_updates_last_action` | `record("Claude", "blocked", ["credit_card"])` | menu shows `"Claude: blocked, credit_card"` |
+| `test_tray_quit_calls_on_quit` | click Quit on the fake | `on_quit` called once, backend stopped |
+| `test_tray_run_without_backend_returns_false` | backend factory raises `ImportError` | `run()` returns `False`, no exception |
+| `test_tray_icon_image_is_drawn` | default image | a Pillow image 64x64, no file read |
+
+### T21: redacted images, `extract/image_redact.py`
+
+**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T21-image-redact`.
+**Files:** `agent/panopticon_agent/extract/image_redact.py` (new), `agent/tests/test_image_redact.py` (new). Returning it from `/scan-file` is T22.
+**Relies on:** A62, A79, A85.
+
+**Interface:**
+```python
+@dataclass(frozen=True)
+class Word:
+    text: str; left: int; top: int; width: int; height: int
+def ocr_words(data: bytes) -> list[Word] | None
+    # `tesseract stdin stdout -l eng+ell tsv` (timeout 3 s), rows with conf >= 0 and non-empty
+    # text; None when tesseract is missing, fails or times out. Never logs text.
+def words_text(words: list[Word]) -> tuple[str, list[tuple[int, int]]]
+    # words joined with single spaces, plus each word's (start, end) in that text
+def redact_image(data: bytes, words: list[Word], matches: list[Match]) -> bytes | None
+    # every word whose span overlaps a match is painted black (box padded 2 px); PNG bytes;
+    # None when no word overlaps or the image can't be opened (Pillow). Never raises.
+```
+
+**Test list (approve before writing):** images made with Pillow in the test; `ocr_words` tested with `subprocess.run` / `shutil.which` monkeypatched.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_words_text_offsets` | words "card", "4111111111111111" | text `"card 4111111111111111"`, spans `[(0,4),(5,21)]` |
+| `test_redact_paints_matched_word_black` | white 200x50 PNG, word box (60,10,100,20), match over it | returned PNG: pixels inside the box are black, a pixel outside is white |
+| `test_redact_card_split_over_words` | words "4111", "1111", "1111", "1111", one match over all four | all four boxes black |
+| `test_redact_nothing_matched_returns_none` | match on no word | `None` |
+| `test_redact_bad_image_returns_none` | `b"not an image"` | `None`, no exception |
+| `test_ocr_words_parses_tsv` | fake `subprocess.run` returning a small TSV (header + 3 rows, one with conf -1) | 2 `Word`s with the right boxes |
+| `test_ocr_words_missing_tesseract` | `shutil.which` returns `None` | `None` |
+| `test_ocr_words_timeout` | `subprocess.run` raises `TimeoutExpired` | `None` |
 
 
 ---
