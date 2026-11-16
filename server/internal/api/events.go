@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,14 +70,6 @@ func (a *API) IngestEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The sensor's effective allow list, for mcp_server scoring: loaded once per batch.
-	allowedMCP, err := a.allowedMCPServers(ctx, s.EmployeeID, batch)
-	if err != nil {
-		log.Printf("events: load policy: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
 	now := time.Now()
 	var newAlerts []webhook.Alert
 	err = pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
@@ -93,7 +84,7 @@ func (a *API) IngestEvents(w http.ResponseWriter, r *http.Request) {
 				resp.Rejected = append(resp.Rejected, rejectedEvent{*e.EventID, "agent_id does not match the token"})
 				continue
 			}
-			inserted, alert, err := insertEvent(ctx, tx, e, s.EmployeeID, tools, allowedMCP)
+			inserted, alert, err := insertEvent(ctx, tx, e, s.EmployeeID, tools)
 			if err != nil {
 				return err
 			}
@@ -150,7 +141,7 @@ func (a *API) loadCatalog(ctx context.Context) ([]scoring.CatalogTool, error) {
 
 // insertEvent scores and stores one event, plus its alert. false = duplicate event_id.
 // The returned alert (for the webhook) is nil unless one was created.
-func insertEvent(ctx context.Context, tx pgx.Tx, e *contract.Event, employeeID *string, tools []scoring.CatalogTool, allowedMCP []string) (bool, *webhook.Alert, error) {
+func insertEvent(ctx context.Context, tx pgx.Tx, e *contract.Event, employeeID *string, tools []scoring.CatalogTool) (bool, *webhook.Alert, error) {
 	cats := make([]string, 0, len(e.DLPMatches))
 	for _, m := range e.DLPMatches {
 		cats = append(cats, m.Category)
@@ -159,8 +150,7 @@ func insertEvent(ctx context.Context, tx pgx.Tx, e *contract.Event, employeeID *
 	extra := 0
 	if *e.EventType == "mcp_server" && e.MCP != nil {
 		// architecture doc: base 10 + the client's tool risk + 20 not allowed + 20 secret in config
-		extra = scoring.MCPPoints(allowedMCP, *e.MCP.Name, *e.MCP.Target,
-			e.MCP.SecretInConfig != nil && *e.MCP.SecretInConfig)
+		extra = scoring.MCPPoints(e.MCP.Allowed, e.MCP.HasSecret)
 	}
 	risk, severity := scoring.Score(*e.EventType, toolPoints, cats)
 	if extra > 0 {
@@ -255,16 +245,4 @@ func (a *API) withDepartment(ctx context.Context, alerts []webhook.Alert, employ
 		alerts[i].Department = dept
 	}
 	return alerts
-}
-
-// allowedMCPServers is the effective allowed_mcp_servers for the sensor's employee, loaded only
-// when the batch might hold an mcp_server event (a cheap text check before parsing).
-func (a *API) allowedMCPServers(ctx context.Context, employeeID *string, batch []json.RawMessage) ([]string, error) {
-	for _, raw := range batch {
-		if bytes.Contains(raw, []byte("mcp_server")) {
-			eff, err := a.effectivePolicy(ctx, employeeID)
-			return eff.AllowedMCPServers, err
-		}
-	}
-	return nil, nil
 }

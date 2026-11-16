@@ -182,10 +182,6 @@ func (a *API) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "the default policy can't inherit: "+field+" needs a value")
 			return
 		}
-		if req.AllowedMCPServers.Set && req.AllowedMCPServers.Value == nil {
-			writeError(w, http.StatusBadRequest, "the default policy can't inherit: allowed_mcp_servers needs a list ([] for none)")
-			return
-		}
 	}
 	tag, err := a.DB.Exec(ctx, `
 		UPDATE policies SET mode = $3, fail_mode = $4, allowed_ai_tools = $5, blocked_ai_tools = $6,

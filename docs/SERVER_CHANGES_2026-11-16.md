@@ -43,11 +43,13 @@ Run `npm run types` first.
 ## Agent team (desktop agent, proxy)
 
 - **`mcp_server` events are accepted now.** Before today the server rejected every one
-  (`unknown field "mcp"`). They show in `GET /api/mcp-servers`. Score (as in the architecture doc):
-  10 + the client's tool risk + 20 if the server isn't in the policy's new `allowed_mcp_servers`
-  (matched by `mcp.name` or `mcp.target`) + 20 if `secret_in_config` is true. Claude Desktop,
-  Claude Code and VS Code are now catalog tools. `mcp` must only be on
-  `mcp_server` events, and only `client`, `name`, `transport`, `target` (anything else is rejected).
+  (`unknown field "mcp"`). They show in `GET /api/mcp-servers`. Score (architecture doc and your
+  T24, A94–A97): 10 + the client's tool risk + 20 for `mcp.allowed: false` + 20 for
+  `mcp.has_secret: true`. The server follows your contract draft (reviewed), with one addition: a
+  policy PUT that leaves `allowed_mcp_servers` out keeps it. Claude Desktop, Claude Code and VS Code
+  are now catalog tools, and so is **Mock AI** (`mock-ai`) for T25 (A102). `mcp` must only be on
+  `mcp_server` events, with `client`, `name`, `transport`, `target` and optionally `allowed`,
+  `has_secret` (anything else is rejected).
 - **`person_name` and `phone`** are accepted: 10 points each, +10 when a name comes with an AFM,
   AMKA, IBAN or card number in the same event.
 - **`ai_tool_domains` grew from 9 to about 110 hostnames**, including API hosts (`api.openai.com`,
@@ -58,9 +60,9 @@ Run `npm run types` first.
   personal at least 20, not signed in 30).
 - **429 + `Retry-After`** on `POST /api/events` (60 requests and 1,500 events a minute per sensor,
   with bursts). The outbox already keeps 429'd batches; reading `Retry-After` is optional.
-- **New in the contract for you:** `secret_in_config` on `mcp` (please set it), `allowed_mcp_servers`
-  in the policy (you may warn about unlisted servers), and `enroll_code` on register (D3: send it
-  when the deployment has one). A branch with these changes is waiting for Evgenii's review.
+- **D3:** `enroll_code` on register (send it when the deployment has one). Branch
+  `agent/d3-enroll-code` is waiting for Evgenii's review (env `PANOPTICON_ENROLL_CODE`).
+- **T25:** keeping the seeded laptops online is ours (server side); see "Still to decide together".
 - **Silent sensors:** if the extension stays quiet for 10 minutes while the agent on the same
   employee's laptop heartbeats, the server raises a `sensor_silent` alert. Same for an EDR sensor
   quiet while its host's agent is up. Keep heartbeats going even when idle.
