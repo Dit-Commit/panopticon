@@ -878,7 +878,7 @@ def pac_for(get_policy: Callable[[], dict | None]) -> str
 
 **Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T7a-redact`.
 **Files:** `agent/panopticon_agent/redact.py` (new), `agent/tests/test_redact.py` (new).
-**Relies on:** A62 (token, replace + rescan), A27 (`scan()` already drops overlaps), `Match` from `dlp/__init__.py`.
+**Relies on:** A62 (token, replace + rescan), A70 (two body forms only), A27 (`scan()` already drops overlaps), `Match` from `dlp/__init__.py`.
 **Why first:** T7b (proxy) and T9 (local scan API) both use these two functions, so they must agree on the token.
 
 **Interface:**
@@ -901,8 +901,8 @@ def mask_text(text: str, matches: list[Match]) -> str
 def redact_body(body: str, text: str, matches: list[Match]) -> str
     # body: the decoded request body (proxy_addon.read_body). text: body_text(...) of it,
     # which the matches point into. For each match, raw = text[m.start:m.end]; the body
-    # forms tried, in this order: raw, urllib.parse.quote_plus(raw) (form bodies),
-    # json.dumps(raw)[1:-1] (JSON-escaped). Every occurrence of the first form found is
+    # forms tried, in this order: raw, urllib.parse.quote_plus(raw) (form bodies).
+    # (A70: the JSON-escaped form was dropped). Every occurrence of the first form found is
     # replaced with token(m.category). None found -> RedactFailed. No matches -> body unchanged.
 ```
 
@@ -919,7 +919,6 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str
 | `test_redact_body_json_value` | body `{"prompt": "pay 4111111111111111 now"}`, text from `body_text("application/json", body)` | `json.loads` of the result gives `"pay [REDACTED:credit_card] now"` |
 | `test_redact_body_every_occurrence` | the same card twice in the body | both replaced; `4111` not in the result |
 | `test_redact_body_form_encoded_value` | body `q=card+4111+1111+1111+1111`, text from `body_text("application/x-www-form-urlencoded", body)` | `"q=card+[REDACTED:credit_card]"` |
-| `test_redact_body_json_escaped_value` | JSON body whose string holds `a/b@example.com` written as `a\/b@example.com` | the escaped form is replaced; `example.com` not in the result |
 | `test_redact_body_value_not_found_raises` | JSON body with the card written as `4111111111111111` | `RedactFailed` |
 | `test_redact_failed_message_has_no_value` | the case above | `"4111" not in str(exc)` and not in `repr(exc)` |
 | `test_redact_body_without_matches_unchanged` | any body, `[]` | the body, unchanged |
@@ -1107,6 +1106,14 @@ def _all_tcp_connections() -> list[Any]
 | `test_long_name_is_cut` | 300-character name | 128 characters |
 | `test_default_lister_falls_back_per_process` | `psutil.net_connections` monkeypatched to raise `AccessDenied`; `process_iter` gives two fake processes, one raising `AccessDenied` | connections of the other process, each with its pid |
 
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T11a review):** psutil can raise a plain `OSError` (not only its own errors); A65 says the answer is `None`, never an exception.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_os_error_returns_none` | lister raises `OSError(22, "Invalid argument")`; separately `process_name` raises it | `None` both times |
+| `test_fallback_skips_process_with_os_error` | `net_connections` raises `AccessDenied`; `process_iter` gives 3 processes, the middle one's `net_connections` raises `OSError` | the other two processes' connections are kept |
+| `test_listening_socket_skipped` | a connection with `raddr=()` on the same local port | `None`, no exception |
+
 ### T11b: `local_ai.py`, local AI servers open to the network
 
 **Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11b-local-ai`.
@@ -1174,6 +1181,15 @@ def local_ai_event(*, agent_id: str, policy_version: int, exposure: "Exposure",
 | `test_local_ai_event_validates` | an Exposure | validates against `agent-event.schema.json`; `local_ai == {"port": 11434, "bind_address": "0.0.0.0", "server": "Ollama"}` |
 | `test_local_ai_event_has_no_identity` | identity with `--api-key=sk-test` | the string `sk-test` is nowhere in the event |
 
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T11b review and A72):** on macOS without root `net_connections` is refused, so `list_listeners()` must fall back per process as `proc.py` does (A65); words match with non-letter/digit boundaries; `process` cut to 128 (A72); `Listener.identity` hidden from `repr`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_list_listeners_falls_back_per_process` | `psutil.net_connections` raises `AccessDenied`; `process_iter` gives an Ollama process with a LISTEN socket on `0.0.0.0:11434` and one process that raises `AccessDenied` | one `Listener("0.0.0.0", 11434, "ollama", ...)` |
+| `test_underscore_name_matches` | identity `"ollama_serve"` on 11434, `0.0.0.0` | reported as Ollama |
+| `test_process_cut_to_128` | Exposure with a 300-character process | event `process` has 128 characters and validates |
+| `test_listener_repr_has_no_identity` | Listener whose identity holds `--api-key=sk-test` | `"sk-test"` not in `repr(listener)` |
+
 ### T11c: `mcp_scan.py`, MCP servers from client config files
 
 **Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11c-mcp-scan`. Sends nothing until the contract change (A64) is accepted.
@@ -1234,6 +1250,16 @@ def mcp_event(*, agent_id: str, policy_version: int, server: McpServer,
 | `test_config_paths_linux_xdg` | `"Linux"`, `XDG_CONFIG_HOME=/x` | VS Code path `/x/Code/User/mcp.json`; no Claude Desktop |
 | `test_watch_new_and_changed_once` | call 1: A; call 2: A; call 3: A with a new target, plus B | `[A]`, `[]`, `[A', B]` |
 | `test_mcp_event_shape` | a server | `event_type "mcp_server"`, `mcp` has exactly the four keys, `action_taken "logged"` |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T11c review and A73):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_command_with_arguments_has_empty_target` | `"command": "uvx --token=s3cret"` | one server, transport `"stdio"`, `target ""`; `"s3cret"` not in `repr()` nor in `mcp_event` |
+| `test_command_with_newline_has_empty_target` | `"command": "npx\n--secret"` | `target ""` |
+| `test_watch_same_name_two_targets_stable` | Claude Code global `fs`→`npx` and project `fs`→`uvx`, same list passed twice | call 1 both, call 2 `[]` |
+| `test_empty_server_name_skipped` | `{"mcpServers": {"": {"command": "npx"}}}` | `[]` |
+| `test_empty_command_falls_back_to_url` | `{"command": "", "url": "https://mcp.example.com/x"}` | one server, transport `"http"`, target `"mcp.example.com"` |
 
 ### T12: `extract/files.py`, text out of files
 
