@@ -682,7 +682,7 @@ Dimitris's proposal `origin/edr/d3-enroll-code` (2a8da73), cherry-picked onto `e
 | `test_enroll_code_argument_beats_env` | argument wins over env |
 | `test_no_enroll_code_left_out` | no code → no field |
 
-## T40b rows (core; **for Marios to approve**)
+## T40b rows (core; rows approved by Marios Tue 17 ~01:25)
 `Pipeline(..., read_file=None)`: the `run` command passes a reader for live sources (`tracee`, `proc`); replay passes none, so replays stay deterministic (E39). Honest limit: in the default compose `edr` can't read agent-sim's files and the Ollama blobs are owned by the `ollama` user, so the path rule is the fallback, logged once.
 
 | Test | Given | Expected |
