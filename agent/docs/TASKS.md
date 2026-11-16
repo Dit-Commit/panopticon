@@ -36,8 +36,8 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T19 | MCP project folders + final `mcp_server` event (A83, A84) | test list waiting for approval (Mon 16 Nov) | T16 | | |
 | T20 | Tray icon + scan-failed message (A82) | test list waiting for approval (Mon 16 Nov) | | | |
 | T21 | Redacted images `extract/image_redact.py` (A85) | test list waiting for approval (Mon 16 Nov) | | | |
-| T22a | Tier 2 + redacted images in proxy and `:8897`; T9/T21 leftovers | test list waiting for approval (Mon 16 Nov) | T17, T18 | | |
-| T22b | Tray on the main thread, Presidio load, `--code-dir`, `--send-mcp-events`; T15/T20 leftovers | test list waiting for approval (Mon 16 Nov) | T17, T18 | | |
+| T22a | Tier 2 + redacted images in proxy and `:8897`; T9/T21 leftovers | test list approved (Mon 16 Nov), A91 | T17, T18 | | |
+| T22b | Tray on the main thread, Presidio load, `--code-dir`, `--send-mcp-events`; T15/T20 leftovers | test list approved (Mon 16 Nov) | T17, T18 | | |
 
 ---
 
@@ -1640,7 +1640,7 @@ def redact_image(data: bytes, words: list[Word], matches: list[Match]) -> bytes 
 
 ### T22a: tier 2 and redacted images in the proxy and `:8897`
 
-**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T22a-scan-wiring`, after T17 and T18 are merged.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T22a-scan-wiring`, after T17 and T18 are merged.
 **Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/localscan.py`, `agent/panopticon_agent/extract/image_redact.py`, their tests.
 **Relies on:** A46, A62, A80, A85, A86, A87; T18 (`Tier2`), T21 (`ocr_words`, `redact_image`); leftovers from the T9, T21 reviews.
 
@@ -1648,7 +1648,8 @@ def redact_image(data: bytes, words: list[Word], matches: list[Match]) -> bytes 
 ```python
 # proxy_addon.py
 PanopticonAddon(..., tier2: Tier2 | None = None)
-    # after tier 1, when tier2 is ready and len(text) <= tier2.MAX_PROXY_TEXT: matches += tier2.scan(text)
+    # after tier 1, when tier2 is ready: tier 2 on the last PROXY_TIER2_TAIL = 8 * 1024 characters of text
+    # (A91), offsets shifted back to the full text: matches += those
     # (then the usual A46 filter by policy categories, decide, redact, events)
 # localscan.py
 handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
@@ -1665,7 +1666,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 | Test | Given | Expected |
 |---|---|---|
 | `test_proxy_tier2_adds_matches` | warn policy listing `person_name`; fake Tier2 returning a person over "John Smith" | `dlp_match` event counts `person_name`; notify called with it |
-| `test_proxy_tier2_skipped_for_big_text` | body over `MAX_PROXY_TEXT`; fake Tier2 that records calls | not called |
+| `test_proxy_tier2_scans_only_the_tail` | 20 KB of text, a name in the last 1 KB; fake Tier2 records the text it got and returns the name | it got at most 8 KB; the event's match points at the name in the full text (A91) |
 | `test_proxy_tier2_category_not_in_policy_ignored` | policy without `person_name` | no event (A46) |
 | `test_scan_includes_tier2` | `/scan` with a fake Tier2 match on `phone`, policy lists `phone` | count and `[REDACTED:phone]` in `masked_text` |
 | `test_scan_file_image_returns_redacted_image` | `/scan-file` PNG; fake `file_text` (kind image, text with a card) and fake `redact_image_fn` returning PNG bytes | `redacted_image` is that PNG in base64 |
@@ -1678,7 +1679,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 
 ### T22b: tray on the main thread, Presidio load, flags
 
-**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T22b-main-wiring`, after T17 and T18 are merged.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T22b-main-wiring`, after T17 and T18 are merged.
 **Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/tray.py` (the start race only), their tests.
 **Relies on:** A55 (changed by A82), A80, A82, A83, A84; leftovers from the T15 and T20 reviews.
 

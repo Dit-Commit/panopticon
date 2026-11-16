@@ -100,6 +100,7 @@ A1–A10 were written down on Sun 15 Nov from what the code on `main` and the ar
 | A88 | T19: a symlinked root (`~/code -> /Volumes/dev`) is walked as given; symlinked folders and config files below a root are ignored. `mcp_event` cuts `name` to 128 and `target` to 253 (contract `maxLength`) | One over-long value would make the server reject the whole batch (A31). (Evgenii, Mon 16 Nov, on the implementer's and reviewer's recommendation) |
 | A89 | T17 fix round: the PDF worker holds the `pypdf` logger at CRITICAL (its warnings quote raw PDF objects to stderr); the worker starts its own process group and the whole group is killed on timeout (no orphan tesseract); a page is rendered at most `MAX_RENDER_PIXELS = 25_000_000` (scaled down below 200 dpi); no OCR worker is started when the budget is already spent | T17 review. (Evgenii, Mon 16 Nov) |
 | A90 | T20 fix round: Quit calls `on_quit` once; `stop()` before `run()` builds no icon (`run()` returns `True` at once); the icon reference is dropped when `run()` ends; a "could not be scanned" notice has no coach message; the notification rate limit keys on (tool, action, reason) | T20 review. (Evgenii, Mon 16 Nov) |
+| A91 | In the proxy, tier 2 runs on at most the **last 8 KB** of the extracted text (`PROXY_TIER2_TAIL = 8 * 1024`, replaces A80's "bodies ≤ 64 KB"); tier 1 still scans everything; `:8897` runs tier 2 on the whole text | Presidio takes ~2 s on 64 KB and ~20 ms on 1 KB (T18 re-review); chat bodies carry the history and the new prompt is usually last. (Evgenii, Mon 16 Nov) |
 
 ## Open
 
