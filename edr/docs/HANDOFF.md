@@ -41,7 +41,7 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - Never decide an open `Q-n`. Marios approves core test lists; the advisor approves glue/tooling (E76) and logs implementation details as "E-n (advisor)".
 
 ## Tools (`.advisor/`, outside git)
-- `tools/launch-agy.sh NAME LABEL WT MODEL PROMPT_FILE [MODE]`: new tab in herdr workspace `w6`, starts agy in `panopticon-<WT>/edr`, sends the prompt, starts `agy-loop.sh`.
+- `tools/launch-agy.sh NAME LABEL WT MODEL PROMPT_FILE [MODE]`: new tab in herdr workspace `w7` ("agents"; `WS=` overrides). **Keep its first tab open**: closing the last tab deletes the workspace (happened Tue 17 01:15), starts agy in `panopticon-<WT>/edr`, sends the prompt, starts `agy-loop.sh`.
 - `tools/vm-agent-loop.sh AGENT WT VM PORT` (via `LOOP=vm-agent-loop.sh LOOP_ARGS="VM PORT" launch-agy.sh ...`): for a weaker Gemini agent in a **throwaway clone** only (Marios, Mon 16); passes only `VM_NAME=<VM> SSH_PORT=<PORT> ../dev/vm/vm.sh ssh -- '<single-quoted>'`, `sync`, `status`.
 - `tools/night-rerun.sh`: re-run batch on running clones (used Mon 16).
 - `tools/agy-loop.sh AGENT WT`: auto-approves safe commands; false positives on `git add ../dev/vm/*.sh` and paths under `../dev/vm` (approve by hand after checking: `herdr agent read NAME --source visible`, `herdr agent send-keys NAME enter`).
