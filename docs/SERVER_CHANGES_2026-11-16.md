@@ -64,7 +64,16 @@ Run `npm run types` first.
   `agent/d3-enroll-code` is waiting for Evgenii's review (env `PANOPTICON_ENROLL_CODE`).
 - **T25:** done on the server: "Mock AI" (`mock-ai`) is in the catalog (A102), and the seed adds
   "Demo Workstation" (OS user `demo`) with a **block** policy for the six tier-1 categories (A105).
-  Please set **`USER=demo`** on `agent-headless` so it registers as that employee. The seeded laptops
+  `agent-headless` now has **`USER=demo`** in compose, so it registers as that employee.
+- **T25 run under podman (Mon 16, evening), two fixes in `docker-compose.yaml` for you to review:**
+  (1) the image crash-looped with `FileNotFoundError: /contract/examples/policy-effective.json`
+  (`proxy_addon.py` reads it at import and as the fallback policy; the build context is `./agent`
+  only), so compose now mounts `./contract/examples` read-only at `/contract/examples` (`:z` for
+  SELinux). A proper fix is yours: build from the repo root and `COPY` the file, or package it.
+  (2) Under podman, `agent-headless` can't be recreated while `traffic-gen` shares its network
+  namespace: `podman compose rm -sf traffic-gen` first. With both fixes: `demo-linux-01` registers
+  as Demo Workstation, card/IBAN/API-key prompts are blocked (403, `tp`), clean ones pass (`tn`),
+  and the events and alerts show on the dashboard. The seeded laptops
   are kept looking online by the server (demo only, labelled "demo seed: status simulated").
 - **Silent sensors:** if the extension stays quiet for 10 minutes while the agent on the same
   employee's laptop heartbeats, the server raises a `sensor_silent` alert. Same for an EDR sensor
