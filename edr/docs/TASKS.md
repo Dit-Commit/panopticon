@@ -37,9 +37,9 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T36 | more varied hard negatives: AI-using processes that spawn many kinds of children | tooling | Mon/Tue | tests |
 | T37 | agent-sim bursts commands like real agents (calibrated on agy recordings) | tooling | Mon | tests |
 | T38 | lineage detector (Fable design, Mon 16) | core | Tue–Wed | tests (list approved by Marios Mon 16) |
-| T39a | freeze responder `response.py` (pure, injected signal/proc functions) + `response.toml` (E106) | core | Tue | test list awaiting Marios |
-| T39b | wire the freeze: pipeline responder hook, `action_taken`, taint `connector_key`, runner policy mode + thaw, `thaw` CLI, demo overlay (E106) | core | Tue | test list awaiting Marios; after T24, T30 land |
-| T40 | local LLMs: Ollama blob paths + loopback `local_ai` ports (E107) | core | Tue/Wed | test list awaiting Marios; after T39 |
+| T39a | freeze responder `response.py` (pure, injected signal/proc functions) + `response.toml` (E106) | core | Tue | ready (list approved Mon 16) |
+| T39b | wire the freeze: pipeline responder hook, `action_taken`, taint `connector_key`, runner policy mode + thaw, `thaw` CLI, demo overlay (E106) | core | Tue | ready; after T24, T30 land |
+| T40 | local LLMs: Ollama blob paths + loopback `local_ai` ports (E107) | core | Tue/Wed | ready; after T39 |
 | S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | running in throwaway clone `s1-spike` (Hydrogen-medium, `vm-agent-loop.sh`) |
 | H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
 
@@ -479,7 +479,7 @@ Code (implementer): (1) `FusionConfig.weights: Mapping[str, float]` from a `[wei
 | `test_weight_from_wilson_bounds` | 7/7 positives, 0/13 negatives | w ≈ 1.49 bits (TPR_lower ≈ 0.65, FPR_upper ≈ 0.23) |
 | `test_leave_one_scenario_out_reports_each_scenario` | 3 benign scenarios | one false-alarm rate per held-out scenario |
 
-## T39a: freeze responder (core; test list awaiting Marios's approval)
+## T39a: freeze responder (core; test list approved by Marios Mon 16)
 
 **Why.** E106: v1 only logs. On a near-certain trigger (`canary_touch`, `taint_flow`) and only when switched on, the sensor stops the agent's processes with `SIGSTOP`, so the judges see detection **and** containment. Honest limit for the slide: Tracee reports after the fact, so this stops what comes next, not the first leak.
 
@@ -521,7 +521,7 @@ class Freezer:
 | `test_thaw_all_continues_and_clears` | state file with 3 entries, one PID reused | `SIGCONT` to the 2 that match; file emptied |
 | `test_config_values_have_sources` | `response.toml` | every value has a `source`; `freeze` defaults to `false` |
 
-## T39b: wire the freeze into the sensor (core; test list awaiting Marios's approval; after T24 and T30 land)
+## T39b: wire the freeze into the sensor (core; test list approved by Marios Mon 16; after T24 and T30 land)
 
 **Files:** `edr/sentinel_edr/pipeline.py` (optional `responder` hook), `edr/sentinel_edr/report.py` (`action_taken` parameter, default `logged`), `edr/sentinel_edr/detectors/taint.py` (`Flow.connector_key: ProcKey`), `edr/sentinel_edr/runner.py` (fetch the policy once after register; keep `mode`; thaw when it leaves `block`; thaw on clean shutdown), `edr/sentinel_edr/__main__.py` (`thaw` command; build the `Freezer`), `edr/demo/config/response.toml` (`freeze = true`, E74 overlay), `edr/README.md` (what freeze does and can't do; how to recover), tests in `test_pipeline.py`, `test_runner.py`, `test_main.py` (or the existing CLI test file).
 
@@ -541,7 +541,7 @@ class Freezer:
 
 **Acceptance (advisor, in the VM, snapshot first):** compose up; set the policy to `block` through the server API; agent-sim touches the canary → its python process and children in state `T`; the server shows `action_taken: blocked`; set `monitor` → they continue.
 
-## T40: local LLMs: Ollama blobs and loopback model servers (core; test list awaiting Marios's approval; after T39)
+## T40: local LLMs: Ollama blobs and loopback model servers (core; test list approved by Marios Mon 16; after T39)
 
 **Why.** E107. Ollama stores weights as `sha256-*` blobs without a `.gguf` suffix, so the suffix rule misses them; and an agent that talks only to a local model server is never enrolled, so neither the agent loop nor taint sees it.
 
