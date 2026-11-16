@@ -1065,6 +1065,33 @@ def serve_localscan(*, extension_ids: set[str], get_policy, file_text=None) -> T
 | `test_nothing_logged_has_content` | the first test with `caplog` at DEBUG | no record contains `4111` |
 | `test_listens_on_loopback_8897` | constants | `LOCALSCAN_HOST == "127.0.0.1"`, `LOCALSCAN_PORT == 8897` |
 
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T9 review and A76):** the HTTP layer gets small pure helpers so it can be tested; `handle()` is unchanged except CORS on errors.
+```python
+REQUEST_TIMEOUT = 10.0                       # A76
+class BadRequest(Exception): ...             # -> 400, fixed message
+def read_body(headers: email.message.Message, rfile: BinaryIO, limit: int) -> bytes
+    # Content-Length missing and no Transfer-Encoding -> b"". Negative, non-numeric, repeated
+    # Content-Length, or any Transfer-Encoding -> BadRequest. Reads at most limit + 1 bytes;
+    # fewer bytes than Content-Length (and not over the limit) -> BadRequest.
+def single_header(headers: email.message.Message, name: str) -> str | None
+    # The value if the header appears exactly once, else None (two Origin headers = no Origin -> 403).
+class LocalScanHandler(BaseHTTPRequestHandler): timeout = REQUEST_TIMEOUT   # module level
+```
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_read_body_negative_length` | `Content-Length: -5` | `BadRequest` |
+| `test_read_body_non_numeric_length` | `Content-Length: abc` | `BadRequest` |
+| `test_read_body_repeated_length` | two `Content-Length` headers | `BadRequest` |
+| `test_read_body_chunked` | `Transfer-Encoding: chunked` | `BadRequest` |
+| `test_read_body_truncated` | `Content-Length: 10`, stream holds 4 bytes | `BadRequest` |
+| `test_read_body_missing_length_is_empty` | no `Content-Length`, no `Transfer-Encoding` | `b""` |
+| `test_read_body_over_limit_reads_limit_plus_one` | `Content-Length: 100`, limit 10, 100 bytes | 11 bytes returned |
+| `test_two_origin_headers_count_as_none` | two `Origin` headers, the second allowed | `single_header` gives `None` |
+| `test_handler_timeout_is_ten_seconds` | `LocalScanHandler.timeout` | `10` |
+| `test_errors_carry_cors_for_allowed_origin` | allowed origin: bad JSON (400), too big (413), no policy (503) | each has `Access-Control-Allow-Origin` = that origin |
+| `test_forbidden_has_no_cors` | other origin | 403 without `Access-Control-Allow-Origin` |
+
 ### T11a: `proc.py`, which process made a request
 
 **Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11a-proc`.
