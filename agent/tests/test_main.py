@@ -936,3 +936,56 @@ def test_localscan_start_failure_stops_pac(
     assert rc != 0
     assert pac_server.shutdown_called is True
 
+
+# --- T25: --upstream-ca flag and proxy_options() (A100) ---
+
+
+def test_upstream_ca_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A100 / T25: --upstream-ca parses to Config.upstream_ca as a Path, defaulting to None.
+    _isolate_home(tmp_path, monkeypatch)
+    assert parse_args(["--upstream-ca", "/certs/x.pem"]).upstream_ca == Path("/certs/x.pem")
+    assert parse_args([]).upstream_ca is None
+
+
+def test_proxy_options_with_upstream_ca(tmp_path: Path) -> None:
+    # A100 / A2 / T25: proxy_options() adds ssl_verify_upstream_trusted_ca when set and leaves A2 values intact.
+    ca_path = Path("/certs/x.pem")
+    cfg_with = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "with-ca",
+        fallback_policy_path=EXAMPLE_POLICY_PATH,
+        upstream_ca=ca_path,
+    )
+    opts_with = build_agent(cfg_with).proxy_options()
+    assert opts_with["ssl_verify_upstream_trusted_ca"] == str(ca_path)
+    assert opts_with["listen_host"] == PROXY_HOST
+    assert opts_with["listen_port"] == PROXY_PORT
+
+    cfg_without = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "without-ca",
+        fallback_policy_path=EXAMPLE_POLICY_PATH,
+    )
+    opts_without = build_agent(cfg_without).proxy_options()
+    assert "ssl_verify_upstream_trusted_ca" not in opts_without
+    assert opts_without["listen_host"] == PROXY_HOST
+    assert opts_without["listen_port"] == PROXY_PORT
+
+
+def test_proxy_options_never_insecure(tmp_path: Path) -> None:
+    # A100 / T25: proxy_options() never sets ssl_insecure, with or without --upstream-ca.
+    cfg_without = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "without-ca",
+        fallback_policy_path=EXAMPLE_POLICY_PATH,
+    )
+    cfg_with = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "with-ca",
+        fallback_policy_path=EXAMPLE_POLICY_PATH,
+        upstream_ca=Path("/certs/x.pem"),
+    )
+    assert "ssl_insecure" not in build_agent(cfg_without).proxy_options()
+    assert "ssl_insecure" not in build_agent(cfg_with).proxy_options()
+
+
