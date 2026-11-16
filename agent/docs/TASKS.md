@@ -1455,7 +1455,7 @@ The `ocr` passed to the worker must be picklable: the default `_tesseract` is a 
 | Test | Given | Expected |
 |---|---|---|
 | `test_worker_does_not_print_pdf_content` | a PDF whose `/Resources` is the string `SECRET_4111111111111111` (pypdf warns about it); `capfd` | `"SECRET"` not in captured stdout/stderr |
-| `test_timeout_kills_worker_children` | module-level fake `ocr` that starts `python -c "import time; time.sleep(5)"` and writes its pid to a file; budget 0.5 s | after `file_text` returns, that pid is gone within 1 s |
+| `test_timeout_kills_worker_children` | module-level fake `ocr` that starts `python -c "import time; time.sleep(5)"` and writes its pid to a file; `PDF_OCR_SECONDS` 2.0 (corrected Mon 16 Nov: 0.5 s is shorter than starting the two spawn workers, ~0.8 s, so the child never started) | after `file_text` returns, that pid is gone within 1 s |
 | `test_huge_page_render_is_capped` | an image-only page of 14400 x 14400 pt; fake `ocr` records the PNG size | width x height <= `MAX_RENDER_PIXELS` |
 | `test_no_ocr_worker_when_budget_spent` | `PDF_OCR_SECONDS` monkeypatched to the time the text pass takes (e.g. 0); count `_run_in_worker` calls | 1 call, `scanned False` |
 
