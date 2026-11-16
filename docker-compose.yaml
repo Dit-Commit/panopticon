@@ -82,8 +82,14 @@ services:
               "--data-dir", "/data"]
     # A105: register as the seeded employee "Demo Workstation" (os_user "demo"), whose policy
     # blocks the six tier-1 categories, so traffic-gen's 403s count. getpass.getuser() reads USER first.
+    # D3, A108: the enrollment code, the same ENROLL_CODE the server reads. Empty means off.
+    # It comes from .env (or the shell), never from the command line, which shows in `ps`.
+    # Compose fills ${...} from the shell first, then from .env in the project folder, NOT
+    # from env_file and NOT from .env.example (Docker docs, "Interpolation" and "Environment
+    # variables precedence"; documented, not run here). So set ENROLL_CODE in .env.
     environment:
       USER: demo
+      PANOPTICON_ENROLL_CODE: ${ENROLL_CODE:-}
     volumes:
       - demo-certs:/certs:ro
       # mitmproxy's confdir is ~/.mitmproxy (options.py CONF_DIR); the image runs as root,

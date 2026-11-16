@@ -18,6 +18,7 @@ import stat
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ from panopticon_agent.__main__ import (
     run_sync_loop,
 )
 from panopticon_agent import local_ai, mcp_scan
+from panopticon_agent import sync as sync_mod
 from panopticon_agent.dlp import tier2 as tier2_mod
 from panopticon_agent.local_ai import Listener, LocalAIWatch
 from panopticon_agent.mcp_scan import McpServer, McpWatch
@@ -995,4 +997,54 @@ def test_empty_upstream_ca_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with pytest.raises(SystemExit):
         parse_args(["--upstream-ca", ""])
 
+
+def test_build_agent_reads_enroll_code_from_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A108: build_agent passes PANOPTICON_ENROLL_CODE from env to Sync at register, or omits it when unset.
+    sent_bodies: list[dict] = []
+
+    class _FakeResponse:
+        status = 401
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"error": "unauthorized"}'
+
+    class _FakeOpener:
+        def open(self, request: urllib.request.Request, timeout: float = 0.0) -> _FakeResponse:
+            assert request.full_url.endswith("/api/agents/register")
+            sent_bodies.append(json.loads(request.data.decode("utf-8")))
+            return _FakeResponse()
+
+    monkeypatch.setattr(sync_mod, "make_opener", lambda: _FakeOpener())
+
+    monkeypatch.setenv("PANOPTICON_ENROLL_CODE", "demo-enroll-code")
+    agent_with_code = build_agent(
+        Config(
+            server_url="http://localhost:3000",
+            data_dir=tmp_path / "with_code",
+            fallback_policy_path=EXAMPLE_POLICY_PATH,
+        )
+    )
+    agent_with_code.sync.tick()
+
+    monkeypatch.delenv("PANOPTICON_ENROLL_CODE", raising=False)
+    agent_without_code = build_agent(
+        Config(
+            server_url="http://localhost:3000",
+            data_dir=tmp_path / "without_code",
+            fallback_policy_path=EXAMPLE_POLICY_PATH,
+        )
+    )
+    agent_without_code.sync.tick()
+
+    assert len(sent_bodies) == 2
+    assert sent_bodies[0]["enroll_code"] == "demo-enroll-code"
+    assert "enroll_code" not in sent_bodies[1]
 

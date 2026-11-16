@@ -304,6 +304,7 @@ class Sync:
         now: Callable[[], float] = time.time,
         identity: dict | None = None,
         health: Callable[[], tuple[str, str | None]] = lambda: ("ok", None),
+        enroll_code: str | None = None,
     ) -> None:
         self._server = server_url.rstrip("/")
         self._state_path = Path(state_path)
@@ -313,6 +314,8 @@ class Sync:
         # The register body. Built lazily from this machine only when not given.
         self._identity = identity
         self._health = health  # () -> ("ok" | "degraded", detail or None)
+        # D3: the deployment's enrollment code, sent with register when set. Never logged.
+        self._enroll_code = enroll_code or None
 
         self._agent_id: str | None = None
         self._token: str | None = None
@@ -376,6 +379,8 @@ class Sync:
         if self._identity is None:
             self._identity = _default_identity()
         body = dict(self._identity)
+        if self._enroll_code:
+            body["enroll_code"] = self._enroll_code
 
         try:
             status, answer = self._transport("POST", f"{self._server}/api/agents/register", body, None)
