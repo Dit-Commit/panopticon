@@ -2,27 +2,23 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md`, and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`**: open it only to look something up.
 
-## State (Mon 16 Nov 2026, ~12:00, end of advisor session 4)
+## State (Mon 16 Nov 2026, ~14:00, advisor session 5)
 
-**On `main`, not pushed** (push only when Marios says): everything from session 3, plus `b84b96a` tooling (record race fix, re-run batches, agent-sim families), `df2783f` docs (E90–E93, T24 card, RATIONALE math, TASKS-done split), `1d0f7ca` **T23 landed** (Argon approved; Marios quizzed; answers in `JUDGE-QA.md`, which is in `.git/info/exclude`: private, never commit). Known failure on main: `test_enroll.py::test_replay_night1_benign_not_enrolled` (T33 fixes it); otherwise 435 pass.
+**On `main`, not pushed:** session 4 work + `78b5559` merge of `origin/main` (teammates' server P1/P2, dashboard; no conflicts) + `f206f71`, `8978180` docs (E94–E101, T25/T30 cards, `docs/S1-FINDINGS.md`). Known failure: `test_enroll.py::test_replay_night1_benign_not_enrolled` (T33 fixes it).
 
-**Decided this session:** E90 (T26 details), E91 (T23 details), E92 (T18b: `TaintWatch(ai_destination_for=...)`), E93 (T24 fusion: agent_loop + taint + canary count, 10 bits, half-life 10 min, once per root). Marios approved the T24 test list.
+**End-to-end verified Mon 16 (base VM, snapshot `pre-e2e-mon16`):** Tracee → `run --source tracee` following a regular file → teammates' server (`docker compose up --build` in the VM) → `taint_flow` ×2 (agent-sim taint/canary scenarios) and `canary_touch` (`cat ~/Documents/vpn-passwords.txt`), severity high, alerts created. ~600 ev/s, 0 late/dropped, 29 MB RSS. Recording `~/recordings/e2e-mon16.ndjson` (204 MB) left in the VM, not fetched. Findings: agent-sim's "canary" scenario plants `.env.production` (a taint source, not a `canaries.toml` canary) → evaluation labels; planting a canary by writing it fires `canary_touch`; root compose has a fixed dev `HASH_KEY` (teammate's file). VM stopped, stack down.
 
-**Agents (herdr workspace w6; check `herdr agent list`):**
-- `t18b-impl` done: `29bf438` on `edr/T18b-taint-followups` (no questions; 422 pass + the known failure). Branch also has 849714c (tests follow E92) and docs files committed by mistake: land **only** `taint.py`, `sensitive.toml`, `pipeline.py`, `tests/test_taint.py` (`git diff c721d9e edr/T18b-taint-followups -- <files> | git apply --3way --index`).
-- `t24-tests` done: `776273d` on `edr/T24-fusion` (branched from T23's 55dd9e8). **Two questions for Marios:** (1) `local_model` bits: writer recommends `[local_model_bits]` in `fusion.toml`, value 10 (judgement), with a default so the 3-arg `FusionConfig` still works; (2) the 4-half-life drop is strict `age > 4·half_life` (card wording). Both look fine to the advisor.
-- `s1-spike` (Hydrogen-medium) still running experiment C in clone `s1-spike` (port 2235), guarded by `vm-agent-loop.sh` (loop pid in `pgrep -af vm-agent-loop`). Writes `../panopticon-S1/spike/s1/FINDINGS.md`. Early result: Tracee runs with **4 capabilities** (SYSLOG needed for "symbol not found"); exp A: AppArmor unconfined, Yama ptrace_scope=0 in the VM.
-- `t18b-tests` idle (can close once T18b lands).
+**S1 done**, clone destroyed. Tracee: 4 caps `SYS_ADMIN, SYS_RESOURCE, NET_ADMIN, SYSLOG` + `--capabilities bypass=true`; edr and agent-sim same uid; Tracee writes a regular file on a shared volume.
 
-**Next, in order:**
-1. Get Marios's answers to the two T24 questions (send to `t24-tests` only if a test changes).
-2. **T18b:** review (small diff; Claude Code reviewer after Tue 02:00 via `start-claude.sh`, or the advisor), Marios quiz (dedupe bug, `**/` regex, canonical domain, `forget`), squash-land with a message he reviews. Then **T33 code** (`launch-agy.sh t33-impl ... T33 gemini-4-hydrogen-high`; step 0 already done: E89 holds, 0 agent cases in 7 real-agent recordings) → Argon review → quiz → land.
-3. **T24 code** after T33 lands (pipeline.py order: T18b → T33 → T24 → T26). Ask the T24 implementer to add the shared detector factory (`default_detectors(config_dir)`) and wire it into `run`/`replay` (E90 (4); Argon noted T23 isn't wired anywhere yet).
-4. **T26 code** after T24 (needs the factory, `root_of`, E54 fix in `find_scenario_root`).
-5. **S1:** when `FINDINGS.md` is in, read it, write the **T25** (compose) and **T30** (degraded sources) cards; then destroy the clone (`VM_NAME=s1-spike ./dev/vm/vm.sh stop` + `destroy-clone`) and close the tab.
-6. Replay all recordings (223 runs now, incl. the 13 re-runs) for a false-alarm list after T33 + T24.
-7. Bloat audit (plan: HANDOFF-history.md, "Session 3 state"; Claude Code reviewer after Tue 02:00) → card T34; stale worktrees (`git worktree list`) only with Marios's OK.
-8. Base VM `panopticon` is stopped; fake DNS was left **on**. Check with `fakeai-setup.sh status` next time it starts.
+**Agents (herdr w6):**
+- `t18b-impl` (Hydrogen): fix round E96 (forget follows the merge, dedupe moves; `re.fullmatch`). Tests `7570575` by `t18b-tests`. Then: check only taint.py changed, quiz Marios (forget prune vs merge, `**/` regex, canonical domain, dedupe window edge case), squash-land T18b's 4 files.
+- `t24-tests`: adding `test_prune_forgets_taint_state` (E95). **Caveat:** the leak may not be observable through public behaviour (new PID start time = new key); the agent is told to stop and propose an observable if the test passes.
+- `t25-tests`, `t30-tests` (Hydrogen high): worktrees `../panopticon-T25`, `../panopticon-T30` (branches `edr/T25-compose`, `edr/T30-procsource`).
+- `t18b-review` (Claude) done; review in `.advisor/reviews/T18b-review-29bf438.raw.txt`; tab can close.
+
+**Waiting on others:** E97 needs the DB/Docker teammate's yes for one `include:` line in the root compose file.
+
+**Next, in order:** land T18b → T33 code → T24 code (incl. factory + forget wiring) → T26 code; T25/T30 code after their tests; replay all recordings for a false-alarm list; bloat audit (T34).
 
 ## Quota (check, don't guess)
 - `timeout 60 agy -p "/usage"`: Gemini (51% week left Mon 12:00), Argon (37%), agy's Claude pool (0% until Sun 22).
