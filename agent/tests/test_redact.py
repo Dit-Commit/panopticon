@@ -1,0 +1,109 @@
+"""T7a: masking text and rewriting request bodies (panopticon_agent/redact.py).
+
+The tests follow the T7a card in docs/TASKS.md (with A70: JSON-escaped test dropped,
+and the not-found test using \\u0034 so body_text decodes the card while the raw body
+still hides it). All values are published test numbers or made up.
+"""
+import json
+
+import pytest
+
+from panopticon_agent.dlp import Match, scan
+from panopticon_agent.extract.body import body_text
+from panopticon_agent.redact import RedactFailed, mask_text, redact_body, token
+
+
+def test_token_names_category():
+    assert token("credit_card") == "[REDACTED:credit_card]"
+
+
+def test_mask_text_replaces_each_match():
+    text = "card 4111111111111111 mail a@example.com"
+    matches = scan(text)
+    assert mask_text(text, matches) == "card [REDACTED:credit_card] mail [REDACTED:email]"
+
+
+def test_mask_text_order_of_matches_does_not_matter():
+    text = "card 4111111111111111 mail a@example.com"
+    matches = scan(text)
+    assert len(matches) == 2
+    assert (
+        mask_text(text, list(reversed(matches)))
+        == "card [REDACTED:credit_card] mail [REDACTED:email]"
+    )
+
+
+def test_mask_text_without_matches_returns_text():
+    text = "plain text without secrets"
+    assert mask_text(text, []) == text
+
+
+def test_mask_text_overlapping_matches_leave_nothing():
+    text = "4111 1111 2222 333344445"
+    assert len(text) == 24
+    card = Match(category="credit_card", value="4111111122223333", start=0, end=19)
+    afm = Match(category="afm", value="333344445", start=15, end=24)
+    assert mask_text(text, [card, afm]) == "[REDACTED:credit_card]"
+    assert mask_text(text, [afm, card]) == "[REDACTED:credit_card]"
+
+
+def test_mask_text_match_outside_text_raises():
+    text = "short text"
+    bad_match = Match(
+        category="credit_card",
+        value="4111111111111111",
+        start=0,
+        end=len(text) + 1,
+    )
+    with pytest.raises(ValueError):
+        mask_text(text, [bad_match])
+
+
+def test_redact_body_json_value():
+    body = '{"prompt": "pay 4111111111111111 now"}'
+    text = body_text("application/json", body)
+    matches = scan(text)
+    result = redact_body(body, text, matches)
+    assert json.loads(result)["prompt"] == "pay [REDACTED:credit_card] now"
+
+
+def test_redact_body_every_occurrence():
+    body = '{"first": "4111111111111111", "second": "4111111111111111"}'
+    text = body_text("application/json", body)
+    matches = scan(text)
+    result = redact_body(body, text, matches)
+    assert json.loads(result) == {
+        "first": "[REDACTED:credit_card]",
+        "second": "[REDACTED:credit_card]",
+    }
+    assert "4111" not in result
+
+
+def test_redact_body_form_encoded_value():
+    body = "q=card+4111+1111+1111+1111"
+    text = body_text("application/x-www-form-urlencoded", body)
+    matches = scan(text)
+    assert redact_body(body, text, matches) == "q=card+[REDACTED:credit_card]"
+
+
+def test_redact_body_value_not_found_raises():
+    body = r'{"prompt": "4\u0031' + '1' * 14 + '"}'
+    text = body_text("application/json", body)
+    matches = scan(text)
+    with pytest.raises(RedactFailed):
+        redact_body(body, text, matches)
+
+
+def test_redact_failed_message_has_no_value():
+    body = r'{"prompt": "4\u0031' + '1' * 14 + '"}'
+    text = body_text("application/json", body)
+    matches = scan(text)
+    with pytest.raises(RedactFailed) as exc_info:
+        redact_body(body, text, matches)
+    assert "4111" not in str(exc_info.value)
+    assert "4111" not in repr(exc_info.value)
+
+
+def test_redact_body_without_matches_unchanged():
+    body = '{"prompt": "hello world"}'
+    assert redact_body(body, "hello world", []) == body

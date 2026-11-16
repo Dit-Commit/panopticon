@@ -18,8 +18,13 @@ import hashlib
 import hmac
 import uuid
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from .dlp import Match
+
+if TYPE_CHECKING:
+    # Only for the type hint: events.py doesn't need psutil (which local_ai imports) at run time
+    from .local_ai import Exposure
 
 # Characters of context kept on each side of the first match.
 # Source: agent-event.schema.json, redacted_snippet: "Up to 40 characters of context
@@ -227,4 +232,36 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
         "redacted_snippet": redacted_snippet(text, matches + (also_mask or [])),
         "content_hash": content_hash(matches, hash_key),
         "policy_version": policy_version,
+    }
+
+
+def local_ai_event(*, agent_id: str, policy_version: int, exposure: "Exposure",
+                   event_id: str | None = None, occurred_at: datetime | None = None) -> dict:
+    """A local AI server listens on an address other machines can reach (A65).
+
+    Only the port, the bind address, the server name and the process name go in.
+    The process command line (Listener.identity) never reaches an Exposure, so it
+    can't reach the event either.
+    """
+    # Same field order as the other events; local_ai is the contract's extra object,
+    # required for event_type local_ai_exposed (agent-event.schema.json)
+    return {
+        "event_id": _event_id(event_id),
+        "agent_id": agent_id,
+        "occurred_at": _occurred_at(occurred_at),
+        "event_type": "local_ai_exposed",
+        "ai_tool": exposure.server,
+        "domain": None,
+        # Cut to the contract's maxLength 128 so the event always validates (A72)
+        "process": exposure.process[:128] if exposure.process is not None else None,
+        "action_taken": "logged",
+        "dlp_matches": [],
+        "redacted_snippet": None,
+        "content_hash": None,
+        "policy_version": policy_version,
+        "local_ai": {
+            "port": exposure.port,
+            "bind_address": exposure.bind_address,
+            "server": exposure.server,
+        },
     }

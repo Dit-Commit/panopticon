@@ -11,7 +11,11 @@ import (
 	_ "time/tzdata" // Europe/Athens for "today" and chart buckets, without relying on the image
 
 	"github.com/Dit-Commit/panopticon/server/internal/api"
+	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
 	"github.com/Dit-Commit/panopticon/server/internal/db"
+	"github.com/Dit-Commit/panopticon/server/internal/jobs"
+	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
+	"github.com/Dit-Commit/panopticon/server/internal/webhook"
 )
 
 // The schema and the demo data are compiled into the binary, so the image needs no extra files
@@ -41,6 +45,11 @@ func main() {
 		log.Fatal("HASH_KEY must be 64 lowercase hex characters")
 	}
 
+	limits, err := ratelimit.FromEnv(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	pool, err := db.Connect(ctx, dbURL, 30*time.Second)
 	if err != nil {
 		log.Fatalf("db: %v", err)
@@ -60,7 +69,17 @@ func main() {
 		log.Print("db: demo seed checked")
 	}
 
-	a := &api.API{DB: pool, HashKey: hk, Version: version}
+	// Retention + risk recompute: now, then nightly at 03:00 Athens (D8, D9).
+	go jobs.Nightly(ctx, pool, dashboard.Athens)
+
+	a := &api.API{DB: pool, HashKey: hk, Version: version, Limit: ratelimit.New(limits)}
+	if u := os.Getenv("ALERT_WEBHOOK_URL"); u != "" {
+		if err := webhook.CheckURL(u); err != nil {
+			log.Fatal(err)
+		}
+		a.Webhook = &webhook.Sender{URL: u, Secret: os.Getenv("ALERT_WEBHOOK_SECRET"), HashKey: hk}
+		log.Print("alert webhook: on") // never log the URL: it is often the secret
+	}
 
 	log.Printf("listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, a.Routes()))

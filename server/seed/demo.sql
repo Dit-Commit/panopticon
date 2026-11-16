@@ -55,7 +55,7 @@ BEGIN
         RETURNING id INTO emp;
 
         INSERT INTO agents (kind, employee_id, hostname, os, os_version, agent_version, os_user,
-                            token_hash, status, last_seen, registered_at)
+                            token_hash, status, last_seen, registered_at, policy_version)
         VALUES ('agent', emp,
                 'NET-' || upper(left(os_name, 3)) || '-' || lpad(i::TEXT, 3, '0'),
                 os_name,
@@ -66,7 +66,10 @@ BEGIN
                 'ok',
                 CASE WHEN i % 10 = 0 THEN now() - interval '2 days'   -- 5 laptops offline
                      ELSE now() - random() * interval '25 seconds' END,
-                now() - interval '15 days')
+                now() - interval '15 days',
+                -- the sensor already pulled the policy (no overrides in the seed: the default's
+                -- version), so the Endpoints page shows a version instead of "—"
+                (SELECT version FROM policies WHERE scope = 'default'))
         RETURNING id INTO ag;
 
         -- normal, safe use: 3 to 12 visits to sanctioned Copilot over 14 days

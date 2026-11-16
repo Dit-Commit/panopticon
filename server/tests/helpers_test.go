@@ -107,8 +107,18 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	return newEnvWith(t, nil)
+}
+
+// newEnvWith is newEnv with a hook to set optional API parts (rate limit, webhook) first.
+func newEnvWith(t *testing.T, configure func(*api.API)) *env {
+	t.Helper()
 	pool := dbtest.New(t)
-	e := &env{t: t, pool: pool, srv: (&api.API{DB: pool, HashKey: testHashKey, Version: "test"}).Routes()}
+	a := &api.API{DB: pool, HashKey: testHashKey, Version: "test"}
+	if configure != nil {
+		configure(a)
+	}
+	e := &env{t: t, pool: pool, srv: a.Routes()}
 	if err := pool.QueryRow(context.Background(), `
 		INSERT INTO employees (name, email, department, os_username)
 		VALUES ('Test Person', 'test@example.com', 'Finance', 'mpapadopoulou') RETURNING id::text`,
