@@ -12,6 +12,11 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - **02:01: `.advisor/tools/start-0201.sh`** (pid 3886932, detached) opens 4 Claude reviewers in herdr workspace **w7** with approve loops: `t26-rev3` (Sonnet, `panopticon-T26`, branch `edr/T26-on-main`), `t38-rev3` (Opus), `t25-rev2`, `t42-rev2` (Sonnet). Each writes its worktree's `docs/REVIEW-latest.md`. Log: `.advisor/logs/start-0201.log`. Prompts: `.advisor/prompts/T26-rereview`, `T38-review3`, `T25-review2`, `T42-review2`.
 - **`t45-tests`** (Hydrogen, `panopticon-T45`, branch `edr/T45-demo-runs` on top of T25) and **`t40b-tests`** (Hydrogen, `panopticon-T40b`). Then implementers (different agents), then Claude reviews.
 
+**Update Tue 17 ~01:50 (session 9):**
+- **T40b:** tests d1a9de2 (6 fail right, ipv4 row is coverage) + **wiring row a08dc13** (Marios approved: the 7 rows built `Pipeline` directly and would pass with the bug still in `__main__.py`). E126 (advisor): `enroll.read_file_head`, ≤ 8 bytes, None/short/`OSError` → path rule + one warning; reader passed for `tracee`/`proc` only. **`t40b-impl`** (Hydrogen high, w7) running → then Claude review.
+- **T45:** row 4 `test_agent_sim_image_sets_domains_file` **dropped** (advisor, E76): in compose `loop.sh` passes `--base-url`, so agent-sim never reads its domains file; the row forced a fake 127.10 address onto a real Docker service. Tests 0b87e4b + 81345b4 (4 rows fail right). **`t45-impl`** (Hydrogen high, w7) running → Claude review → VM acceptance.
+- **Recording labels:** my Tue 17 relabel gave the 4 probes (`fakeai-dns`, `smoke`, `q9-shebang`, `e2e-mon16`) a `class`, which broke `test_replay_night1_benign_not_enrolled` (fakeai-dns connects to AI domains). Removed `class` again (evaluation excludes them by `split: probe`); backups in `.advisor/reviews/eval-tue17/meta-backup-relabel/`. Test passes on main.
+
 **Task state:**
 | Task | State | Next |
 |---|---|---|
