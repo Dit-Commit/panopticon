@@ -284,7 +284,9 @@ def build_agent(config: Config) -> Agent:
     """
     data_dir = ensure_data_dir(config.data_dir)
     outbox = EventQueue(data_dir / OUTBOX_FILE)
-    sync = Sync(server_url=config.server_url, state_path=data_dir / STATE_FILE, outbox=outbox)
+    # D3: the enrollment code comes from the environment only, never a flag (ps, shell history).
+    sync = Sync(server_url=config.server_url, state_path=data_dir / STATE_FILE, outbox=outbox,
+                enroll_code=os.environ.get("PANOPTICON_ENROLL_CODE"))
     fallback = load_fallback_policy(config.fallback_policy_path)
     tier2 = Tier2()
     agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback, tier2=tier2)
