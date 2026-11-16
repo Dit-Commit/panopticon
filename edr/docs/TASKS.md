@@ -43,7 +43,7 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T39b | wire the freeze: pipeline responder hook, `action_taken`, taint `connector_key`, runner policy mode + thaw, `thaw` CLI, demo overlay (E106) | core | Tue | ready; after T24, T30 land |
 | T40 | local LLMs: Ollama blob paths + loopback `local_ai` ports (E107) | core | Tue/Wed | ready; after T39 |
 | S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | running in throwaway clone `s1-spike` (Hydrogen-medium, `vm-agent-loop.sh`) |
-| H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
+| H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | **done** Mon 16: `h1-browse` (15 min: Firefox incl. Google's Gemini answers, gcc build, shell) + `h2-browse` (10 min: apt/dpkg, failed CMake/ninja build, nano, top); replay on main: 0 enrolled, 0 payloads, tree health clean. Not covered: git clone, idle |
 
 ---
 
