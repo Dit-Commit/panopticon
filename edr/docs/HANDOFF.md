@@ -4,7 +4,7 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 
 ## State (Mon 16 Nov 2026, ~19:10, advisor session 6)
 
-**Pushed** `origin/main` at ef45e92 (T24 landed, origin merged, suite green). **On `main`, not pushed:** T37 `b46ecfa`, docs E112-E115, batch `sim-tue.toml`.
+**Pushed** `origin/main` at cc5c7e9 (Mon 21:40: merged teammates' origin, contract 29/29, EDR contract tests 99 pass); earlier ef45e92 (T24 landed, origin merged, suite green). **On `main`, not pushed:** T37 `b46ecfa`, docs E112-E115, batch `sim-tue.toml`.
 
 **Decided today (session 6):** E105 (canary fusion weight 4, taint dedupe 2400), E106 (freeze), E107 (local LLMs), E108-E110 (T30 seeding, T38 other/merge), E111 + E114 (T30 details, advisor), E112 (canary manifest), E113 (freeze start-time tolerance), E115 (`Event.uid: int | None`). Backlog B20 (review E105 after the hackathon), B21 (ledger merge threshold).
 
@@ -12,7 +12,9 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - T24 **landed + pushed**; Marios's quiz (5 questions, answers in JUDGE-QA.md "Fusion") still pending.
 - T37 **landed** (not pushed). T36 fix round committed (cc97c15 + fix), **re-review not done**; recorded anyway.
 - T30 fix round: impl ba17134 (Hydrogen); advisor fixed 2 stale tests dafe6ac (E32a, E114 (2)); procsource+runner 39/39. Next: Claude re-review (after 01:59), T41 (/proc vs Tracee), CLI test row (E114 (4)).
-- T39a: impl a37602b, 12/12; advisor review `.advisor/logs/review-T39a.md`: changes needed (thaw CLI vs in-memory idempotency; thaw_all drops failed SIGCONTs). T39b after T24 (done) + T30 land.
+- T39a: fix round done (tests 24779a7, fix ebf5965, 14/14, advisor re-checked): **ready to land** after Marios's quiz (answers in JUDGE-QA.md "freeze responder").
+- T38 fix round: 6/9 rows c35c721; last 3 by t38-ftests2 after E116 (interfaces), running. Then t38-impl.
+- T40: worktree `panopticon-T40`, branch `edr/T40-local-llm`; tests by t40-tests (Gemini), running. T39b after T24 (done) + T30 land.
 - T38 fix round: rows approved, **tests not started** (Fable stopped for quota): start after 21:00 on Claude. Then fit on the hardneg batch. Gate Wed 12:00.
 - T26 evaluation: code 88c02f4 on top of T24 branch, **Claude review stopped by quota**: restart after 21:00 (prompt in .advisor/prompts/T26-review-prompt.txt).
 - T25: overlay test fixed cfb0d96; needs full suite + VM `docker compose up` acceptance (after T30).
