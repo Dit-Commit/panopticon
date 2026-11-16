@@ -569,6 +569,13 @@ class Freezer:
 
 **Amendment (Mon 16 evening, E113). Approved by Marios Mon 16.** `test_start_time_checked_before_signal`: the reused PID's start time differs by more than `start_match_tolerance_ms` (e.g. 5 s). New row `test_start_time_match_tolerates_clock_conversion`: `/proc` start 400 ms off the ProcKey's → same process, signalled. `response.toml` gains `start_match_tolerance_ms` (value 1000, source E113).
 
+**Fix round (advisor review of a37602b, Mon 16 ~20:45, `.advisor/logs/review-T39a.md`). Rows approved by Marios Mon 16.** Idempotency must survive `sentinel_edr thaw` run from another process: a target counts as frozen only while `frozen.json` still lists it. `thaw_all` keeps entries whose `SIGCONT` failed.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_refreeze_after_external_thaw` | freeze target A; a second `Freezer` on the same state file runs `thaw_all`; trigger A again on the first `Freezer` | `SIGSTOP` sent to A again; `blocked` true |
+| `test_thaw_keeps_entries_whose_sigcont_failed` | state file with 3 entries; `SIGCONT` raises `PermissionError` for one | the other 2 continued; `frozen.json` still lists the failed one |
+
 ## T39b: wire the freeze into the sensor (core; test list approved by Marios Mon 16; after T24 and T30 land)
 
 **Files:** `edr/sentinel_edr/pipeline.py` (optional `responder` hook), `edr/sentinel_edr/report.py` (`action_taken` parameter, default `logged`), `edr/sentinel_edr/detectors/taint.py` (`Flow.connector_key: ProcKey`), `edr/sentinel_edr/runner.py` (fetch the policy once after register; keep `mode`; thaw when it leaves `block`; thaw on clean shutdown), `edr/sentinel_edr/__main__.py` (`thaw` command; build the `Freezer`), `edr/demo/config/response.toml` (`freeze = true`, E74 overlay), `edr/README.md` (what freeze does and can't do; how to recover), tests in `test_pipeline.py`, `test_runner.py`, `test_main.py` (or the existing CLI test file).

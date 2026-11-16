@@ -11,8 +11,8 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 **Tasks:**
 - T24 **landed + pushed**; Marios's quiz (5 questions, answers in JUDGE-QA.md "Fusion") still pending.
 - T37 **landed** (not pushed). T36 fix round committed (cc97c15 + fix), **re-review not done**; recorded anyway.
-- T30 fix round: tests 85952e0 (Fable), **implementation running** (t30-impl, Hydrogen); then Claude re-review, T41 (/proc vs Tracee), CLI test row (E114 (4)).
-- T39a: tests 3636db2 + 1be14ec, **implementation running** (t39a-impl, Hydrogen); then Claude review. T39b after T24 (done) + T30 land.
+- T30 fix round: impl ba17134 (Hydrogen); advisor fixed 2 stale tests dafe6ac (E32a, E114 (2)); procsource+runner 39/39. Next: Claude re-review (after 01:59), T41 (/proc vs Tracee), CLI test row (E114 (4)).
+- T39a: impl a37602b, 12/12; advisor review `.advisor/logs/review-T39a.md`: changes needed (thaw CLI vs in-memory idempotency; thaw_all drops failed SIGCONTs). T39b after T24 (done) + T30 land.
 - T38 fix round: rows approved, **tests not started** (Fable stopped for quota): start after 21:00 on Claude. Then fit on the hardneg batch. Gate Wed 12:00.
 - T26 evaluation: code 88c02f4 on top of T24 branch, **Claude review stopped by quota**: restart after 21:00 (prompt in .advisor/prompts/T26-review-prompt.txt).
 - T25: overlay test fixed cfb0d96; needs full suite + VM `docker compose up` acceptance (after T30).
@@ -22,7 +22,7 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 
 **Quota:** Argon 0% until Sun 22. Hydrogen ~30% week (Sat 21): implementers only. Claude: 5-hour window resets 21:00, week resets Tue 01:59. **Fable draws from the general Claude pool** (not free) and is only available until 23:59 Mon. Plan: from 21:00/02:00 Claude implements + reviews, Hydrogen reviews Claude's code.
 
-**Waiting on the team (Marios):** E97 `include:` line in root compose (still missing on origin); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
+**Waiting on the team (Marios):** E97 `include:` line: teammate confirmed Mon 16 20:40, they add it to the root compose (verify on origin before T25 acceptance); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
 
 ## Quota (check, don't guess)
 - `timeout 60 agy -p "/usage"`: Gemini (51% week left Mon 12:00), Argon (37%), agy's Claude pool (0% until Sun 22).
