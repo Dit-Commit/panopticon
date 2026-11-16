@@ -147,8 +147,9 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [ ] Demo data: seeded sensors show online for ~90 s after `compose up`, then offline for good (nobody
       heartbeats for them). The demo services (agent-headless, traffic-gen) are what keep sensors live;
       check with the agent team that they're in compose by Wed
-- [ ] AI tool inventory lists only catalog tools. Tools seen in events but not in the catalog (shadow AI)
-      could be listed too; needs a contract change (risk_rating/sanctioned for an unrated tool)
+- [x] Shadow AI in the inventory: GET /api/ai-tools also lists tools seen in events that match no catalog
+      tool by name or domain (`in_catalog: false`, rated high, not PATCHable) → `TestAIToolsListShadowAI`.
+      Follow-up if wanted: POST /api/ai-tools to add a shadow tool to the catalog (not in the contract)
 - [x] `account` on events (contract first; migration 006): scoring corporate 0 / personal max(tool, 20) /
       anonymous 30 in place of tool risk; `?account=` on events/CSV/breakdown, `by=account`
       → `TestAccountToolPoints`, `TestParseEvent`, `TestAccountScoringFilterAndBreakdown`

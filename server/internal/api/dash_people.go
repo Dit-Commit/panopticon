@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/contract"
@@ -164,6 +165,7 @@ type aiTool struct {
 	FirstSeen     *string                `json:"first_seen"`
 	Events30d     int                    `json:"events_30d"`
 	Users30d      int                    `json:"users_30d"`
+	InCatalog     bool                   `json:"in_catalog"`
 }
 
 func (a *API) queryTools(ctx context.Context, where string, args ...any) ([]aiTool, error) {
@@ -186,6 +188,7 @@ func (a *API) queryTools(ctx context.Context, where string, args ...any) ([]aiTo
 			&first, &t.Events30d, &t.Users30d); err != nil {
 			return nil, err
 		}
+		t.InCatalog = true
 		// Computed from the attributes on every read, so the rating and its reasons always agree.
 		t.RiskRating, t.RatingReasons = scoring.RateTool(scoring.ToolAttrs{
 			TrainsOnData: t.TrainsOnData, DataRegion: t.DataRegion, RetentionDays: t.RetentionDays})
@@ -198,9 +201,56 @@ func (a *API) queryTools(ctx context.Context, where string, args ...any) ([]aiTo
 	return out, rows.Err()
 }
 
-// ListAITools is GET /api/ai-tools: the catalog, busiest first.
+// shadowTools are the tools sensors reported that match no catalog tool, by name or by domain
+// (the same rule as scoring.Lookup): shadow AI. Nothing is known about them, so they rate like
+// a tool with every attribute unknown.
+func (a *API) shadowTools(ctx context.Context) ([]aiTool, error) {
+	rows, err := a.DB.Query(ctx, `
+		SELECT e.ai_tool,
+		       coalesce(array_agg(DISTINCT e.domain) FILTER (WHERE e.domain IS NOT NULL), '{}'),
+		       min(e.occurred_at),
+		       count(*) FILTER (WHERE e.occurred_at > now() - interval '30 days') AS n,
+		       count(DISTINCT e.employee_id) FILTER (WHERE e.occurred_at > now() - interval '30 days')
+		FROM events e
+		WHERE e.ai_tool IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM ai_tools t WHERE t.name = e.ai_tool)
+		  AND NOT EXISTS (SELECT 1 FROM ai_tools t, unnest(t.domains) d
+		                  WHERE e.domain = d OR e.domain LIKE '%.' || d)
+		GROUP BY e.ai_tool`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []aiTool{}
+	for rows.Next() {
+		var t aiTool
+		var first time.Time
+		if err := rows.Scan(&t.Name, &t.Domains, &first, &t.Events30d, &t.Users30d); err != nil {
+			return nil, err
+		}
+		s := formatTime(first)
+		t.FirstSeen = &s
+		t.RiskRating, t.RatingReasons = scoring.RateTool(scoring.ToolAttrs{})
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ListAITools is GET /api/ai-tools: the catalog plus shadow AI, busiest first.
 func (a *API) ListAITools(w http.ResponseWriter, r *http.Request) {
 	list, err := a.queryTools(r.Context(), "")
+	if err == nil {
+		var shadow []aiTool
+		if shadow, err = a.shadowTools(r.Context()); err == nil {
+			list = append(list, shadow...)
+			sort.SliceStable(list, func(i, j int) bool {
+				if list[i].Events30d != list[j].Events30d {
+					return list[i].Events30d > list[j].Events30d
+				}
+				return list[i].Name < list[j].Name
+			})
+		}
+	}
 	if err != nil {
 		log.Printf("ai-tools: list: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

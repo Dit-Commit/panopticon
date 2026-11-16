@@ -878,3 +878,67 @@ func TestAccountScoringFilterAndBreakdown(t *testing.T) {
 		t.Errorf("breakdown filtered by account: %+v", br.Items)
 	}
 }
+
+// Tools a sensor reports that match no catalog tool (by name or domain) show up as shadow AI.
+func TestAIToolsListShadowAI(t *testing.T) {
+	e := newDashEnv(t)
+	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	access := func(id, tool, domain string) map[string]any {
+		return map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
+			"event_type": "ai_access", "ai_tool": tool, "domain": domain, "action_taken": "logged", "policy_version": 1}
+	}
+	batch := []map[string]any{
+		access("b0000000-0000-4000-8000-000000000001", "Notion AI", "notion.so"),
+		access("b0000000-0000-4000-8000-000000000002", "Notion AI", "www.notion.so"),
+		// a different name, but a catalog domain: that's ChatGPT, not shadow AI
+		access("b0000000-0000-4000-8000-000000000003", "ChatGPT Team", "chatgpt.com"),
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, batch, &resp); resp.Accepted != 3 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+
+	code, body := request(t, e.srv, "GET", "/api/ai-tools", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list: %d", code)
+	}
+	var rows []map[string]any
+	json.Unmarshal(body, &rows)
+	var shadow []map[string]any
+	inCatalog := 0
+	for _, r := range rows {
+		if r["in_catalog"] == false {
+			shadow = append(shadow, r)
+		} else if r["in_catalog"] == true {
+			inCatalog++
+		}
+	}
+	var catalogSize int64
+	e.pool.QueryRow(context.Background(), `SELECT count(*) FROM ai_tools`).Scan(&catalogSize)
+	if int64(inCatalog) != catalogSize {
+		t.Errorf("%d catalog rows, want %d", inCatalog, catalogSize)
+	}
+	if len(shadow) != 1 || shadow[0]["name"] != "Notion AI" || shadow[0]["risk_rating"] != "high" ||
+		shadow[0]["events_30d"] != float64(2) || shadow[0]["sanctioned"] != false {
+		t.Fatalf("shadow rows %v (the contract batch's tools are all in the catalog by name or domain)", shadow)
+	}
+	if d := shadow[0]["domains"].([]any); len(d) != 2 {
+		t.Errorf("shadow domains %v, want both seen", d)
+	}
+	raw, _ := json.Marshal(shadow[0])
+	sameKeysItem(t, "shadow tool", raw, "ai-tools.json")
+	if code := e.do("PATCH", "/api/ai-tools/Notion%20AI", "", `{"sanctioned":true}`, nil); code != http.StatusNotFound {
+		t.Errorf("PATCH a shadow tool: %d, want 404 (not in the catalog)", code)
+	}
+}
+
+// sameKeysItem: an object has exactly the keys of the first item of a contract example list.
+func sameKeysItem(t *testing.T, what string, body []byte, example string) {
+	t.Helper()
+	var list []json.RawMessage
+	json.Unmarshal([]byte(contractExample(t, example)), &list)
+	got, want := keysOf(t, body), keysOf(t, list[0])
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("%s keys %v, contract %v", what, got, want)
+	}
+}
