@@ -370,3 +370,39 @@ today's dashboard keeps working until it has a login page.
   cookie; the demo reviewer signs in through nginx on :3000 (so the bcrypt hashes survive
   compose); employees show as `emp-xxxx` with null email; reveal returns the name and writes the
   audit line. With login off again, the dashboard page sweep is clean.
+
+---
+
+# After P3: MCP servers and tier-2 categories (branch `server/mcp-servers`)
+
+## 11. `mcp_server` events
+
+The agent team added `mcp_server` and the `mcp` object to the contract (`ecd75db`), and the DB team
+added migration 003. Until this change the server rejected every MCP event (`unknown field "mcp"`).
+
+- **Validation:** `client` 1–64, `name` 1–128, `transport` stdio/http/sse, `target` ≤253 (may be
+  empty). Unknown keys inside `mcp` (e.g. `args`, `env`) are rejected, so arguments and environment
+  values can't slip in. `mcp` on any other event type is rejected: the database forbids it, and a
+  constraint error would otherwise fail the whole batch.
+- **Scoring: base 10, and no tool points.** The event's `ai_tool` is the MCP *client* that has the
+  server configured (the example's "Claude Desktop" isn't in the catalog and would add 30), not
+  where data went. The doc's +20 (server not in `allowed_mcp_servers`) and +20 (secret in its config)
+  need a policy field and a flag on `mcp` that the contract doesn't have yet: agent team.
+- Stored events and the CSV include `mcp` (CSV column after `evidence`).
+
+## 12. `person_name` and `phone`
+
+Weight 10 each (architecture doc). **+10 once** when `person_name` appears with `afm`, `amka`,
+`iban` or `credit_card` in the same event: a name next to an account or ID number says whose it
+is. On top of the usual +5 per extra category. Example: name + IBAN into ChatGPT =
+30 + 35 + 5 + 10 = 80 (critical).
+
+## 13. `GET /api/mcp-servers`
+
+Contract first (`mcp_server` in dashboard.schema.json, example, openapi). One row per
+client + name + transport + target, built from `mcp_server` events (so it follows retention), with
+the number of employees and devices that have it and first/last seen. Most widespread first, at most
+500. Filters: `employee_id`, `client`. No names in it, so nothing to pseudonymize.
+
+**Needs Steve:** an "MCP servers" page or section, and `person_name`/`phone` in the Policies page's
+"Data to protect".

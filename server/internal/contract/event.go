@@ -34,6 +34,7 @@ type Event struct {
 	ProcessChain    []string       `json:"process_chain"`
 	Evidence        []EvidenceItem `json:"evidence"`
 	LocalAI         *LocalAI       `json:"local_ai"`
+	MCP             *MCP           `json:"mcp"`
 	Account         *string        `json:"account"` // optional; nil = not reported
 
 	Occurred time.Time `json:"-"` // parsed OccurredAt, set by ParseEvent
@@ -57,6 +58,14 @@ type EvidenceItem struct {
 	Detail   *string  `json:"detail"`
 }
 
+// MCP is the mcp object of an mcp_server event: names only, never args, env or URL paths.
+type MCP struct {
+	Client    *string `json:"client"`
+	Name      *string `json:"name"`
+	Transport *string `json:"transport"`
+	Target    *string `json:"target"`
+}
+
 type LocalAI struct {
 	Port        *int    `json:"port"`
 	BindAddress *string `json:"bind_address"`
@@ -68,13 +77,14 @@ var (
 	domainRe      = regexp.MustCompile(`^[a-z0-9.-]+$`)
 	contentHashRe = regexp.MustCompile(`^hmac:[0-9a-f]{64}$`)
 
-	eventTypes    = set("ai_access", "dlp_match", "upload", "local_ai_exposed", "agent_detected", "taint_flow", "canary_touch", "local_model")
+	eventTypes    = set("ai_access", "dlp_match", "upload", "local_ai_exposed", "mcp_server", "agent_detected", "taint_flow", "canary_touch", "local_model")
 	edrTypes      = set("agent_detected", "taint_flow", "canary_touch", "local_model")
 	toolTypes     = set("ai_access", "dlp_match", "upload", "taint_flow") // need ai_tool + domain keys
 	actions       = set("logged", "warned", "redacted", "blocked")
-	dlpCategories = set("iban", "credit_card", "afm", "amka", "api_key", "email", "source_code")
+	dlpCategories = set("iban", "credit_card", "afm", "amka", "api_key", "email", "source_code", "person_name", "phone")
 	detectors     = set("agent_loop", "lineage", "taint", "canary", "model_load")
 	accounts      = set("corporate", "personal", "anonymous", "unknown")
+	transports    = set("stdio", "http", "sse")
 )
 
 // MaxFuture: an occurred_at further ahead than this is a broken clock (architecture doc, ingest).
@@ -217,6 +227,19 @@ func ParseEvent(raw json.RawMessage, now time.Time) (*Event, error) {
 		}
 	}
 
+	if m := e.MCP; m != nil {
+		switch {
+		case m.Client == nil || *m.Client == "" || utf8.RuneCountInString(*m.Client) > 64:
+			return nil, errors.New("mcp.client must be 1-64 characters")
+		case m.Name == nil || *m.Name == "" || utf8.RuneCountInString(*m.Name) > 128:
+			return nil, errors.New("mcp.name must be 1-128 characters")
+		case m.Transport == nil || !transports[*m.Transport]:
+			return nil, errors.New("mcp.transport must be stdio, http or sse")
+		case m.Target == nil || utf8.RuneCountInString(*m.Target) > 253:
+			return nil, errors.New("mcp.target is required, at most 253 characters")
+		}
+	}
+
 	// rules that depend on event_type (the schema's allOf)
 	et := *e.EventType
 	has := func(k string) bool { _, ok := keys[k]; return ok }
@@ -227,6 +250,14 @@ func ParseEvent(raw json.RawMessage, now time.Time) (*Event, error) {
 	}
 	if et == "upload" && e.Upload == nil {
 		return nil, errors.New("upload events need upload")
+	}
+	if et == "mcp_server" && e.MCP == nil {
+		return nil, errors.New("mcp_server events need mcp")
+	}
+	// The schema says mcp is only for mcp_server; the database enforces it, so check here
+	// rather than fail the whole batch with a constraint error.
+	if et != "mcp_server" && e.MCP != nil {
+		return nil, errors.New("mcp is only for mcp_server events")
 	}
 	if et == "local_ai_exposed" && e.LocalAI == nil {
 		return nil, errors.New("local_ai_exposed events need local_ai")

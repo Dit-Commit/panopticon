@@ -117,4 +117,5 @@ func (a *API) dashboardRoutes(r chi.Router) {
 	r.Get("/api/analytics/timeseries", a.Timeseries)
 	r.Get("/api/analytics/breakdown", a.Breakdown)
 	r.Post("/api/employees/{employee_id}/reveal", a.RevealEmployee)
+	r.Get("/api/mcp-servers", a.ListMCPServers)
 }
