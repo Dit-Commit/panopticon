@@ -35,6 +35,8 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | **T33** | per-process DNS attribution in netmap; enrollment and taint pass the connecting process (E89, B17) | core | Mon | tests committed; step 0 done (E89 holds: 0 agent cases); code after T18b lands |
 | T35 | agent-sim canary scenario opens a real `canaries.toml` canary; canaries planted once outside recordings | tooling | Mon | tests |
 | T36 | more varied hard negatives: AI-using processes that spawn many kinds of children | tooling | Mon/Tue | tests |
+| T37 | agent-sim bursts commands like real agents (calibrated on agy recordings) | tooling | Mon | tests |
+| T38 | lineage detector (Fable design, Mon 16) | core | Tue–Wed | test list waits for Marios |
 | S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | running in throwaway clone `s1-spike` (Hydrogen-medium, `vm-agent-loop.sh`) |
 | H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
 
@@ -410,4 +412,55 @@ class Ledger:
 | `test_hardneg_batch_covers_every_new_scenario` | `batches/hardneg-tue.toml` | each new scenario at least 5 seeds; all `net = "restricted"` |
 
 **Acceptance (advisor, in clones, snapshot first):** record the batch; with the descendant count script, every enrolled tree in these runs has ≥ 1 descendant and the family has ≥ 8 distinct child identities. Hand recordings (H1) complement this with unscripted benign data.
+
+## T37: agent-sim bursts commands like a real agent (tooling; advisor approves the test list, E76)
+
+**Why.** Measured Mon 16 (advisor, replay with the T23 detector): 6 of 7 real agents alarm, **0 of 30 agent-sim runs** alarm. agent-sim runs one command per turn with 0.5–4 s pauses, which looks like a person at a shell; real agents burst (Claude Code: 68 commands in 10 s). So the demo (compose runs agent-sim) would never show `agent_detected`, and 30 of 37 positives can't test the agent loop. **Calibrate from the agy recordings (calibration data, E46), never from the detector's output:** tuning agent-sim until the detector fires would be tuning the test to the sensor.
+
+**Step 0 (implementer, before code; numbers in the report and in `eval/edr/reports/agent-sim-calibration.md`):** in the 5 agy recordings, inside the agent's enrolled tree, measure (a) processes started per model round trip (a "turn" = between two connects/writes to the AI endpoint, or the agy turns file where present), (b) gaps between process starts inside a turn, (c) pauses between turns. Report min / median / max. Do not use the Claude Code recordings (test set, E46).
+
+**Files:** `eval/edr/scenarios/agent/agent-sim/agent_sim.py` (new optional plan fields `cmds_per_turn_min/max`, `cmd_gap_min_s/max_s`), the four `plans/*.toml` (values from step 0, each with a source comment), `eval/edr/reports/agent-sim-calibration.md` (new), `edr/tests/test_agent_sim.py` (rows below).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_turn_runs_several_commands` | plan with `cmds_per_turn_min = 3`, `max = 5` | every act phase runs 3–5 tool commands |
+| `test_command_gaps_come_from_plan` | `cmd_gap_min_s = 0.1`, `max = 0.4`, spy `sleep` | every gap between commands inside a turn is within [0.1, 0.4] |
+| `test_burst_is_reproducible_with_seed` | same plan and seed twice | identical commands and gaps |
+| `test_plan_without_burst_fields_keeps_one_command_per_turn` | an old-style plan | one command per turn (old recordings stay reproducible) |
+| `test_agent_sim_plans_cite_calibration` | the four plans | each sets the burst fields with a comment citing `agent-sim-calibration.md` |
+| `test_taint_read_still_precedes_send` | taint plan with bursts | the export is read before the turn that sends it (existing behaviour kept) |
+
+**Acceptance (advisor):** re-record agent-sim (coding, taint, mcp, canary after `plant-canaries.sh`) on the clones; report agent-loop alarms per family, **without** changing any detector constant.
+
+## T38: lineage detector (core; Marios approves the test list)
+
+**Why.** Marios reversed E73 (Mon 16): lineage goes in, as designed with Fable (`.advisor/reviews/fable-lineage.raw.txt`). It answers "what kind of programs does this AI tree start", which the agent loop (how fast) doesn't. Data since Mon 16: 40 benign enrolled trees with children (ide-helper, pytest-api, commit-message) + T36's varied scenarios.
+
+**Design (Fable; constants are judgement until the fit):**
+- **One-class:** fitted on benign data only (fit split); never fit an "agent" distribution (avoids learning agent-sim's own patterns as "agent").
+- **Model:** `P1(c | p) = (n1(p,c) + α·P0(c | p)) / (n1(p) + α)` for trees with an AI ancestor; `P0` = Laplace-smoothed P(child | parent) from all non-enrolled spawns; unseen parent → unigram P(c). α = 5 (judgement). No depth.
+- **Vocabulary:** identities seen in ≥ 2 benign fit scenarios, capped at 64, else `other`; `bash`, `sh`, `dash`, `zsh` → `shell`.
+- **Score per tree:** each distinct (parent, child) edge counted once per tree; `bits = −log2 P1`. Alarm when **≥ 3 distinct edges exceed τ**, τ = 95th percentile of benign fit edges. One finding per root; `bits` = the configured weight; detail lists the edges, e.g. "started 3 kinds of program AI clients don't normally start: node→shell, shell→grep, shell→sed" (≤ 120 chars, identities only).
+- **Weight:** `w = max(0, log2(TPR_lower / FPR_upper))`, Wilson 95% bounds from the tune split (≈ 1.5–2 bits today). Never alarms alone; taint (8) + lineage (≥ 2) reaches E93's 10 bits. E93 unchanged (Marios, Mon 16).
+- **Guard:** leave-one-scenario-out false-alarm rate on benign trees (≈ 8 refits) in the report.
+- **Gate:** not green on replay by **Wed 12:00** → ships with weight 0 (explanation only), same code.
+
+**Files:** `edr/sentinel_edr/detectors/lineage.py`, `edr/config/lineage.toml` (α, τ, min edges, weight, cap, sources), `edr/config/lineage_model.json` (fitted counts, small), `edr/tools/fit_lineage.py` (fit + weight + leave-one-scenario-out report), `edr/tests/test_lineage.py`. Wired through T24's detector factory.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_shells_collapse_to_one_identity` | spawns of bash, sh, dash, zsh | all counted as `shell` |
+| `test_prior_blend_formula` | n1(p,c) = 2, n1(p) = 4, P0(c\|p) = 0.1, α = 5 | P1 = (2 + 0.5) / 9 |
+| `test_unseen_parent_backs_off_to_p0_then_unigram` | parent unseen with AI ancestor; parent unseen everywhere | P1 = P0(c\|p); then P(c) |
+| `test_bits_are_minus_log2_probability` | P1 = 0.25 | 2.0 bits |
+| `test_edge_counted_once_per_tree` | 50 spawns shell→grep in one tree | one edge in the score |
+| `test_two_surprising_edges_do_not_alarm` | 2 distinct edges above τ | no finding |
+| `test_three_surprising_edges_alarm_once` | 3, then a 4th | one finding for the root, weight from config |
+| `test_detail_names_edges_not_paths` | the finding | detail lists `parent→child` identities, ≤ 120 chars, no `/` path |
+| `test_untracked_trees_are_ignored` | spawns with `root = None` | no state, no finding |
+| `test_forget_drops_root` | edges on A, `forget(A)` | A's next spawns start from zero |
+| `test_fit_ignores_agent_recordings` | fit over a set containing `class: agent` runs | counts only from benign and ai-no-agent runs |
+| `test_fit_vocabulary_cap_and_other` | identity seen in 1 scenario; 70 identities | → `other`; at most 64 kept |
+| `test_weight_from_wilson_bounds` | 7/7 positives, 0/13 negatives | w ≈ 1.49 bits (TPR_lower ≈ 0.65, FPR_upper ≈ 0.23) |
+| `test_leave_one_scenario_out_reports_each_scenario` | 3 benign scenarios | one false-alarm rate per held-out scenario |
 
