@@ -1547,8 +1547,8 @@ def test_tier2_match_offsets_are_in_the_joined_text():
 
 
 def test_tier2_tail_limit_counts_from_the_end():
-    # A113 / T23: 64 KB limit counted from the end takes piece 3 whole and last 24 KB of piece 2
-    size = 40 * 1024
+    # A91 / A113 / T23: 8 KB limit counted from the end takes piece 3 whole and last 3 KB of piece 2
+    size = 5 * 1024
     p1 = ("a " * (size // 2))[:size]
     p2 = ("b " * ((size - 32) // 2)) + " John Smith " + "c" * (size - 2 * ((size - 32) // 2) - 12)
     p3 = ("d " * ((size - 32) // 2)) + " Jane Doe " + "e" * (size - 2 * ((size - 32) // 2) - 10)
@@ -1564,7 +1564,7 @@ def test_tier2_tail_limit_counts_from_the_end():
     tier2 = FakeTier2(finder)
     matches = proxy_addon.tier2_piece_matches([p1, p2, p3], tier2)
 
-    expected_p2_tail = p2[-(24 * 1024):]
+    expected_p2_tail = p2[-(3 * 1024):]
     assert len(tier2.seen) == 2
     assert p3 in tier2.seen
     assert expected_p2_tail in tier2.seen
