@@ -67,7 +67,7 @@ var (
 		"process", "action_taken", "dlp_matches", "redacted_snippet", "content_hash", "policy_version", "seq",
 		"received_at", "severity", "risk_score", "source", "employee_id", "employee_name", "department",
 		"hostname", "sanctioned", "alert_id"}
-	storedEventOptional = map[string]bool{"upload": true, "process_chain": true, "evidence": true, "local_ai": true, "account": true}
+	storedEventOptional = map[string]bool{"upload": true, "process_chain": true, "evidence": true, "local_ai": true, "account": true, "mcp": true}
 )
 
 func checkStoredEvent(t *testing.T, ev map[string]any) {
@@ -940,5 +940,76 @@ func sameKeysItem(t *testing.T, what string, body []byte, example string) {
 	got, want := keysOf(t, body), keysOf(t, list[0])
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("%s keys %v, contract %v", what, got, want)
+	}
+}
+
+// mcp_server events are stored with their mcp object, score 10, and feed GET /api/mcp-servers.
+func TestMCPServerEventsAndInventory(t *testing.T) {
+	e := newDashEnv(t)
+	edr := e.register(contractExample(t, "register-request.edr.json")) // a second device (no employee)
+	now := time.Now().UTC().Add(-time.Minute)
+	mk := func(agentID, id, client, name string, at time.Time) map[string]any {
+		var m map[string]any
+		json.Unmarshal([]byte(contractExample(t, "agent-event.mcp-server.json")), &m)
+		m["event_id"], m["agent_id"], m["occurred_at"] = id, agentID, at.Format(time.RFC3339)
+		m["ai_tool"] = client
+		m["mcp"] = map[string]any{"client": client, "name": name, "transport": "stdio", "target": "npx"}
+		return m
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, []map[string]any{
+		mk(e.agent.AgentID, "c0000000-0000-4000-8000-000000000001", "Claude Desktop", "filesystem", now.Add(-time.Hour)),
+		mk(e.agent.AgentID, "c0000000-0000-4000-8000-000000000002", "Claude Desktop", "filesystem", now), // seen again
+		mk(e.agent.AgentID, "c0000000-0000-4000-8000-000000000003", "Cursor", "github", now),
+	}, &resp); resp.Accepted != 3 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+	if e.do("POST", "/api/events", edr.Token, []map[string]any{
+		mk(edr.AgentID, "c0000000-0000-4000-8000-000000000004", "Claude Desktop", "filesystem", now),
+	}, &resp); resp.Accepted != 1 {
+		t.Fatalf("ingest from the second device: %+v", resp)
+	}
+
+	// scored on its own: the client ("Claude Desktop", not in the catalog) adds no tool points
+	if r := e.scalar(`SELECT risk_score FROM events WHERE event_id = 'c0000000-0000-4000-8000-000000000001'`); r != int16(10) {
+		t.Errorf("mcp_server risk %v, want 10", r)
+	}
+	var page pageOfEvents
+	e.get("/api/events?event_type=mcp_server", &page)
+	if len(page.Items) != 4 {
+		t.Fatalf("%d mcp_server events, want 4", len(page.Items))
+	}
+	if m, _ := page.Items[0]["mcp"].(map[string]any); m == nil || m["transport"] != "stdio" {
+		t.Errorf("stored event lost mcp: %v", page.Items[0])
+	}
+	checkStoredEvent(t, page.Items[0])
+
+	code, body := request(t, e.srv, "GET", "/api/mcp-servers", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("mcp-servers: %d %s", code, body)
+	}
+	var list []map[string]any
+	json.Unmarshal(body, &list)
+	if len(list) != 2 {
+		t.Fatalf("%d servers, want 2 (deduplicated): %s", len(list), body)
+	}
+	raw, _ := json.Marshal(list[0])
+	sameKeysItem(t, "mcp server", raw, "mcp-servers.json")
+	fs := list[0]
+	if fs["name"] != "filesystem" || fs["device_count"] != float64(2) || fs["employee_count"] != float64(1) ||
+		fs["first_seen"] == fs["last_seen"] {
+		t.Errorf("filesystem row %v: want 2 devices, 1 employee (the EDR sensor has none), first < last", fs)
+	}
+
+	e.get("/api/mcp-servers?client=Cursor", &list)
+	if len(list) != 1 || list[0]["name"] != "github" {
+		t.Errorf("?client=Cursor: %v", list)
+	}
+	e.get("/api/mcp-servers?employee_id="+e.employeeID, &list)
+	if len(list) != 2 {
+		t.Errorf("?employee_id: %d, want 2", len(list))
+	}
+	if code := e.do("GET", "/api/mcp-servers?employee_id=nope", "", nil, nil); code != http.StatusBadRequest {
+		t.Errorf("bad employee_id: %d", code)
 	}
 }

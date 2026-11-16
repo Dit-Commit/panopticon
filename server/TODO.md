@@ -13,7 +13,8 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 - **Done:** P0, P1 (sensor API), P2 (dashboard API), P3 part 1 (merged); P3 part 2 on branch
   `server/p3-tools-and-catalog`: tool ratings, catalog, account, shadow AI, silent sensors, login (D4).
 - **Tests:** 104 in `server/tests/`, all passing, also with `-race`.
-- **Next:** `mcp_server` events + `person_name`/`phone` (contract `ecd75db`; migration 003 is in); then P4.
+- **`mcp_server`** events, `person_name`/`phone` and `GET /api/mcp-servers`: done on branch `server/mcp-servers`.
+- **Next:** P4 (fresh-clone test, README). MCP's +20s wait for the agent team (allowed list, secret flag).
   Still open with the team: D3 enroll code.
 - **Routes live:** every path in `contract/openapi.yaml`.
 
@@ -24,6 +25,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
 | Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |
+| Mon 16 | MCP: `mcp_server` events stored and scored, `person_name`/`phone` weights + name bonus, `GET /api/mcp-servers` | 106 tests (2 new, several extended); live container accepts the contract's `mcp_server` example (rejected before) and lists it in the inventory |
 | Mon 16 | P3 part 2 (contract first for each): computed tool ratings, 104-tool catalog, account, shadow AI, silent sensors, dashboard login + pseudonyms + reveal | 104 tests (11 new), all pass with `-race`; mutation checks (shadow domain rule, silent dedupe, event pseudonyms, name search) each fail their test; live container with `DASHBOARD_LOGIN=on`: 401 without cookie, demo reviewer signs in through nginx, employees as `emp-xxxx`, reveal returns the name and logs it |
 | Mon 16 | P3 part 1: `.env.example`, per-agent rate limit, nightly job (retention + risk decay), alert webhook (contract + server) | 93 tests (18 new); deliberate bugs (no token refund on refusal, retention ignoring alerts) fail their tests; live container: 4th batch over a burst of 3 → 429 `Retry-After: 10`, 3 alerts reached a local receiver with valid signatures, nightly job ran at startup |
 | Mon 16 | P2: all 18 dashboard routes (overview, events + live feed + CSV, alerts, endpoints, policies CRUD, employees, departments, AI tools, analytics) | 75 tests (35 new); 3 deliberate bugs (no version bump on delete, CSV formulas not escaped, `to` defaulting to now) each fail their tests; live container against seed data: "which teams" = Finance 3, Engineering 2, HR 2, Sales 1 |
@@ -173,6 +175,19 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       heartbeat/ingest); sensors can't send it → `TestSilentSensors`, `TestParseEvent`
 - [ ] Open decisions to settle with the team first: D3 enroll code. (D4 built behind the flag; tool attributes
       and silent sensors done.)
+
+## MCP servers and tier-2 categories (Mon 16, after P3)
+
+- [x] Accept `mcp_server` events (contract `ecd75db`, DB migration 003 by the DB team): `mcp` validated (client,
+      name, transport, target; never args/env), only on `mcp_server`, stored and returned in events and CSV.
+      Scored on its own: base 10, no tool points (the AI tool is the MCP client) → `TestParseMCPServerEvent`, `TestScore`
+- [x] `person_name`, `phone`: weight 10 each; +10 once when a name comes with afm, amka, iban or credit_card → `TestScore`
+- [x] `GET /api/mcp-servers` (contract first): deduplicated by client + name + transport + target, employee and
+      device counts, first/last seen; `?employee_id=`, `?client=` → `TestMCPServerEventsAndInventory`
+- [ ] MCP +20 if not in the policy's `allowed_mcp_servers`, +20 if a secret is in its config: needs both in the
+      contract (policy field, a flag on `mcp`) and the agent to send the flag. Agent team.
+- [ ] Tell the DB team: migration 003's comment lists `mcp` fields (command, package, env names, secret flag)
+      that aren't in the contract (client, name, transport, target). Harmless (JSONB), but misleading.
 
 ## P4 · Ship (Thu 19)
 

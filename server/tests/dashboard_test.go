@@ -73,7 +73,7 @@ func TestParseEventFilterReadsEverything(t *testing.T) {
 func TestParseEventFilterRejects(t *testing.T) {
 	for name, q := range map[string]url.Values{
 		"severity":       {"severity": {"high,urgent"}},
-		"event_type":     {"event_type": {"mcp_server"}},
+		"event_type":     {"event_type": {"mcp_tool"}},
 		"action":         {"action_taken": {"ignored"}},
 		"category":       {"dlp_category": {"national_id"}},
 		"employee_id":    {"employee_id": {"maria"}},

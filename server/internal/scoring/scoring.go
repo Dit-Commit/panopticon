@@ -21,6 +21,7 @@ var base = map[string]int{
 	"taint_flow":       40,
 	"canary_touch":     60,
 	"local_model":      10,
+	"mcp_server":       10, // architecture doc; its +20s (not allowed / secret in config) wait for the contract
 	"sensor_silent":    50, // server-generated (jobs.SilentSensors): always a high alert
 }
 
@@ -34,7 +35,15 @@ var dataWeight = map[string]int{
 	"iban":        35,
 	"source_code": 30,
 	"email":       10,
+	"person_name": 10, // agent tier 2 (Presidio); +10 more with a national ID, IBAN or card (NameBonus)
+	"phone":       10,
 }
+
+// NameBonus: a name next to a national ID, IBAN or card in the same request identifies whose it
+// is (architecture doc). Added once.
+const NameBonus = 10
+
+var identifying = []string{"afm", "amka", "iban", "credit_card"}
 
 // UnknownToolPoints is what a tool that isn't in the ai_tools catalog scores. Decided on
 // Sun 15 Nov: unknown tools are the shadow AI the brief is about, so they count as high risk.
@@ -102,7 +111,16 @@ func Score(eventType string, toolPoints int, categories []string) (int, string) 
 	if len(seen) > 1 {
 		extra = 5 * (len(seen) - 1)
 	}
-	risk := min(100, base[eventType]+toolPoints+heaviest+extra)
+	bonus := 0
+	if seen["person_name"] {
+		for _, c := range identifying {
+			if seen[c] {
+				bonus = NameBonus
+				break
+			}
+		}
+	}
+	risk := min(100, base[eventType]+toolPoints+heaviest+extra+bonus)
 	return risk, Severity(risk)
 }
 
