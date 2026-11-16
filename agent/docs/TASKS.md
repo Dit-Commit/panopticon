@@ -18,14 +18,18 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T5 | `sync.py`: register, heartbeat, policy pull, send batches (covers B20) | test list approved (Sun 15 Nov), A33–A38; tests `0ec5eac`, `dca0f73` (proxy row corrected), `8010374` (A39); code `be375b4`, `b9de37f`; 170 passed; reviewed by Antigravity `t1q`: approve, but 401 loop and bad-policy crash found → A40, B24–B27; fix round (A40): tests `9c4872b`, `37cb8d3`, code `c925a67`, 175 passed; reviewed by Antigravity `t1r`: approve, leftovers B28–B30; done (merged Sun 15 Nov) | T4; server endpoints beyond register **unverified** (ask Dimitris) | Antigravity (herdr `t1d`) | Claude Code (herdr `t1h`) |
 | T6a | `extract/body.py`: text out of JSON and form bodies (fixes B14) | tests `4136e0a`, `8e77a4a` (offset fix); code `d600887`; 186 passed; reviewed by Antigravity `t1t`: approve, but a slow-body stall and missed text found → A48; fix round (A48): tests `6aa1250`, code `4b9d985`, 192 passed; reviewed by Antigravity `t1w`: approve, leftovers B33; done (merged Sun 15 Nov, with T6b) | | Antigravity (herdr `t1d`) | Claude Code (herdr `t1s`) |
 | T6b | Proxy uses `scan()`, the synced policy and the outbox; emits events (covers B28, Q-6) | test list approved (Sun 15 Nov), A41–A47, A49; tests `1e6a91e`; T6a merged into the branch; code `1b1957d`; T6a fix merged in, 213 passed; reviewed by Antigravity `t1w`: changes needed (fail-open on hook errors, snippet leak, Host spoofing) → A50; fix round (A50): tests `c36421e`, code `f4d7091`, 223 passed; reviewed by Antigravity `t1y` (Gemini 4 Hydrogen; Argon quota ran out): approve, leftovers B34–B36; done (merged Sun 15 Nov) | T5, T6a | Antigravity (herdr `t1d`) | Claude Code (new herdr session) |
-| T7 | `warned` and `redacted` in the proxy | blocked | Q-1, Q-2 | | |
-| T8 | `tray.py`: notifications for warn, redact, block | card needed | Q-1 | | |
-| T9 | `localscan.py`: `POST /scan`, `POST /scan-file` for the extension | card needed | T2; agree the shape with Steve | | |
+| T7a | `redact.py`: `mask_text`, `redact_body` (A62, A70) | test list approved (Mon 16 Nov); tests `e42d78d`, fixture fix `1370fe5` (row 11); code `ab6e612`; 268 passed; reviewed by Antigravity (Hydrogen): approve, leftovers B54; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T7b | `warned` and `redacted` in the proxy; `notify` hook (A61, A62) | test list approved (Mon 16 Nov) | T7a | | |
+| T8 | `tray.py`: notifications through the OS (A63) | test list approved (Mon 16 Nov); tests `9f10d47`; code `190a2c2`; 269 passed; reviewed by Antigravity (Hydrogen): approve, leftovers B51; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T9 | `localscan.py` (A67, A68) | test list approved (Mon 16 Nov); tests `a589035` committed (19 failing as expected); code waits for T7a on main; shape to confirm with Steve | T7a, T12 | Antigravity (Hydrogen) | |
 | T10 | `osconf/` (macOS and Linux GNOME, A56): `install` / `uninstall` set the auto-proxy URL and trust the CA; commands mocked in tests | test list approved (Sun 15 Nov), A56–A60; tests `7c80776`; code `d73b9de`; 256 passed; reviewed by Antigravity `t23` (Hydrogen): approve, leftovers B40–B44; done (merged Sun 15 Nov); **next: Evgenii's first `install` run** | T13 | Antigravity (Hydrogen) | Claude Code |
-| T11 | `proc.py`, `local_ai.py`, `mcp_scan.py` | card needed | | | |
-| T12 | `extract/`: text from PDF, Office, images (OCR); DLP tier 2 (Presidio) | card needed | dependency approval | | |
+| T11a | `proc.py`: process for a source port (A65, A71) | tests `64bf367`; code `da6f7ed`; review: changes needed (`OSError`); fix round: tests `50d9c44`, code `8997c56`; 267 passed; re-review: approve, leftovers B49; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T11b | `local_ai.py` + `events.local_ai_event` (A65, A72) | tests `9aba411`; code `fae1b46`; review: approve but no macOS fallback; fix round: tests `cafded9`, `d3d4746` (access-denied row), code `5ed0dec`; 273 passed; re-review: approve, leftovers B50, B55; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T11c | `mcp_scan.py`, sends nothing until the contract change (A64, A73) | tests `2edc3b2`; code `0ed30d9`; review: changes needed (args leak, watch key); fix round: tests `1b0478b`, code `e8c6427`; 274 passed; re-review: approve, leftovers B52, B57; **ready to merge** | contract change (Evgenii) for events | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T12 | `extract/files.py` (A66, A74, A75) | tests `cc35d0c`; code `9543569`; review: changes needed (PDF stall); fix round: tests `02afbf2`, code `4ef5a9c`; 279 passed; re-review: approve, leftovers B53, B56; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
 | T13 | `__main__.py`: start the PAC server, embedded mitmproxy and the sync loop in one process (A41; tray is T8, OS settings T10) | test list approved (Sun 15 Nov), A51–A55; tests `7fadb9b`, `a2bcfbf` (no network in `main()` tests); code `f106aa6`; 236 passed; reviewed by Antigravity `t21` (Hydrogen): approve, leftovers B39; done (merged Sun 15 Nov); **next: Evgenii's first live run** | T6b; covers B22, B26 (B25 stays in the backlog, A54) | Antigravity (Hydrogen) | Claude Code |
 | T14 | `events.py`: mask per category (A19) | done (merged Sun 15 Nov; reviewed by Claude Code `t5`) | | Claude Code (`t2`) | Antigravity (`t3`, Gemini 4 Argon) |
+| T15 | Wire T7b–T12 into `__main__` (notifier, local scan API, 5-minute scanner, process names) | test list approved (Mon 16 Nov) | all of the above | | |
 
 ---
 
@@ -869,6 +873,507 @@ def pac_for(get_policy: Callable[[], dict | None]) -> str
 | `test_snippet_short_afm_shaped_match_fully_masked` | category `afm`, 4 digits (= 2 x 2) | all `*` |
 | change `test_snippet_nine_char_match_keeps_last_four` | it uses category `afm`, which now keeps 2 | switch its category to `api_key`; expected string unchanged |
 | change `test_snippet_overlapping_matches_leak_nothing` | card (0, 19) + afm (15, 24) | expected becomes `"**** **** **** *******455"` in both orders |
+
+### T7a: `redact.py`, mask text and rewrite a body (pure)
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T7a-redact`.
+**Files:** `agent/panopticon_agent/redact.py` (new), `agent/tests/test_redact.py` (new).
+**Relies on:** A62 (token, replace + rescan), A70 (two body forms only), A27 (`scan()` already drops overlaps), `Match` from `dlp/__init__.py`.
+**Why first:** T7b (proxy) and T9 (local scan API) both use these two functions, so they must agree on the token.
+
+**Interface:**
+```python
+# panopticon_agent/redact.py  (pure, standard library only)
+REDACT_TOKEN = "[REDACTED:{category}]"
+
+class RedactFailed(Exception):
+    """A matched value can't be found in the body. The message never contains the value."""
+
+def token(category: str) -> str
+    # "credit_card" -> "[REDACTED:credit_card]"
+
+def mask_text(text: str, matches: list[Match]) -> str
+    # Replace text[m.start:m.end] with token(m.category) for each match, working from
+    # the end so earlier positions stay valid. Overlapping spans are merged into one
+    # span, which gets the token of the match that starts first. A match outside the
+    # text raises ValueError (as events._check_positions does).
+
+def redact_body(body: str, text: str, matches: list[Match]) -> str
+    # body: the decoded request body (proxy_addon.read_body). text: body_text(...) of it,
+    # which the matches point into. For each match, raw = text[m.start:m.end]; the body
+    # forms tried, in this order: raw, urllib.parse.quote_plus(raw) (form bodies).
+    # (A70: the JSON-escaped form was dropped). Every occurrence of the first form found is
+    # replaced with token(m.category). None found -> RedactFailed. No matches -> body unchanged.
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_token_names_category` | `"credit_card"` | `"[REDACTED:credit_card]"` |
+| `test_mask_text_replaces_each_match` | `"card 4111111111111111 mail a@example.com"` with the card and email matches from `scan()` | `"card [REDACTED:credit_card] mail [REDACTED:email]"` |
+| `test_mask_text_order_of_matches_does_not_matter` | the same matches in reverse order | same result |
+| `test_mask_text_without_matches_returns_text` | any text, `[]` | the text unchanged |
+| `test_mask_text_overlapping_matches_leave_nothing` | hand-made card `(0, 19)` and afm `(15, 24)` over a 24-character text | no character of either span is left; one `[REDACTED:credit_card]` |
+| `test_mask_text_match_outside_text_raises` | a match with `end` past `len(text)` | `ValueError` |
+| `test_redact_body_json_value` | body `{"prompt": "pay 4111111111111111 now"}`, text from `body_text("application/json", body)` | `json.loads` of the result gives `"pay [REDACTED:credit_card] now"` |
+| `test_redact_body_every_occurrence` | the same card twice in the body | both replaced; `4111` not in the result |
+| `test_redact_body_form_encoded_value` | body `q=card+4111+1111+1111+1111`, text from `body_text("application/x-www-form-urlencoded", body)` | `"q=card+[REDACTED:credit_card]"` |
+| `test_redact_body_value_not_found_raises` | JSON body with the card's **second** digit as a JSON escape: `4\u0031` followed by fourteen `1` (corrected Mon 16 Nov: escaping the first digit, `\u0034…`, leaves `4111111111111111` in the raw body) | `RedactFailed` |
+| `test_redact_failed_message_has_no_value` | the case above | `"4111" not in str(exc)` and not in `repr(exc)` |
+| `test_redact_body_without_matches_unchanged` | any body, `[]` | the body, unchanged |
+
+### T7b: the proxy redacts, and tells the notifier
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T7b-proxy-redact`, **starts after T7a is merged**.
+**Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py` (test writer: replace `test_redact_mode_blocks_until_t7`, add the tests below; use the existing helpers `make_policy`, `request_flow`, `drain_events`).
+**Relies on:** A61, A62 (replaces A44), A46, A50 (1) and (4), T7a.
+
+**Interface (changes only):**
+```python
+class PanopticonAddon:
+    def __init__(self, *, sync, outbox, now=time.time, fallback_policy=None,
+                 notify: Callable[[str, str, list[str]], None] | None = None) -> None
+    # notify(tool, action, categories) is called for every "blocked", "warned" or
+    # "redacted" decision: request() and the CONNECT block (categories [] there).
+    # Never for "logged". categories: sorted policy categories found. An exception
+    # from notify is logged (class name only) and changes nothing: the action stands.
+```
+
+**Behaviour for `redacted` (A62):** `redact_body(body, text, matches)` with the policy's matches only (A46: other categories stay as they are). Set the body back: JSON types `req.content = new.encode("utf-8")`, others `req.text = new` (mitmproxy re-applies Content-Encoding and charset; Content-Length follows). Then rescan: `read_body` → `body_text` → `scan()`; any policy-category match left, or `RedactFailed`, or `ScanFailed` → `_scan_failed` (fail_mode decides). Otherwise pass and queue the `dlp_match` event with `action_taken: "redacted"` built from the **original** text and matches.
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_mode_rewrites_json_body` | `mode: redact`, JSON POST to `claude.ai` with a card | no `flow.response`; body JSON valid; holds `[REDACTED:credit_card]`, no `4111`; one `dlp_match` event, `action_taken: "redacted"`, validates against the schema |
+| `test_redact_mode_keeps_gzip` | as above, body gzip-compressed with `Content-Encoding: gzip` | header still `gzip`; `flow.request.get_content()` holds the token, no `4111` |
+| `test_redact_mode_rewrites_form_body` | form body `q=card+4111+1111+1111+1111` | passes; body is `q=card+[REDACTED:credit_card]` |
+| `test_redact_leaves_other_categories` | policy without `email`, body with a card and an email | card replaced, email unchanged in the body |
+| `test_redact_mode_clean_body_untouched` | `mode: redact`, no match | body bytes identical; no event |
+| `test_redact_not_possible_fail_closed_refuses` | `fail_mode: closed`, card written as `4111...` | 403; one `ai_access` event `blocked` |
+| `test_redact_not_possible_fail_open_passes` | same with `fail_mode: open` | no `flow.response`; body unchanged; `ai_access` event with the action `decide(..., scan_failed=True)` gives |
+| `test_notify_on_warn` | `mode: warn`, card | `notify` called once with `("Claude", "warned", ["credit_card"])` |
+| `test_notify_on_block_and_redact` | `mode: block`, then `mode: redact`, each with a card | `("Claude", "blocked", ["credit_card"])`, then `("Claude", "redacted", ["credit_card"])` |
+| `test_notify_on_connect_block` | `CONNECT chat.deepseek.com:443` | `("DeepSeek", "blocked", [])` |
+| `test_no_notify_on_logged` | `mode: monitor`, card | `notify` not called |
+| `test_notify_error_changes_nothing` | `mode: warn`, `notify` raises `RuntimeError` | request passes (no `flow.response`), event still queued, log has `RuntimeError` but no body text |
+
+### T8: `tray.py`, notifications through the OS
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T8-notify`.
+**Files:** `agent/panopticon_agent/tray.py`, `agent/tests/test_tray.py` (new).
+**Relies on:** A61, A63. Wiring into the agent is T15.
+
+**Interface:**
+```python
+# panopticon_agent/tray.py
+NOTIFY_EVERY = 30.0     # seconds, per (tool, action) (A63)
+
+def message(tool: str, action: str, categories: list[str], policy: dict | None) -> tuple[str, str]
+    # (title, body). Title "Panopticon: <tool> <word>", word: blocked / warning / redacted.
+    # Body: the categories (sorted, unique, joined ", "), or "<tool> is not allowed by
+    # company policy." when there are none; then policy["coach_message"] if present,
+    # cut to 200 characters. Never anything else.
+
+def command_for(system: str, title: str, body: str) -> list[str] | None
+    # "Darwin": ["osascript", "-e", "on run argv", "-e",
+    #            "display notification (item 2 of argv) with title (item 1 of argv)",
+    #            "-e", "end run", title, body]
+    #   (text goes in as arguments, never inside the script: no quoting to get wrong)
+    # "Linux": ["notify-send", "--app-name=Panopticon", title, body]
+    # anything else: None
+
+class Notifier:
+    def __init__(self, *, system: str | None = None,        # default platform.system()
+                 run: Callable[[list[str]], object] | None = None,  # default: subprocess.Popen, stdout/stderr to DEVNULL, never waited on
+                 now: Callable[[], float] = time.monotonic,
+                 get_policy: Callable[[], dict | None] = lambda: None) -> None
+    def __call__(self, tool: str, action: str, categories: list[str]) -> None
+    # Never raises. "logged" or an unsupported OS: nothing. FileNotFoundError/OSError
+    # from run: one WARNING (class name only) for the life of the Notifier, then silent.
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_message_warn_names_tool_and_categories` | `("ChatGPT", "warned", ["iban", "credit_card"], None)` | title `"Panopticon: ChatGPT warning"`; body starts `"credit_card, iban"` |
+| `test_message_block_without_categories` | `("DeepSeek", "blocked", [], None)` | body starts `"DeepSeek is not allowed by company policy."` |
+| `test_message_adds_coach_message` | example policy | body ends with the policy's `coach_message` |
+| `test_message_coach_message_is_cut` | `coach_message` of 500 characters | body no longer than categories + 200 characters of it |
+| `test_command_macos_passes_text_as_arguments` | `"Darwin"`, title with `"` and `\` | the exact list above; title and body are the last two items, unchanged |
+| `test_command_linux` | `"Linux"` | `["notify-send", "--app-name=Panopticon", title, body]` |
+| `test_command_other_os_is_none` | `"Windows"` | `None` |
+| `test_notifier_runs_command` | fake `run`, `"Darwin"` | called once with `command_for(...)` |
+| `test_notifier_limits_same_tool_and_action` | two calls 10 s apart, then one 31 s after the first | 2 runs in total |
+| `test_notifier_other_action_not_limited` | `warned` then `blocked` for the same tool at once | 2 runs |
+| `test_notifier_ignores_logged` | action `"logged"` | no run |
+| `test_notifier_unsupported_os_does_nothing` | `system="Windows"` | no run, no exception |
+| `test_notifier_missing_command_warns_once` | `run` raises `FileNotFoundError` on two calls 60 s apart | no exception; exactly one WARNING record |
+
+### T9: `localscan.py`, scan API for the extension on `127.0.0.1:8897`
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T9-localscan`. Tests can start now; the code **starts after T7a is merged** (it uses `mask_text`). The shape is a draft (A68): **Evgenii confirms it with Steve.**
+**Files:** `agent/panopticon_agent/localscan.py`, `agent/tests/test_localscan.py` (new).
+**Relies on:** A46, A62, A67, A68, T7a (`mask_text`), T12's interface (passed in, so tests use a fake). Starting it is T15.
+
+**Interface:**
+```python
+# panopticon_agent/localscan.py
+LOCALSCAN_HOST = "127.0.0.1"
+LOCALSCAN_PORT = 8897
+MAX_TEXT_BYTES = 1 * 1024 * 1024      # ours, for a prompt
+MAX_FILE_BYTES = 10 * 1024 * 1024     # same as the proxy's MAX_SCAN_BYTES
+
+def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
+           extension_ids: set[str], get_policy: Callable[[], dict | None],
+           file_text: Callable[[bytes, str | None], "FileText"]) -> tuple[int, dict[str, str], bytes]
+    # Pure: everything the HTTP handler does, minus the socket. Returns (status, headers, body).
+    # Header names case-insensitive. Response bodies are JSON; errors {"error": "..."} with no content from the request.
+    # Order: Origin check (403) -> path (404) -> method (405) -> policy (503) -> size (413) -> parse (400) -> scan.
+    # OPTIONS from an allowed origin: 204 with Access-Control-Allow-Origin/-Methods (POST)/-Headers (Content-Type, X-File-Name).
+    # Every 2xx carries Access-Control-Allow-Origin: <that origin>.
+    # Counts and masking use only the policy's dlp_categories (A46).
+
+def serve_localscan(*, extension_ids: set[str], get_policy, file_text=None) -> ThreadingHTTPServer
+    # Like pac.serve_pac: ThreadingHTTPServer on (LOCALSCAN_HOST, LOCALSCAN_PORT) in a daemon
+    # thread; no request logging. file_text=None -> extract.files.file_text (T12).
+```
+
+**Test list (approve before writing):** all through `handle()`; policy is the example policy; allowed id `abcdefghijklmnopabcdefghijklmnop`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_returns_counts_and_masked_text` | `POST /scan` `{"text": "pay 4111111111111111"}` | 200; `{"matches": [{"category": "credit_card", "count": 1}], "masked_text": "pay [REDACTED:credit_card]"}` |
+| `test_scan_only_policy_categories` | text with a card and an email (not in policy) | email not counted and left as it is in `masked_text` |
+| `test_scan_clean_text` | `{"text": "hello"}` | `{"matches": [], "masked_text": "hello"}` |
+| `test_origin_missing_refused` | no Origin header | 403 |
+| `test_origin_other_extension_refused` | `chrome-extension://zzzz...` | 403 |
+| `test_origin_web_page_refused` | `https://chatgpt.com` | 403 |
+| `test_cors_header_echoes_allowed_origin` | allowed origin, `POST /scan` | `Access-Control-Allow-Origin` is that origin |
+| `test_preflight_allowed` | `OPTIONS /scan` from the allowed origin | 204 with the three CORS headers |
+| `test_bad_json_is_400_without_content` | body `{"text": "4111111111111111"` (cut) | 400; `4111` not in the response |
+| `test_text_not_a_string_is_400` | `{"text": 5}` | 400 |
+| `test_text_too_big_is_413` | body longer than `MAX_TEXT_BYTES` | 413 |
+| `test_unknown_path_is_404` | `POST /other` | 404 |
+| `test_get_is_405` | `GET /scan` | 405 |
+| `test_no_policy_is_503` | `get_policy` returns `None` | 503 |
+| `test_scan_file_uses_file_text` | `POST /scan-file`, `X-File-Name: a.pdf`; fake returns text with a card, scanned | 200; `{"matches": [{"category": "credit_card", "count": 1}], "scanned": true}`; fake got the bytes and `"a.pdf"` |
+| `test_scan_file_not_scanned` | fake returns `scanned=False` | `{"matches": [], "scanned": false}` |
+| `test_scan_file_too_big_is_413` | body longer than `MAX_FILE_BYTES` | 413; fake not called |
+| `test_nothing_logged_has_content` | the first test with `caplog` at DEBUG | no record contains `4111` |
+| `test_listens_on_loopback_8897` | constants | `LOCALSCAN_HOST == "127.0.0.1"`, `LOCALSCAN_PORT == 8897` |
+
+### T11a: `proc.py`, which process made a request
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11a-proc`.
+**Files:** `agent/panopticon_agent/proc.py`, `agent/tests/test_proc.py` (new). (`psutil` is added to `pyproject.toml` on the docs branch, A65; `pip install -e '.[test]'`.) Using it in the proxy is T15.
+**Relies on:** A65.
+
+**Interface:**
+```python
+# panopticon_agent/proc.py
+PROXY_PORT = 8899
+
+def process_for_port(port: int, *,
+                     list_connections: Callable[[], Iterable[Any]] | None = None,
+                     process_name: Callable[[int], str] | None = None) -> str | None
+    # The name of the process whose TCP socket has local port `port` and remote port
+    # PROXY_PORT on 127.0.0.1 (the client side of a connection to our proxy). Items
+    # look like psutil's sconn: .laddr (ip, port), .raddr (ip, port) or (), .pid.
+    # None when not found, pid is None, or psutil raises AccessDenied / NoSuchProcess /
+    # ZombieProcess. Names longer than 128 characters are cut (contract maxLength).
+    # Defaults: list_connections = _all_tcp_connections, process_name = psutil.Process(pid).name()
+
+def _all_tcp_connections() -> list[Any]
+    # psutil.net_connections("tcp"); on AccessDenied (macOS without root) fall back to
+    # each process of psutil.process_iter() and its .net_connections("tcp") with .pid
+    # taken from that process, skipping processes that refuse. (Default lister; tested
+    # with psutil monkeypatched.)
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_finds_client_process` | fake connection laddr `("127.0.0.1", 50123)`, raddr `("127.0.0.1", 8899)`, pid 42; name `"Safari"` | `"Safari"` |
+| `test_ignores_other_remote_port` | same local port, raddr port `443` | `None` |
+| `test_no_connection_returns_none` | empty list | `None` |
+| `test_pid_none_returns_none` | pid `None` | `None` |
+| `test_access_denied_returns_none` | lister raises `psutil.AccessDenied` | `None` |
+| `test_process_gone_returns_none` | `process_name` raises `psutil.NoSuchProcess(42)` | `None` |
+| `test_long_name_is_cut` | 300-character name | 128 characters |
+| `test_default_lister_falls_back_per_process` | `psutil.net_connections` monkeypatched to raise `AccessDenied`; `process_iter` gives two fake processes, one raising `AccessDenied` | connections of the other process, each with its pid |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T11a review):** psutil can raise a plain `OSError` (not only its own errors); A65 says the answer is `None`, never an exception.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_os_error_returns_none` | lister raises `OSError(22, "Invalid argument")`; separately `process_name` raises it | `None` both times |
+| `test_fallback_skips_process_with_os_error` | `net_connections` raises `AccessDenied`; `process_iter` gives 3 processes, the middle one's `net_connections` raises `OSError` | the other two processes' connections are kept |
+| `test_listening_socket_skipped` | a connection with `raddr=()` on the same local port | `None`, no exception |
+
+### T11b: `local_ai.py`, local AI servers open to the network
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11b-local-ai`.
+**Files:** `agent/panopticon_agent/local_ai.py`, `agent/panopticon_agent/events.py` (add `local_ai_event` only), `agent/tests/test_local_ai.py` (new). Scheduling every 5 minutes is T15.
+**Relies on:** A65, architecture doc (ports, name check), contract `local_ai_exposed`.
+
+**Interface:**
+```python
+# panopticon_agent/local_ai.py
+# port -> (server name for the event, words of which one must be in the process identity)
+# Ports from the architecture doc; process names unverified (check with a real install).
+KNOWN_SERVERS: dict[int, tuple[str, tuple[str, ...]]] = {
+    11434: ("Ollama", ("ollama",)),
+    1234:  ("LM Studio", ("lm studio", "lmstudio", "lms")),
+    1337:  ("Jan", ("jan",)),
+    4891:  ("GPT4All", ("gpt4all",)),
+    8000:  ("vLLM", ("vllm",)),
+}
+
+@dataclass(frozen=True)
+class Listener:
+    ip: str; port: int
+    process: str | None      # process name, goes into the event
+    identity: str            # name + command line, lowercased; used to match only, never sent or logged
+
+@dataclass(frozen=True)
+class Exposure:
+    port: int; bind_address: str; server: str; process: str | None
+
+def find_exposed(listeners: Iterable[Listener]) -> list[Exposure]
+    # Known port, a word of KNOWN_SERVERS in identity, and an address that is not loopback
+    # (127.0.0.0/8, ::1). Sorted by port.
+
+def list_listeners() -> list[Listener]
+    # psutil.net_connections("tcp") with status LISTEN; AccessDenied -> [] (A65).
+
+class LocalAIWatch:
+    def new_exposures(self, listeners: Iterable[Listener]) -> list[Exposure]
+    # Only exposures not seen in the previous call (in memory): one event when a server
+    # appears, again only after it went away and came back.
+
+# panopticon_agent/events.py
+def local_ai_event(*, agent_id: str, policy_version: int, exposure: "Exposure",
+                   event_id: str | None = None, occurred_at: datetime | None = None) -> dict
+    # event_type "local_ai_exposed", ai_tool = server, domain None, process = exposure.process,
+    # action_taken "logged", dlp_matches [], redacted_snippet None, content_hash None,
+    # local_ai {"port", "bind_address", "server"}.
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_ollama_on_all_interfaces` | `Listener("0.0.0.0", 11434, "ollama", "ollama serve")` | one `Exposure(11434, "0.0.0.0", "Ollama", "ollama")` |
+| `test_ipv6_any` | `"::"`, 11434 | reported with `bind_address "::"` |
+| `test_lan_address` | `"192.168.1.5"`, 1234, LM Studio | reported |
+| `test_loopback_not_reported` | `127.0.0.1` and `::1` on 11434 | `[]` |
+| `test_django_on_8000_not_reported` | `"0.0.0.0"`, 8000, identity `"python manage.py runserver"` | `[]` |
+| `test_vllm_on_8000_reported` | identity `"python -m vllm.entrypoints.openai.api_server"` | `server "vLLM"` |
+| `test_other_process_on_known_port` | 11434 by `"nc -l 11434"` | `[]` |
+| `test_unknown_port_ignored` | `"0.0.0.0"`, 5000, `"ollama"` | `[]` |
+| `test_watch_reports_once` | same listener in two calls | first call one exposure, second `[]` |
+| `test_watch_reports_again_after_gone` | present, absent, present | reported in calls 1 and 3 |
+| `test_list_listeners_access_denied` | `psutil.net_connections` monkeypatched to raise `AccessDenied`, and `psutil.process_iter` to yield only processes that raise `AccessDenied` (corrected in the fix round: with the per-process fallback, stubbing only `net_connections` reads the real machine) | `[]` |
+| `test_local_ai_event_validates` | an Exposure | validates against `agent-event.schema.json`; `local_ai == {"port": 11434, "bind_address": "0.0.0.0", "server": "Ollama"}` |
+| `test_local_ai_event_has_no_identity` | identity with `--api-key=sk-test` | the string `sk-test` is nowhere in the event |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T11b review and A72):** on macOS without root `net_connections` is refused, so `list_listeners()` must fall back per process as `proc.py` does (A65); words match with non-letter/digit boundaries; `process` cut to 128 (A72); `Listener.identity` hidden from `repr`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_list_listeners_falls_back_per_process` | `psutil.net_connections` raises `AccessDenied`; `process_iter` gives an Ollama process with a LISTEN socket on `0.0.0.0:11434` and one process that raises `AccessDenied` | one `Listener("0.0.0.0", 11434, "ollama", ...)` |
+| `test_underscore_name_matches` | identity `"ollama_serve"` on 11434, `0.0.0.0` | reported as Ollama |
+| `test_process_cut_to_128` | Exposure with a 300-character process | event `process` has 128 characters and validates |
+| `test_listener_repr_has_no_identity` | Listener whose identity holds `--api-key=sk-test` | `"sk-test"` not in `repr(listener)` |
+
+### T11c: `mcp_scan.py`, MCP servers from client config files
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11c-mcp-scan`. Sends nothing until the contract change (A64) is accepted.
+**Files:** `agent/panopticon_agent/mcp_scan.py`, `agent/tests/test_mcp_scan.py` (new).
+**Relies on:** A64; architecture doc, "Discovery from config files" (paths **unverified**: "confirm each path"). Project-folder search goes to the backlog.
+
+**Interface:**
+```python
+# panopticon_agent/mcp_scan.py
+@dataclass(frozen=True)
+class McpServer:
+    client: str      # "Claude Desktop", "Claude Code", "Cursor", "VS Code", "Windsurf"
+    name: str        # the key in the config file
+    transport: str   # "stdio" (has "command"), "http" or "sse" ("type" if given, else "http" for a "url")
+    target: str      # stdio: basename of "command" ("/usr/local/bin/npx" -> "npx"); http/sse: URL host only
+    # Never kept: args, env, headers, URL path or query.
+
+def config_paths(system: str, home: Path, env: Mapping[str, str]) -> list[tuple[str, Path]]
+    # Darwin: Claude Desktop ~/Library/Application Support/Claude/claude_desktop_config.json;
+    # all: Claude Code ~/.claude.json, Cursor ~/.cursor/mcp.json, Windsurf ~/.codeium/windsurf/mcp_config.json;
+    # VS Code user mcp.json: Darwin ~/Library/Application Support/Code/User/mcp.json,
+    # Linux $XDG_CONFIG_HOME (else ~/.config)/Code/User/mcp.json. Windows: %APPDATA% for Claude Desktop and VS Code.
+
+def parse_config(client: str, data: Any) -> list[McpServer]
+    # "mcpServers" (Claude Desktop, Claude Code, Cursor, Windsurf) or "servers" (VS Code);
+    # Claude Code also "projects" -> {path: {"mcpServers": ...}}. Anything not a dict is skipped.
+
+def scan(paths: list[tuple[str, Path]]) -> list[McpServer]
+    # Missing, unreadable or invalid files skipped (DEBUG log: client and exception class only).
+    # Duplicates dropped; sorted by (client, name).
+
+class McpWatch:
+    def changes(self, servers: list[McpServer]) -> list[McpServer]
+    # Servers new or changed since the previous call (by (client, name)).
+
+def mcp_event(*, agent_id: str, policy_version: int, server: McpServer,
+              event_id: str | None = None, occurred_at: datetime | None = None) -> dict
+    # The **proposed** shape (A64): event_type "mcp_server", ai_tool = client, domain None,
+    # process None, action_taken "logged", dlp_matches [], redacted_snippet None,
+    # content_hash None, mcp {"client", "name", "transport", "target"}. Not validated
+    # against the contract until it lands.
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_claude_desktop_stdio_server` | `{"mcpServers": {"fs": {"command": "/usr/local/bin/npx", "args": ["-y", "pkg", "/Users/x/secret"], "env": {"TOKEN": "t0ken"}}}}` | `[McpServer("Claude Desktop", "fs", "stdio", "npx")]` |
+| `test_args_and_env_never_kept` | the case above | `"secret"` and `"t0ken"` not in `repr()` of the result |
+| `test_url_server_keeps_host_only` | `{"mcpServers": {"r": {"url": "https://mcp.example.com/sse?key=k3y"}}}` | transport `"http"`, target `"mcp.example.com"`; `"k3y"` not in `repr()` |
+| `test_type_sse_kept` | `"type": "sse"` with a url | transport `"sse"` |
+| `test_vscode_servers_key` | `{"servers": {"gh": {"command": "docker"}}}` as VS Code | one server, target `"docker"` |
+| `test_claude_code_project_servers` | `~/.claude.json` with `mcpServers` and `projects` -> `{"/p": {"mcpServers": {...}}}` | servers from both |
+| `test_malformed_entries_skipped` | `"mcpServers": []`, a server that is a string | `[]`, no exception |
+| `test_invalid_json_file_skipped` | a file with `{` | skipped; other files still read |
+| `test_missing_file_skipped` | path that doesn't exist | `[]` |
+| `test_config_paths_macos` | `"Darwin"`, home `/h` | includes `("Claude Desktop", /h/Library/Application Support/Claude/claude_desktop_config.json)` and `("Claude Code", /h/.claude.json)` |
+| `test_config_paths_linux_xdg` | `"Linux"`, `XDG_CONFIG_HOME=/x` | VS Code path `/x/Code/User/mcp.json`; no Claude Desktop |
+| `test_watch_new_and_changed_once` | call 1: A; call 2: A; call 3: A with a new target, plus B | `[A]`, `[]`, `[A', B]` |
+| `test_mcp_event_shape` | a server | `event_type "mcp_server"`, `mcp` has exactly the four keys, `action_taken "logged"` |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T11c review and A73):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_command_with_arguments_has_empty_target` | `"command": "uvx --token=s3cret"` | one server, transport `"stdio"`, `target ""`; `"s3cret"` not in `repr()` nor in `mcp_event` |
+| `test_command_with_newline_has_empty_target` | `"command": "npx\n--secret"` | `target ""` |
+| `test_watch_same_name_two_targets_stable` | Claude Code global `fs`→`npx` and project `fs`→`uvx`, same list passed twice | call 1 both, call 2 `[]` |
+| `test_empty_server_name_skipped` | `{"mcpServers": {"": {"command": "npx"}}}` | `[]` |
+| `test_empty_command_falls_back_to_url` | `{"command": "", "url": "https://mcp.example.com/x"}` | one server, transport `"http"`, target `"mcp.example.com"` |
+
+### T12: `extract/files.py`, text out of files
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T12-files`.
+**Files:** `agent/panopticon_agent/extract/files.py` (new), `agent/tests/test_files.py` (new). (`pypdf` is added to `pyproject.toml` on the docs branch, A66.) Test fixtures are built in the test (zip + XML written by hand; a minimal PDF with a text layer); no binary files in the repo.
+**Relies on:** A66; architecture doc ("Chooses by magic bytes, not by file extension"; "10 OCR pages and 3 s per file").
+
+**Interface:**
+```python
+# panopticon_agent/extract/files.py
+MAX_FILE_BYTES = 10 * 1024 * 1024
+MAX_UNZIPPED_BYTES = 50 * 1024 * 1024   # ours: sum of declared sizes of all entries (A75)
+MAX_ZIP_ENTRIES = 2000                  # ours
+OCR_SECONDS = 3.0                        # architecture doc
+OCR_LANG = "eng+ell"                     # architecture doc; unverified that ell is installed
+
+@dataclass(frozen=True)
+class FileText:
+    text: str
+    scanned: bool        # False: nothing could be read (too big, broken, unknown, no OCR)
+    kind: str            # "text", "pdf", "docx", "xlsx", "pptx", "image", "unknown"
+
+def sniff(data: bytes) -> str
+    # %PDF -> pdf; PK\x03\x04 with word/document.xml -> docx, xl/workbook.xml -> xlsx,
+    # ppt/presentation.xml -> pptx, other zip -> unknown; \x89PNG, \xff\xd8\xff, RIFF....WEBP -> image;
+    # valid UTF-8 without NUL bytes -> text; anything else unknown.
+
+def file_text(data: bytes, file_name: str | None = None, *,
+              ocr: Callable[[bytes], str | None] | None = None) -> FileText
+    # Never raises. file_name is not used to choose the reader (magic bytes only).
+    # docx: every w:t; xlsx: xl/sharedStrings.xml t elements + every sheet's v/is t values;
+    # pptx: every a:t in ppt/slides/slide*.xml; joined with "\n".
+    # pdf: pypdf text layer of every page; no text at all -> scanned False (page OCR is backlog).
+    # image: ocr(data) (default _tesseract: `tesseract stdin stdout -l OCR_LANG`, timeout
+    # OCR_SECONDS, None when the command is missing, fails or times out); None -> scanned False.
+    # Never logs content; DEBUG log of kind and exception class only.
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_plain_text` | UTF-8 bytes `"card 4111111111111111"` | `FileText("card 4111111111111111", True, "text")` |
+| `test_json_and_csv_are_text` | JSON bytes, CSV bytes | kind `"text"`, text unchanged |
+| `test_kind_from_bytes_not_name` | PDF bytes with `file_name="notes.txt"` | kind `"pdf"` |
+| `test_pdf_text_layer` | minimal PDF with text `IBAN GR16 0110 1250 0000 0001 2300 695` | text contains `GR16` |
+| `test_broken_pdf_not_scanned` | `b"%PDF-1.4 garbage"` | `scanned False`, kind `"pdf"` |
+| `test_docx_text` | zip with `word/document.xml` holding two `w:t` runs | both runs in text |
+| `test_xlsx_text_and_numbers` | shared string `"card"` and a numeric cell `4111111111111111` | both in text |
+| `test_pptx_text` | `ppt/presentation.xml` + `ppt/slides/slide1.xml` with `a:t` | text found |
+| `test_other_zip_not_scanned` | zip with `a.txt` only | `scanned False`, kind `"unknown"` |
+| `test_zip_too_big_unzipped_not_scanned` | docx whose entries add up to more than `MAX_UNZIPPED_BYTES` (highly compressible zeros) | `scanned False`, returns in under 2 s |
+| `test_zip_too_many_entries_not_scanned` | docx with `MAX_ZIP_ENTRIES + 1` entries | `scanned False` |
+| `test_xml_entity_bomb_not_scanned` | `document.xml` with a nested-entity DOCTYPE | `scanned False`, returns in under 2 s |
+| `test_image_with_ocr` | PNG magic bytes; `ocr` fake returns `"card 4111111111111111"` | `scanned True`, kind `"image"`, text from the fake |
+| `test_image_ocr_unavailable` | `ocr` fake returns `None` | `scanned False`, kind `"image"` |
+| `test_default_ocr_missing_command` | `shutil.which` / `subprocess.run` monkeypatched as missing | `scanned False`, no exception |
+| `test_default_ocr_timeout` | `subprocess.run` monkeypatched to raise `TimeoutExpired` | `scanned False` |
+| `test_too_big_not_scanned` | `MAX_FILE_BYTES + 1` bytes | `scanned False` |
+| `test_binary_unknown` | `b"\x00\x01\x02"` | `scanned False`, kind `"unknown"` |
+| `test_nothing_logged_has_content` | docx with a card, `caplog` at DEBUG | no record contains `4111` |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T12 review, A74, A75):** new constants `PDF_SECONDS = 3.0` and `MAX_TEXT_CHARS = 2_000_000`, read from the module at call time so tests can change them with `monkeypatch`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_pdf_time_budget_not_scanned` | `monkeypatch.setattr(files, "PDF_SECONDS", 0.0)`; a valid 3-page PDF with text | `scanned False`, kind `"pdf"` |
+| `test_pdf_text_cap_not_scanned` | `monkeypatch.setattr(files, "MAX_TEXT_CHARS", 10)`; a PDF whose text is longer | `scanned False`, kind `"pdf"` |
+| `test_too_big_file_is_not_sniffed` | `MAX_FILE_BYTES + 1` bytes; `files.sniff` monkeypatched to raise | no exception, `scanned False` |
+| `test_sniff_zip_entry_cap` | a zip with `word/document.xml` plus `MAX_ZIP_ENTRIES` other entries | `sniff()` returns `"unknown"` |
+
+### T15: wire it all into `python -m panopticon_agent`
+
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T15-wiring`, **starts after T7b, T8, T9, T11a, T11b, T11c and T12 are merged** (last task of the day).
+**Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/proxy_addon.py` (`client_connected` / `client_disconnected` and `process` on events only), `agent/tests/test_main.py`, `agent/tests/test_proxy_addon.py` (add the tests below).
+**Relies on:** A55 (threads), A61–A68, all tasks above.
+
+**Interface (changes only):**
+```python
+# __main__.py
+SCAN_EVERY = 300.0     # local AI + MCP, architecture doc ("every 5 min")
+# Config gains extension_ids: tuple[str, ...]   (--extension-id, repeatable, A67)
+def scanner_tick(*, sync, outbox, local_watch, mcp_watch, list_listeners, mcp_paths) -> None
+    # Never raises (exception class logged). local_ai: one local_ai_event per new exposure,
+    # queued only when registered (agent_id and policy known), as proxy_addon does (A42).
+    # MCP: changes logged as "<client>: <n> MCP servers" (count only); no event until A64 lands.
+# build_agent: addon gets notify=tray.Notifier(get_policy=agent.current_policy).
+# main(): starts serve_localscan(...) only when extension_ids is not empty; starts a daemon
+#   thread running scanner_tick every SCAN_EVERY (first run at start); stops both on exit.
+
+# proxy_addon.py
+class PanopticonAddon:
+    def __init__(..., process_for_port: Callable[[int], str | None] | None = None)
+    def client_connected(self, client) -> None   # look up client.peername[1] once per connection
+    def client_disconnected(self, client) -> None  # forget it
+    # Events from a flow carry that process name, or None.
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_extension_id_flag_repeatable` | `--extension-id a --extension-id b` | `extension_ids == ("a", "b")` |
+| `test_localscan_not_started_without_ids` | no flag; `serve_localscan` monkeypatched | not called |
+| `test_localscan_started_with_ids` | one id | called once with `extension_ids={"<id>"}` |
+| `test_addon_gets_notifier` | `build_agent(config)` | `addon` was given a `tray.Notifier` |
+| `test_scanner_tick_queues_local_ai_events` | registered fake sync, one exposure | one `local_ai_exposed` event in the outbox, valid against the schema |
+| `test_scanner_tick_skips_when_not_registered` | `agent_id None` | no event, no exception |
+| `test_scanner_tick_mcp_logs_count_only` | two MCP servers with names `secret-a`, `secret-b` | no event; log has `2`, not `secret-a` |
+| `test_scanner_tick_survives_errors` | `list_listeners` raises `RuntimeError` | no exception; MCP part still runs |
+| `test_event_carries_process_name` | `process_for_port` fake returns `"Safari"`; `client_connected`, then a warn-mode request with a card | the `dlp_match` event has `process: "Safari"` |
+| `test_process_unknown_is_null` | fake returns `None` | `process: null` |
+| `test_process_lookup_error_is_null` | fake raises | `process: null`; request handled as usual |
+
 
 ---
 
