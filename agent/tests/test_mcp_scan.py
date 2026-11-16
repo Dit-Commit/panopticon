@@ -159,3 +159,38 @@ def test_mcp_event_shape():
         "transport": "stdio",
         "target": "npx",
     }
+
+
+def test_command_with_arguments_has_empty_target():
+    data = {"mcpServers": {"r": {"command": "uvx --token=s3cret"}}}
+    result = parse_config("Claude Desktop", data)
+    assert result == [McpServer("Claude Desktop", "r", "stdio", "")]
+    assert "s3cret" not in repr(result)
+    event = mcp_event(agent_id=AGENT_ID, policy_version=1, server=result[0])
+    assert "s3cret" not in repr(event)
+
+
+def test_command_with_newline_has_empty_target():
+    data = {"mcpServers": {"r": {"command": "npx\n--secret"}}}
+    result = parse_config("Claude Desktop", data)
+    assert result == [McpServer("Claude Desktop", "r", "stdio", "")]
+
+
+def test_watch_same_name_two_targets_stable():
+    watch = McpWatch()
+    global_srv = McpServer("Claude Code", "fs", "stdio", "npx")
+    project_srv = McpServer("Claude Code", "fs", "stdio", "uvx")
+
+    assert watch.changes([global_srv, project_srv]) == [global_srv, project_srv]
+    assert watch.changes([global_srv, project_srv]) == []
+
+
+def test_empty_server_name_skipped():
+    data = {"mcpServers": {"": {"command": "npx"}}}
+    assert parse_config("Claude Desktop", data) == []
+
+
+def test_empty_command_falls_back_to_url():
+    data = {"mcpServers": {"r": {"command": "", "url": "https://mcp.example.com/x"}}}
+    result = parse_config("Claude Desktop", data)
+    assert result == [McpServer("Claude Desktop", "r", "http", "mcp.example.com")]
