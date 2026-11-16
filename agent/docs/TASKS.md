@@ -1449,6 +1449,15 @@ The `ocr` passed to the worker must be picklable: the default `_tesseract` is a 
 | `test_worker_crash_not_scanned` | function that raises `RuntimeError` | raises `_NotScanned`, message has no input content |
 | `test_heavy_single_page_pdf_bounded` | `PDF_SECONDS` monkeypatched to 0.5; a 1-page PDF whose `/Contents` repeats one stream 200 times | `file_text` returns `scanned False` in under 3 s |
 
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T17 review, A89):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_worker_does_not_print_pdf_content` | a PDF whose `/Resources` is the string `SECRET_4111111111111111` (pypdf warns about it); `capfd` | `"SECRET"` not in captured stdout/stderr |
+| `test_timeout_kills_worker_children` | module-level fake `ocr` that starts `python -c "import time; time.sleep(5)"` and writes its pid to a file; budget 0.5 s | after `file_text` returns, that pid is gone within 1 s |
+| `test_huge_page_render_is_capped` | an image-only page of 14400 x 14400 pt; fake `ocr` records the PNG size | width x height <= `MAX_RENDER_PIXELS` |
+| `test_no_ocr_worker_when_budget_spent` | `PDF_OCR_SECONDS` monkeypatched to the time the text pass takes (e.g. 0); count `_run_in_worker` calls | 1 call, `scanned False` |
+
 ### T18: Presidio tier 2, `dlp/tier2.py`
 
 **Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T18-presidio`.
@@ -1540,6 +1549,13 @@ def default_code_dirs(home: Path) -> list[Path]   # those of DEFAULT_CODE_DIRS t
 | `test_project_servers_parsed` | `.mcp.json` with one stdio server | `scan()` on the found paths returns it with client `"Claude Code"` |
 | `test_mcp_event_validates_against_contract` | load the schema from the contract draft (path in the test, skip if the file lacks `mcp_server`) | `mcp_event(...)` validates |
 
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T19 review, A88):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_mcp_event_cuts_long_name` | server name of 300 characters | event `mcp.name` has 128 characters and validates |
+| `test_mcp_event_cuts_long_target` | target of 300 characters | `mcp.target` has 253 characters and validates |
+
 ### T20: tray icon (`pystray`) and the scan-failed message
 
 **Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T20-tray-icon`.
@@ -1575,6 +1591,16 @@ class TrayIcon:
 | `test_tray_quit_calls_on_quit` | click Quit on the fake | `on_quit` called once, backend stopped |
 | `test_tray_run_without_backend_returns_false` | backend factory raises `ImportError` | `run()` returns `False`, no exception |
 | `test_tray_icon_image_is_drawn` | default image | a Pillow image 64x64, no file read |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T20 review, A90):** fake backend only.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_tray_quit_twice_calls_on_quit_once` | Quit clicked twice | `on_quit` called once |
+| `test_tray_stop_before_run_builds_no_icon` | `stop()` then `run()` | `run()` returns `True`; the fake backend built no Icon |
+| `test_tray_icon_dropped_after_run` | `run()` returns; then `record(...)` | no `update_menu` call on the old icon |
+| `test_unscanned_notice_has_no_coach_message` | `message(..., policy=example, reason="unscanned")` | body is only `"<tool>: the request could not be scanned."` |
+| `test_rate_limit_keys_on_reason` | `blocked` then `blocked` with `reason="unscanned"` for the same tool within 30 s | 2 runs |
 
 ### T21: redacted images, `extract/image_redact.py`
 
