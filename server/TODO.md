@@ -148,7 +148,9 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       could be listed too; needs a contract change (risk_rating/sanctioned for an unrated tool)
 - [ ] From the build plan (Tue 17), missing until now: `account` in scoring and as a breakdown filter
 - [ ] From the build plan (Tue 17): dashboard login and reviewer reveal (blocked on D4)
-- [ ] From the build plan (Wed 18): tool attributes and the catalog-built domain map
+- [x] From the build plan (Wed 18): tool attributes and computed rating (contract first; migration 004,
+      `scoring.RateTool`, PATCH sets attributes, `risk_rating` read-only, `rating_reasons`). The domain map was
+      already built from the catalog (P1) → `TestRateTool`, `TestAIToolsListAndUpdate`, `TestCatalogRatingsMatchAttributes`
 - [ ] Tell the team: new `contract/` webhook schema (outbound only, no client changes); compose now reads
       `.env.example` / `.env`; sensors may get 429 + `Retry-After` on `/api/events` (the agent's outbox already retries)
 - [ ] Open decisions to settle with the team first: D3 enroll code, D4 dashboard login + pseudonyms,

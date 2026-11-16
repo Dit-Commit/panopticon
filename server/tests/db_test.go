@@ -11,6 +11,7 @@ import (
 
 	"github.com/Dit-Commit/panopticon/server/internal/db"
 	"github.com/Dit-Commit/panopticon/server/internal/dbtest"
+	"github.com/Dit-Commit/panopticon/server/internal/scoring"
 )
 
 func TestMigrateAppliesEveryFileOnceAndLoadsReferenceData(t *testing.T) {
@@ -108,5 +109,32 @@ func TestDemoSeedLoadsOnceAndMatchesSchema(t *testing.T) {
 	).Scan(&withoutVersion)
 	if withoutVersion != 0 {
 		t.Fatalf("%d seeded agents without the default policy's version", withoutVersion)
+	}
+}
+
+// Every catalog row's stored risk_rating (what ingest scores with) is what its attributes give.
+// Guards the migrations that add or change tools.
+func TestCatalogRatingsMatchAttributes(t *testing.T) {
+	pool := dbtest.New(t)
+	rows, err := pool.Query(context.Background(),
+		`SELECT name, risk_rating, trains_on_data, data_region, retention_days FROM ai_tools`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var name, stored string
+		var a scoring.ToolAttrs
+		if err := rows.Scan(&name, &stored, &a.TrainsOnData, &a.DataRegion, &a.RetentionDays); err != nil {
+			t.Fatal(err)
+		}
+		if want, _ := scoring.RateTool(a); stored != want {
+			t.Errorf("%s: stored %s, attributes give %s", name, stored, want)
+		}
+		n++
+	}
+	if n == 0 {
+		t.Fatal("empty catalog")
 	}
 }

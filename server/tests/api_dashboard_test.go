@@ -653,6 +653,11 @@ func TestAIToolsListAndUpdate(t *testing.T) {
 		FirstSeen  *string  `json:"first_seen"`
 		Events30d  int      `json:"events_30d"`
 		Users30d   int      `json:"users_30d"`
+		Region     *string  `json:"data_region"`
+		Reasons    []struct {
+			Reason string `json:"reason"`
+			Points int    `json:"points"`
+		} `json:"rating_reasons"`
 	}
 	var tools []tool
 	e.get("/api/ai-tools", &tools)
@@ -665,13 +670,28 @@ func TestAIToolsListAndUpdate(t *testing.T) {
 		t.Fatalf("tools %+v", tools)
 	}
 
+	// Copilot: no training, EEA, 30 days → low with no reasons
+	if c := byName["Microsoft Copilot"]; c.RiskRating != "low" || len(c.Reasons) != 0 {
+		t.Fatalf("Copilot %+v", c)
+	}
+
+	// Moving Copilot's data to the US and marking retention unknown: 10 + 5 = 15 → medium
 	before := e.heartbeatVersion()
 	var updated tool
-	if code := e.do("PATCH", "/api/ai-tools/Microsoft%20Copilot", "", `{"sanctioned":false,"risk_rating":"medium"}`, &updated); code != http.StatusOK {
+	if code := e.do("PATCH", "/api/ai-tools/Microsoft%20Copilot", "", `{"sanctioned":false,"data_region":"us","retention_days":null}`, &updated); code != http.StatusOK {
 		t.Fatalf("patch: %d", code)
 	}
-	if updated.Sanctioned || updated.RiskRating != "medium" {
+	if updated.Sanctioned || updated.RiskRating != "medium" || len(updated.Reasons) != 2 ||
+		updated.Reasons[0].Reason != "outside_eea" || updated.Reasons[1].Reason != "retention_unknown" {
 		t.Fatalf("updated %+v", updated)
+	}
+	// ingest scores with the stored rating, so it must follow too
+	if r := e.scalar(`SELECT risk_rating FROM ai_tools WHERE name = 'Microsoft Copilot'`); r != "medium" {
+		t.Fatalf("stored risk_rating %v, want medium", r)
+	}
+	// the rating isn't settable any more
+	if code := e.do("PATCH", "/api/ai-tools/ChatGPT", "", `{"risk_rating":"low"}`, nil); code != http.StatusBadRequest {
+		t.Errorf("risk_rating in the body: %d, want 400", code)
 	}
 	if after := e.heartbeatVersion(); after <= before {
 		t.Fatalf("tool change didn't raise the policy version (%d → %d)", before, after)

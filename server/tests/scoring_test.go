@@ -3,6 +3,8 @@ package tests
 // P1 · Scoring (internal/scoring). Pure, no database.
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Dit-Commit/panopticon/server/internal/scoring"
@@ -132,6 +134,41 @@ func TestLookup(t *testing.T) {
 	for _, c := range cases {
 		if got := scoring.Lookup(catalog, c.tool, c.domain); got != c.want {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRateTool(t *testing.T) {
+	yes, no := true, false
+	eea, us := "eea", "us"
+	d0, d30, d31 := 0, 30, 31
+	cases := []struct {
+		name    string
+		attrs   scoring.ToolAttrs
+		rating  string
+		reasons string
+	}{
+		{"all safe", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &eea, RetentionDays: &d30}, "low", ""},
+		{"zero retention", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &eea, RetentionDays: &d0}, "low", ""},
+		{"retention 31", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &eea, RetentionDays: &d31}, "medium", "retention_over_30_days:5"},
+		{"outside EEA", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &us, RetentionDays: &d30}, "medium", "outside_eea:10"},
+		{"trains", scoring.ToolAttrs{TrainsOnData: &yes, DataRegion: &eea, RetentionDays: &d30}, "medium", "trains_on_data:15"},
+		{"US + retention", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &us, RetentionDays: nil}, "medium", "outside_eea:10 retention_unknown:5"},
+		{"trains + outside", scoring.ToolAttrs{TrainsOnData: &yes, DataRegion: &us, RetentionDays: &d30}, "high", "trains_on_data:15 outside_eea:10"},
+		{"all unknown", scoring.ToolAttrs{}, "high", "trains_on_data_unknown:15 region_unknown:10 retention_unknown:5"},
+		{"worst", scoring.ToolAttrs{TrainsOnData: &yes, DataRegion: &us, RetentionDays: &d31}, "high", "trains_on_data:15 outside_eea:10 retention_over_30_days:5"},
+	}
+	for _, c := range cases {
+		rating, reasons := scoring.RateTool(c.attrs)
+		var got []string
+		for _, r := range reasons {
+			got = append(got, fmt.Sprintf("%s:%d", r.Reason, r.Points))
+		}
+		if rating != c.rating || strings.Join(got, " ") != c.reasons {
+			t.Errorf("%s: %s %v, want %s [%s]", c.name, rating, got, c.rating, c.reasons)
+		}
+		if reasons == nil {
+			t.Errorf("%s: reasons is nil; the contract wants [] for none", c.name)
 		}
 	}
 }
