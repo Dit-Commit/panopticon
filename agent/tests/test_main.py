@@ -14,7 +14,9 @@ import json
 import logging
 import os
 import platform
+import shutil
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -33,6 +35,7 @@ from panopticon_agent.__main__ import (
     build_agent,
     default_data_dir,
     ensure_data_dir,
+    load_fallback_policy,
     main,
     parse_args,
     run_sync_loop,
@@ -1047,4 +1050,59 @@ def test_build_agent_reads_enroll_code_from_env(
     assert len(sent_bodies) == 2
     assert sent_bodies[0]["enroll_code"] == "demo-enroll-code"
     assert "enroll_code" not in sent_bodies[1]
+
+
+# --- T27: package imports outside the repo (A109) ---
+
+
+def test_package_imports_outside_the_repo(tmp_path: Path) -> None:
+    # A109 / T27: panopticon_agent.__main__ and proxy_addon import cleanly when copied outside the repo.
+    pkgs = tmp_path / "site" / "pkgs"
+    pkgs.mkdir(parents=True)
+    shutil.copytree(
+        REPO / "agent" / "panopticon_agent",
+        pkgs / "panopticon_agent",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
+    env["PYTHONPATH"] = str(pkgs)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import panopticon_agent.__main__, panopticon_agent.proxy_addon; "
+                "import panopticon_agent; print(panopticon_agent.__file__)"
+            ),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    imported = Path(result.stdout.strip()).resolve()
+    assert imported.is_relative_to(tmp_path.resolve())
+
+
+def test_main_outside_the_repo_has_no_fallback_policy(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A51 / A109 / T27: missing fallback policy file returns None and logs one warning naming only the exception class.
+    missing = tmp_path / "no-such-policy.json"
+
+    with caplog.at_level(logging.WARNING):
+        policy = load_fallback_policy(missing)
+
+    assert policy is None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    msg = warnings[0].getMessage()
+    assert "FileNotFoundError" in msg
+    assert str(missing) not in msg
+    assert missing.name not in msg
 
