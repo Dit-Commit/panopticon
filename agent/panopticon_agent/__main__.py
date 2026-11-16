@@ -38,10 +38,12 @@ proxy and the CA trust once, through osconf; they never start the proxy or the P
 server. The default run never touches OS settings.
 
 Local AI events are queued only once the agent is registered (A42). MCP servers
-send an mcp_server event only with --send-mcp-events (A84) and once registered
-(A42); otherwise a change is logged as a count per client, never a server name,
-command or URL. The MCP scan reads the clients' global files and the project files
-under --code-dir (A83).
+send an mcp_server event by default (A98; it was opt-in with --send-mcp-events under
+A84) and only once registered (A42). With --no-mcp-events a change is logged as a
+count per client instead, never a server name, command or URL. --send-mcp-events is
+still accepted so old command lines start (A98). The MCP scan reads the clients'
+global files and the project files under --code-dir (A83), and compares each server
+with the synced policy's allowed_mcp_servers (T24, A96).
 
 --upstream-ca FILE (T25, A100) is for the Compose demo only: mitmproxy then trusts
 that one PEM file (the demo mock-ai's self-signed certificate) when it checks the
@@ -148,8 +150,8 @@ class Config:
     extension_ids: tuple[str, ...] = ()
     # Folders walked for project MCP files (A83): --code-dir, else the defaults that exist
     code_dirs: tuple[Path, ...] = ()
-    # Queue mcp_server events (A84); off until the server accepts them
-    send_mcp_events: bool = False
+    # Queue mcp_server events: on by default since the server accepts them (A98)
+    send_mcp_events: bool = True
     # Extra CA file for the AI server's certificate (A100, T25 demo); None = mitmproxy's default
     upstream_ca: Path | None = None
 
@@ -196,9 +198,13 @@ def parse_args(argv: list[str]) -> Config:
                         help="folder searched for project MCP files; repeatable. Replaces the "
                              "defaults (~/code, ~/workspace, ~/projects, ~/src, ~/dev, "
                              "~/Developer, those that exist) (A83)")
-    parser.add_argument("--send-mcp-events", action="store_true",
-                        help="send an event for each new or changed MCP server (A84); "
-                             "off by default until the server accepts them")
+    # A98: on by default. Both flags write the same value; the last one given wins.
+    parser.add_argument("--send-mcp-events", action="store_true", default=True,
+                        help="send an event for each new or changed MCP server; the "
+                             "default, kept so old command lines still start (A98)")
+    parser.add_argument("--no-mcp-events", action="store_false", dest="send_mcp_events",
+                        help="don't send MCP server events; log a count per client "
+                             "instead (A98)")
     parser.add_argument("--upstream-ca", type=_upstream_ca, default=None, metavar="FILE",
                         help="PEM file mitmproxy trusts for the AI server's certificate, "
                              "instead of the usual CA list. Demo only (T25, A100)")
@@ -372,7 +378,10 @@ def scanner_tick(*, sync: Any, outbox: Any, local_watch: LocalAIWatch, mcp_watch
     reported once the agent is registered.
 
     MCP (T11c, T22b): with send_mcp_events, one mcp_server event per new or changed
-    server (A84); before register nothing is scanned, as for local AI (A42).
+    server (A84); before register nothing is scanned, as for local AI (A42). The
+    scan gets the synced policy's allowed_mcp_servers (T24, A96): None when the
+    policy has no list or there is no policy yet, so "allowed" is then left out.
+    send_mcp_events defaults to False here; the command line turns it on (A98).
     Without send_mcp_events, when the servers change,
     one line per client with its number of servers, nothing else: the server names
     and commands may say what the employee works on.
@@ -402,7 +411,10 @@ def scanner_tick(*, sync: Any, outbox: Any, local_watch: LocalAIWatch, mcp_watch
             # yet and a server found now still gets its event once registered.
             logger.debug("MCP scan skipped: agent not registered")
             return
-        servers = mcp_scan.scan(mcp_paths)
+        # T24 (A96): the list from the same policy read above; None = no list.
+        # A non-list can't reach here: sync refuses such a policy (_valid_policy).
+        allowed = policy.get("allowed_mcp_servers") if policy is not None else None
+        servers = mcp_scan.scan(mcp_paths, allowed)
         changed = mcp_watch.changes(servers)
         if send_mcp_events:
             for server in changed:
