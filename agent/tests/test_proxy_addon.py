@@ -1504,4 +1504,245 @@ def test_tier2_error_mid_iteration_ignored(tmp_path: Path):
     assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
 
 
+# --- T23: tier 2 per extracted piece and two-pass redaction (A113) ------------
+
+
+def test_tier2_runs_per_piece():
+    # A113 / T23: tier 2 scans each multi-word piece on its own, never the joined "user\n..." text
+    pieces = ["user", "call Maria Papadopoulou now"]
+    tier2 = FakeTier2(lambda t: _match_for_substring(t, "person_name", "Maria Papadopoulou"))
+
+    matches = proxy_addon.tier2_piece_matches(pieces, tier2)
+
+    assert tier2.seen == ["call Maria Papadopoulou now"]
+    assert all("user\n" not in seen for seen in tier2.seen)
+    assert len(matches) == 1
+    assert matches[0].value == "Maria Papadopoulou"
+
+
+def test_tier2_skips_single_tokens():
+    # A113 / T23: single tokens and pieces without internal whitespace between words are skipped
+    pieces = ["user", "gpt-4o", "3f2a0000-0000-4000-8000-000000000000", "  x  "]
+    tier2 = FakeTier2(lambda t: [Match("person_name", t, 0, len(t))])
+
+    assert proxy_addon.tier2_piece_matches(pieces, tier2) == []
+    assert tier2.seen == []
+
+
+def test_tier2_match_offsets_are_in_the_joined_text():
+    # A113 / T23: a match at (5, 23) in piece 2 is shifted by len(piece1) + 1 into the joined text
+    piece1 = "first piece"
+    piece2 = "call Maria Papadopoulou now"
+    joined = "\n".join([piece1, piece2])
+    tier2 = FakeTier2(
+        lambda t: [Match("person_name", "Maria Papadopoulou", 5, 23)] if t == piece2 else []
+    )
+
+    matches = proxy_addon.tier2_piece_matches([piece1, piece2], tier2)
+
+    expected_start = len(piece1) + 1 + 5
+    expected_end = len(piece1) + 1 + 23
+    assert matches == [Match("person_name", "Maria Papadopoulou", expected_start, expected_end)]
+    assert joined[expected_start:expected_end] == "Maria Papadopoulou"
+
+
+def test_tier2_tail_limit_counts_from_the_end():
+    # A113 / T23: 64 KB limit counted from the end takes piece 3 whole and last 24 KB of piece 2
+    size = 40 * 1024
+    p1 = ("a " * (size // 2))[:size]
+    p2 = ("b " * ((size - 32) // 2)) + " John Smith " + "c" * (size - 2 * ((size - 32) // 2) - 12)
+    p3 = ("d " * ((size - 32) // 2)) + " Jane Doe " + "e" * (size - 2 * ((size - 32) // 2) - 10)
+    assert len(p1) == size and len(p2) == size and len(p3) == size
+    joined = "\n".join([p1, p2, p3])
+
+    def finder(t: str) -> list[Match]:
+        return (
+            _match_for_substring(t, "person_name", "John Smith")
+            + _match_for_substring(t, "person_name", "Jane Doe")
+        )
+
+    tier2 = FakeTier2(finder)
+    matches = proxy_addon.tier2_piece_matches([p1, p2, p3], tier2)
+
+    expected_p2_tail = p2[-(24 * 1024):]
+    assert len(tier2.seen) == 2
+    assert p3 in tier2.seen
+    assert expected_p2_tail in tier2.seen
+    assert all(p1[:1024] not in s for s in tier2.seen)
+    assert {m.value for m in matches} == {"John Smith", "Jane Doe"}
+    for m in matches:
+        assert joined[m.start:m.end] == m.value
+
+
+def test_tier2_fault_in_one_piece_keeps_the_others():
+    # A93 / A113 / T23: an error scanning piece 1 is caught and piece 2's match still returns
+    p1 = "broken piece one"
+    p2 = "call Maria Papadopoulou now"
+    joined = "\n".join([p1, p2])
+
+    def flaky(t: str) -> list[Match]:
+        if t == p1:
+            raise RuntimeError("tier2 piece failure")
+        return _match_for_substring(t, "person_name", "Maria Papadopoulou")
+
+    matches = proxy_addon.tier2_piece_matches([p1, p2], FakeTier2(flaky))
+
+    assert len(matches) == 1
+    assert matches[0].value == "Maria Papadopoulou"
+    assert joined[matches[0].start:matches[0].end] == "Maria Papadopoulou"
+
+
+def test_request_scans_per_piece(tmp_path: Path):
+    # A113 / T23: request() scans per piece, so a detector keying on "user\n" produces no match
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    calls: list[tuple[str, str, list[str]]] = []
+    policy = make_policy(
+        mode="warn",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+    sync = FakeSync(policy=policy)
+
+    def false_on_joined(t: str) -> list[Match]:
+        if t.startswith("user\n"):
+            return [Match("person_name", "Summarise", 5, 14)]
+        return []
+
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        notify=lambda tool, action, cats: calls.append((tool, action, cats)),
+        tier2=FakeTier2(false_on_joined),
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps(
+            {"messages": [{"role": "user", "content": "Summarise the Q3 marketing plan in three bullets."}]}
+        ),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    assert calls == []
+    assert outbox.pending_count() == 0
+
+
+def test_redact_second_pass_takes_a_new_match(tmp_path: Path):
+    # A113 / T23: redact runs a second redaction pass when the re-scan uncovers another match
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="redact",
+        fail_mode="closed",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name", "phone"],
+    )
+    sync = FakeSync(policy=policy)
+    name = "Maria Papadopoulou"
+    phone = "+30 694 123 4567"
+
+    def phone_then_name(t: str) -> list[Match]:
+        if phone in t:
+            return _match_for_substring(t, "phone", phone)
+        if "[REDACTED:phone]" in t and name in t:
+            return _match_for_substring(t, "person_name", name)
+        return []
+
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        tier2=FakeTier2(phone_then_name),
+    )
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"Please call {name} on {phone} about her loan."}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    parsed = json.loads(flow.request.content.decode("utf-8"))
+    assert "[REDACTED:phone]" in parsed["prompt"]
+    assert "[REDACTED:person_name]" in parsed["prompt"]
+    assert phone not in parsed["prompt"]
+    assert name not in parsed["prompt"]
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["action_taken"] == "redacted"
+    assert {c["category"]: c["count"] for c in ev["dlp_matches"]} == {"phone": 1, "person_name": 1}
+    assert phone not in ev["redacted_snippet"]
+    assert name not in ev["redacted_snippet"]
+
+
+def test_redact_still_fails_after_the_second_pass(tmp_path: Path):
+    # A113 / T23: if a match still remains after two redaction passes, fail_mode=closed blocks as "could not be scanned"
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="redact",
+        fail_mode="closed",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name", "phone"],
+    )
+    sync = FakeSync(policy=policy)
+    tokens = ("alpha", "bravo", "charlie", "delta")
+
+    def always_new_match(t: str) -> list[Match]:
+        for word in tokens:
+            if word in t:
+                return _match_for_substring(t, "person_name", word)
+        return []
+
+    tier2 = FakeTier2(always_new_match)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, tier2=tier2)
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "alpha bravo charlie delta"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert len(tier2.seen) == 3  # initial scan + two redaction passes
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    assert "could not be scanned" in flow.response.text
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "blocked"
+
+
+def test_redact_tier1_path_unchanged(tmp_path: Path):
+    # A113 / T23: tier-1-only redaction (no Tier2) still runs in one pass with the same body and event
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="redact"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, tier2=None)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW} iban {IBAN_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    parsed = json.loads(flow.request.content.decode("utf-8"))
+    assert parsed["prompt"] == "card [REDACTED:credit_card] iban [REDACTED:iban]"
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["action_taken"] == "redacted"
+    assert ev["dlp_matches"] == [
+        {"category": "credit_card", "count": 1},
+        {"category": "iban", "count": 1},
+    ]
+
+
 
