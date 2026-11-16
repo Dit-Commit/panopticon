@@ -39,8 +39,9 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T22a | Tier 2 + redacted images in proxy and `:8897` (A91, A93) | review: changes needed; fix round (A93); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
 | T23 | Follow-up: tier 2 inside JSON bodies (false name, missed name, redact → block), tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card needed; smoke run done by the advisor Mon 16 Nov (findings under the T23 heading); Evgenii's `install` run still to do | | | |
-| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98; after T25 | contract review by Dimitris | | |
+| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98, confirmed by A107; after T25 | Dimitris's branch `server/mcp-align-t24` (contract + server, follows our draft) merged | | |
 | T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; reviewed by Antigravity (Hydrogen): approve with leftovers; fix round (five tests, approved Mon 16 Nov): tests | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
+| T26 | `enroll_code` at register (D3): adopt Dimitris's proposal branch `agent/d3-enroll-code` | card drafted; decisions and test list wait for Evgenii | | proposal: Claude (for Dimitris) | proposal: the same agent, so it needs an independent review |
 
 ---
 
@@ -1880,6 +1881,40 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): **approve with leftovers** (`.worktr
 | `test_empty_upstream_ca_refused` | `--upstream-ca ""` | `SystemExit` (argparse error), like `--extension-id ""` |
 
 Not in the fix round (backlog): the fixed temp-file name and folder mode in `ensure_certificate`; a recreated mock-ai needs an agent-headless restart (A104) and a recreated agent-headless needs traffic-gen recreated (shared namespace): for the README's demo notes.
+
+### T26: `enroll_code` at register (D3)
+
+**Status:** card drafted by the advisor, Mon 16 Nov. **Decisions and test list wait for Evgenii.** Dimitris pushed a proposal branch, `agent/d3-enroll-code` (`8f87b33`): code, three tests and `agent/docs/PROPOSAL-d3-enroll-code.md`. His own note says it skipped the loop: no card, and one agent wrote both tests and code. This card puts it through the loop: Evgenii approves the list, a different model reviews the branch, then merge.
+**Files:** `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/__main__.py`, `agent/tests/test_sync.py`, `agent/tests/test_main.py`; for the demo, `docker-compose.yaml` (one line on agent-headless).
+**Relies on:** contract `register-request.schema.json` (`enroll_code`, optional string, 1–128, on `main`); D3 (server answers 401 without the code when `ENROLL_CODE` is set, 429 after 5 wrong codes from one IP); A36, A40 (register retry every 30 s).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where does the agent get the code? | The environment variable `PANOPTICON_ENROLL_CODE`, as on the branch. Not a flag: a flag shows in `ps` and in shell history. A config file can come later with the installer. |
+| 2 | A wrong or missing code | Unchanged behaviour: register fails, retry every 30 s, status code logged, the code never logged. No tray note in this card (backlog). |
+| 3 | Demo | agent-headless gets `PANOPTICON_ENROLL_CODE: ${ENROLL_CODE:-}` in Compose, so setting `ENROLL_CODE` in `.env` keeps the demo agent registering. Goes in after T25 merges. |
+
+**Interface (as on the branch):**
+```python
+class Sync:
+    def __init__(self, ..., enroll_code: str | None = None)   # "" counts as not set
+# _register(): body["enroll_code"] = code, only when set
+# build_agent(): Sync(..., enroll_code=os.environ.get("PANOPTICON_ENROLL_CODE"))
+```
+
+**Test list (approve before the review; the first three are on the branch):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_register_sends_enroll_code_when_set` | `Sync(enroll_code="demo-enroll-code")` | the register body has it and validates against the contract |
+| `test_register_without_enroll_code_leaves_it_out` | no code | no `enroll_code` key |
+| `test_enroll_code_never_logged` | register answered 401 | the code is not in the log |
+| `test_empty_enroll_code_counts_as_unset` | `enroll_code=""` | no `enroll_code` key (an empty string would fail the contract's `minLength`) |
+| `test_enroll_code_not_in_state_file` | register succeeds with a code | `state.json` does not contain the code |
+| `test_build_agent_reads_enroll_code_from_env` | `PANOPTICON_ENROLL_CODE` set with monkeypatch; unset | `Sync` gets that value; `None` |
+| `test_compose_passes_enroll_code_to_agent` | `docker-compose.yaml` | agent-headless's environment has `PANOPTICON_ENROLL_CODE` taken from `ENROLL_CODE` |
 
 ---
 

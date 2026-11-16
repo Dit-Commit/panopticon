@@ -116,6 +116,7 @@ A1–A10 were written down on Sun 15 Nov from what the code on `main` and the ar
 | A104 | T25: mock-ai's private key stays inside its own container (`/var/lib/mock-ai`, 0600); only `mock-ai.pem` goes into `demo-certs`. A recreated mock-ai makes a new certificate and agent-headless must then restart | Smallest exposure: agent-headless sees the certificate only (Evgenii, Mon 16 Nov, from the T25 code report) |
 | A105 | T25: traffic-gen judges in `block` mode only (`PANOPTICON_MODE=block`: 403 = caught). The demo policy must block all six tier-1 categories for "Mock AI" (Dimitris, with A102). Reading the synced policy per category is later work | warn and redact both return 200, so the status can't tell them apart (Evgenii, Mon 16 Nov) |
 | A106 | T25: agent-headless keeps its state on a third volume, `demo-agent-data:/data`, so `demo-linux-01` keeps one agent id across recreates | Otherwise each new container registers as another sensor with the same hostname (Evgenii, Mon 16 Nov) |
+| A107 | T24 stays as approved (A94–A98). Dimitris first merged his own version (`secret_in_config`, server-side matching on name or target), then moved to ours on branch `server/mcp-align-t24` (`allowed`, `has_secret`, optional list; not merged yet). The secret rule is A97 either way. `enroll_code` (D3) is its own card, T26 | Evgenii, Mon 16 Nov. His "accept Dimitris's matching" was said before that branch was seen; with the branch there is nothing left to accept |
 
 ## Open
 
