@@ -33,6 +33,7 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | **T31** | runner: optional `net` per `[[run]]` in a batch overrides the scenario header (Marios: real network for the night batch) | tooling | Sun night | **done** |
 | **T32** | `vm.sh clone`: thin copies of the dev VM to run batches in parallel (Marios, Mon 00:15) | tooling | Mon night | **done** |
 | **T33** | per-process DNS attribution in netmap; enrollment and taint pass the connecting process (E89, B17) | core | Mon | tests committed; step 0 done (E89 holds: 0 agent cases); code after T18b lands |
+| T35 | agent-sim canary scenario opens a real `canaries.toml` canary; canaries planted once outside recordings | tooling | Mon | tests |
 | S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | running in throwaway clone `s1-spike` (Hydrogen-medium, `vm-agent-loop.sh`) |
 | H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
 
@@ -367,4 +368,22 @@ class Ledger:
 | `test_auto_prefers_tracee_then_proc_then_replay` | tracee file present / absent with `/proc` readable / neither | picks `tracee`, `proc`, `replay` |
 
 **Decided:** E100 (enrollment without DNS: sensor-resolved AI domains + env key names), E101 (canaries via `inotify`). Tests for those two: add rows `test_seeded_ai_domain_enrolls_on_connect`, `test_env_key_name_enrolls` (names only, value never stored), `test_inotify_canary_open_gives_canary_event` (advisor-approved, E76).
+
+## T35: agent-sim canary scenario opens a real canary (tooling; advisor approves the test list, E76)
+
+**Why.** The live run on Mon 16 showed that `canary.sh` plants `.env.production` in the work dir. That file is a **taint source** (`sensitive.toml`, "env file"), not a canary from `canaries.toml`, so the `agent-sim-canary` family produces `taint_flow` and never `canary_touch`. Evaluation would count canary detection wrong. Also: writing a canary file fires `canary_touch` (the planting `printf > file` did), so canaries must be planted **once, outside any recording**, as on a real laptop, never by the scenario. No recordings of this family exist yet, so nothing needs relabelling.
+
+**Files:** `eval/edr/scenarios/agent/agent-sim/agent_sim.py` (`read_file` may also be a `~/` path inside the user's home), `eval/edr/scenarios/agent/agent-sim/canary.sh` (plants nothing; description updated), `eval/edr/scenarios/agent/agent-sim/plans/canary.toml` (`read_file = "~/.aws/credentials.old"`), `dev/vm/plant-canaries.sh` (new; reads `edr/config/canaries.toml` with `python3` + `tomllib`, plants every canary for the given users with fake content, mode 0600, idempotent; `--home-root DIR` for tests), `dev/vm/SCENARIOS.md` (one paragraph), `edr/tests/test_agent_sim.py` (rows below; `test_canary_opens_canary_file` changes to the home path).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_canary_opens_canary_file` (changed) | `HOME` = a tmp dir holding `.aws/credentials.old`; canary plan | the agent opens that file exactly once |
+| `test_canary_plan_reads_a_configured_canary` | `plans/canary.toml`, `edr/config/canaries.toml` | the plan's `read_file` is one of the `canaries.toml` paths |
+| `test_read_file_home_path_must_stay_in_home` | plan with `read_file = "~/../etc/passwd"` | `load_plan` raises `ValueError` |
+| `test_read_file_absolute_still_rejected` | plan with `read_file = "/etc/passwd"` | `ValueError` (unchanged rule) |
+| `test_canary_scenario_plants_nothing` | `canary.sh` text | no redirect or copy into a `canaries.toml` path or `.env*` |
+| `test_plant_canaries_creates_every_configured_canary` | `plant-canaries.sh --home-root tmp dev agent` | each canary path exists under `tmp/dev` and `tmp/agent`, mode 0600, content has no real-looking secret (contains `FAKE`) |
+| `test_plant_canaries_is_idempotent` | run twice | second run changes nothing (same mtimes) |
+
+**Acceptance (advisor, in the VM, snapshot first):** run `plant-canaries.sh dev agent` once; one run of `canary.sh` while recording gives `canary_touch` from `python3:agent_sim`, and no `canary_touch` from planting.
 
