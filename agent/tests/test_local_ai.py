@@ -113,7 +113,12 @@ def test_list_listeners_access_denied(monkeypatch):
     def deny(*args, **kwargs):
         raise psutil.AccessDenied()
 
+    fake_procs = [
+        SimpleNamespace(net_connections=deny),
+        SimpleNamespace(net_connections=deny),
+    ]
     monkeypatch.setattr(psutil, "net_connections", deny)
+    monkeypatch.setattr(psutil, "process_iter", lambda *args, **kwargs: fake_procs)
     assert list_listeners() == []
 
 
