@@ -526,3 +526,34 @@ def test_refused_origin_reads_no_body():
     assert sock.rfile.read_calls == []
     assert sock.rfile.pos_at_close == len(head)
 
+
+# --- T22a fix round: tier-2 bad offsets (A93) --------------------------------
+
+
+def test_scan_tier2_bad_offsets_ignored():
+    policy = {**POLICY, "dlp_categories": [*POLICY["dlp_categories"], "person_name"]}
+    tier2 = _FakeTier2(
+        lambda _t: [
+            Match("person_name", "a", -5, 2),
+            Match("person_name", "b", 0, 10_000),
+            Match("person_name", "c", 3, 3),
+        ]
+    )
+    body = json.dumps({"text": "Hello world"}).encode("utf-8")
+    status, _, resp_body = localscan.handle(
+        "POST",
+        "/scan",
+        {"Origin": ALLOWED_ORIGIN, "Content-Type": "application/json"},
+        body,
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: policy,
+        file_text=_unused_file_text,
+        tier2=tier2,
+    )
+    assert status == 200
+    assert json.loads(resp_body) == {
+        "matches": [],
+        "masked_text": "Hello world",
+    }
+
+

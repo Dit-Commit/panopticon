@@ -25,6 +25,7 @@ sys.path.insert(0, str(REPO / "contract"))
 from validate import validator_for  # noqa: E402
 
 import panopticon_agent.proxy_addon as proxy_addon  # noqa: E402
+from panopticon_agent import localscan  # noqa: E402
 from panopticon_agent.dlp import Match  # noqa: E402
 from panopticon_agent.outbox import BATCH_WAIT, EventQueue  # noqa: E402
 from panopticon_agent.policy import decide  # noqa: E402
@@ -1353,5 +1354,154 @@ def test_proxy_tier2_category_not_in_policy_ignored(tmp_path: Path):
     assert flow.response is None
     assert calls == []
     assert outbox.pending_count() == 0
+
+
+# --- T22a fix round: tier-2 fault tolerance (A93) -----------------------------
+
+
+class _BrokenReadyTier2:
+    """Fake Tier2 whose .ready property raises."""
+
+    @property
+    def ready(self) -> bool:
+        raise RuntimeError("ready boom")
+
+    def scan(self, text: str) -> list[Match]:
+        raise AssertionError("scan() must not be called when ready raises")
+
+
+def test_proxy_tier2_bad_offsets_ignored(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+    sync = FakeSync(policy=policy)
+    tier2 = FakeTier2(
+        lambda _t: [
+            Match("person_name", "a", -5, 2),
+            Match("person_name", "b", 0, 10_000),
+            Match("person_name", "c", 3, 3),
+        ]
+    )
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, tier2=tier2)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "warned"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_proxy_tier2_scan_returning_none_ignored(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+    sync = FakeSync(policy=policy)
+    tier2 = FakeTier2(lambda _t: None)  # type: ignore[arg-type, return-value]
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, tier2=tier2)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "warned"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_tier2_ready_raising_ignored(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+    sync = FakeSync(policy=policy)
+    tier2 = _BrokenReadyTier2()
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, tier2=tier2)  # type: ignore[arg-type]
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+    def unused_file_text(_data: bytes, _name: str | None = None):
+        raise AssertionError("file_text should not be called in /scan")
+
+    ext_id = "abcdefghijklmnopabcdefghijklmnop"
+    status, _, resp_body = localscan.handle(
+        "POST",
+        "/scan",
+        {"Origin": f"chrome-extension://{ext_id}", "Content-Type": "application/json"},
+        json.dumps({"text": f"card {CARD_RAW}"}).encode("utf-8"),
+        extension_ids={ext_id},
+        get_policy=lambda: policy,
+        file_text=unused_file_text,
+        tier2=tier2,  # type: ignore[arg-type]
+    )
+    assert status == 200
+    assert json.loads(resp_body) == {
+        "matches": [{"category": "credit_card", "count": 1}],
+        "masked_text": "card [REDACTED:credit_card]",
+    }
+
+
+def test_tier2_error_mid_iteration_ignored(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+    sync = FakeSync(policy=policy)
+
+    def failing_generator(_text: str):
+        yield Match("person_name", "John Smith", 0, 10)
+        raise RuntimeError("tier2 mid-iteration boom")
+
+    tier2 = FakeTier2(failing_generator)  # type: ignore[arg-type]
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, tier2=tier2)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"John Smith card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "warned"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
 
 
