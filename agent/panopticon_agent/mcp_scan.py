@@ -30,9 +30,9 @@ Why it is built this way:
   empty target (A73, from the T11c review): splitting it would mean guessing where the
   program name ends, and a wrong guess could keep a scrap of an argument or a path.
   The server is still reported, just without a target.
-- McpWatch keys on (client, name, target), not (client, name) (A73): Claude Code can
-  have a global "fs" and a project "fs" with different targets, and with the old key
-  they overwrote each other and showed up as "changed" on every scan.
+- McpWatch keys on every McpServer field (A110, extends A73): Claude Code can have a
+  global "fs" and a project "fs" that differ only in target or only in a flag. With
+  a shorter key they overwrote each other and showed up as "changed" on every scan.
 - Pure functions around one thin I/O layer (scan), like pac.py and policy.py.
 - The event shape is the contract draft on branch contract/mcp-and-pii (A84):
   event_type "mcp_server" plus an "mcp" object. Tests validate it against
@@ -110,12 +110,27 @@ PACKAGE_RUNNERS = ("npx", "bunx", "uvx", "pipx")
 # holding a literal value counts as a secret. Words from the card. Sure (decision).
 SECRET_KEY_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD", "AUTHORIZATION")
 
-# T24 (A97): a value that is only a reference to a variable holds no secret: ${VAR},
-# $VAR (shell style) or %VAR% (Windows style). VAR is a usual variable name: a letter
-# or "_", then letters, digits or "_". The whole value must be the reference; anything
-# else around it ("Bearer ${X}") makes it a literal. Forms from the card; the name
-# rule is the POSIX shell's (unverified for every client's own substitution syntax).
-_REFERENCE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%")
+# T24 (A97, A112): a value that is only a reference to a variable holds no secret.
+# The forms: ${VAR}, $VAR (shell style), %VAR% (Windows style), and VS Code's
+# ${env:VAR} and ${input:name}. Each may stand alone or after one scheme word
+# (Bearer, Basic or Token) and spaces, as in "Bearer ${env:TOKEN}" (A112). The whole
+# value must match: "Bearer abc" or "Bearer ${X}abc" is a literal, so a secret.
+# Forms and scheme words from A97/A112. VAR is a usual variable name (a letter or "_",
+# then letters, digits or "_"; the POSIX shell's rule). An input id may also hold "."
+# and "-": unverified, VS Code's docs give no grammar for it. The scheme word is
+# matched in any case because HTTP auth schemes are case-insensitive (RFC 9110,
+# section 11.1). Sure of the RFC; the rest is unverified against every client.
+_VAR = r"[A-Za-z_][A-Za-z0-9_]*"
+_REFERENCE = re.compile(
+    r"(?:(?i:Bearer|Basic|Token) +)?"   # optional scheme word, then spaces
+    r"(?:"
+    rf"\$\{{{_VAR}\}}"                   # ${VAR}
+    rf"|\$\{{env:{_VAR}\}}"              # ${env:VAR} (VS Code)
+    r"|\$\{input:[A-Za-z0-9_.-]+\}"      # ${input:name} (VS Code)
+    rf"|\${_VAR}"                        # $VAR
+    rf"|%{_VAR}%"                        # %VAR%
+    r")"
+)
 
 
 @dataclass(frozen=True)
@@ -227,7 +242,9 @@ def _is_allowed(name: str, transport: str, target: str, entry: dict,
     or its URL host (http/sse), or its package (stdio). The package is the first
     argument that doesn't start with "-", with a trailing "@version" removed
     ("@scope/pkg@1.2" -> "@scope/pkg"), read only when the command is one of
-    PACKAGE_RUNNERS. Exact match only, so "acme.gr" does not allow "mcp.acme.gr".
+    PACKAGE_RUNNERS. With pipx, a first such argument "run" is skipped, since
+    "pipx run pkg" names the package after it (A111); other runners don't skip it.
+    Exact match only, so "acme.gr" does not allow "mcp.acme.gr".
     """
     if allowed is None:
         return None
@@ -238,11 +255,15 @@ def _is_allowed(name: str, transport: str, target: str, entry: dict,
         # target is the command's file name ("" when it had whitespace, A73)
         args = entry.get("args")
         if target in PACKAGE_RUNNERS and isinstance(args, list):
+            skip_run = target == "pipx"  # A111: only pipx, only the first argument
             for arg in args:
                 if not isinstance(arg, str):
                     break  # not a usable argument list: no package
                 if arg.startswith("-"):
                     continue  # an option such as "-y"
+                if skip_run and arg == "run":
+                    skip_run = False
+                    continue  # "pipx run pkg": the package comes next
                 # "@" after the first character starts a version; a leading "@" is a scope
                 at = arg.rfind("@")
                 candidates.append(arg[:at] if at > 0 else arg)
@@ -262,7 +283,8 @@ def _has_secret(entry: dict) -> bool:
     (a) a value tier 1 dlp.scan() reports as "api_key", in any env value, headers
         value, argument or the URL;
     (b) an env or headers key containing one of SECRET_KEY_WORDS (any case) whose
-        value is a non-blank string that is not just a reference (_REFERENCE);
+        value is a non-blank string that is not just a reference (_REFERENCE: a
+        variable, maybe after one scheme word such as "Bearer", A112);
     (c) a password in the URL (https://user:pass@host).
     """
     texts: list[str] = []  # every string value scanned for (a)
@@ -495,21 +517,22 @@ class McpWatch:
     """Remembers the last scan, to report only what is new or changed."""
 
     def __init__(self) -> None:
-        self._last: dict[tuple[str, str, str], McpServer] = {}
+        self._last: set[McpServer] = set()
 
     def changes(self, servers: list[McpServer]) -> list[McpServer]:
-        """Servers new or changed since the previous call, keyed by (client, name, target).
+        """Servers new or changed since the previous call, in the order given.
 
-        The key has the target in it (A73) so a global and a project server with the
-        same name are two servers, not one that flips every scan. A new target shows
-        up as a new key, so it is still reported; a changed transport is a change of
-        the same key.
+        The key is the whole McpServer, all six fields (A110, extends A73). A global
+        and a project server with the same name are then two entries even when they
+        differ only in target or in a flag, so neither is reported again on every
+        scan. A server whose target, transport, allowed or has_secret changes has a
+        new key, so it is still reported.
 
         The previous call's list is replaced by this one, so a server that is removed
         and later added back is reported again.
         """
-        new = [s for s in servers if self._last.get((s.client, s.name, s.target)) != s]
-        self._last = {(s.client, s.name, s.target): s for s in servers}
+        new = [s for s in servers if s not in self._last]
+        self._last = set(servers)
         return new
 
 
