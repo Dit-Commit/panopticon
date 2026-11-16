@@ -410,6 +410,23 @@ export function employeesView(): Employee[] {
     .sort((a, b) => b.risk_score - a.risk_score);
 }
 
+/** The catalog with usage counted from events, busiest first (what the server's query does). */
+export function aiToolsView(): AiTool[] {
+  const since = toIso(Date.now() - 30 * 86_400_000);
+  return db.aiTools
+    .map((t) => {
+      const all = db.events.filter((e) => e.ai_tool === t.name);
+      const recent = all.filter((e) => e.occurred_at >= since);
+      return {
+        ...t,
+        first_seen: all.length ? all.reduce((m, e) => (e.occurred_at < m ? e.occurred_at : m), all[0].occurred_at) : null,
+        events_30d: recent.length,
+        users_30d: new Set(recent.map((e) => e.employee_id).filter(Boolean)).size,
+      };
+    })
+    .sort((a, b) => b.events_30d - a.events_30d || a.name.localeCompare(b.name));
+}
+
 export function overviewView(): Overview {
   return {
     ...db.overview,

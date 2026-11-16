@@ -9,9 +9,9 @@
  * file doubles as a reference for the backend.
  */
 import { delay, http, HttpResponse } from 'msw';
-import type { AlertList, AlertUpdate, Breakdown, EmployeeDetail, EventPage, Severity, StoredEvent, Timeseries } from '../api/schema';
+import type { AiToolUpdate, AlertList, AlertUpdate, Breakdown, EmployeeDetail, EventPage, Severity, StoredEvent, Timeseries } from '../api/schema';
 import { athensStartOfDay, athensStartOfHour, toIso } from '../lib/format';
-import { db, employeesView, generateLiveEvent, overviewView } from './db';
+import { aiToolsView, db, employeesView, generateLiveEvent, overviewView } from './db';
 import healthJson from './data/health.json';
 
 // ---------------------------------------------------------------- helpers
@@ -271,7 +271,27 @@ export const handlers = [
     } satisfies EmployeeDetail);
   }),
 
-  http.get('/api/ai-tools', () => HttpResponse.json(mockMode() === 'empty' ? [] : db.aiTools)),
+  http.get('/api/ai-tools', () => HttpResponse.json(mockMode() === 'empty' ? [] : aiToolsView())),
+
+  http.patch('/api/ai-tools/:name', async ({ params, request }) => {
+    const name = decodeURIComponent(String(params.name));
+    const tool = db.aiTools.find((t) => t.name === name);
+    if (!tool) return HttpResponse.json({ error: `no AI tool named ${name}` }, { status: 404 });
+    const body = (await request.json()) as AiToolUpdate;
+    if (body.risk_rating === undefined && body.sanctioned === undefined && body.domains === undefined)
+      return HttpResponse.json({ error: 'send at least one of risk_rating, sanctioned, domains' }, { status: 400 });
+    if (body.domains && (body.domains.length === 0 || body.domains.some((d) => !/^[a-z0-9.-]+$/.test(d))))
+      return HttpResponse.json({ error: 'domains must be lowercase hostnames' }, { status: 400 });
+    if (body.risk_rating) tool.risk_rating = body.risk_rating;
+    if (body.domains) tool.domains = body.domains;
+    if (body.sanctioned !== undefined) {
+      tool.sanctioned = body.sanctioned;
+      // The real server joins the catalog at read time, so every event of the tool follows.
+      for (const e of db.events) if (e.ai_tool === name) e.sanctioned = body.sanctioned;
+      for (const t of db.overview.top_ai_tools) if (t.ai_tool === name) t.sanctioned = body.sanctioned;
+    }
+    return HttpResponse.json(aiToolsView().find((t) => t.name === name));
+  }),
   http.get('/api/policies', () => HttpResponse.json(db.policies)),
   http.get('/api/departments', () => HttpResponse.json(db.departments)),
 ];

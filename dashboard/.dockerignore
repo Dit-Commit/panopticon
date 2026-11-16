@@ -1,0 +1,6 @@
+# node_modules from the host has the host's native binaries (Windows or WSL); the image runs npm ci.
+node_modules
+dist
+*.local
+*.tsbuildinfo
+.vite

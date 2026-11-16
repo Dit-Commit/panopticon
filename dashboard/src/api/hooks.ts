@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { api, qs, type Query } from './client';
 import type {
   AiTool,
+  AiToolUpdate,
   Alert,
   AlertList,
   AlertUpdate,
@@ -112,11 +113,20 @@ export function useEvent(id: string | null, seed?: StoredEvent) {
 }
 
 const FEED_MAX = 50;
+/** Only events the server received this recently get the "new" highlight. */
+const FRESH_WINDOW_MS = 2 * 60_000;
+
+const newestFirst = (a: StoredEvent, b: StoredEvent) =>
+  b.occurred_at.localeCompare(a.occurred_at) || b.seq - a.seq;
 
 /**
  * Live feed (FRONTEND.md data rules): keep the highest seq, poll ?after_seq=<it>&limit=20
- * every 5 s, prepend new items, keep at most 50. `fresh` holds ids that arrived after the
+ * every 5 s, merge new items, keep at most 50. `fresh` holds ids that arrived after the
  * first load, for a brief highlight.
+ *
+ * seq is arrival order, not time order: the server's demo seed inserts 14 days of history in
+ * random order, and a sensor may flush an old queue. So the list is kept sorted by occurred_at,
+ * and only events received in the last 2 minutes count as "new".
  */
 export function useLiveFeed() {
   const maxSeq = useRef<number | null>(null);
@@ -140,13 +150,14 @@ export function useLiveFeed() {
       return;
     }
     maxSeq.current = Math.max(maxSeq.current ?? 0, ...incoming.map((e) => e.seq));
-    incoming.sort((a, b) => b.seq - a.seq);
     setItems((prev) => {
       const seen = new Set(prev.map((e) => e.event_id));
-      return [...incoming.filter((e) => !seen.has(e.event_id)), ...prev].slice(0, FEED_MAX);
+      return [...incoming.filter((e) => !seen.has(e.event_id)), ...prev].sort(newestFirst).slice(0, FEED_MAX);
     });
     if (first) return;
-    const ids = incoming.map((e) => e.event_id);
+    const cutoff = Date.now() - FRESH_WINDOW_MS;
+    const ids = incoming.filter((e) => Date.parse(e.received_at) >= cutoff).map((e) => e.event_id);
+    if (ids.length === 0) return;
     setFresh((prev) => new Set([...prev, ...ids]));
     const t = setTimeout(() => setFresh((prev) => new Set([...prev].filter((id) => !ids.includes(id)))), 3_000);
     return () => clearTimeout(t);
@@ -211,6 +222,26 @@ export function useAiTools() {
     queryKey: keys.aiTools,
     queryFn: () => api<AiTool[]>('/ai-tools'),
     staleTime: 5 * 60_000,
+  });
+}
+
+/**
+ * PATCH /api/ai-tools/{name}: sanction a tool, change its risk rating or its domains.
+ * The server bumps the policy version, so sensors re-pull within one heartbeat. Events,
+ * analytics and the Overview read the tool's sanctioned flag, so they are refreshed too.
+ */
+export function useUpdateAiTool() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, ...body }: { name: string } & AiToolUpdate) =>
+      api<AiTool>(`/ai-tools/${encodeURIComponent(name)}`, { method: 'PATCH', json: body }),
+    onSuccess: (updated) => {
+      qc.setQueryData<AiTool[]>(keys.aiTools, (list) => list?.map((t) => (t.name === updated.name ? updated : t)));
+      qc.invalidateQueries({ queryKey: keys.aiTools });
+      qc.invalidateQueries({ queryKey: keys.overview });
+      qc.invalidateQueries({ queryKey: ['events'] });
+      qc.invalidateQueries({ queryKey: ['analytics'] });
+    },
   });
 }
 

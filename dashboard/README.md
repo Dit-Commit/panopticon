@@ -19,7 +19,11 @@ Add `?mock=error` or `?mock=empty` to any page URL to see the error and empty st
 
 ## Run against the real backend
 
-Start the backend (`docker compose up --build` from the repo root, which serves nginx on :3000), then:
+**Everything in Docker** (what the judges run): from the repo root, `docker compose up --build`
+(or `podman compose up --build`), then open http://localhost:3000. That's the built dashboard in nginx,
+with `/api/` forwarded to the Go server and the demo seed loaded. Reset the database with `down -v`.
+
+**Live-reload dev against the real API:** start the backend as above, then:
 
 ```bash
 npm run dev:backend

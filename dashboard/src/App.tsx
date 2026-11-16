@@ -5,6 +5,7 @@ import Layout from './components/Layout';
 import Overview from './pages/Overview';
 import Endpoints from './pages/Endpoints';
 import Placeholder from './pages/Placeholder';
+import AiTools from './pages/AiTools';
 import Alerts from './pages/Alerts';
 import Logs from './pages/Logs';
 import Employees from './pages/Employees';
@@ -31,7 +32,7 @@ export default function App() {
             <Route path="policies" element={<Placeholder title="Policies" />} />
             <Route path="endpoints" element={<Endpoints />} />
             <Route path="analytics" element={<Suspense fallback={<p className="text-sm text-ink-3">Loading…</p>}><Analytics /></Suspense>} />
-            <Route path="ai-tools" element={<Placeholder title="AI tools" />} />
+            <Route path="ai-tools" element={<AiTools />} />
             <Route path="employees" element={<Employees />} />
             <Route path="employees/:id" element={<EmployeeDetail />} />
             <Route path="*" element={<Placeholder title="Page not found" />} />
