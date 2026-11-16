@@ -10,10 +10,10 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 
 ## Status (Mon 16 Nov)
 
-- **Done and merged to main:** P0 and P1 (sensor API).
-- **Done on branch `server/p2-dashboard-api`, not committed:** P2. Every dashboard endpoint in
-  `contract/openapi.yaml` exists, so Steve can switch the dashboard from mocks to the real server today.
-- **Tests:** 75 in `server/tests/` (45 pure, 30 need Postgres), all passing.
+- **Done and merged to main:** P0, P1 (sensor API) and P2 (dashboard API). Every path in
+  `contract/openapi.yaml` exists; Steve has been told the real server is ready.
+- **Tests:** 75 in `server/tests/` (45 pure, 30 need Postgres), all passing (rechecked Mon 16 against
+  the compose Postgres).
 - **Next:** P3. Settle the open decisions (D3 enroll code, D4 login) with the team first.
 - **Routes live:** every path in `contract/openapi.yaml`.
 
@@ -88,7 +88,7 @@ Mon 16 (P2):
   (CSV/formula injection: snippets are text the employee typed).
 - Creating an override needs the department to have employees, or the employee to exist (400 otherwise).
 
-## P2 · Dashboard API · done Mon 16, on branch `server/p2-dashboard-api`
+## P2 · Dashboard API · done Mon 16, merged
 
 Pure logic: `internal/dashboard` (filters, cursors, SQL WHERE, buckets, endpoint status, CSV) → `tests/dashboard_test.go`;
 request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_test.go`. HTTP → `tests/api_dashboard_test.go`.
@@ -106,7 +106,7 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       → `TestTimeseries`, `TestBreakdown`
 - [x] `GET /api/export/events.csv` (max 50,000 rows) → `TestExportCSV`
 - [x] Every response has the contract examples' keys, on seed data → `TestDashboardShapesMatchTheContractOnSeedData`
-- [ ] Tell Steve: real server is ready; differences from the mocks are the Mon 16 decisions above
+- [x] Tell Steve: real server is ready; differences from the mocks are the Mon 16 decisions above
 
 ## P3 · Hardening and proposals (Wed 18)
 
@@ -122,6 +122,9 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       check with the agent team that they're in compose by Wed
 - [ ] AI tool inventory lists only catalog tools. Tools seen in events but not in the catalog (shadow AI)
       could be listed too; needs a contract change (risk_rating/sanctioned for an unrated tool)
+- [ ] From the build plan (Tue 17), missing until now: `account` in scoring and as a breakdown filter
+- [ ] From the build plan (Tue 17): dashboard login and reviewer reveal (blocked on D4)
+- [ ] From the build plan (Wed 18): tool attributes and the catalog-built domain map
 - [ ] Open decisions to settle with the team first: D3 enroll code, D4 dashboard login + pseudonyms,
       silent-sensor events (`sensor_silent` is not in the contract yet), tool attributes / computed rating
 
