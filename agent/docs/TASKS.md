@@ -38,7 +38,9 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T21 | Redacted images `extract/image_redact.py` (A85) | review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22a | Tier 2 + redacted images in proxy and `:8897` (A91, A93) | review: changes needed; fix round (A93); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
-| T23 | Follow-up: tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card after the live run | live run | | |
+| T23 | Follow-up: tier 2 inside JSON bodies (false name, missed name, redact → block), tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card needed; smoke run done by the advisor Mon 16 Nov (findings under the T23 heading); Evgenii's `install` run still to do | | | |
+| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | card drafted; decisions and test list wait for Evgenii | contract review by Dimitris | | |
+| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | card drafted; decisions and test list wait for Evgenii | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
 
 ---
 
@@ -1730,6 +1732,137 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 | `test_localscan_start_failure_stops_pac` | `serve_localscan` raises `OSError` | PAC server `shutdown()` called; `main()` exits non-zero |
 | `test_tray_stop_during_start_not_lost` | fake pystray whose `stop()` is a no-op until `setup` ran; `stop()` from another thread right after `run()` starts | `run()` returns within 2 s |
 
+
+### T23: follow-up after the smoke run (card still to write)
+
+**Status:** card needed. Input so far, from the advisor's smoke run on Mon 16 Nov (real agent, stub server and echo upstream on loopback, `curl -x`; no OS setting changed) and the T22b review.
+
+**Found in the smoke run (reproduced offline):**
+- Tier 2 gives different answers inside a chat JSON body than on the sentence alone. `body_text` joins the JSON strings with `\n`, so Presidio sees `user\nSummarise the Q3 marketing plan…` and reports `person_name` = "Summarise" (a false warning); `user\nPlease call Maria Papadopoulou on +30 694 123 4567…` gives the phone only, the name is missed.
+- In `redact` mode that second prompt is blocked: the phone is replaced, the re-scan (A62) now finds the name, "match left after redaction", and `fail_mode: closed` refuses the request with "could not be scanned". Likely fix: run tier 2 on each extracted string, not on the joined text. Needs a decision.
+- The main `agent/.venv` had no `presidio-analyzer` / `spacy`: tier 2 was silently off. Installed with `pip install -e '.[tier2,test]'`. A start-up log line saying "tier 2 ready / not ready" would have shown it.
+- Presidio logs about 15 warnings at start and one per scan (`Entity CARDINAL is not mapped…`); they bury the agent's own lines.
+- A plain-HTTP request to an AI host gives no `ai_access` event (only `CONNECT` does). Harmless for real AI sites.
+
+**Worked:** register, heartbeat, policy pull on the next heartbeat (three mode changes), warn / redact / block / monitor on JSON and form bodies, block at `CONNECT`, a decrypted TLS POST blocked, `fail_mode` both ways, `X-Panopticon-Ext` stripped, the local scan API and its origin check, 15 events valid against the contract, SIGINT → exit 0 in 0.2 s with all ports closed.
+
+**Not checked:** whether the tray icon and the notices appeared (nothing is logged), so SIGINT under pystray is still open; the MCP and local-AI scans (no events, no log lines); a real browser through the PAC file.
+
+**From the T22b review:** tray "last action" wiring, macOS Ctrl+C under pystray, start race and cleanup gaps.
+
+### T24: MCP allow-list and secret flag (the server's two +20s)
+
+**Status:** card drafted by the advisor, Mon 16 Nov, after Dimitris's note (`docs/SERVER_CHANGES_2026-11-16.md`, "Still open for MCP scoring"). **Decisions and test list wait for Evgenii.** Two parts: the contract change (advisor drafts, Dimitris reviews, as T16), then the agent.
+**Files:** contract: `contract/schemas/policy.schema.json`, `contract/schemas/agent-event.schema.json`, `contract/examples/policy-effective.json`, `contract/examples/agent-event.mcp-server.json`, `contract/README.md`. Agent: `agent/panopticon_agent/mcp_scan.py`, `agent/panopticon_agent/sync.py` (`_valid_policy`), `agent/panopticon_agent/__main__.py` (pass the list to the scan; flag default), their tests.
+**Relies on:** A64, A73 (four fields only, nothing from `args`/`env` kept), A84, A88; architecture doc, "MCP servers" and the scoring table (base 10, +20 not allowed, +20 secret in config).
+
+**Decisions to confirm (they become A94–A98):**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Who decides "not allowed"? | The agent. The doc's list holds package names, and the package is in `args`, which never leaves the laptop (A73). The agent has the policy and the whole config file, so it sends two booleans and the server only adds points. |
+| 2 | Contract | Policy (`effective`, `record`, create and update requests): optional `allowed_mcp_servers`, a list of strings (1–253 characters). Missing or `null` = the company keeps no list. `mcp`: optional `allowed` (boolean) and `has_secret` (boolean). Server: +20 when `allowed` is `false`, +20 when `has_secret` is `true`; a missing field adds nothing, so today's agents keep working. |
+| 3 | When does a server match the list? | Compared in lower case, trimmed, exact: the entry equals the server's name (its key in the config file), or its URL host (http/sse), or its package (stdio). Package = the first argument that doesn't start with `-`, with a trailing `@version` removed (`@scope/pkg@1.2` → `@scope/pkg`), read only when the command is `npx`, `bunx`, `uvx` or `pipx`. The package is used for this comparison and then dropped. No list in the policy: `allowed` is left out. |
+| 4 | What counts as a secret? | `has_secret` is true when (a) tier 1 `scan()` finds an `api_key` in any `env` value, `headers` value, argument or the URL; or (b) an `env` or `headers` key contains `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD` or `AUTHORIZATION` (any case) and its value is a non-empty string that is not a reference (`${VAR}`, `$VAR`, `%VAR%`); or (c) the URL has a password (`user:pass@`). Only the boolean is kept. |
+| 5 | `--send-mcp-events` | The server accepts the events since Mon 16 Nov. Make sending the default and add `--no-mcp-events`; keep `--send-mcp-events` accepted so old command lines still start. |
+
+**Out of scope (backlog):** the tray note naming a server that isn't allowed (`warn`), refusing a remote server's host at `CONNECT` (`block`), sending the package name.
+
+**Interface (changes only):**
+```python
+# mcp_scan.py
+@dataclass(frozen=True)
+class McpServer:                      # + two fields, both part of equality, so McpWatch
+    client: str; name: str; transport: str; target: str    # reports a server again when one flips
+    allowed: bool | None = None       # None: the policy has no list
+    has_secret: bool = False
+def parse_config(client: str, data: Any, allowed: list[str] | None = None) -> list[McpServer]
+def scan(paths: list[tuple[str, Path]], allowed: list[str] | None = None) -> list[McpServer]
+def mcp_event(...) -> dict            # "mcp" gains "has_secret" always, "allowed" unless None
+# sync.py: _valid_policy refuses a policy whose allowed_mcp_servers is present and not null or a list of strings
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_contract_examples_validate` | the changed schemas and examples | `python contract/validate.py` passes; an `mcp` with `allowed: "yes"` fails |
+| `test_no_list_leaves_allowed_none` | `allowed=None`, any server | `allowed is None`; the event has no `allowed` key and validates |
+| `test_allowed_by_name` | list `["filesystem"]`, server key `"Filesystem"` | `allowed is True` |
+| `test_allowed_by_package` | list `["@modelcontextprotocol/server-filesystem"]`; `npx -y @modelcontextprotocol/server-filesystem@1.2.0 /home/x` | `True` |
+| `test_allowed_by_host` | list `["mcp.acme.gr"]`; url `https://mcp.acme.gr/sse?key=1` | `True` |
+| `test_not_allowed` | list `["github"]`; a stdio server `postgres` running `uvx mcp-server-postgres` | `False` |
+| `test_empty_list_allows_nothing` | list `[]` | `False` |
+| `test_package_only_for_known_runners` | list `["evil"]`; command `python`, args `["evil"]` | `False` |
+| `test_subdomain_is_not_a_match` | list `["acme.gr"]`; url host `mcp.acme.gr` | `False` |
+| `test_secret_by_env_key_name` | `env: {"GITHUB_TOKEN": "abc123"}` | `has_secret is True` |
+| `test_env_reference_is_not_a_secret` | `env: {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}`, also `$X` and `%X%` | `False` |
+| `test_secret_by_known_key_format_in_args` | args with a value `scan()` reports as `api_key` | `True` |
+| `test_secret_in_authorization_header` | `headers: {"Authorization": "Bearer abc"}` | `True` |
+| `test_secret_in_url_password` | `https://user:pw@host/` | `True`; target is still the host only |
+| `test_plain_env_is_not_a_secret` | `env: {"LOG_LEVEL": "debug", "KEY": ""}` | `False` |
+| `test_nothing_secret_is_kept_or_logged` | a config with a token; `repr()` of the server, the event and `caplog` | the token, the package and the arguments appear nowhere |
+| `test_watch_reports_a_flip` | same server, second scan with `has_secret` changed; then with `allowed` changed | reported both times |
+| `test_event_has_flags_and_validates` | `allowed=False, has_secret=True` | `mcp.allowed is False`, `mcp.has_secret is True`; validates |
+| `test_policy_with_bad_allowed_list_refused` | policy with `allowed_mcp_servers: "x"`; with `[1]` | `_valid_policy` is `False`; `null`, missing and `["a"]` pass |
+| `test_scanner_tick_passes_policy_list` | policy with a list; one config file | the event's `allowed` follows the list |
+| `test_mcp_events_on_by_default` | no flag; `--no-mcp-events`; `--send-mcp-events` | `True`; `False`; `True` |
+
+### T25: demo services in Compose (`mock-ai`, `agent-headless`, `traffic-gen`)
+
+**Status:** card drafted by the advisor, Mon 16 Nov, after Dimitris's question ("Will agent-headless and traffic-gen be in compose by Wednesday?"). **Decisions and test list wait for Evgenii.** Due Wed 18 Nov (build plan).
+**Files:** `demo/mock-ai/` (new), `demo/traffic-gen/` (new), `agent/Dockerfile` (new), `docker-compose.yaml` (three services, two volumes), `agent/panopticon_agent/__main__.py` (one flag), tests in `agent/tests/` and `demo/*/tests/`.
+**Relies on:** A2 (loopback ports), A41, A82 (no display → headless already); architecture doc, "Docker Compose" and interface rows 13–14.
+
+**What it gives:** after `docker compose up`, one real agent (`demo-linux-01`) registers, heartbeats and sends events made by the real proxy and DLP code, so the dashboard's live feed moves. It keeps **one** sensor online. The seeded laptops still go offline after about 90 s: nothing in this card holds their tokens. That part is Dimitris's (for example the seed job refreshing `last_seen`); to be said to him.
+
+**Decisions to confirm (they become A99–A103):**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | How does traffic-gen reach the proxy if it listens on `127.0.0.1` only (A2)? | `network_mode: "service:agent-headless"` for traffic-gen: both share one network namespace, so `127.0.0.1:8899` works and A2 stays. Unverified under podman; the fallback is a `--proxy-host` flag used only in the image. |
+| 2 | mitmproxy refuses mock-ai's self-signed certificate | New flag `--upstream-ca FILE` → mitmproxy option `ssl_verify_upstream_trusted_ca` (name checked in the venv's `options.py`). Never `ssl_insecure`. |
+| 3 | Certificates | mock-ai makes its certificate with `openssl` at first start into a volume `demo-certs`; the agent reads it through `--upstream-ca`. The agent's `~/.mitmproxy` is a second volume, `demo-mitm-ca`; traffic-gen trusts `mitmproxy-ca-cert.pem` from it. |
+| 4 | The policy must list mock-ai | The server builds `ai_tool_domains` from its catalog, so the catalog needs a tool "Mock AI" with domain `mock-ai` (fits the contract's domain pattern). **Ask Dimitris.** |
+| 5 | Scope for Wednesday | Text prompts only. Screenshots, scanned PDFs, DOCX, the tenant switch, the demo chat page on :3100 and the image's Tesseract and spaCy models come after (the image runs tier 1 alone at first). |
+
+**Cannot be checked on Evgenii's Mac:** no Docker or podman is installed. The Python parts are tested with pytest; the Compose file is checked by `scripts/fresh-clone-check.sh` on Dimitris's podman and on the clean Docker VM on Thursday.
+
+**Interface:**
+```python
+# agent __main__.py
+#   --upstream-ca FILE   extra CA for the AI server's certificate (demo only); Config.upstream_ca: Path | None
+#   Agent.proxy_options() adds "ssl_verify_upstream_trusted_ca": str(path) when set
+
+# demo/mock-ai/server.py   (standard library only)
+def reply(method: str, path: str, body: bytes) -> tuple[int, dict]   # POST /v1/chat -> 200 canned text; else 404. Logs sizes only.
+
+# demo/traffic-gen/gen.py  (standard library only)
+def load_prompts(path: Path) -> list[dict]                  # prompts.jsonl: {"text": str, "expect": [category, ...]}
+def outcome(status: int, expect: list[str], mode: str) -> str   # "tp" | "fp" | "tn" | "fn": was a labelled prompt stopped or changed when it should be
+def metrics(outcomes: list[str]) -> dict                    # precision, recall, counts; no division by zero
+def run_once(prompts, send, mode) -> dict                   # send(text) -> status is injected; tests pass a fake
+```
+
+**Compose (sketch):** `mock-ai` (python:3.12-slim, TLS on 443, volume `demo-certs`); `agent-headless` (build `./agent`, `hostname: demo-linux-01`, `--server http://server:8080 --upstream-ca /certs/mock-ai.pem --data-dir /data`, volumes `demo-certs:ro`, `demo-mitm-ca`, depends on `server` and `mock-ai`); `traffic-gen` (python:3.12-slim, `network_mode: "service:agent-headless"`, volume `demo-mitm-ca:ro`, one prompt every few seconds). No profiles, so a plain `up` starts them.
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_upstream_ca_flag` | `--upstream-ca /certs/x.pem`; no flag | `Config.upstream_ca` is that path; `None` |
+| `test_proxy_options_with_upstream_ca` | config with the flag | `proxy_options()` has `ssl_verify_upstream_trusted_ca`; without the flag the key is absent and the two A2 values are unchanged |
+| `test_proxy_options_never_insecure` | either case | no `ssl_insecure` key |
+| `test_mock_ai_chat_reply` | `POST /v1/chat` with a JSON body | 200, a canned reply |
+| `test_mock_ai_unknown_path` | `GET /x` | 404 |
+| `test_mock_ai_logs_size_only` | a body holding a card number; captured log | the number is not in the log |
+| `test_prompts_file_loads_and_is_labelled` | `demo/traffic-gen/prompts.jsonl` | every row has `text` and `expect`; every category is in the contract's `dlp_category`; at least 5 clean rows and one row per tier-1 category |
+| `test_prompts_use_published_test_values_only` | the same file | every card, IBAN, ΑΦΜ and ΑΜΚΑ in it is one of the published test values in `dev/test-chat/README.md` |
+| `test_outcome_block_mode` | status 403 / 200 with and without `expect` | `tp`, `fn`, `fp`, `tn` |
+| `test_metrics` | 3 tp, 1 fp, 1 fn, 5 tn | precision 0.75, recall 0.75 |
+| `test_metrics_no_positives` | only `tn` | precision and recall `None`, no exception |
+| `test_run_once_uses_injected_send` | fake `send` | one call per prompt, in order; nothing real is opened |
+| `test_compose_has_demo_services` | `docker-compose.yaml` parsed as YAML | the three services exist, none has `profiles`, traffic-gen has the shared network mode, agent-headless has the hostname |
 
 ---
 
