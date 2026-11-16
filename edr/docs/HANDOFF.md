@@ -2,25 +2,31 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md`, and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`**: open it only to look something up.
 
-## State (Mon 16 Nov 2026, ~16:45, advisor session 5)
+## State (Mon 16 Nov 2026, ~19:10, advisor session 6)
 
-**On `main`, not pushed:** T18b `53f0b3d`, T35 `b3aea0d`, T33 `206ef4d` landed today (messages in `.advisor/logs/msg-T*.txt`, Marios may amend); merge of `origin/main` `78b5559`; docs E94–E104, cards T25 T30 T35–T38, `CODEMAP.md`, `S1-FINDINGS.md`. **Full suite green: 462 passed.**
+**Pushed** `origin/main` at ef45e92 (T24 landed, origin merged, suite green). **On `main`, not pushed:** T37 `b46ecfa`, docs E112-E115, batch `sim-tue.toml`.
 
-**Verified today:** live end-to-end in the base VM (Tracee → sensor → teammates' server → alerts). S1: Tracee needs 4 caps. agent-sim batch (30 runs, clones sim-1/sim-2, kept stopped). Hand recordings `h1-browse` (`hand/h1-browse-c-build`), `h2-browse` (`hand/h2-apt-cmake-build`) labelled; 256 recordings. VM has GNOME desktop (snapshot `desktop-mon16`; `pre-desktop-mon16` = old setup, clone base built from it).
+**Decided today (session 6):** E105 (canary fusion weight 4, taint dedupe 2400), E106 (freeze), E107 (local LLMs), E108-E110 (T30 seeding, T38 other/merge), E111 + E114 (T30 details, advisor), E112 (canary manifest), E113 (freeze start-time tolerance), E115 (`Event.uid: int | None`). Backlog B20 (review E105 after the hackathon), B21 (ledger merge threshold).
 
-**Measured today (scripts in the session scratchpad, rewrite if needed):** benign enrolled trees with children: 40 (ide-helper, pytest-api, commit-message). Agent loop (T23 config): 6/7 real agents alarm, 0/30 agent-sim (too slow: T37), 0 benign. Note: before T24 the pipeline drops agent_loop findings; count the detector's own findings, and tick every second.
+**Tasks:**
+- T24 **landed + pushed**; Marios's quiz (5 questions, answers in JUDGE-QA.md "Fusion") still pending.
+- T37 **landed** (not pushed). T36 fix round committed (cc97c15 + fix), **re-review not done**; recorded anyway.
+- T30 fix round: tests 85952e0 (Fable), **implementation running** (t30-impl, Hydrogen); then Claude re-review, T41 (/proc vs Tracee), CLI test row (E114 (4)).
+- T39a: tests 3636db2 + 1be14ec, **implementation running** (t39a-impl, Hydrogen); then Claude review. T39b after T24 (done) + T30 land.
+- T38 fix round: rows approved, **tests not started** (Fable stopped for quota): start after 21:00 on Claude. Then fit on the hardneg batch. Gate Wed 12:00.
+- T26 evaluation: code 88c02f4 on top of T24 branch, **Claude review stopped by quota**: restart after 21:00 (prompt in .advisor/prompts/T26-review-prompt.txt).
+- T25: overlay test fixed cfb0d96; needs full suite + VM `docker compose up` acceptance (after T30).
+- Queued: T42 (canary manifest, after T39a), T40 (local LLMs, after T39), T41.
 
-**Agents (herdr w6), all Gemini Hydrogen:** `t24-impl` (branch `edr/T24-fusion-v2` = main + tests; critical path), `t25-impl` (fix round from Claude review, `.advisor/reviews/T25-review-2213d9b.raw.txt`), `t30-impl`, `t36-impl`, `t37-impl` (step 0 on agy, then bursts), `t38-impl` (lineage; not wired, no fitted model yet). Done/idle tabs can close: t18b-*, t33-*, t35-*, t24-tests, t30-tests, t37-tests, t38-tests, fable-lineage, t25-review.
+**Measured tonight (VM clones, no LLM agents):** agent-sim sim-tue (24 runs, T37 bursts, canaries planted): taint/mcp/canary 18/18 detected, agent-loop alarms 15/24, coding 2/6 (honest gap; don't tune agent-sim, E46). Hardneg-tue (30 runs, T36): 0 false alarms; local-server gives `local_model` as designed. Real Ollama: `ollama-run-b1..b3` (blob opens by `llama-server`, client connect 127.0.0.1:11434); today's sensor enrolls nothing: T40 acceptance data. Ollama blobs confirmed: `/usr/share/ollama/.ollama/models/blobs/sha256-*`, only the big one starts with GGUF. Bad first attempt moved to `edr/recordings/_discarded/` (`tracee.sh record NAME SECONDS` blocks!). Hardneg batch had **no canaries** (T36 branch predates T35).
 
-**Fable** (free until Tue 02:00) answered on lineage: `.advisor/reviews/fable-lineage.raw.txt`; design is on the T38 card. Gate: lineage green on replay by Wed 12:00, else weight 0.
+**Quota:** Argon 0% until Sun 22. Hydrogen ~30% week (Sat 21): implementers only. Claude: 5-hour window resets 21:00, week resets Tue 01:59. **Fable draws from the general Claude pool** (not free) and is only available until 23:59 Mon. Plan: from 21:00/02:00 Claude implements + reviews, Hydrogen reviews Claude's code.
 
-**Next:** review + quiz + land each task as it finishes (Claude reviewers after Tue 02:00 to spare Gemini: 39% week left, resets Sat). After T36/T37 land: record hardneg-tue batch and agent-sim re-run on the clones (plant canaries first). Then fit lineage (`tools/fit_lineage.py`), T26 code (after T24), replay all for false alarms. T25 acceptance: `docker compose up --build` in the VM (Marios OK'd docker in the VM for this).
-
-**Waiting on the team (Marios):** E97 `include:` line in root compose; fixed `HASH_KEY` in root compose; Q-10 chat-site domains; Steve: dashboard display of taint_flow / canary_touch.
+**Waiting on the team (Marios):** E97 `include:` line in root compose (still missing on origin); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
 
 ## Quota (check, don't guess)
 - `timeout 60 agy -p "/usage"`: Gemini (51% week left Mon 12:00), Argon (37%), agy's Claude pool (0% until Sun 22).
-- `timeout 60 claude -p "/usage"`: Claude Code (69% of the week used Mon morning; resets Tue 02:00 Athens).
+- `timeout 60 claude -p "/usage"`: Claude Code (85% of the week used Mon 18:00; resets Tue 01:59 Athens).
 
 ## Standing rules (also in memory and CLAUDE.local.md)
 - Advisor may run `dev/vm/vm.sh`; snapshot before any VM change; sub-agents never run vm.sh, ssh, sudo or docker.
