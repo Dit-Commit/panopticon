@@ -38,14 +38,14 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T21 | Redacted images `extract/image_redact.py` (A85) | review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22a | Tier 2 + redacted images in proxy and `:8897` (A91, A93) | review: changes needed; fix round (A93); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
-| T23 | Tier 2 on each extracted string, not the joined text (smoke run: false name, missed name, redact → block); second redaction pass; tier-2 start line, quiet Presidio log | card drafted; decisions and test list wait for Evgenii | | | |
+| T23 | Tier 2 on each extracted string, not the joined text (smoke run: false name, missed name, redact → block); second redaction pass; tier-2 start line, quiet Presidio log | test list approved (Mon 16 Nov), A113; branch `agent/T23-tier2-per-piece`; tests | | | |
 | T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98, A107; contract part done (Dimitris merged `server/mcp-align-t24`, which follows our draft); agent part: branch `agent/T24-mcp-flags`; tests `1dc00c8`, `2c1a6ec` (Antigravity; 20 fail, the contract test passes already; one old assertion that pinned the four `mcp` keys loosened); five older tests brought in line with the card (`f49a9be`, `cf74801`); code by Claude Code (Opus 5.5), 532 passed; fix round (A110–A112): tests | | | |
 | T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; reviewed by Antigravity (Hydrogen): approve with leftovers; fix round (five tests, approved Mon 16 Nov): tests `a936d49`, code `1cf81ad`, 511 passed; re-review by Antigravity (Hydrogen): approve, leftovers to the backlog; **merged Mon 16 Nov (`bcbbfb7`)**. Run by Dimitris under podman on Mon 16 Nov with a `contract/examples` mount (see T27): `demo-linux-01` registers, traffic-gen 5 tp / 6 tn / 0 fp / 0 fn; the shared network namespace works there (A99). Docker on the clean VM: Thursday | "Mock AI" is in the catalog (migration 009, on main); still open with Dimitris: the demo policy must block all six tier-1 categories (A105) | | |
 | T26 | `enroll_code` at register (D3): adopt Dimitris's proposal branch `agent/d3-enroll-code` | test list approved (Mon 16 Nov), A108; branch `agent/T26-enroll-code` (starts from Dimitris's `agent/d3-enroll-code`); tests `c3fbe78`, `ab19881` (Antigravity); Compose line `b74475c` (Claude Code); main merged in (`5766223`); 518 passed; reviewed by Antigravity (Hydrogen): approve with leftovers; proposal note dropped (`4fe3634`); **merged Mon 16 Nov (`270230a`)**; Compose conflict with Dimitris's `USER: demo` resolved by keeping both variables | | proposal: Claude (for Dimitris) | proposal: the same agent, so it needs an independent review |
 | T27 | The agent package imports without the repo around it (B38, first half): no file read at import in `proxy_addon.py`. Dimitris hit the crash under podman and works around it with a read-only mount of `contract/examples` on agent-headless | test list approved (Mon 16 Nov), A109; branch `agent/T27-import-outside-repo`; tests | | | |
-| T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | card drafted; decisions and test list wait for Evgenii | | | |
-| T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | card drafted; decisions and test list wait for Evgenii | T28 (same file) | | |
-| T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | card drafted; decisions and test list wait for Evgenii | | | |
+| T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests | | | |
+| T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; starts when T28 is merged | T28 (same file) | | |
+| T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests | | | |
 | T31 | Tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card after the live run | live run | | |
 
 ---
@@ -1741,7 +1741,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 
 ### T23: tier 2 on each extracted string, not on the joined text
 
-**Status:** card drafted by the advisor, Mon 16 Nov, from the smoke run. **Decisions and test list wait for Evgenii.** The tray and shutdown leftovers of the T22b review moved to T31 (they still need the live run).
+**Status:** card drafted by the advisor, Mon 16 Nov, from the smoke run. **Approved by Evgenii, Mon 16 Nov (A113).** Branch `agent/T23-tier2-per-piece`. The tray and shutdown leftovers of the T22b review moved to T31 (they still need the live run).
 **Files:** `agent/panopticon_agent/extract/body.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/__main__.py` (two log lines), `agent/tests/test_body_text.py`, `agent/tests/test_proxy_addon.py`, `agent/tests/test_main.py`. `localscan.py` is not touched: `/scan` gets one text from the extension, not a body.
 **Relies on:** A62 (redact, then scan again), A80, A91 (tier 2 on the last 64 KB in the proxy), A93 (a tier-2 fault never changes the action), A48 (the JSON walk).
 
@@ -2004,7 +2004,7 @@ class Sync:
 
 ### T28: separators inside numbers (B9)
 
-**Status:** card drafted by the advisor, Mon 16 Nov. **Decisions and test list wait for Evgenii.**
+**Status:** card drafted by the advisor, Mon 16 Nov. **Approved by Evgenii, Mon 16 Nov (A114).**
 **Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_dlp.py`. `validators.py` is not touched: it already gets values without separators.
 **Relies on:** A13 (`Match` keeps the raw position and the normalised value), A16, A17, A20, A21 (IBAN boundaries), A27 (overlaps); B9. The extension's `dlp.js` must follow (Steve): same rules on both sides.
 
@@ -2041,7 +2041,7 @@ class Sync:
 
 ### T29: fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10)
 
-**Status:** card drafted by the advisor, Mon 16 Nov. **Decisions and test list wait for Evgenii.** After T28 (same file).
+**Status:** card drafted by the advisor, Mon 16 Nov. **Approved by Evgenii, Mon 16 Nov (A115).** After T28 (same file).
 **Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`.
 **Relies on:** A6, A16; B8, B10. The extension's `dlp.js` must follow (Steve).
 
@@ -2074,7 +2074,7 @@ class Sync:
 
 ### T30: only AI hosts are decrypted (`allow_hosts`, B3)
 
-**Status:** card drafted by the advisor, Mon 16 Nov. **Decisions and test list wait for Evgenii.**
+**Status:** card drafted by the advisor, Mon 16 Nov. **Approved by Evgenii, Mon 16 Nov (A116).**
 **Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/proxy_addon.py` (one pure function), `agent/tests/test_main.py`, `agent/tests/test_proxy_hosts.py`.
 **Relies on:** A1, A4, A8, A41, A47, A92; B3. mitmproxy's `allow_hosts` ("Opposite of --ignore-hosts", `options.py:93`; applied in `addons/next_layer.py`): a host that matches none of the patterns is passed through as a plain tunnel, not decrypted.
 
