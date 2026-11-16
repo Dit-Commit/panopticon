@@ -1,9 +1,13 @@
 """Entry point: `python -m panopticon_agent` starts the whole agent in one process (T13, T15).
 
-What runs, and in which thread (A55, extended in T15):
-- main thread: mitmproxy's asyncio loop (DumpMaster embedded, A41) on 127.0.0.1:8899
-  with our PanopticonAddon. The addon shows notices through tray.Notifier (T8, A63)
-  and names the client process of each connection through proc.py (T11a, A65);
+What runs, and in which thread (A55, changed by A82 in T22b):
+- main thread: the tray icon (tray.TrayIcon, A82): status, last action, Quit. macOS
+  wants the icon on the main thread (pystray docs, Icon.run). If the icon can't start
+  (no GUI), the main thread just waits for the proxy thread: headless, as before;
+- the "panopticon-proxy" thread: mitmproxy's asyncio loop (DumpMaster embedded, A41)
+  on 127.0.0.1:8899 with our PanopticonAddon. The addon shows notices through
+  tray.Notifier (T8, A63) and names the client process of each connection through
+  proc.py (T11a, A65);
 - a daemon thread: the sync loop, calling Sync.tick() every TICK_SECONDS (A35, B26);
 - the PAC server's own thread on 127.0.0.1:8898, building proxy.pac from the
   current policy on every request (A52);
@@ -11,14 +15,20 @@ What runs, and in which thread (A55, extended in T15):
   started only when at least one --extension-id is given (A67);
 - a daemon thread: the scanner loop, calling scanner_tick() at start and then every
   SCAN_EVERY seconds: exposed local AI servers (T11b) and MCP servers (T11c).
-SIGINT/SIGTERM end the proxy; then every other part is stopped.
+Quit, SIGINT and SIGTERM (A82) all go through one stop path: the tray icon and the
+proxy are told to stop, and then every other part is stopped. The signal handlers
+are installed by main() on the main thread, since Python only allows that there.
+The proxy ending on its own (a startup error) takes the agent down the same way.
 
 Why it is built this way:
 - One EventQueue and one Sync are shared by the addon and the sync loop, so the
   policy, the agent id and the hash key are read once, from one object (A41).
   Both are thread-safe: a new SQLite connection per call (A29).
-- `main()` takes the PAC starter and the proxy runner as parameters, so tests pass
-  fakes and nothing real is started in a test (AGENTS.md).
+- `main()` takes the PAC starter, the proxy runner and the tray maker as parameters
+  (A92), so tests pass fakes and nothing real is started in a test (AGENTS.md).
+- Tier 2 (Presidio, A80) is loaded once in build_agent and the same object goes to
+  the addon and the local scan API. If it can't load, it is "not ready" and tier 1
+  runs alone.
 - State lives in a private per-OS folder (mode 0700), configured by flags only (A53).
 - Before the first sync the policy is the contract example file, overridable with
   --fallback-policy; a missing file means no policy until synced (A10, A51).
@@ -28,10 +38,10 @@ proxy and the CA trust once, through osconf; they never start the proxy or the P
 server. The default run never touches OS settings.
 
 Local AI events are queued only once the agent is registered (A42). MCP servers
-send no event until the contract has one (A64, A84): a change is logged as a count
-per client, never a server name, command or URL.
-
-Not here: a tray icon (A82, later task).
+send an mcp_server event only with --send-mcp-events (A84) and once registered
+(A42); otherwise a change is logged as a count per client, never a server name,
+command or URL. The MCP scan reads the clients' global files and the project files
+under --code-dir (A83).
 """
 import argparse
 import asyncio
@@ -48,10 +58,11 @@ from pathlib import Path
 from typing import Any
 
 from panopticon_agent import local_ai, localscan, mcp_scan, osconf, pac, proc, tray
+from panopticon_agent.dlp.tier2 import Tier2
 from panopticon_agent.events import local_ai_event
 from panopticon_agent.local_ai import Listener, LocalAIWatch
 from panopticon_agent.localscan import serve_localscan
-from panopticon_agent.mcp_scan import McpWatch
+from panopticon_agent.mcp_scan import McpWatch, mcp_event
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.proxy_addon import EXAMPLE_POLICY_FILE, PanopticonAddon
 from panopticon_agent.sync import HTTP_TIMEOUT, SERVER_URL_DEFAULT, Sync
@@ -127,6 +138,21 @@ class Config:
     command: str = "run"  # "run" (default), "install" or "uninstall" (T10)
     # Browser extension ids allowed to call the local scan API (A67); empty = API off
     extension_ids: tuple[str, ...] = ()
+    # Folders walked for project MCP files (A83): --code-dir, else the defaults that exist
+    code_dirs: tuple[Path, ...] = ()
+    # Queue mcp_server events (A84); off until the server accepts them
+    send_mcp_events: bool = False
+
+
+def _extension_id(value: str) -> str:
+    """argparse type for --extension-id: an empty id is refused (T15 review).
+
+    An empty id would never match a real extension's origin, so it can only be a
+    mistake (an unset shell variable, for instance).
+    """
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return value
 
 
 def parse_args(argv: list[str]) -> Config:
@@ -140,9 +166,17 @@ def parse_args(argv: list[str]) -> Config:
     parser.add_argument("--fallback-policy", type=Path, default=EXAMPLE_POLICY_FILE,
                         help="policy used until the server sends one (default: the contract example)")
     parser.add_argument("--extension-id", action="append", default=[], dest="extension_ids",
-                        metavar="ID",
+                        metavar="ID", type=_extension_id,
                         help="Chrome extension id allowed to use the local scan API on "
                              "127.0.0.1:8897; repeatable. Without it the API is not started (A67)")
+    parser.add_argument("--code-dir", action="append", default=None, dest="code_dirs",
+                        type=Path, metavar="DIR",
+                        help="folder searched for project MCP files; repeatable. Replaces the "
+                             "defaults (~/code, ~/workspace, ~/projects, ~/src, ~/dev, "
+                             "~/Developer, those that exist) (A83)")
+    parser.add_argument("--send-mcp-events", action="store_true",
+                        help="send an event for each new or changed MCP server (A84); "
+                             "off by default until the server accepts them")
     # Optional positional, so `python -m panopticon_agent [flags]` still means "run".
     parser.add_argument("command", nargs="?", default="run",
                         choices=["run", "install", "uninstall"],
@@ -152,9 +186,14 @@ def parse_args(argv: list[str]) -> Config:
     data_dir = args.data_dir
     if data_dir is None:
         data_dir = default_data_dir(platform.system(), Path.home(), os.environ)
+    # A83: --code-dir replaces the defaults; it does not add to them.
+    code_dirs = args.code_dirs
+    if code_dirs is None:
+        code_dirs = mcp_scan.default_code_dirs(Path.home())
     return Config(server_url=args.server, data_dir=data_dir,
                   fallback_policy_path=args.fallback_policy, command=args.command,
-                  extension_ids=tuple(args.extension_ids))
+                  extension_ids=tuple(args.extension_ids), code_dirs=tuple(code_dirs),
+                  send_mcp_events=args.send_mcp_events)
 
 
 # --- wiring ---
@@ -179,11 +218,48 @@ class Agent:
     """Everything wired, nothing started."""
 
     def __init__(self, *, outbox: EventQueue, sync: Sync, addon: PanopticonAddon | None,
-                 fallback_policy: dict | None) -> None:
+                 fallback_policy: dict | None, tier2: Tier2 | None = None) -> None:
         self.outbox = outbox
         self.sync = sync
         self.addon = addon
+        self.tier2 = tier2
         self._fallback_policy = fallback_policy
+        # A92: run_proxy sets stop_proxy once mitmproxy is built; None before.
+        # _stop_requested remembers a stop that came before that, so it is not lost.
+        self._lock = threading.Lock()
+        self._stop_proxy: Callable[[], None] | None = None
+        self._stop_requested = False
+
+    @property
+    def stop_proxy(self) -> Callable[[], None] | None:
+        """The callable that stops mitmproxy, or None while it is not built (A92)."""
+        with self._lock:
+            return self._stop_proxy
+
+    @stop_proxy.setter
+    def stop_proxy(self, fn: Callable[[], None] | None) -> None:
+        # Quit or a signal can come while mitmproxy is still being built, when there is
+        # nothing to call yet. Then the stop is done here, as soon as there is.
+        with self._lock:
+            self._stop_proxy = fn
+            call_now = fn is not None and self._stop_requested
+        if call_now:
+            self._call_stop(fn)
+
+    def request_proxy_stop(self) -> None:
+        """Stop the proxy now, or as soon as run_proxy sets stop_proxy. Never raises."""
+        with self._lock:
+            self._stop_requested = True
+            fn = self._stop_proxy
+        if fn is not None:
+            self._call_stop(fn)
+
+    @staticmethod
+    def _call_stop(fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - e.g. the loop already closed
+            logger.debug("proxy stop: %s", type(exc).__name__)
 
     def current_policy(self) -> dict | None:
         """The synced policy, else the fallback (A10, A51). Same rule as the addon's."""
@@ -196,21 +272,27 @@ class Agent:
 
 
 def build_agent(config: Config) -> Agent:
-    """One outbox, one Sync, one addon sharing both (A29, A33, A41).
+    """One outbox, one Sync, one Tier2, one addon sharing them (A29, A33, A41, A80).
 
     The addon gets the notifier (T8), which reads the current policy for its coach
     text, and the process lookup (T11a). The Agent is made first so the notifier can
     be handed agent.current_policy: the same policy rule everywhere.
+
+    Tier2() is built here, once (A80): loading Presidio and the spaCy models takes
+    seconds. Tier2 catches its own load errors and is then "not ready" (tier 1
+    alone); `Tier2` is looked up in this module at call time so tests can replace it.
     """
     data_dir = ensure_data_dir(config.data_dir)
     outbox = EventQueue(data_dir / OUTBOX_FILE)
     sync = Sync(server_url=config.server_url, state_path=data_dir / STATE_FILE, outbox=outbox)
     fallback = load_fallback_policy(config.fallback_policy_path)
-    agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback)
+    tier2 = Tier2()
+    agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback, tier2=tier2)
     agent.addon = PanopticonAddon(
         sync=sync, outbox=outbox, fallback_policy=fallback,
         notify=tray.Notifier(get_policy=agent.current_policy),
         process_for_port=proc.process_for_port,
+        tier2=tier2,
     )
     return agent
 
@@ -239,7 +321,7 @@ def run_sync_loop(sync: Any, stop: threading.Event, *, interval: float = TICK_SE
 
 def scanner_tick(*, sync: Any, outbox: Any, local_watch: LocalAIWatch, mcp_watch: McpWatch,
                  list_listeners: Callable[[], list[Listener]],
-                 mcp_paths: list[tuple[str, Path]]) -> None:
+                 mcp_paths: list[tuple[str, Path]], send_mcp_events: bool = False) -> None:
     """One round of the local AI scan and the MCP scan. Never raises.
 
     The two parts have their own try/except, so a failing local AI scan still lets
@@ -251,9 +333,11 @@ def scanner_tick(*, sync: Any, outbox: Any, local_watch: LocalAIWatch, mcp_watch
     watch remembers nothing yet and an exposure found before register is still
     reported once the agent is registered.
 
-    MCP (T11c): no event until the contract has one (A64, A84). When the servers
-    change, one line per client with its number of servers, nothing else: the
-    server names and commands may say what the employee works on.
+    MCP (T11c, T22b): with send_mcp_events, one mcp_server event per new or changed
+    server (A84); before register nothing is scanned, as for local AI (A42).
+    Without send_mcp_events, when the servers change,
+    one line per client with its number of servers, nothing else: the server names
+    and commands may say what the employee works on.
     """
     try:
         agent_id = sync.agent_id
@@ -271,12 +355,29 @@ def scanner_tick(*, sync: Any, outbox: Any, local_watch: LocalAIWatch, mcp_watch
         logger.warning("local AI scan failed: %s", type(exc).__name__)
 
     try:
+        # Read once, like the local AI part above: register can land between two reads.
+        agent_id = sync.agent_id
+        policy = sync.policy
+        registered = agent_id is not None and policy is not None
+        if send_mcp_events and not registered:
+            # Like local AI: no scan before register, so the watch remembers nothing
+            # yet and a server found now still gets its event once registered.
+            logger.debug("MCP scan skipped: agent not registered")
+            return
         servers = mcp_scan.scan(mcp_paths)
         changed = mcp_watch.changes(servers)
-        for client in sorted({s.client for s in changed}):
-            # Client is one of our own fixed labels (mcp_scan.config_paths), not file content.
-            count = sum(1 for s in servers if s.client == client)
-            logger.info("%s: %d MCP servers", client, count)
+        if send_mcp_events:
+            for server in changed:
+                outbox.put(mcp_event(agent_id=agent_id,
+                                     policy_version=policy["policy_version"],
+                                     server=server))
+            if changed:
+                logger.info("MCP servers: %d event(s) queued", len(changed))
+        else:
+            for client in sorted({s.client for s in changed}):
+                # Client is one of our own fixed labels (mcp_scan), not file content.
+                count = sum(1 for s in servers if s.client == client)
+                logger.info("%s: %d MCP servers", client, count)
     except Exception as exc:  # noqa: BLE001 - the scanner loop must go on
         logger.warning("MCP scan failed: %s", type(exc).__name__)
 
@@ -295,7 +396,12 @@ def run_scanner_loop(tick: Callable[[], None], stop: threading.Event, *,
 
 
 def run_proxy(agent: Agent) -> None:
-    """Run mitmproxy embedded in this thread until SIGINT or SIGTERM (A41).
+    """Run mitmproxy embedded in this thread until agent.stop_proxy() is called (A41, A92).
+
+    main() runs this in the "panopticon-proxy" thread (A82). Signals are main()'s job:
+    Python only lets the main thread install signal handlers (signal module docs:
+    "only the main thread is allowed to set a new signal handler"; asyncio's
+    add_signal_handler has the same limit through set_wakeup_fd). Sure (docs).
 
     How DumpMaster is built (checked by reading the venv's source, mitmproxy 12.3.1):
     - master.py, Master.__init__: `self.event_loop = event_loop or
@@ -303,6 +409,7 @@ def run_proxy(agent: Agent) -> None:
       here already". So it is built inside a coroutine run by asyncio.run(), the way
       mitmdump itself does it (tools/main.py, run()). Sure: also checked by building
       one (run() not called) in the venv: outside a loop RuntimeError, inside fine.
+      asyncio.run() makes a new loop in whatever thread calls it. Sure (docs).
     - tools/dump.py: DumpMaster(options, loop=None, with_termlog=True,
       with_dumper=True). Both off: no terminal log and no flow dump, so mitmproxy
       prints no request lines. Sure.
@@ -311,11 +418,13 @@ def run_proxy(agent: Agent) -> None:
       (options.py). Sure.
     - Master.shutdown() is thread-safe (call_soon_threadsafe(should_exit.set)), and
       run() then calls the addons' done hook and returns. Sure (source).
-    - Signals as in tools/main.py: loop.add_signal_handler, falling back to
-      signal.signal where the loop does not support it (Windows). Sure (source);
-      the Windows path is unverified by a run.
+    - Master.run() starts with `self.should_exit.clear()`. stop_proxy is set just
+      before `await master.run()`, with no await in between, so a stop scheduled at
+      once (Quit came early, Agent.stop_proxy's setter) runs only after that clear,
+      at run()'s first await, and is not wiped out. Sure (source), not run.
     - On a startup error (port 8899 taken) the errorcheck addon prints a line to
       stderr and calls sys.exit(1) (addons/errorcheck.py). Sure (source), not run.
+      In this thread that SystemExit ends run_proxy; main() turns it into its exit code.
     """
     from mitmproxy import options
     from mitmproxy.tools.dump import DumpMaster
@@ -332,22 +441,16 @@ def run_proxy(agent: Agent) -> None:
 
         loop = asyncio.get_running_loop()
 
-        def stop_proxy(*_: Any) -> None:
+        def stop_proxy() -> None:
             loop.call_soon_threadsafe(master.shutdown)
 
-        try:
-            loop.add_signal_handler(signal.SIGINT, stop_proxy)
-            loop.add_signal_handler(signal.SIGTERM, stop_proxy)
-        except NotImplementedError:
-            signal.signal(signal.SIGINT, stop_proxy)
-            signal.signal(signal.SIGTERM, stop_proxy)
-        # As mitmdump does (tools/main.py, mitmproxy issue 6744): a client closing
-        # its socket must not kill the process with SIGPIPE.
-        if hasattr(signal, "SIGPIPE"):
-            signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-
         logger.info("proxy on %s:%d", PROXY_HOST, PROXY_PORT)
-        await master.run()
+        agent.stop_proxy = stop_proxy  # A92; see the should_exit note above
+        try:
+            await master.run()
+        finally:
+            # The loop closes after this; a later stop would call into a dead loop.
+            agent.stop_proxy = None
 
     asyncio.run(serve())
 
@@ -372,21 +475,67 @@ def run_osconf(config: Config) -> int:
     return 0
 
 
+# Status line in the tray menu (A82: "registered / waiting for server"). Ours.
+STATUS_REGISTERED = "Panopticon: registered"
+STATUS_WAITING = "Panopticon: waiting for server"
+
+# How often the main thread wakes up while it waits for the proxy thread headless.
+# Thread.join() can be interrupted by signals on POSIX (threading docs: lock
+# acquires are interruptible since 3.2), but a timeout makes sure the handlers run
+# on every OS. Ours.
+HEADLESS_POLL = 0.5
+
+
+def _install_signal_handlers(stop_all: Callable[[], None]) -> dict[int, Any]:
+    """SIGINT and SIGTERM call stop_all (A82); SIGPIPE ignored. Returns the old handlers.
+
+    Only the main thread may install handlers (ValueError elsewhere, signal docs);
+    main() normally runs there. The handler runs on the main thread between Python
+    bytecodes (signal docs). While pystray's native loop owns the main thread (macOS
+    NSApplication.run), when exactly that happens is unverified; Evgenii checks it live.
+    """
+    def on_signal(_signum: int, _frame: Any) -> None:
+        # The handler runs on the main thread, which may be holding the tray's or the
+        # agent's lock at that moment (threading.Lock is not reentrant), so the work
+        # is done in a short thread of its own instead of here.
+        threading.Thread(target=stop_all, name="panopticon-stop", daemon=True).start()
+
+    old: dict[int, Any] = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            old[sig] = signal.signal(sig, on_signal)
+        # As mitmdump does (tools/main.py, mitmproxy issue 6744): a client closing its
+        # socket must not kill the process with SIGPIPE. Process-wide, so done here.
+        if hasattr(signal, "SIGPIPE"):
+            old[signal.SIGPIPE] = signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    except ValueError:  # not on the main thread
+        logger.warning("signal handlers not installed: not on the main thread")
+    return old
+
+
+def _restore_signal_handlers(old: dict[int, Any]) -> None:
+    for sig, handler in old.items():
+        signal.signal(sig, handler)
+
+
 def main(argv: list[str] | None = None, *,
          serve_pac: Callable[[Callable[[], dict | None]], Any] = pac.serve_pac,
-         run_proxy: Callable[[Agent], None] = run_proxy) -> int:
+         run_proxy: Callable[[Agent], None] = run_proxy,
+         make_tray: Callable[..., Any] = tray.TrayIcon) -> int:
     """Build, start the PAC server, the local scan API (if any extension id), the
-    sync loop and the scanner loop, run the proxy until stopped.
+    sync loop, the scanner loop and the proxy thread, then run the tray icon on
+    this (main) thread until something stops the agent (A82, A92).
 
     `install` / `uninstall` go to run_osconf() instead and start nothing (T10).
 
-    Whatever ends the proxy (a normal return after SIGTERM/SIGINT, or Ctrl+C as
-    KeyboardInterrupt) both threads are stopped and joined and the PAC server and
-    local scan API shut down. Returns 0. A startup error in mitmproxy (SystemExit)
-    still runs the clean-up.
+    One stop path, stop_all(), for Quit, SIGINT, SIGTERM and the proxy ending on its
+    own: it stops the tray icon and the proxy. Then the sync and scanner threads are
+    stopped and joined, and the PAC server and local scan API shut down. Returns 0;
+    the proxy's SystemExit code (mitmproxy startup error) if it had one; 1 if the
+    local scan API could not start (the PAC server is shut down first).
 
-    serve_localscan is looked up in this module at call time (imported at the top),
-    so a test can replace it with monkeypatch.
+    serve_localscan and Tier2 are looked up in this module at call time (imported at
+    the top), so a test can replace them with monkeypatch.
     """
     config = parse_args(sys.argv[1:] if argv is None else argv)
     if config.command in ("install", "uninstall"):
@@ -399,11 +548,29 @@ def main(argv: list[str] | None = None, *,
     # A67: no extension id, no local scan API at all.
     localscan_server = None
     if config.extension_ids:
-        localscan_server = serve_localscan(extension_ids=set(config.extension_ids),
-                                           get_policy=agent.current_policy)
+        try:
+            localscan_server = serve_localscan(extension_ids=set(config.extension_ids),
+                                               get_policy=agent.current_policy,
+                                               tier2=agent.tier2)
+        except OSError as exc:  # port 8897 taken, for instance
+            # T15 review: don't leave the PAC server running behind a failed start.
+            logger.error("local scan API not started (%s); stopping", type(exc).__name__)
+            pac_server.shutdown()
+            return 1
         logger.info("local scan API on http://%s:%d for %d extension id(s)",
                     localscan.LOCALSCAN_HOST, localscan.LOCALSCAN_PORT,
                     len(config.extension_ids))
+
+    def status() -> str:
+        return STATUS_REGISTERED if agent.sync.agent_id is not None else STATUS_WAITING
+
+    def stop_all() -> None:
+        """Quit, SIGINT, SIGTERM, proxy ended: from any thread, any number of times."""
+        tray_icon.stop()
+        agent.request_proxy_stop()
+
+    tray_icon = make_tray(on_quit=stop_all, status=status)
+    old_handlers = _install_signal_handlers(stop_all)
 
     stop = threading.Event()
     sync_thread = threading.Thread(target=run_sync_loop, args=(agent.sync, stop),
@@ -411,23 +578,60 @@ def main(argv: list[str] | None = None, *,
     sync_thread.start()
 
     local_watch, mcp_watch = LocalAIWatch(), McpWatch()
-    mcp_paths = mcp_scan.config_paths(platform.system(), Path.home(), os.environ)
+    global_mcp_paths = mcp_scan.config_paths(platform.system(), Path.home(), os.environ)
+    code_dirs = list(config.code_dirs)
 
     def tick() -> None:
+        # Project files are looked for on every round (A83), so a new project shows up.
+        try:
+            mcp_paths = global_mcp_paths + mcp_scan.project_config_paths(code_dirs)
+        except Exception as exc:  # noqa: BLE001 - the scanner loop must go on
+            logger.warning("MCP project walk failed: %s", type(exc).__name__)
+            mcp_paths = list(global_mcp_paths)
         scanner_tick(sync=agent.sync, outbox=agent.outbox, local_watch=local_watch,
                      mcp_watch=mcp_watch, list_listeners=local_ai.list_listeners,
-                     mcp_paths=mcp_paths)
+                     mcp_paths=mcp_paths, send_mcp_events=config.send_mcp_events)
 
     scanner_thread = threading.Thread(target=run_scanner_loop, args=(tick, stop),
                                       name="panopticon-scanner", daemon=True)
     scanner_thread.start()
 
+    exit_code = 0
+
+    def proxy_main() -> None:
+        nonlocal exit_code
+        try:
+            run_proxy(agent)
+        except KeyboardInterrupt:
+            pass
+        except SystemExit as exc:  # mitmproxy's errorcheck on a startup error
+            exit_code = exc.code if isinstance(exc.code, int) else 1
+        except Exception as exc:  # noqa: BLE001 - logged, then the agent stops
+            logger.error("proxy failed: %s", type(exc).__name__)
+            exit_code = 1
+        finally:
+            # No proxy, no agent: take the tray (and so main()) down too.
+            stop_all()
+
+    # A daemon like the others: if it is still busy after JOIN_SECONDS the process
+    # exits anyway (the warning below).
+    proxy_thread = threading.Thread(target=proxy_main, name="panopticon-proxy", daemon=True)
+    proxy_thread.start()
+
     try:
-        run_proxy(agent)
+        if not tray_icon.run():
+            # A82: no tray (no GUI): wait for the proxy, as before T22b.
+            while proxy_thread.is_alive():
+                proxy_thread.join(HEADLESS_POLL)
     except KeyboardInterrupt:
-        pass  # Ctrl+C before mitmproxy's own signal handler is in place
+        pass  # Ctrl+C before our handler was in place; still clean up below
     finally:
         logger.info("stopping")
+        stop_all()
+        proxy_thread.join(JOIN_SECONDS)
+        if proxy_thread.is_alive():
+            logger.warning("%s still busy after %.0f s; exiting anyway",
+                           proxy_thread.name, JOIN_SECONDS)
         stop.set()
         for thread in (sync_thread, scanner_thread):
             thread.join(JOIN_SECONDS)
@@ -437,7 +641,8 @@ def main(argv: list[str] | None = None, *,
         pac_server.shutdown()
         if localscan_server is not None:
             localscan_server.shutdown()
-    return 0
+        _restore_signal_handlers(old_handlers)
+    return exit_code
 
 
 if __name__ == "__main__":

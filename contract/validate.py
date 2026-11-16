@@ -18,6 +18,7 @@ BASE = "https://sentinel.example/schemas/"
 # example file -> (schema file, JSON pointer inside it, or "" for the root)
 CASES = {
     "register-request.agent.json":     ("register-request.schema.json", ""),
+    "agent-event.mcp-server.json":     ("agent-event.schema.json", ""),
     "register-request.extension.json": ("register-request.schema.json", ""),
     "register-request.edr.json":       ("register-request.schema.json", ""),
     "register-response.json":          ("register-response.schema.json", ""),

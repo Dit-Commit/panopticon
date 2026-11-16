@@ -3,8 +3,16 @@ import { employeeLabel, formatBytes, formatDateTime, label, timeAgo } from '../l
 import { ActionBadge, SeverityBadge } from './Badges';
 
 /** One-line description of what happened, per event type. Never shows raw content. */
+/** The `mcp` object from contract branch contract/mcp-and-pii; typed loosely until `npm run types` picks it up. */
+export type McpInfo = { client: string; name: string; transport: string; target: string };
+export const mcpOf = (e: StoredEvent): McpInfo | undefined => (e as StoredEvent & { mcp?: McpInfo }).mcp;
+
 export function eventSummary(e: StoredEvent): string {
   const tool = e.ai_tool ?? e.domain ?? 'unknown tool';
+  if ((e.event_type as string) === 'mcp_server') {
+    const m = mcpOf(e);
+    return m ? `MCP server “${m.name}” in ${m.client} (${m.transport}${m.target ? ` → ${m.target}` : ''})` : 'MCP server found';
+  }
   switch (e.event_type) {
     case 'dlp_match': {
       const cats = (e.dlp_matches ?? []).map((m) => (m.count > 1 ? `${m.count}× ${label(m.category)}` : label(m.category)));
@@ -24,7 +32,7 @@ export function eventSummary(e: StoredEvent): string {
       // EDR events
       const chain = e.process_chain?.join(' › ');
       const top = e.evidence?.[0]?.detail;
-      return [label(e.event_type), chain && `(${chain})`, top && `: ${top}`].filter(Boolean).join(' ');
+      return `${label(e.event_type)}${chain ? ` (${chain})` : ''}${top ? `: ${top}` : ''}`;
     }
   }
 }

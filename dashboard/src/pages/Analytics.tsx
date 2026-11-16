@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { ScrollBox } from '../components/ScrollBox';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { qs } from '../api/client';
@@ -180,7 +181,7 @@ function SeverityTrend({ from, bucket, rangeLabel }: { from: string; bucket: 'ho
           </div>
           <details className="mt-3">
             <summary className="cursor-pointer text-xs font-medium text-accent">View as table</summary>
-            <div className="mt-2 max-h-64 overflow-auto">
+            <ScrollBox label="Events by severity, table" className="mt-2 max-h-64 overflow-auto">
               <table className="w-full min-w-[420px] text-left text-xs">
                 <thead className="sticky top-0 bg-surface-2 text-ink-3">
                   <tr>
@@ -213,7 +214,7 @@ function SeverityTrend({ from, bucket, rangeLabel }: { from: string; bucket: 'ho
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollBox>
           </details>
         </>
       )}

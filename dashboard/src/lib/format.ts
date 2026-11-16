@@ -137,6 +137,7 @@ const LABELS: Record<string, string> = {
   taint_flow: 'Taint flow',
   canary_touch: 'Canary touched',
   local_model: 'Local model',
+  mcp_server: 'MCP server',
   // dlp categories
   iban: 'IBAN',
   credit_card: 'Credit card',
@@ -145,6 +146,8 @@ const LABELS: Record<string, string> = {
   api_key: 'API key',
   email: 'Email',
   source_code: 'Source code',
+  person_name: 'Person name',
+  phone: 'Phone number',
   // sensor kinds
   agent: 'Desktop agent',
   extension: 'Extension',

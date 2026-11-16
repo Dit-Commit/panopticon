@@ -5,7 +5,7 @@ import type { StoredEvent } from '../api/schema';
 import { employeeLabel, formatBytes, formatDateTime, label } from '../lib/format';
 import { ActionBadge, SanctionedTag, SeverityBadge, SourceBadge } from './Badges';
 import { Drawer } from './Drawer';
-import { eventSummary } from './EventRow';
+import { eventSummary, mcpOf } from './EventRow';
 import { ErrorState, SkeletonRows } from './States';
 
 function Field({ name, children }: { name: string; children: ReactNode }) {
@@ -28,6 +28,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 /** Everything the server stored about one event. Only masked data exists, so nothing here is raw content. */
 export function EventDetail({ event: e, showAlertLink = true }: { event: StoredEvent; showAlertLink?: boolean }) {
+  const mcp = mcpOf(e);
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2">
@@ -104,6 +105,15 @@ export function EventDetail({ event: e, showAlertLink = true }: { event: StoredE
             <Field name="Model server">
               {e.local_ai.server ?? 'Unknown'} on {e.local_ai.bind_address}:{e.local_ai.port}
               <span className="block text-xs text-ink-3">Reachable from other machines on the network.</span>
+            </Field>
+          )}
+          {mcp && (
+            <Field name="MCP server">
+              {mcp.name} in {mcp.client}
+              <span className="block text-xs text-ink-3">
+                {mcp.transport}
+                {mcp.target ? ` · ${mcp.target}` : ''} · found in the client’s config file
+              </span>
             </Field>
           )}
           {e.process_chain && (

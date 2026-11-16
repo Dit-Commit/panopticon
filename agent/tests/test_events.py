@@ -401,3 +401,23 @@ def test_snippet_also_masks_extra_matches():
     assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
     assert ev["content_hash"] == content_hash([card], HASH_KEY)
 
+
+# --- T22a fix round: tier-2 snippet masking (A93) -----------------------------
+
+
+def test_person_name_snippet_fully_masked():
+    # A93: person_name keeps nothing visible (0, 0); phone keeps only its last 2 digits (0, 2).
+    name_snippet = redacted_snippet(
+        "Hi John Smith",
+        [Match(category="person_name", value="John Smith", start=3, end=13)],
+    )
+    assert name_snippet == "Hi **** *****"
+
+    phone = "+1 212 555 0100"
+    phone_snippet = redacted_snippet(
+        f"Call {phone} now",
+        [Match(category="phone", value=phone, start=5, end=5 + len(phone))],
+    )
+    assert phone_snippet == "Call +* *** *** **00 now"
+
+
