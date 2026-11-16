@@ -1697,6 +1697,8 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 #   the proxy thread as before (headless). Quit, SIGINT and SIGTERM stop proxy, sync, scanner, PAC,
 #   local scan (A82). If serve_localscan fails at start, the PAC server is shut down too (T15 review).
 # tray.py (T20 review): icon.run(setup=...) marks the icon running, so a stop() during start is not lost.
+# A92: run_proxy(agent) sets agent.stop_proxy when mitmproxy is built; main(..., make_tray=tray.TrayIcon);
+#   test_main.py autouse fixture = headless fake tray; T22a merged first.
 ```
 
 **Test list (approve before writing):** no real tray, proxy or servers; fakes as in `test_main.py`.
