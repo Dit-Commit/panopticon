@@ -55,6 +55,7 @@ contract/
 | `account` on events (`corporate`/`personal`/`anonymous`/`unknown`, optional); `?account=` filter; `by=account` breakdown | Which kind of account a tool was used with (architecture doc, "Company accounts"). Scoring replaces the tool risk: 0 / max(tool, 20) / 30. **Sensors:** send it when you know it, leave it out otherwise. Only the kind, never the address. |
 | `in_catalog` on `ai_tool`; GET /api/ai-tools also lists tools seen in events but not in the catalog | Shadow AI is what the brief is about: the inventory shows it. **Dashboard:** mark `in_catalog: false` rows (no PATCH for them). |
 | `sensor_silent` in `event_type` (server-generated; sensors must not send it) | A disabled extension or a stopped EDR sensor on a laptop that is still online (architecture doc, "silent sensors"). Base score 50: always a high alert. The event's `agent_id` and `source` are the silent sensor's. |
+| Dashboard login (D4): `POST /api/login`, `POST /api/logout`, `GET /api/session`, `POST /api/employees/{id}/reveal`; `employee.email`/`os_username` nullable | Analyst and reviewer roles, pseudonyms in every view, logged reveal (architecture doc, "Dashboard access"). Behind `DASHBOARD_LOGIN` (off by default), so the dashboard keeps working until its login page exists. **Dashboard:** call `GET /api/session` first; on `login_required` show a login page, handle 401, show the Reveal button to reviewers. |
 
 ## Decisions to agree today
 
@@ -65,7 +66,7 @@ The defaults are what the schemas already assume. Tick or change them in the tea
 | D1 | This folder is the source of truth; PRs change schema + example together | Yes | Agree |
 | D2 | DLP categories for v1 | `iban`, `credit_card`, `afm`, `amka`, `api_key`, `email`; `source_code` is a stretch | Agree |
 | D3 | Can anyone call register? | Open in the demo. Optional `ENROLL_CODE` env var later | **OPEN** |
-| D4 | Dashboard login | None in the demo; say so in the README and pitch | **OPEN** (the pen test will flag it) |
+| D4 | Dashboard login | Built behind `DASHBOARD_LOGIN` (off by default): analyst/reviewer, pseudonyms, logged reveal | Decided Mon 16 (server side); on once the login page exists |
 | D5 | Severity and risk scoring weights | The table on the architecture page | Agree |
 | D6 | Policy resolution | Most specific scope wins field by field; `null` = inherit; one global version counter | Agree |
 | D7 | Does the server use an LLM (the brief says "GenAI-powered")? | No LLM. Rules + checksums only | **OPEN** |

@@ -461,14 +461,21 @@
           "type": "string"
         },
         "email": {
-          "type": "string",
-          "format": "email"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "null when pseudonymized."
         },
         "department": {
           "type": "string"
         },
         "os_username": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "null when pseudonymized."
         },
         "risk_score": {
           "type": "integer",
@@ -489,7 +496,8 @@
             }
           ]
         }
-      }
+      },
+      "description": "With dashboard login on (DASHBOARD_LOGIN=on, decision D4), name is the employee's pseudonym (emp- + 4 hex of an HMAC of the id), and email and os_username are null; POST /api/employees/{id}/reveal gives a reviewer the real values."
     },
     "employee_detail": {
       "allOf": [
@@ -841,6 +849,85 @@
         "points": {
           "type": "integer",
           "minimum": 1
+        }
+      }
+    },
+    "login_request": {
+      "description": "POST /api/login. Users and bcrypt password hashes come from the server's .env (DASHBOARD_USERS).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "username",
+        "password"
+      ],
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "password": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    "session": {
+      "description": "GET /api/session and POST /api/login. login_required false: the server runs without dashboard login (demo default) and username/role are null. Otherwise the signed-in user.",
+      "type": "object",
+      "required": [
+        "login_required",
+        "username",
+        "role"
+      ],
+      "properties": {
+        "login_required": {
+          "type": "boolean"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "oneOf": [
+            {
+              "enum": [
+                "analyst",
+                "reviewer"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "analyst: sees pseudonyms. reviewer: also may reveal an employee (logged)."
+        }
+      }
+    },
+    "employee_reveal": {
+      "description": "POST /api/employees/{id}/reveal (reviewers only). Every reveal is written to the server log with who and when.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "email",
+        "os_username"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "os_username": {
+          "type": "string"
         }
       }
     }

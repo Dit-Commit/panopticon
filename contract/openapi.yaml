@@ -5,7 +5,9 @@ info:
   description: |
     One server, two audiences.
     - Sensor API (desktop agent, browser extension, demo agent): bearer token from register.
-    - Dashboard API (React app): no auth in the demo. OPEN decision D4.
+    - Dashboard API (React app): optional login (D4). With DASHBOARD_LOGIN=on every dashboard route
+      needs the session cookie from POST /api/login (401 without it), and employees are shown as
+      pseudonyms. Off (the demo default): no login, real names. GET /api/session tells which.
 
     Every client uses http://<server-host>:3000 and adds the paths below.
     nginx forwards /api/ to the Go server on server:8080 with the prefix kept.
@@ -60,6 +62,11 @@ components:
       type: http
       scheme: bearer
       description: Token from POST /api/agents/register. The server rejects events whose agent_id differs from the token's agent.
+    dashboardSession:
+      type: apiKey
+      in: cookie
+      name: panopticon_session
+      description: Set by POST /api/login (HttpOnly, SameSite=Strict, 12 h). Only checked when DASHBOARD_LOGIN=on.
   parameters:
     agentId:
       name: agent_id
@@ -463,6 +470,66 @@ paths:
           content:
             application/json:
               schema: { $ref: './schemas/dashboard.schema.json#/$defs/ai_tool' }
+
+  # ---------------------------------------------------------------- dashboard login (D4)
+  /api/login:
+    post:
+      tags: [dashboard]
+      summary: Sign in; sets the session cookie
+      description: 401 for a wrong username or password (same message for both), 429 after too many failures for one username, 404 when DASHBOARD_LOGIN is off.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/dashboard.schema.json#/$defs/login_request' }
+            examples:
+              reviewer: { externalValue: './examples/login-request.json' }
+      responses:
+        '200':
+          description: Signed in. Set-Cookie panopticon_session.
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/session' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+
+  /api/logout:
+    post:
+      tags: [dashboard]
+      summary: End the session and clear the cookie
+      responses:
+        '204': { description: Signed out (also when there was no session) }
+
+  /api/session:
+    get:
+      tags: [dashboard]
+      summary: Is login on, and who is signed in? The dashboard calls this first.
+      responses:
+        '200':
+          description: Login off (login_required false), or the signed-in user
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/session' }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /api/employees/{employee_id}/reveal:
+    post:
+      tags: [dashboard]
+      summary: Real name, email and OS user of a pseudonymized employee (reviewers only, logged)
+      security: [{ dashboardSession: [] }]
+      parameters:
+        - { name: employee_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: './schemas/dashboard.schema.json#/$defs/employee_reveal' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 
   # ---------------------------------------------------------------- ops
   /api/health:
