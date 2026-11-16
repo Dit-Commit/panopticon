@@ -8,11 +8,22 @@ Why it is built this way:
 - find_exposed() is pure: it takes Listener records and returns Exposure records,
   so every rule is tested without anything really listening. list_listeners() is
   the thin I/O layer around psutil (A65).
+- On macOS without root psutil.net_connections() is refused (AccessDenied), which
+  would make the whole scan empty on the machines we care about most. So, as
+  proc.py does (T11a), list_listeners() then asks each process for its own sockets
+  and skips the processes that refuse (T11b fix round, A65). That the system-wide
+  call is refused on macOS was checked in T11a (psutil 7.2.2, one call on a Mac);
+  which other processes refuse is from the psutil source, unverified here.
 - The port alone is not enough: 8000 is also the default port of Django and uvicorn
   dev servers (architecture doc, local_ai.py row). So a listener is reported only
   when its process identity (name + command line) also holds a word of that server.
+- Process words match as whole words (A72): "jan" must not match "janitor". A word
+  edge is any character that is not a letter or digit, so "_", "-", ".", "/" and
+  spaces all count ("ollama_serve" matches "ollama"; T11b fix round, from the
+  review: the first version used regex \b, for which "_" is part of a word).
 - The identity is used to match only. A command line can carry secrets
-  (--api-key=...), so it never goes into an Exposure, an event or a log line.
+  (--api-key=...), so it never goes into an Exposure, an event, a log line or
+  repr(Listener) (field(repr=False); T11b fix round, from the review).
 - LocalAIWatch remembers what it saw last time (in memory only), so a server that
   stays exposed gives one event, not one every 5 minutes.
 """
@@ -21,7 +32,7 @@ import ipaddress
 import logging
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import psutil
 
@@ -52,7 +63,10 @@ class Listener:
     ip: str
     port: int
     process: str | None  # process name, goes into the event
-    identity: str  # name + command line, lowercased; used to match only, never sent or logged
+    # name + command line, lowercased; used to match only, never sent or logged.
+    # repr=False: a Listener printed in a log line or a test failure must not show
+    # the command line, which can hold secrets (T11b fix round, from the review).
+    identity: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -81,15 +95,23 @@ def _is_loopback(ip: str) -> bool:
     return address.is_loopback
 
 
-def _identity_has_word(identity: str, words: tuple[str, ...]) -> bool:
-    """True when one of the words appears in the identity as a whole word.
+# One letter or digit: a word character (\w) that is not "_". Used as "not next to a
+# letter or digit" around each process word (A72, T11b fix round). Plain \b is not
+# enough because Python counts "_" as part of a word, so "ollama_serve" would miss.
+_LETTER_OR_DIGIT = r"[^\W_]"
 
-    Whole word (regex \\b on both sides), so "vllm" matches "vllm.entrypoints" and
-    "lm studio" matches "/applications/lm studio.app", but "jan" does not match
-    "janitor" and "lms" does not match "helms".
+
+def _identity_has_word(identity: str, words: tuple[str, ...]) -> bool:
+    """True when one of the words appears in the identity as a whole word (A72).
+
+    Whole word: no letter or digit right before or right after it. So "vllm"
+    matches "vllm.entrypoints", "ollama" matches "ollama_serve" and "lm studio"
+    matches "/applications/lm studio.app", but "jan" does not match "janitor" and
+    "lms" does not match "helms".
     """
     for word in words:
-        if re.search(r"\b" + re.escape(word) + r"\b", identity):
+        pattern = rf"(?<!{_LETTER_OR_DIGIT}){re.escape(word)}(?!{_LETTER_OR_DIGIT})"
+        if re.search(pattern, identity):
             return True
     return False
 
@@ -114,34 +136,73 @@ def find_exposed(listeners: Iterable[Listener]) -> list[Exposure]:
     return sorted(found, key=lambda e: (e.port, e.bind_address, e.server, e.process or ""))
 
 
+# The psutil errors that mean "the OS won't tell us" or "the process is gone" (A65).
+_REFUSALS = (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess)
+
+
 def _process_info(pid: int | None) -> tuple[str | None, str]:
     """(process name, identity) for a pid; (None, "") when the OS won't tell (A65)."""
     if pid is None:
         return None, ""
     try:
         process = psutil.Process(pid)
+    except _REFUSALS:
+        return None, ""
+    return _info_of(process)
+
+
+def _info_of(process: psutil.Process) -> tuple[str | None, str]:
+    """(process name, identity) for a psutil process; (None, "") when the OS won't tell."""
+    try:
         name = process.name()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+    except _REFUSALS:
         return None, ""
     try:
         cmdline = process.cmdline()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+    except _REFUSALS:
         # The name alone can still match ("ollama"); the command line is a bonus
         cmdline = []
     return name, " ".join([name, *cmdline]).lower()
 
 
-def list_listeners() -> list[Listener]:
-    """Every listening TCP socket, from psutil.net_connections("tcp").
+def _listeners_per_process() -> list[Listener]:
+    """Listening TCP sockets, asked of each process in turn (fallback, T11b fix round).
 
-    On macOS without root psutil raises AccessDenied; then the answer is [] (A65),
-    never an error. The log line says only that access was denied, nothing else.
+    Used when the system-wide call is refused (macOS without root). Each process
+    we may look at gives its own sockets; one that refuses or exits meanwhile is
+    skipped, the rest still count (A65). Same approach as proc.py (T11a).
+    """
+    listeners: list[Listener] = []
+    for process in psutil.process_iter():
+        try:
+            connections = process.net_connections("tcp")
+        except _REFUSALS:
+            # Another user's process, or one that exited: we can't see its sockets
+            continue
+        listening = [c for c in connections if c.status == psutil.CONN_LISTEN and c.laddr]
+        if not listening:
+            continue
+        # Look the name up only for processes that listen: fewer calls, fewer refusals
+        name, identity = _info_of(process)
+        for conn in listening:
+            listeners.append(Listener(conn.laddr.ip, conn.laddr.port, name, identity))
+    return listeners
+
+
+def list_listeners() -> list[Listener]:
+    """Every listening TCP socket this process may see.
+
+    First psutil.net_connections("tcp"). On macOS without root that raises
+    AccessDenied; then each process is asked for its own sockets instead
+    (_listeners_per_process), and only what the OS lets us see is returned (A65):
+    [] at worst, never an error. The log line says only that the fallback was used,
+    nothing about any process.
     """
     try:
         connections = psutil.net_connections(kind="tcp")
     except psutil.AccessDenied:
-        log.info("local AI scan skipped: the OS denied the list of listening sockets")
-        return []
+        log.info("local AI scan: the OS denied the socket list; asking each process instead")
+        return _listeners_per_process()
 
     # One process often owns several sockets; look each pid up once
     info: dict[int | None, tuple[str | None, str]] = {}
