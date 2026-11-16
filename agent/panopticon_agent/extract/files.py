@@ -35,11 +35,25 @@ killing the process that runs it can. So all PDF parsing, rendering and OCR
 runs in a separate process that _run_in_worker() kills at its budget. The
 "spawn" start method is used: it starts a fresh Python, so the worker does
 not inherit the proxy's threads and sockets the way "fork" would.
+
+What the T17 review added (A89):
+- the worker silences the `pypdf` logger: pypdf's warnings about a broken
+  file quote the raw PDF object, and in the worker nothing configures
+  logging, so they would go to stderr (the terminal or the service log);
+- the worker leads its own process group, and the whole group is killed,
+  so a tesseract started from the worker can't outlive it;
+- a page is never rendered bigger than MAX_RENDER_PIXELS: a page can claim
+  any size, and at 200 dpi a large one would need gigabytes of memory;
+- when the text pass has used up the whole OCR budget, no OCR worker is
+  started at all.
 """
 import io
 import logging
+import math
 import multiprocessing
+import os
 import re
+import signal
 import shutil
 import subprocess
 import struct
@@ -77,6 +91,13 @@ PDF_OCR_SECONDS = 10.0
 # A81; tesseract's documentation recommends at least 300 dpi for best
 # accuracy (unverified how much 200 dpi costs on real scans).
 PDF_RENDER_DPI = 200
+# A89 (T17 review): a rendered page has at most this many pixels; a bigger
+# page is rendered below PDF_RENDER_DPI. 25 million is a 5000 x 5000 image,
+# or an A4 page at about 500 dpi, so a normal page at 200 dpi (A4: about
+# 1650 x 2340, computed from 595 x 842 pt) is never scaled down. Grayscale
+# is one byte per pixel, so about 25 MB of memory. The figure is A89's
+# choice, not a measured limit.
+MAX_RENDER_PIXELS = 25_000_000
 # Ours (A74): PDF text longer than this many characters is not scanned.
 # About 2 MB of text, far more than a normal document; a bound on memory and
 # on the DLP scan that follows, not a measured figure. Read at call time.
@@ -230,8 +251,15 @@ def _pdf(data: bytes, ocr: Callable[[bytes], str | None]) -> FileText:
     if blank:
         # Whatever is left of the OCR budget after the text pass.
         left = PDF_OCR_SECONDS - (time.monotonic() - start)
+        if left <= 0:
+            # A89 (T17 review): the text pass used the whole budget, so the
+            # OCR could not finish anyway. Starting a worker would only cost
+            # a new Python process (spawn) to be killed at once.
+            raise _NotScanned("pdf ocr budget spent")
         ocr_texts: list[str] = _run_in_worker(
-            _pdf_ocr_pages, (data, blank, ocr, PDF_OCR_PAGES, PDF_RENDER_DPI), left
+            _pdf_ocr_pages,
+            (data, blank, ocr, PDF_OCR_PAGES, PDF_RENDER_DPI, MAX_RENDER_PIXELS),
+            left,
         )
         for i, text in zip(blank, ocr_texts):
             pages[i] = text
@@ -278,6 +306,7 @@ def _pdf_ocr_pages(
     ocr: Callable[[bytes], str | None],
     max_pages: int,
     dpi: int,
+    max_pixels: int,
 ) -> list[str]:
     """Worker pass 2: render each listed page to PNG and OCR it, in page order.
 
@@ -285,21 +314,19 @@ def _pdf_ocr_pages(
     are listed, the ones OCR'd are dropped and the file is not scanned (A81:
     "stopping early -> scanned False"). ocr returning None (no tesseract, or
     it failed) also means not scanned: a scanned page we couldn't read
-    must not look clean.
+    must not look clean. A page is rendered at `dpi`, or lower when that
+    would give more than max_pixels pixels (A89).
     """
     # Imported here so that the rest of the module works without pypdfium2.
     import pypdfium2
 
-    # PDF user space is 1/72 inch per unit by default (ISO 32000-1, 8.3.2.3),
-    # so dpi / 72 pixels per unit gives `dpi`. A page with its own /UserUnit
-    # comes out at a different resolution (pypdfium2 render() docstring:
-    # "usually 1/72in"); unverified how common that is.
-    scale = dpi / 72
     texts: list[str] = []
     doc = pypdfium2.PdfDocument(data)
     try:
         for i in page_indexes[:max_pages]:
             page = doc[i]
+            width_pt, height_pt = page.get_size()
+            scale = _render_scale(width_pt, height_pt, dpi, max_pixels)
             # grayscale=True: one byte per pixel ("L"), checked with
             # pypdfium2 5.15.2 (bitmap.mode == "L", n_channels == 1).
             bitmap = page.render(scale=scale, grayscale=True)
@@ -313,6 +340,31 @@ def _pdf_ocr_pages(
     if len(page_indexes) > max_pages:
         raise _NotScanned("pdf too many ocr pages")
     return texts
+
+
+def _render_scale(width_pt: float, height_pt: float, dpi: int, max_pixels: int) -> float:
+    """Pixels per PDF unit for one page: dpi / 72, lowered to fit max_pixels (A89)."""
+    # PDF user space is 1/72 inch per unit by default (ISO 32000-1, 8.3.2.3),
+    # so dpi / 72 pixels per unit gives `dpi`. A page with its own /UserUnit
+    # comes out at a different resolution (pypdfium2 render() docstring:
+    # "usually 1/72in"); unverified how common that is.
+    scale = dpi / 72
+
+    # The bitmap size pypdfium2 will use: it rounds each side up, read in
+    # pypdfium2 5.15.2 source (_helpers/page.py, render():
+    # math.ceil(get_width() * scale)). Sure for that version.
+    def pixels(s: float) -> int:
+        return math.ceil(width_pt * s) * math.ceil(height_pt * s)
+
+    if pixels(scale) <= max_pixels:
+        return scale  # the normal case: the page fits at `dpi`
+    # Too big: the scale that gives exactly max_pixels in area ...
+    scale = math.sqrt(max_pixels / (width_pt * height_pt))
+    # ... and a little less while rounding up still pushes it over (each side
+    # can gain up to one pixel). Ends: at a tiny scale each side is 1 pixel.
+    while pixels(scale) > max_pixels:
+        scale *= 0.99
+    return scale
 
 
 def _gray_png(pixels: bytes, width: int, height: int, stride: int) -> bytes:
@@ -381,7 +433,16 @@ def _run_in_worker(fn: Callable[..., Any], args: tuple[Any, ...], seconds: float
         # The worker died without a result (crash, killed by the OS).
         raise _NotScanned("worker died") from None
     finally:
-        # Kill if still running (timed out), then always join so no zombie
+        # First the worker's whole process group (A89, T17 review): that is
+        # the worker and anything it started, such as tesseract. Killing
+        # only the worker would leave its children running on their own.
+        # Done every time, not only on timeout: after a crash or a normal
+        # end it removes children left behind, and otherwise finds nothing.
+        # Done before is_alive() below, which reaps the worker: until then
+        # its pid can't be reused, so the group id is still ours.
+        _kill_group(proc.pid)
+        # Then the worker itself if still running (it may have been killed
+        # before it made its own group), and always join so no zombie
         # process is left. kill() is SIGKILL on POSIX (Python docs,
         # Process.kill). Sure.
         if proc.is_alive():
@@ -394,8 +455,45 @@ def _run_in_worker(fn: Callable[..., Any], args: tuple[Any, ...], seconds: float
     return value
 
 
+def _kill_group(pid: int | None) -> None:
+    """SIGKILL the process group the worker leads (A89). POSIX only."""
+    # os.killpg / signal.SIGKILL exist on POSIX only (Python docs, os.killpg:
+    # "Availability: Unix"). Windows support comes after the pitch (A79), so
+    # there the worker alone is killed, as before. Sure.
+    if pid is None or not hasattr(os, "killpg"):
+        return
+    try:
+        # The group id is the worker's pid, because the worker called
+        # setpgrp() (POSIX: a new group takes its leader's pid). Sure.
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        # ProcessLookupError: no such group, i.e. the worker hasn't made it
+        # yet (killed while still starting) or the group is already empty.
+        # PermissionError: macOS reports EPERM for a group whose only member
+        # is a zombie (checked on this Mac with fork + setpgrp + exit, then
+        # killpg before waitpid; unverified on Linux).
+        # Either way nothing of ours is left running in that group.
+        pass
+
+
 def _worker_main(sender: Any, fn: Callable[..., Any], args: tuple[Any, ...]) -> None:
     """Runs in the worker: call fn, send (True, result) or (False, class name)."""
+    # A89 (T17 review): the worker leads a new process group, so that
+    # _kill_group() can kill it together with every process it starts
+    # (children join their parent's group unless they ask otherwise; POSIX
+    # setpgid). Done before fn, so no child can start outside the group.
+    # POSIX only (Python docs, os.setpgrp: "Availability: Unix"). Sure.
+    if hasattr(os, "setpgrp"):
+        os.setpgrp()
+    # A89 (T17 review): pypdf reports problems in a broken PDF as WARNING log
+    # lines that quote the raw PDF object (seen in the review: a /Resources
+    # string printed in full). Nothing configures logging in this fresh
+    # process, so Python's last-resort handler would print them to stderr.
+    # CRITICAL keeps them out; pypdf's loggers are all under "pypdf"
+    # (pypdf 7.1.0: every logger_warning / logger_error call passes
+    # source=__name__, and the two module loggers use __name__ too; checked
+    # with grep). Sure for that version.
+    logging.getLogger("pypdf").setLevel(logging.CRITICAL)
     try:
         result = fn(*args)
     except BaseException as exc:  # everything, so no traceback (with content) hits stderr
