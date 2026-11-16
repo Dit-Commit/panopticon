@@ -575,3 +575,77 @@ def test_event_has_flags_and_validates():
     assert event["mcp"]["allowed"] is False
     assert event["mcp"]["has_secret"] is True
     validator_for("agent-event.schema.json").validate(event)
+
+
+# --- T24 fix round (A110-A112) ---
+
+
+def test_watch_same_key_different_flags_reported_once():
+    # A110 / T24 fix round: two servers sharing (client, name, target) with different flags are both kept once.
+    watch = McpWatch()
+    s_secret = McpServer("Claude Code", "fs", "stdio", "npx", allowed=False, has_secret=True)
+    s_plain = McpServer("Claude Code", "fs", "stdio", "npx", allowed=False, has_secret=False)
+
+    assert watch.changes([s_secret, s_plain]) == [s_secret, s_plain]
+    assert watch.changes([s_secret, s_plain]) == []
+
+
+def test_watch_flip_still_reported():
+    # A110 / T24 fix round: when one of two same-key servers changes allowed, only the changed one is reported.
+    watch = McpWatch()
+    s_secret = McpServer("Claude Code", "fs", "stdio", "npx", allowed=False, has_secret=True)
+    s_plain = McpServer("Claude Code", "fs", "stdio", "npx", allowed=False, has_secret=False)
+    assert watch.changes([s_secret, s_plain]) == [s_secret, s_plain]
+
+    s_plain_allowed = McpServer("Claude Code", "fs", "stdio", "npx", allowed=True, has_secret=False)
+    assert watch.changes([s_secret, s_plain_allowed]) == [s_plain_allowed]
+
+
+def test_allowed_by_package_pipx_run():
+    # A111 / T24 fix round: pipx skips leading "run" to read package; npx treats "run" as the package.
+    pipx_cfg = {"mcpServers": {"git": {"command": "pipx", "args": ["run", "mcp-server-git"]}}}
+    pipx_servers = parse_config("Claude Desktop", pipx_cfg, allowed=["mcp-server-git"])
+    assert len(pipx_servers) == 1
+    assert pipx_servers[0].allowed is True
+
+    npx_cfg = {"mcpServers": {"srv": {"command": "npx", "args": ["run", "x"]}}}
+    assert parse_config("Claude Desktop", npx_cfg, allowed=["run"])[0].allowed is True
+    assert parse_config("Claude Desktop", npx_cfg, allowed=["x"])[0].allowed is False
+
+
+def test_vscode_style_references_are_not_secrets():
+    # A112 / T24 fix round: ${env:VAR}, ${input:name}, and scheme-prefixed references are not secrets.
+    for env in ({"API_TOKEN": "${env:API_TOKEN}"}, {"API_KEY": "${input:key}"}):
+        data = {"servers": {"srv": {"command": "npx", "env": env}}}
+        servers = parse_config("VS Code", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for env={env!r}"
+
+    for value in ("Bearer ${TOKEN}", "Bearer ${env:TOKEN}", "Basic $CREDS"):
+        data = {
+            "servers": {
+                "remote": {
+                    "url": "https://mcp.example.com/sse",
+                    "headers": {"Authorization": value},
+                }
+            }
+        }
+        servers = parse_config("VS Code", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for header={value!r}"
+
+
+def test_scheme_word_with_a_literal_is_a_secret():
+    # A112 / T24 fix round: Authorization with a literal or mixed reference+literal is a secret.
+    for value in ("Bearer abc123", "Bearer ${X}abc"):
+        data = {
+            "servers": {
+                "remote": {
+                    "url": "https://mcp.example.com/sse",
+                    "headers": {"Authorization": value},
+                }
+            }
+        }
+        servers = parse_config("VS Code", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is True, f"missed secret for header={value!r}"
