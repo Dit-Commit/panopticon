@@ -6,6 +6,7 @@ import Overview from './pages/Overview';
 import Endpoints from './pages/Endpoints';
 import Placeholder from './pages/Placeholder';
 import AiTools from './pages/AiTools';
+import Policies from './pages/Policies';
 import Alerts from './pages/Alerts';
 import Logs from './pages/Logs';
 import Employees from './pages/Employees';
@@ -29,7 +30,7 @@ export default function App() {
             <Route index element={<Overview />} />
             <Route path="alerts" element={<Alerts />} />
             <Route path="logs" element={<Logs />} />
-            <Route path="policies" element={<Placeholder title="Policies" />} />
+            <Route path="policies" element={<Policies />} />
             <Route path="endpoints" element={<Endpoints />} />
             <Route path="analytics" element={<Suspense fallback={<p className="text-sm text-ink-3">Loading…</p>}><Analytics /></Suspense>} />
             <Route path="ai-tools" element={<AiTools />} />

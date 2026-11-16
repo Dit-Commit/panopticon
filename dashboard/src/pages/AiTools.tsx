@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ScrollBox } from '../components/ScrollBox';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAiTools, useUpdateAiTool } from '../api/hooks';
 import type { AiTool, RiskRating } from '../api/schema';
@@ -84,7 +85,7 @@ export default function AiTools() {
             </button>
           </EmptyState>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollBox label="AI tool inventory">
             <table className="w-full min-w-[880px] text-left text-sm">
               <thead className="bg-surface-2 text-xs text-ink-3">
                 <tr>
@@ -101,7 +102,7 @@ export default function AiTools() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollBox>
         )}
       </Card>
 

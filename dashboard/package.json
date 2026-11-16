@@ -13,7 +13,11 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "types": "openapi-typescript ../contract/openapi.yaml -o src/api/types.ts",
-    "sync-mocks": "node scripts/sync-mocks.mjs"
+    "sync-mocks": "node scripts/sync-mocks.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "check:api": "node scripts/check-api.mjs"
   },
   "msw": {
     "workerDirectory": [
@@ -28,15 +32,20 @@
     "recharts": "^3.10.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "msw": "^3.0.5",
     "openapi-typescript": "7.4.4",
     "tailwindcss": "^4.3.5",
     "typescript": "5.9.3",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "vitest": "^4.1.12"
   }
 }

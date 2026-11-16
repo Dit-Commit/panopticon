@@ -14,6 +14,9 @@ import type {
   Endpoint,
   EventPage,
   Overview,
+  PolicyCreate,
+  PolicyRecord,
+  PolicyUpdate,
   StoredEvent,
   Timeseries,
 } from './schema';
@@ -33,6 +36,7 @@ export const keys = {
   employee: (id: string) => ['employees', 'one', id] as const,
   departments: ['departments'] as const,
   aiTools: ['ai-tools'] as const,
+  policies: ['policies'] as const,
 };
 
 // ---------------------------------------------------------------- overview, sensors
@@ -241,6 +245,56 @@ export function useUpdateAiTool() {
       qc.invalidateQueries({ queryKey: keys.overview });
       qc.invalidateQueries({ queryKey: ['events'] });
       qc.invalidateQueries({ queryKey: ['analytics'] });
+    },
+  });
+}
+
+// ---------------------------------------------------------------- policies
+
+export function usePolicies() {
+  return useQuery({
+    queryKey: keys.policies,
+    queryFn: () => api<PolicyRecord[]>('/policies'),
+  });
+}
+
+/** After any policy change: the list, every employee's effective policy, sensors' versions. */
+function refreshAfterPolicyChange(qc: ReturnType<typeof useQueryClient>) {
+  qc.invalidateQueries({ queryKey: keys.policies });
+  qc.invalidateQueries({ queryKey: ['employees'] });
+  qc.invalidateQueries({ queryKey: ['agents'] });
+}
+
+/** POST /api/policies: a new department or employee override. 409 when one already exists. */
+export function useCreatePolicy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: PolicyCreate) => api<PolicyRecord>('/policies', { method: 'POST', json: body }),
+    onSuccess: () => refreshAfterPolicyChange(qc),
+  });
+}
+
+/** PUT /api/policies/{id}: every editable field plus expected_version. 409 = someone else saved first. */
+export function useUpdatePolicy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...body }: { id: string } & PolicyUpdate) =>
+      api<PolicyRecord>(`/policies/${id}`, { method: 'PUT', json: body }),
+    onSuccess: (saved) => {
+      qc.setQueryData<PolicyRecord[]>(keys.policies, (list) => list?.map((p) => (p.id === saved.id ? saved : p)));
+      refreshAfterPolicyChange(qc);
+    },
+  });
+}
+
+/** DELETE /api/policies/{id}: removes an override (the default can't be deleted, 409). */
+export function useDeletePolicy() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<void>(`/policies/${id}`, { method: 'DELETE' }),
+    onSuccess: (_r, id) => {
+      qc.setQueryData<PolicyRecord[]>(keys.policies, (list) => list?.filter((p) => p.id !== id));
+      refreshAfterPolicyChange(qc);
     },
   });
 }

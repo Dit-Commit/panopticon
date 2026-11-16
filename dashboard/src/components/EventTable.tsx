@@ -1,4 +1,5 @@
 import type { StoredEvent } from '../api/schema';
+import { ScrollBox } from './ScrollBox';
 import { employeeLabel, formatDateTime, label, timeAgo } from '../lib/format';
 import { ActionBadge, SeverityBadge } from './Badges';
 import { eventSummary } from './EventRow';
@@ -20,7 +21,7 @@ export function EventTable({
 }) {
   const heads = ['Time', 'Severity', ...(hideEmployee ? [] : ['Employee']), 'What happened', 'Action', 'Source', 'Device'];
   return (
-    <div className="overflow-x-auto">
+    <ScrollBox label="Events table">
       <table className="w-full min-w-[900px] text-left text-sm">
         <thead className="bg-surface-2 text-xs text-ink-3">
           <tr>
@@ -73,6 +74,6 @@ export function EventTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollBox>
   );
 }

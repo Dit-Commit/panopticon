@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Test chat (not a real AI)</title>
+  <style>
+    :root { --bg: #f5f5f3; --surface: #fff; --ink: #1a1a19; --ink-2: #4a4a46; --line: rgba(0,0,0,.12); --accent: #4f46e5; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #121211; --surface: #1a1a19; --ink: #f2f2ef; --ink-2: #b5b4ab; --line: rgba(255,255,255,.12); --accent: #8b85f5; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+    main { max-width: 760px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; padding: 16px; }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+    h1 { font-size: 18px; margin: 0; }
+    .note { font-size: 12px; color: var(--ink-2); margin: 4px 0 12px; }
+    #log { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 8px 0; }
+    .msg { max-width: 85%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); white-space: pre-wrap; word-break: break-word; }
+    .me { align-self: flex-end; background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+    .who { display: block; font-size: 11px; color: var(--ink-2); margin-bottom: 2px; }
+    .samples { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+    .samples button, #send { font: inherit; font-size: 13px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 10px; cursor: pointer; }
+    form { display: flex; gap: 8px; align-items: flex-end; position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 4px; }
+    #prompt { flex: 1; font: inherit; min-height: 56px; max-height: 200px; resize: vertical; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+    #send { background: var(--accent); color: #fff; border-color: transparent; padding: 10px 16px; font-weight: 600; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Test chat</h1>
+      <span class="note">Not a real AI. Nothing leaves this machine.</span>
+    </header>
+    <p class="note">
+      A stand-in AI site for testing the Panopticon extension without an AI account. Paste or type a test value and press
+      Enter. Sample values are published test numbers, not real people's data.
+    </p>
+
+    <div class="samples" aria-label="Paste a sample">
+      <button type="button" data-sample="Please pay the invoice to IBAN GR16 0110 1250 0000 0001 2300 695 before Friday.">IBAN</button>
+      <button type="button" data-sample="Charge card 4111 1111 1111 1111, exp 09/28.">Card</button>
+      <button type="button" data-sample="Ο πελάτης έχει ΑΦΜ 123456783 και ΑΜΚΑ 15038500003.">ΑΦΜ + ΑΜΚΑ</button>
+      <button type="button" data-sample="Why does this fail? export OPENAI_API_KEY=sk-proj-Tq8vX2mN4pL7rK9sW3eY6uB1cD5fG0hJ">API key</button>
+      <button type="button" data-sample="Write a polite reminder email about tomorrow's team meeting.">Clean text</button>
+    </div>
+
+    <div id="log" role="log" aria-live="polite"></div>
+
+    <form id="chat">
+      <label for="prompt" class="note" style="position:absolute;left:-9999px">Message</label>
+      <textarea id="prompt" name="prompt" placeholder="Message the test chat… (Enter to send, Shift+Enter for a new line)"></textarea>
+      <button id="send" type="submit" aria-label="Send">Send</button>
+    </form>
+  </main>
+
+  <script>
+    const log = document.getElementById('log');
+    const prompt = document.getElementById('prompt');
+    const form = document.getElementById('chat');
+
+    function add(text, mine) {
+      const div = document.createElement('div');
+      div.className = 'msg' + (mine ? ' me' : '');
+      const who = document.createElement('span');
+      who.className = 'who';
+      who.textContent = mine ? 'You' : 'Test chat';
+      div.append(who, document.createTextNode(text));
+      log.append(div);
+      div.scrollIntoView({ block: 'end' });
+    }
+
+    // Sends through fetch to this server's own fake endpoint, like a real AI site's API call,
+    // so request-level checks can be tested too.
+    async function send() {
+      const text = prompt.value.trim();
+      if (!text) return;
+      add(text, true);
+      prompt.value = '';
+      try {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: text }),
+        });
+        const body = await res.json().catch(() => ({}));
+        add(res.ok ? body.reply : `Request refused (${res.status}): ${body.error ?? 'no reason given'}`, false);
+      } catch {
+        add('Could not reach the test chat server.', false);
+      }
+    }
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      send();
+    });
+    prompt.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        send();
+      }
+    });
+    document.querySelectorAll('[data-sample]').forEach((b) =>
+      b.addEventListener('click', () => {
+        prompt.focus();
+        // insertText behaves like a real paste/typing, so the extension's listeners see it.
+        document.execCommand('insertText', false, b.dataset.sample);
+      }),
+    );
+  </script>
+</body>
+</html>
