@@ -7,6 +7,15 @@ dependencies = ["mitmproxy>=12", "psutil>=5.9", "pypdf>=4"]
 
 [project.optional-dependencies]
 test = ["pytest", "jsonschema"]
+# Tier 2 DLP, Presidio (A79, A80). Optional: without it tier 1 runs alone.
+# Model wheel URLs: the spaCy 3.8 models from explosion/spacy-models releases; checked
+# against the direct_url.json pip recorded for the models installed in the dev venv.
+tier2 = [
+    "presidio-analyzer>=2.2",
+    "spacy>=3.8,<3.9",
+    "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+    "el_core_news_sm @ https://github.com/explosion/spacy-models/releases/download/el_core_news_sm-3.8.0/el_core_news_sm-3.8.0-py3-none-any.whl",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
