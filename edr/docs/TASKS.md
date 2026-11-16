@@ -13,10 +13,10 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | **T26** | evaluation harness | core (method) | fix-round tests 86f0499 (checked); **`t26-impl` running** (Hydrogen); then Sonnet re-review |
 | **T38** | lineage detector | core | fix round de5da2c; review: changes needed (small). Fix round 2 rows approved Tue 17 00:00; **tests running** (`t38-ftests2`). Sweep: min_edges 2, τ 5 → 24/37 vs 0/39, 2.44 bits. Wiring rows on card |
 | T42 | canary manifest, `canaries plant\|list\|remove` (E112) | glue | impl cba1bfc; review: changes needed. Fix-round tests a58dda0; **`t42-impl2` running** |
-| T40b | wire the live GGUF magic check | core | rows to draft for Marios |
+| T40b | wire the live GGUF magic check | core | **rows waiting for Marios** (card below) |
 | T39b | wire the freeze (E106) | core | ready (T24, T30 landed); first to cut |
 | T41 | `/proc` vs Tracee side by side (T30 acceptance) | tooling | card next |
-| T43 | EDR sends `enroll_code` from an env var when set (D3) | glue | card next (small) |
+| T43 | EDR sends `enroll_code` (D3) | glue | Dimitris's proposal on `edr/T43-enroll-code` (00d602e), 27/27 on 3.11, advisor reviewed; **ready to land on Marios's OK** |
 | T15 | realism report | tooling | fix round f9d29b2; re-review pending (Argon out of quota) |
 | T28 | long agy tasks | tooling | not started; superseded by Q-70 Claude Code batch if (B) |
 | S1 | VM spike | advisor | **done** (`docs/S1-FINDINGS.md`) |
@@ -671,6 +671,28 @@ Files: `sentinel_edr/detectors/lineage.py`, `tools/fit_lineage.py`, `config/line
 | `test_config_has_only_detector_keys` | `lineage.toml` | `alpha` and `vocab_cap` are gone from the config (they are fit-tool arguments; alpha lives in the model JSON) |
 | `test_merge_detail_order_is_stable` | merge moves 3 edges | detail lists them in first-seen order |
 | `test_report_states_tau_tuned_on_agent_runs` | CLI output | says τ and min_edges were chosen on the tune split's agent runs, not fitted on benign only |
+
+## T43: `enroll_code` at register (glue; advisor reviewed Tue 17 ~00:30; D3)
+Dimitris's proposal `origin/edr/d3-enroll-code` (2a8da73), cherry-picked onto `edr/T43-enroll-code` (00d602e): `registration_info()` adds `enroll_code` from an argument or `SENTINEL_ENROLL_CODE` (same pattern as `SENTINEL_OS_USER`, E41), left out when unset or empty; never logged. Process exception (one agent wrote tests and code, outside the loop): accepted by the advisor because it is 10 lines of glue with 3 tests that validate against the contract. Python 3.11: `test_client.py` 27/27. **After T25 lands:** add `SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}` to `edr` in `edr/compose.yaml` (empty = off, as the agent does). Proposal question 1 (settings-file key): no, env only for v1. Needs Marios's OK to land.
+
+| Test (already written) | Expected |
+|---|---|
+| `test_enroll_code_from_env` | env code in the body; body validates against `register-request.schema.json` |
+| `test_enroll_code_argument_beats_env` | argument wins over env |
+| `test_no_enroll_code_left_out` | no code → no field |
+
+## T40b rows (core; **for Marios to approve**)
+`Pipeline(..., read_file=None)`: the `run` command passes a reader for live sources (`tracee`, `proc`); replay passes none, so replays stay deterministic (E39). Honest limit: in the default compose `edr` can't read agent-sim's files and the Ollama blobs are owned by the `ollama` user, so the path rule is the fallback, logged once.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_live_pipeline_checks_gguf_magic` | live pipeline, a `…/blobs/sha256-*` open whose reader returns `b"GGUF…"` | model-file signal; tree enrolls; `local_model` payload |
+| `test_live_pipeline_rejects_non_gguf_blob` | same path, reader returns `b"{\"sche"` (an Ollama manifest/JSON blob) | no model-file signal |
+| `test_replay_never_reads_files` | replay pipeline, spy reader | reader never called; path rule as today |
+| `test_unreadable_blob_trusts_path_logs_once` | reader raises `PermissionError` on two blobs | both get the path-rule signal; one warning |
+| `test_reader_reads_at_most_8_bytes` | the real reader on a large temp file | returns ≤ 8 bytes |
+| `test_ipv4_mapped_loopback_is_local_ai` | connect to `::ffff:127.0.0.1:11434` | `local_ai` signal (same as `127.0.0.1`) |
+| `test_absolute_ollama_blob_path` | open of `/usr/share/ollama/.ollama/models/blobs/sha256-<64 hex>` | matches the blob rule (the path seen in `ollama-run-b*`) |
 
 ## T26 fix round (core; Sonnet review of 88c02f4, Mon 16 ~22:55; E118, E120, E121)
 Rows approved by Marios Mon 16 ~23:40. `assign_split`: class `agent` → tune if bucket < 50 else report (not `bucket % 2`: all four hashes are even); agy → tune; drop `calibration`. False alarms count only E121's types and print the rule; headline = report split (E120), hand recordings on their own line. Plus review findings 4-7 (host-hours from meta start/end, warn on dropped detections, delay clamp only above -1 s with n of m, cost labelled replay speed and peak RSS).
