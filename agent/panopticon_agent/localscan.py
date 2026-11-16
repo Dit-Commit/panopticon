@@ -6,6 +6,8 @@ gets back which sensitive categories are in it (A68):
 - POST /scan       {"text": str}  -> {"matches": [{"category", "count"}], "masked_text": str}
 - POST /scan-file  raw file bytes -> {"matches": [{"category", "count"}], "scanned": bool}
                    (optional X-File-Name header, passed on to file_text)
+                   An image also gets "redacted_image": base64 PNG with the matched
+                   words painted black, or null (A85).
 
 Why it is built this way:
 - All the logic is in handle(), a pure function of (method, path, headers, body),
@@ -28,8 +30,15 @@ Why it is built this way:
   review): read_body() reads the body strictly (no guessing on a bad
   Content-Length, no chunked bodies), single_header() treats a repeated header as
   missing, and the handler has a 10-second socket timeout (A76).
+- Tier 2 (Presidio, T18) runs after tier 1 on the whole text, any length (A80, A91:
+  only the proxy cuts to a tail; Tier2 chunks long text itself). It is optional:
+  None or not ready means tier 1 alone, and any error from it counts as "no tier-2
+  matches", logged by class name only (T22a card).
+- The handler checks the Origin before it reads the body (T9 review, T22a): a
+  refused caller gets 403 and not one byte of its body is read.
 """
 
+import base64
 import email.message
 import json
 import logging
@@ -39,7 +48,8 @@ from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, BinaryIO, Protocol
 
-from .dlp import Match, scan
+from .dlp import Match, drop_overlaps, scan
+from .dlp.tier2 import Tier2
 from .events import count_by_category
 from .redact import mask_text
 
@@ -80,6 +90,12 @@ REQUEST_TIMEOUT = 10.0
 # non-ASCII digit is not a length. Sure.
 _CONTENT_LENGTH = re.compile(r"[0-9]+")
 
+# Longest Content-Length (in digits) we parse. Python's int() refuses strings over
+# 4300 digits (sys.int_info.default_max_str_digits, CPython 3.11+, sure) with a
+# ValueError; T9 review. Anything over 18 digits is already beyond 10^18 bytes, far
+# over every limit here, so it is a BadRequest. Ours; sure.
+_MAX_LENGTH_DIGITS = 18
+
 Response = tuple[int, dict[str, str], bytes]
 
 
@@ -96,9 +112,15 @@ class FileTextResult(Protocol):
 
     text: str
     scanned: bool
+    kind: str  # "image" gets a redacted_image (A85)
 
 
 FileTextFn = Callable[[bytes, str | None], FileTextResult]
+
+# redact_image_fn(file bytes, find) -> PNG bytes or None (A85). find(text) returns
+# the policy's matches in a text; the function OCRs the image itself, so the matches
+# point into its own word text (extract.image_redact).
+RedactImageFn = Callable[[bytes, Callable[[str], list[Match]]], bytes | None]
 
 
 def _json(status: int, payload: dict[str, Any], extra: dict[str, str] | None = None) -> Response:
@@ -157,7 +179,12 @@ def read_body(headers: email.message.Message, rfile: BinaryIO, limit: int) -> by
         return b""
     if len(values) != 1 or not _CONTENT_LENGTH.fullmatch(values[0].strip()):
         raise BadRequest("bad content-length")
-    length = int(values[0].strip())
+    # Strip leading zeros first: "000...010" is a valid 10. More digits than that
+    # can't be a size we would read, and int() would raise ValueError (T9 review).
+    digits = values[0].strip().lstrip("0") or "0"
+    if len(digits) > _MAX_LENGTH_DIGITS:
+        raise BadRequest("bad content-length")
+    length = int(digits)
     to_read = min(length, limit + 1)
     body = rfile.read(to_read) if to_read else b""
     if len(body) < to_read:
@@ -165,9 +192,46 @@ def read_body(headers: email.message.Message, rfile: BinaryIO, limit: int) -> by
     return body
 
 
-def _policy_matches(text: str, policy: dict) -> list[Match]:
-    """scan(text), keeping only the categories the policy lists (A46)."""
-    return [m for m in scan(text) if m.category in policy["dlp_categories"]]
+def _tier2_matches(text: str, tier2: Tier2 | None) -> list[Match]:
+    """Tier 2 on the whole text. None, not ready or any error: [] (T22a card).
+
+    Only the exception class is logged: a library's message can quote the text.
+    """
+    if tier2 is None or not tier2.ready:
+        return []
+    try:
+        return list(tier2.scan(text))
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        logger.warning("tier 2 scan failed (%s); tier 1 only", type(exc).__name__)
+        return []
+
+
+def _policy_matches(text: str, policy: dict, tier2: Tier2 | None = None) -> list[Match]:
+    """Tier 1 + tier 2 over text (overlaps dropped as in tier 1, A27), keeping only
+    the categories the policy lists (A46)."""
+    found = drop_overlaps(scan(text) + _tier2_matches(text, tier2))
+    return [m for m in found if m.category in policy["dlp_categories"]]
+
+
+def _redacted_image(data: bytes, policy: dict, tier2: Tier2 | None,
+                    redact_image_fn: RedactImageFn | None) -> str | None:
+    """A85: base64 PNG of the image with the policy's matches painted black, or None.
+
+    The stdlib base64 module; ASCII, so it fits in JSON as it is. Any error from the
+    painter gives None (class name logged only): the counts are still answered.
+    """
+    if redact_image_fn is None:
+        # Imported here, like extract.files in serve_localscan: Pillow and tesseract
+        # are only touched when an image really needs painting.
+        from .extract.image_redact import redact_image_matches as redact_image_fn
+    try:
+        png = redact_image_fn(data, lambda text: _policy_matches(text, policy, tier2))
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        logger.warning("redacted image failed (%s)", type(exc).__name__)
+        return None
+    if png is None:
+        return None
+    return base64.b64encode(png).decode("ascii")
 
 
 def handle(
@@ -179,6 +243,8 @@ def handle(
     extension_ids: set[str],
     get_policy: Callable[[], dict | None],
     file_text: FileTextFn,
+    tier2: Tier2 | None = None,
+    redact_image_fn: RedactImageFn | None = None,
 ) -> Response:
     """Everything the HTTP handler does, minus the socket. Returns (status, headers, body).
 
@@ -227,11 +293,18 @@ def handle(
         # 6. Text out of the file (T12). It never raises; "not scanned" means the
         # file type is unknown or the reader gave up.
         result = file_text(body, lower.get("x-file-name"))
-        matches = _policy_matches(result.text, policy) if result.scanned else []
-        return _json(200, {
+        matches = _policy_matches(result.text, policy, tier2) if result.scanned else []
+        answer: dict[str, Any] = {
             "matches": count_by_category(matches),
             "scanned": result.scanned,
-        }, cors)
+        }
+        # 7. An image with policy matches gets a painted copy (A85); an image
+        # without matches gets null. Other kinds have no such field.
+        if result.kind == "image":
+            answer["redacted_image"] = (
+                _redacted_image(body, policy, tier2, redact_image_fn) if matches else None
+            )
+        return _json(200, answer, cors)
 
     # /scan
     # 5. Size of the whole JSON body.
@@ -247,7 +320,7 @@ def handle(
     text = payload["text"]
 
     # 7. Scan, then mask only the policy's categories (A46) with the A62 tokens.
-    matches = _policy_matches(text, policy)
+    matches = _policy_matches(text, policy, tier2)
     return _json(200, {
         "matches": count_by_category(matches),
         "masked_text": mask_text(text, matches),
@@ -268,6 +341,8 @@ class LocalScanHandler(BaseHTTPRequestHandler):
     extension_ids: frozenset[str] = frozenset()
     get_policy: Callable[[], dict | None] = staticmethod(lambda: None)
     file_text: FileTextFn | None = None
+    tier2: Tier2 | None = None
+    redact_image_fn: RedactImageFn | None = None
 
     def _respond(self) -> None:
         # Origin must appear exactly once (single_header, T9 review). Every other
@@ -278,20 +353,24 @@ class LocalScanHandler(BaseHTTPRequestHandler):
         if origin is not None:
             req_headers["Origin"] = origin
 
+        # A refused origin gets its 403 before the body is read (T9 review, T22a):
+        # we read nothing a caller we refuse sends. Its body is still on the socket,
+        # so the connection is closed instead of reused.
+        if not _origin_allowed(origin, set(self.extension_ids)):
+            self.close_connection = True
+            self._send(_error(403, "forbidden"))
+            return
+
         path = self.path.split("?", 1)[0]
         limit = MAX_FILE_BYTES if path == SCAN_FILE_PATH else MAX_TEXT_BYTES
         try:
             body = read_body(self.headers, self.rfile, limit)
         except BadRequest:
             # The body's end is unknown, so the connection can't carry another
-            # request. The origin is still checked first, as in handle(): a refused
-            # caller gets 403, an allowed one 400 with CORS (A76).
+            # request. The origin is already allowed (checked above): 400 with CORS (A76).
             self.close_connection = True
-            if _origin_allowed(origin, set(self.extension_ids)):
-                assert origin is not None
-                answer = _error(400, "bad request", {"Access-Control-Allow-Origin": origin})
-            else:
-                answer = _error(403, "forbidden")
+            assert origin is not None
+            answer = _error(400, "bad request", {"Access-Control-Allow-Origin": origin})
         except OSError:
             # Includes TimeoutError (A76 timeout) and a reset: the client is gone.
             # Close quietly, no traceback (T9 review).
@@ -306,6 +385,7 @@ class LocalScanHandler(BaseHTTPRequestHandler):
                     self.command, self.path, req_headers, body,
                     extension_ids=set(self.extension_ids), get_policy=self.get_policy,
                     file_text=self.file_text,  # type: ignore[arg-type]  # set by serve_localscan
+                    tier2=self.tier2, redact_image_fn=self.redact_image_fn,
                 )
             except Exception as exc:  # noqa: BLE001 - a bug must not kill the handler
                 # Only the class: the message could quote the request.
@@ -340,11 +420,14 @@ def serve_localscan(
     extension_ids: set[str],
     get_policy: Callable[[], dict | None],
     file_text: FileTextFn | None = None,
+    tier2: Tier2 | None = None,
+    redact_image_fn: RedactImageFn | None = None,
 ) -> ThreadingHTTPServer:
     """Start the scan API on 127.0.0.1:8897 in a background thread, like pac.serve_pac.
 
     get_policy is called on every request. file_text=None uses extract.files.file_text
-    (T12). The caller stops it with .shutdown(). Starting it is T15 (A67: not at all
+    (T12). tier2: the one Tier2 loaded at start (A80), or None for tier 1 only.
+    redact_image_fn=None uses extract.image_redact.redact_image_matches (A85). The caller stops it with .shutdown(). Starting it is T15 (A67: not at all
     when no extension id is given).
     """
     if file_text is None:
@@ -361,6 +444,8 @@ def serve_localscan(
         "extension_ids": frozenset(extension_ids),
         "get_policy": staticmethod(get_policy),
         "file_text": staticmethod(file_text),
+        "tier2": tier2,
+        "redact_image_fn": staticmethod(redact_image_fn) if redact_image_fn else None,
     })
 
     server = ThreadingHTTPServer((LOCALSCAN_HOST, LOCALSCAN_PORT), handler)
