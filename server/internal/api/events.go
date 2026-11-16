@@ -6,9 +6,11 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/contract"
+	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
 	"github.com/Dit-Commit/panopticon/server/internal/scoring"
 	"github.com/jackc/pgx/v5"
 )
@@ -34,6 +36,7 @@ type eventsResp struct {
 // event can't sink 49 good ones. Per event: validate → enrich (employee from the token's agent,
 // tool from the catalog) → score → INSERT ... ON CONFLICT DO NOTHING (resends are duplicates)
 // → alert if high or critical. Everything runs in one transaction per batch.
+// Over the agent's rate limit (requests or events), the whole batch gets a 429 + Retry-After.
 func (a *API) IngestEvents(w http.ResponseWriter, r *http.Request) {
 	s := sensorFrom(r.Context())
 	var batch []json.RawMessage
@@ -44,6 +47,16 @@ func (a *API) IngestEvents(w http.ResponseWriter, r *http.Request) {
 	if len(batch) == 0 || len(batch) > maxBatch {
 		writeError(w, http.StatusBadRequest, "send 1 to 50 events per batch")
 		return
+	}
+	// Rate limit: one request plus len(batch) events from this agent's buckets. The agent's
+	// outbox keeps a batch that gets a 429 and retries it with backoff, so nothing is lost.
+	if a.Limit != nil {
+		if ok, wait := a.Limit.Allow(s.ID, len(batch), time.Now()); !ok {
+			log.Printf("events: agent %s rate limited (%d events)", s.ID, len(batch))
+			w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
+			writeError(w, http.StatusTooManyRequests, "too many events from this agent; retry later")
+			return
+		}
 	}
 
 	ctx := r.Context()

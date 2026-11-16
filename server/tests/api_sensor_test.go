@@ -11,11 +11,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/api"
+	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
 )
 
 // ---------------------------------------------------------------- health
@@ -387,4 +389,47 @@ func TestIngestBatchShapeIs400(t *testing.T) {
 			t.Errorf("%s: %d %v, want 400 with error", name, code, er)
 		}
 	}
+}
+
+// Over the limit the whole batch is a 429 with Retry-After and nothing is stored; the agent's
+// outbox keeps the batch and resends it.
+func TestIngestRateLimitIs429(t *testing.T) {
+	e := newEnvWith(t, func(a *api.API) {
+		a.Limit = ratelimit.New(ratelimit.Config{RequestsPerMin: 1, RequestsBurst: 1, EventsPerMin: 1500, EventsBurst: 1000})
+	})
+	ag := e.registerAgent()
+	batch := exampleBatch(t, ag.AgentID)
+
+	if code, body := request(t, e.srv, "POST", "/api/events", ag.Token, batch[:2]); code != http.StatusOK {
+		t.Fatalf("first batch: %d %s", code, body)
+	}
+	req := httptest.NewRequest("POST", "/api/events", strings.NewReader(mustJSON(t, batch[2:])))
+	req.Header.Set("Authorization", "Bearer "+ag.Token)
+	rec := httptest.NewRecorder()
+	e.srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("second batch: %d %s, want 429", rec.Code, rec.Body)
+	}
+	sameKeys(t, "429 body", rec.Body.Bytes(), "error.json")
+	if ra := rec.Header().Get("Retry-After"); ra != "60" { // 1 request/min, bucket just emptied
+		t.Errorf("Retry-After %q, want 60", ra)
+	}
+	if n := e.scalar(`SELECT count(*) FROM events`); n != int64(2) {
+		t.Errorf("%v events stored, want 2 (the limited batch stores nothing)", n)
+	}
+
+	// another agent has its own budget
+	other := e.register(contractExample(t, "register-request.extension.json"))
+	if code, body := request(t, e.srv, "POST", "/api/events", other.Token, exampleBatch(t, other.AgentID)[:1]); code != http.StatusOK {
+		t.Errorf("other agent: %d %s", code, body)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

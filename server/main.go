@@ -12,6 +12,7 @@ import (
 
 	"github.com/Dit-Commit/panopticon/server/internal/api"
 	"github.com/Dit-Commit/panopticon/server/internal/db"
+	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
 )
 
 // The schema and the demo data are compiled into the binary, so the image needs no extra files
@@ -41,6 +42,11 @@ func main() {
 		log.Fatal("HASH_KEY must be 64 lowercase hex characters")
 	}
 
+	limits, err := ratelimit.FromEnv(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	pool, err := db.Connect(ctx, dbURL, 30*time.Second)
 	if err != nil {
 		log.Fatalf("db: %v", err)
@@ -60,7 +66,7 @@ func main() {
 		log.Print("db: demo seed checked")
 	}
 
-	a := &api.API{DB: pool, HashKey: hk, Version: version}
+	a := &api.API{DB: pool, HashKey: hk, Version: version, Limit: ratelimit.New(limits)}
 
 	log.Printf("listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, a.Routes()))

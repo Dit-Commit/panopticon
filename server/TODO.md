@@ -110,7 +110,9 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 
 ## P3 · Hardening and proposals (Wed 18)
 
-- [ ] Rate limit per agent on `/api/events` (429)
+- [x] Rate limit per agent on `/api/events` (429 + `Retry-After`): two token buckets per agent, requests
+      (60/min, burst 20) and events (1,500/min, burst 1,000), `RATE_LIMIT_*` env; in memory
+      (`internal/ratelimit`, golang.org/x/time/rate) → `tests/ratelimit_test.go`, `TestIngestRateLimitIs429`
 - [ ] Nightly retention: events 90 d, reviewed alerts 180 d (D9)
 - [ ] Alert webhook (`ALERT_WEBHOOK_URL`, 3 tries, pseudonymized)
 - [ ] Larger AI tool catalog (~100 tools) in a new migration
