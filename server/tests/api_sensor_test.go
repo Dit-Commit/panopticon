@@ -478,3 +478,17 @@ func TestRegisterEnrollmentCode(t *testing.T) {
 		t.Errorf("no ENROLL_CODE, code sent: %d, want 201", code)
 	}
 }
+
+// Agent T25 (A102): the demo's mock-ai container is a catalog tool, so the policy sends its
+// domain to the agent and the proxy watches traffic-gen's prompts.
+func TestMockAIInSensorDomainMap(t *testing.T) {
+	e := newEnv(t)
+	ag := e.registerAgent()
+	var eff struct {
+		AIToolDomains map[string][]string `json:"ai_tool_domains"`
+	}
+	e.do("GET", "/api/agents/"+ag.AgentID+"/policy", ag.Token, nil, &eff)
+	if d := eff.AIToolDomains["Mock AI"]; len(d) != 1 || d[0] != "mock-ai" {
+		t.Errorf("Mock AI domains %v, want [mock-ai]", d)
+	}
+}

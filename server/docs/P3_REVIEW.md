@@ -441,3 +441,23 @@ That is what the server does now.
 - **Side effect:** "Claude Code" events are now rated as Claude Code (medium, 20) instead of by
   domain as "Anthropic API" (high, 30). The contract's taint example scores 60 instead of 70
   (still high).
+
+## 16. MCP scoring aligned with the agent team (T24, A94–A97), and Mock AI (T25, A102)
+
+The agent team approved their own design for the MCP +20s the same evening, and the server
+follows it (I reviewed their contract draft, `contract/mcp-allowed-and-secret`):
+
+- **The agent decides**, and sends two optional booleans on `mcp`: `allowed` (false = not in the
+  policy's list) and `has_secret`. The server adds +20 for `allowed: false` and +20 for
+  `has_secret: true`; a missing flag adds nothing. Reason: their list holds **package names**, which
+  are in the command's arguments, and those never leave the laptop (A73). Section 15's server-side
+  matching on `mcp.name`/`mcp.target` and the `secret_in_config` field are gone.
+- `allowed_mcp_servers` is optional in the policy: **null or missing = the company keeps no list**
+  (the agent then leaves `allowed` out). Migration 009 turns 008's empty default list into "no list".
+  Lists are unique, at most 200 entries.
+- One addition to their draft, flagged to them: a `PUT` that leaves `allowed_mcp_servers` out keeps
+  the current list, so a Policies page that doesn't edit it can't wipe it.
+- The client's tool points stay (the doc's scoring table), with Claude Desktop, Claude Code and
+  VS Code in the catalog (008).
+- **Mock AI** (`mock-ai`) is a catalog tool (009), so the demo agent's proxy watches traffic-gen's
+  prompts to the mock-ai container (agent T25, A102). Unreviewed, so high.

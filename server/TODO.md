@@ -179,7 +179,8 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] D3 enrollment code (contract first): optional `ENROLL_CODE`; register needs `enroll_code` when set (401),
       constant-time compare, wrong codes limited per client IP (`ratelimit.Attempts`, shared with login)
       → `TestRegisterEnrollmentCode`, `TestAttempts`
-- [ ] Sensors send `enroll_code` (agent, extension, EDR): branches for their owners
+- [ ] Sensors send `enroll_code`: branches `agent/d3-enroll-code` (Evgenii) and `edr/d3-enroll-code` (Marios),
+      pushed, not merged. The extension isn't in the repo yet
 
 ## MCP servers and tier-2 categories (Mon 16, after P3)
 
@@ -189,11 +190,13 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] `person_name`, `phone`: weight 10 each; +10 once when a name comes with afm, amka, iban or credit_card → `TestScore`
 - [x] `GET /api/mcp-servers` (contract first): deduplicated by client + name + transport + target, employee and
       device counts, first/last seen; `?employee_id=`, `?client=` → `TestMCPServerEventsAndInventory`
-- [x] MCP scoring as in the doc (contract first; migration 008): base 10 + the client's tool points + 20 not in
-      `allowed_mcp_servers` (policy field, matched by `mcp.name` or `mcp.target`, editable per scope, PUT keeps it
-      when left out) + 20 `secret_in_config`. AI clients Claude Desktop, Claude Code (medium), VS Code (unreviewed)
+- [x] MCP scoring as in the doc, aligned with the agent team's T24 (A94–A97; migrations 008, 009): base 10 + the
+      client's tool points + 20 when `mcp.allowed` is false + 20 when `mcp.has_secret` is true (the agent decides
+      both). `allowed_mcp_servers` is an optional policy field (null = no list; PUT keeps it when left out). AI clients Claude Desktop, Claude Code (medium), VS Code (unreviewed)
       added to the catalog → `TestMCPPoints`, `TestMCPScoringAllowListAndSecret`, `TestPolicyAllowedMCPServersInheritAndOverride`
-- [ ] Agent: set `secret_in_config` in mcp events (branch for the agent team, see below)
+- [x] (agent team, T24) the agent sets `allowed`/`has_secret`; my earlier `secret_in_config` draft is dropped
+- [x] "Mock AI" (domain `mock-ai`) in the catalog for the demo services (agent T25, A102; migration 009)
+      → `TestMockAIInSensorDomainMap`
 - [x] (in the team doc) Tell the DB team: migration 003's comment lists `mcp` fields (command, package, env names, secret flag)
       that aren't in the contract (client, name, transport, target). Harmless (JSONB), but misleading.
 

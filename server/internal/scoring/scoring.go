@@ -93,18 +93,16 @@ func AccountToolPoints(account string, toolPoints int) int {
 	}
 }
 
-// MCPPoints are mcp_server's extra points (architecture doc): +20 when the server isn't in the
-// policy's allowed_mcp_servers (an entry matches the server's config name or its target), +20
-// when its config holds a secret.
-func MCPPoints(allowed []string, name, target string, secretInConfig bool) int {
-	p := 20
-	for _, a := range allowed {
-		if a == name || (target != "" && a == target) {
-			p = 0
-			break
-		}
+// MCPPoints are mcp_server's extra points (architecture doc; contract from agent T24): +20 when
+// the agent says the server isn't allowed (allowed false), +20 when its config holds a secret
+// (has_secret true). The agent decides both, because it compares package names that never leave
+// the laptop; a missing flag adds nothing.
+func MCPPoints(allowed, hasSecret *bool) int {
+	p := 0
+	if allowed != nil && !*allowed {
+		p += 20
 	}
-	if secretInConfig {
+	if hasSecret != nil && *hasSecret {
 		p += 20
 	}
 	return p
