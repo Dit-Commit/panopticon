@@ -12,6 +12,7 @@ contract/
 │  ├─ agent-event.schema.json   one event as a sensor sends it
 │  ├─ events-batch.schema.json  POST /api/events
 │  ├─ policy.schema.json        effective policy (sensors) + policy records (dashboard)
+│  ├─ alert-webhook.schema.json what the server POSTs to ALERT_WEBHOOK_URL (outbound)
 │  └─ dashboard.schema.json     everything else the React app reads
 ├─ examples/               one valid example per payload; also the dashboard's mock data
 └─ validate.py             checks every example against its schema
@@ -48,6 +49,7 @@ contract/
 | New endpoints: `POST/DELETE /api/policies`, `GET /api/departments`, `GET/PATCH /api/ai-tools`, `GET /api/health` | Per-department overrides, the AI tool inventory the brief asks for, the Docker healthcheck. |
 | `upload` and `local_ai` objects on events | The fields those event types need. |
 | `edr` in `sensor_kind`; event types `agent_detected`, `taint_flow`, `canary_touch`, `local_model`; optional `process_chain` and `evidence` (required on those four types) | The Linux EDR sensor (architecture doc, open decisions 17–18). It uses the same four calls. Base scores for the server: 25 / 40 / 60 / 10. |
+| `alert-webhook.schema.json` and `webhooks: alertCreated` in openapi.yaml | The server posts new high/critical alerts to `ALERT_WEBHOOK_URL` (SIEM or chat), pseudonymized. Outbound only: no sensor or dashboard change. |
 
 ## Decisions to agree today
 

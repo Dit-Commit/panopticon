@@ -40,6 +40,7 @@ CASES = {
     "departments.json":                ("dashboard.schema.json", "/$defs/department_list"),
     "health.json":                     ("dashboard.schema.json", "/$defs/health"),
     "error.json":                      ("common.schema.json", "/$defs/error"),
+    "alert-webhook.json":              ("alert-webhook.schema.json", ""),
 }
 # examples that are arrays of one schema each
 LISTS = {
