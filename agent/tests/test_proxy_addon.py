@@ -9,6 +9,7 @@ queued event against contract/schemas/agent-event.schema.json.
 All test values are published examples or made up.
 """
 import copy
+import gzip
 import json
 import logging
 import sys
@@ -24,6 +25,7 @@ from validate import validator_for  # noqa: E402
 
 import panopticon_agent.proxy_addon as proxy_addon  # noqa: E402
 from panopticon_agent.outbox import BATCH_WAIT, EventQueue  # noqa: E402
+from panopticon_agent.policy import decide  # noqa: E402
 from panopticon_agent.proxy_addon import (  # noqa: E402
     AI_ACCESS_EVERY,
     MAX_SCAN_BYTES,
@@ -310,29 +312,6 @@ def test_warn_mode_passes_and_reports_warned(tmp_path: Path):
     assert ev["event_type"] == "dlp_match"
     assert ev["action_taken"] == "warned"
     assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
-
-
-def test_redact_mode_blocks_until_t7(tmp_path: Path):
-    # A44: until T7 exists, mode="redact" blocks with 403 and reports action_taken="blocked"
-    clock = Clock()
-    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
-    sync = FakeSync(policy=make_policy(mode="redact"))
-    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
-
-    flow = request_flow(
-        "chatgpt.com",
-        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
-        content_type="application/json",
-    )
-    addon.request(flow)
-
-    assert flow.response is not None
-    assert flow.response.status_code == 403
-    events = drain_events(outbox, clock)
-    assert len(events) == 1
-    ev = events[0]
-    assert ev["event_type"] == "dlp_match"
-    assert ev["action_taken"] == "blocked"
 
 
 def test_category_not_in_policy_is_not_reported(tmp_path: Path):
@@ -869,4 +848,288 @@ def test_first_content_type_is_used(tmp_path: Path):
     assert len(events) == 1
     assert events[0]["event_type"] == "dlp_match"
     assert events[0]["dlp_matches"] == [{"category": "api_key", "count": 1}]
+
+
+# --- T7b: proxy redacts and tells the notifier (A61, A62, A70) ---------------
+
+
+def test_redact_mode_rewrites_json_body(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="redact"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    raw_text = flow.request.content.decode("utf-8")
+    parsed = json.loads(raw_text)
+    assert "[REDACTED:credit_card]" in parsed["prompt"]
+    assert "4111" not in raw_text
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["action_taken"] == "redacted"
+    assert ev["ai_tool"] == "Claude"
+    assert ev["domain"] == "claude.ai"
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_redact_mode_keeps_gzip(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="redact"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    plain = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=gzip.compress(plain),
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    assert flow.request.headers.get("content-encoding") == "gzip"
+    decoded = flow.request.get_content()
+    assert decoded is not None
+    assert b"[REDACTED:credit_card]" in decoded
+    assert b"4111" not in decoded
+
+
+def test_redact_mode_rewrites_form_body(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="redact"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body="q=card+4111+1111+1111+1111",
+        content_type="application/x-www-form-urlencoded",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    assert flow.request.text == "q=card+[REDACTED:credit_card]"
+
+
+def test_redact_leaves_other_categories(tmp_path: Path):
+    # A46: categories outside dlp_categories stay as they are in the rewritten body
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", dlp_categories=["credit_card"])
+    sync = FakeSync(policy=policy)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW} email {EMAIL}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    parsed = json.loads(flow.request.content.decode("utf-8"))
+    assert "[REDACTED:credit_card]" in parsed["prompt"]
+    assert "4111" not in parsed["prompt"]
+    assert EMAIL in parsed["prompt"]
+
+
+def test_redact_mode_clean_body_untouched(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="redact"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    raw_body = b'{"prompt":  "hello world"}\n'
+    flow = request_flow(
+        "claude.ai",
+        body=raw_body,
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    assert flow.request.raw_content == raw_body
+    assert outbox.pending_count() == 0
+
+
+def test_redact_not_possible_fail_closed_refuses(tmp_path: Path):
+    # A70 fixture: second digit JSON-escaped hides the card from redact_body
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="redact", fail_mode="closed"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    body = r'{"prompt": "4\u0031' + "1" * 14 + '"}'
+    flow = request_flow(
+        "claude.ai",
+        body=body,
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "blocked"
+
+
+def test_redact_not_possible_fail_open_passes(tmp_path: Path):
+    # A70 fixture with fail_mode="open": passes unchanged with scan_failed ai_access action
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", fail_mode="open")
+    sync = FakeSync(policy=policy)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    raw_bytes = (r'{"prompt": "4\u0031' + "1" * 14 + '"}').encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=raw_bytes,
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert flow.response is None
+    assert flow.request.raw_content == raw_bytes
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == decide(policy, "Claude", [], scan_failed=True)
+
+
+def test_notify_on_warn(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    calls: list[tuple[str, str, list[str]]] = []
+    sync = FakeSync(policy=make_policy(mode="warn"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        notify=lambda tool, action, cats: calls.append((tool, action, cats)),
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert calls == [("Claude", "warned", ["credit_card"])]
+
+
+def test_notify_on_block_and_redact(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    calls: list[tuple[str, str, list[str]]] = []
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        notify=lambda tool, action, cats: calls.append((tool, action, cats)),
+    )
+
+    addon.request(
+        request_flow(
+            "claude.ai",
+            body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+            content_type="application/json",
+        )
+    )
+    sync.policy = make_policy(mode="redact")
+    addon.request(
+        request_flow(
+            "claude.ai",
+            body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+            content_type="application/json",
+        )
+    )
+
+    assert calls == [
+        ("Claude", "blocked", ["credit_card"]),
+        ("Claude", "redacted", ["credit_card"]),
+    ]
+
+
+def test_notify_on_connect_block(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    calls: list[tuple[str, str, list[str]]] = []
+    sync = FakeSync(policy=make_policy())
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        notify=lambda tool, action, cats: calls.append((tool, action, cats)),
+    )
+
+    flow = connect_flow("chat.deepseek.com")
+    addon.http_connect(flow)
+
+    assert calls == [("DeepSeek", "blocked", [])]
+
+
+def test_no_notify_on_logged(tmp_path: Path):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    calls: list[tuple[str, str, list[str]]] = []
+    sync = FakeSync(policy=make_policy(mode="monitor"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        notify=lambda tool, action, cats: calls.append((tool, action, cats)),
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    addon.request(flow)
+
+    assert calls == []
+
+
+def test_notify_error_changes_nothing(tmp_path: Path, caplog):
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="warn"))
+
+    def bad_notify(_tool: str, _action: str, _categories: list[str]) -> None:
+        raise RuntimeError("notify boom")
+
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock, notify=bad_notify)
+
+    with caplog.at_level(logging.DEBUG):
+        flow = request_flow(
+            "claude.ai",
+            body=json.dumps({"prompt": f"secret prompt card {CARD_RAW}"}),
+            content_type="application/json",
+        )
+        addon.request(flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "warned"
+    assert "RuntimeError" in caplog.text
+    assert CARD_RAW not in caplog.text
+    assert CARD_DIGITS not in caplog.text
+    assert "secret prompt" not in caplog.text
 
