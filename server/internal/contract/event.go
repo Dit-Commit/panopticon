@@ -64,8 +64,11 @@ type MCP struct {
 	Name      *string `json:"name"`
 	Transport *string `json:"transport"`
 	Target    *string `json:"target"`
-	// optional: true when the agent found an api_key in the server's config entry (+20)
-	SecretInConfig *bool `json:"secret_in_config"`
+	// Optional flags the agent decides (agent T24, A94): allowed is false when the server isn't in
+	// the policy's allowed_mcp_servers (left out when there is no list); has_secret is true when
+	// its config entry holds a secret. Each adds 20 points; a missing flag adds nothing.
+	Allowed   *bool `json:"allowed"`
+	HasSecret *bool `json:"has_secret"`
 }
 
 type LocalAI struct {

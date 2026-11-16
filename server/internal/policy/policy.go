@@ -19,7 +19,7 @@ type Record struct {
 	DLPCategories       []string
 	CoachMessage        *string
 	ApprovedAlternative *string
-	AllowedMCPServers   []string // nil = inherit
+	AllowedMCPServers   []string // nil = inherit (on the default record: no list)
 }
 
 // Effective is contract policy.schema.json#/$defs/effective.
@@ -34,7 +34,7 @@ type Effective struct {
 	HeartbeatSeconds    int                 `json:"heartbeat_seconds"`
 	CoachMessage        string              `json:"coach_message"`
 	ApprovedAlternative *string             `json:"approved_alternative"`
-	AllowedMCPServers   []string            `json:"allowed_mcp_servers"`
+	AllowedMCPServers   []string            `json:"allowed_mcp_servers"` // null = the company keeps no list
 }
 
 // Resolve layers dept and emp (either may be nil) over def. def must be the full default
@@ -88,7 +88,6 @@ func Resolve(def Record, dept, emp *Record, toolDomains map[string][]string) Eff
 	e.AllowedAITools = nonNil(e.AllowedAITools)
 	e.BlockedAITools = nonNil(e.BlockedAITools)
 	e.DLPCategories = nonNil(e.DLPCategories)
-	e.AllowedMCPServers = nonNil(e.AllowedMCPServers)
 	for name, domains := range toolDomains {
 		if len(domains) > 0 {
 			e.AIToolDomains[name] = domains

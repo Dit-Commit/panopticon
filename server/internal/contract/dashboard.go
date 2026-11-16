@@ -93,10 +93,18 @@ func (f PolicyFields) validateValues() error {
 		return errors.New("approved_alternative must be 1-64 characters")
 	}
 	if v := f.AllowedMCPServers.Value; v != nil {
+		if len(*v) > 200 {
+			return errors.New("allowed_mcp_servers holds at most 200 entries")
+		}
+		seen := map[string]bool{}
 		for _, s := range *v {
 			if s == "" || utf8.RuneCountInString(s) > 253 {
 				return errors.New("allowed_mcp_servers items must be 1-253 characters")
 			}
+			if seen[s] {
+				return errors.New("allowed_mcp_servers has a duplicate entry")
+			}
+			seen[s] = true
 		}
 	}
 	return nil
