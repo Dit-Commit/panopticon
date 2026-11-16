@@ -1,5 +1,6 @@
 """T25: traffic-gen prompt corpus, outcome classification, metrics, and runner (demo/traffic-gen/gen.py)."""
 
+import http.client
 import importlib.util
 import json
 from pathlib import Path
@@ -128,3 +129,68 @@ def test_run_once_uses_injected_send() -> None:
     assert result["fn"] == 1
     assert result["precision"] == pytest.approx(1.0)
     assert result["recall"] == pytest.approx(0.5)
+
+
+def test_outcome_other_status_is_error() -> None:
+    # T25 fix round / A105: in block mode, only 403 and 200 are judged; other statuses (e.g. 502/404/500) return "error".
+    gen = _load_gen()
+    for status in (502, 404, 500):
+        assert gen.outcome(status, ["credit_card"], "block") == "error"
+        assert gen.outcome(status, [], "block") == "error"
+
+    assert gen.outcome(403, ["credit_card"], "block") == "tp"
+    assert gen.outcome(403, [], "block") == "fp"
+    assert gen.outcome(200, ["credit_card"], "block") == "fn"
+    assert gen.outcome(200, [], "block") == "tn"
+
+
+def test_run_once_counts_error_outcomes() -> None:
+    # T25 fix round: 502 responses for labelled and clean prompts count under errors without skewing tp/fp/tn/fn or metrics.
+    gen = _load_gen()
+    prompts = [
+        {"text": "tp-1", "expect": ["credit_card"]},
+        {"text": "tp-2", "expect": ["credit_card"]},
+        {"text": "tp-3", "expect": ["iban"]},
+        {"text": "fn-1", "expect": ["afm"]},
+        {"text": "fn-2", "expect": ["amka"]},
+        {"text": "fp-1", "expect": []},
+        {"text": "tn-1", "expect": []},
+        {"text": "err-labelled", "expect": ["credit_card"]},
+        {"text": "err-clean", "expect": []},
+    ]
+    statuses = {
+        "tp-1": 403,
+        "tp-2": 403,
+        "tp-3": 403,
+        "fn-1": 200,
+        "fn-2": 200,
+        "fp-1": 403,
+        "tn-1": 200,
+        "err-labelled": 502,
+        "err-clean": 502,
+    }
+
+    result = gen.run_once(prompts, lambda text: statuses[text], "block")
+
+    assert result["errors"] == 2
+    assert result["tp"] == 3
+    assert result["fp"] == 1
+    assert result["fn"] == 2
+    assert result["tn"] == 1
+    assert result["precision"] == pytest.approx(0.75)
+    assert result["recall"] == pytest.approx(0.6)
+
+
+def test_send_survives_bad_response() -> None:
+    # T25 fix round: send_through_proxy returns None instead of raising on http.client BadStatusLine or IncompleteRead.
+    gen = _load_gen()
+
+    class _FailingOpener:
+        def __init__(self, exc: BaseException) -> None:
+            self._exc = exc
+
+        def open(self, request: object, timeout: float | None = None) -> object:
+            raise self._exc
+
+    assert gen.send_through_proxy(_FailingOpener(http.client.BadStatusLine("x")), "hello") is None
+    assert gen.send_through_proxy(_FailingOpener(http.client.IncompleteRead(b"")), "hello") is None

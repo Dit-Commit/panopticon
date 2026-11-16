@@ -989,3 +989,10 @@ def test_proxy_options_never_insecure(tmp_path: Path) -> None:
     assert "ssl_insecure" not in build_agent(cfg_with).proxy_options()
 
 
+def test_empty_upstream_ca_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T25 fix round: --upstream-ca with an empty value is refused at parse time (like --extension-id "").
+    _isolate_home(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        parse_args(["--upstream-ca", ""])
+
+
