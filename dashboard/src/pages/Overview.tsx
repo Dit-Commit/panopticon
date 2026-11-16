@@ -105,7 +105,7 @@ function LiveFeed({ now }: { now: number }) {
               Lost connection, retrying… showing the last events received.
             </p>
           )}
-          <ol aria-live="polite" aria-label="Newest events" className="max-h-[640px] divide-y divide-line overflow-y-auto">
+          <ol aria-live="polite" aria-label="Newest events" tabIndex={0} className="max-h-[640px] divide-y divide-line overflow-y-auto">
             {feed.items.map((e) => (
               <EventRow key={e.event_id} event={e} fresh={feed.fresh.has(e.event_id)} now={now} />
             ))}

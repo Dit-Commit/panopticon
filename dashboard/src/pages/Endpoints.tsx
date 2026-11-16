@@ -1,4 +1,5 @@
 import { useSearchParams } from 'react-router-dom';
+import { ScrollBox } from '../components/ScrollBox';
 import { useAgents } from '../api/hooks';
 import { ENDPOINT_STATUSES, SENSOR_KINDS, type Endpoint, type EndpointStatus, type SensorKind } from '../api/schema';
 import { StatusBadge } from '../components/Badges';
@@ -92,7 +93,7 @@ export default function Endpoints() {
             </EmptyState>
           )
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollBox label="Sensors table">
             <table className="w-full min-w-[860px] text-left text-sm">
               <thead className="bg-surface-2 text-xs text-ink-3">
                 <tr>
@@ -109,7 +110,7 @@ export default function Endpoints() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollBox>
         )}
       </Card>
     </>
