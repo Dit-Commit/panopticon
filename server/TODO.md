@@ -114,7 +114,9 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [ ] Nightly retention: events 90 d, reviewed alerts 180 d (D9)
 - [ ] Alert webhook (`ALERT_WEBHOOK_URL`, 3 tries, pseudonymized)
 - [ ] Larger AI tool catalog (~100 tools) in a new migration
-- [ ] `HASH_KEY` out of `docker-compose.yaml` into `.env` / `.env.example` (rules: secrets only via .env)
+- [x] `HASH_KEY` out of `docker-compose.yaml` into `.env` / `.env.example` (rules: secrets only via .env).
+      Compose loads `.env.example` (public demo key, so a fresh clone works) then `.env` on top if present
+      → checked with `podman compose config`, with and without `.env`
 - [ ] `employees.risk_score` only changes at ingest, so it never decays as events age past 30 days:
       recompute it in the nightly job
 - [ ] Demo data: seeded sensors show online for ~90 s after `compose up`, then offline for good (nobody

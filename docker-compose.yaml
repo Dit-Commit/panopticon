@@ -17,10 +17,14 @@ services:
 
   server:
     build: ./server
+    # Settings and secrets (HASH_KEY, webhook, rate limits): .env.example has working demo
+    # values; a local .env (git-ignored) overrides them. See .env.example.
+    env_file:
+      - path: .env.example
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgres://sentinel:sentinel@db:5432/sentinel?sslmode=disable
-      HASH_KEY: 9670911603250151debb67a2bb0ff78800c0ec2e831b4881e56cca199ea03c33
-      SEED_DEMO: "true"
     ports:
       - "8080:8080"   # dev only (go run / curl); clients use :3000. Not published in the final compose
     depends_on:
