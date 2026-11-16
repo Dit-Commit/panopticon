@@ -525,6 +525,13 @@ Code-only (no new test): `__main__` uses public accessors instead of `pipeline._
 
 Code-only: τ's source says "unverified"; the detail formatter is "take edges while they fit, then `+N more`"; the docstring states the per-root memory bound ((|V|+1)² edges) and that τ is fitted in-sample (leave-one-scenario-out is the guard).
 
+**Wiring (after T38 lands on main; row approved by Marios Mon 16 ~22:50).** `pipeline.py` default detector factory builds `LineageDetector(cfg, model, root_of=self._enroll.root_of)` (E110, E116) when `config/lineage_model.json` exists; without it the sensor runs without lineage and logs one warning (a fresh clone must still start). Files: `edr/sentinel_edr/pipeline.py`, `edr/tests/test_pipeline.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_default_detectors_include_lineage` | default `Pipeline` with a lineage model on disk; an enrolled tree whose children are surprising, and an absorbed (merged) lower tree | lineage is built with enrollment's `root_of`; its finding reaches fusion; the merged tree's state follows the merge (E110) |
+| `test_missing_lineage_model_runs_without_lineage` | no model file | pipeline starts; no lineage findings; one warning logged |
+
 ## T39a: freeze responder (core; test list approved by Marios Mon 16)
 
 **Why.** E106: v1 only logs. On a near-certain trigger (`canary_touch`, `taint_flow`) and only when switched on, the sensor stops the agent's processes with `SIGSTOP`, so the judges see detection **and** containment. Honest limit for the slide: Tracee reports after the fact, so this stops what comes next, not the first leak.
