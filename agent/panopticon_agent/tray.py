@@ -8,15 +8,17 @@ Why notices are an OS command (A63, kept by A82): `osascript` (macOS) and
 `notify-send` (Linux) are already there, so nothing new is installed.
 
 The tray icon (A82) is separate: `TrayIcon` shows a small menu with the agent's
-status, the last action and Quit. It runs `pystray` on the main thread (moving
-mitmproxy off the main thread is T22). pystray is imported only inside
+status, the last action and Quit. It runs `pystray` on the main thread
+(mitmproxy runs in its own thread since T22b). pystray is imported only inside
 `TrayIcon.run()`, so a machine without it, or without a display, still runs
 the agent headless: `run()` then returns False instead of raising.
 
 The T20 fix round (A90, from the T20 review) tightened the edges: Quit calls
 `on_quit` once, `stop()` before `run()` builds no icon, the icon reference is
 dropped when `run()` ends, a "could not be scanned" notice carries no coach
-message, and the 30 s limit keys on (tool, action, reason).
+message, and the 30 s limit keys on (tool, action, reason). T22b closed the
+start race: a stop() that lands while pystray is starting is applied by the
+setup callback, once the icon can really be stopped.
 
 Layout: two pure functions, `message()` (the text) and `command_for()` (the
 command line), a thin `Notifier` that adds the 30 s limit and starts the
@@ -276,6 +278,11 @@ class TrayIcon:
         self._last = NO_ACTION_TEXT
         self._icon: Any = None
         self._stopped = False
+        # T22b: True once pystray's loop is running (our setup callback ran).
+        # Before that, pystray's Icon.stop() does nothing (pystray 0.19.5
+        # `_base.py`, Icon.stop: `if self._running: ...`; read, sure), so a
+        # stop() then must be left for _setup to apply.
+        self._running = False
         # A90 (T20 review): set by the first Quit click, so a second click
         # (or a click that lands while the icon is going away) does not call
         # on_quit again and start a second shutdown.
@@ -356,9 +363,9 @@ class TrayIcon:
                     return True
                 self._icon = icon
             # pystray docs (Icon.run): blocks until stop(); must be called on
-            # the main thread on macOS. No setup callback: the default one
-            # makes the icon visible.
-            icon.run()
+            # the main thread on macOS. setup runs in a pystray thread once
+            # the loop has started (`_base.py`, _start_setup; read, sure).
+            icon.run(setup=self._setup)
             return True
         except Exception as exc:  # ImportError, no display, backend errors
             # Class name only, like Notifier: the text could hold anything.
@@ -370,15 +377,33 @@ class TrayIcon:
             # skips icon.stop() instead of calling into a dead icon.
             with self._lock:
                 self._icon = None
+                self._running = False
+
+    def _setup(self, icon: Any) -> None:
+        """pystray's setup callback: show the icon, mark it running, and apply
+        a stop() that came while it was starting (T22b, T20 review).
+
+        A custom setup must set `visible` itself (pystray docs, Icon.run).
+        """
+        icon.visible = True
+        with self._lock:
+            self._running = True
+            stop_now = self._stopped
+        if stop_now:
+            self._stop_icon(icon)
 
     def stop(self) -> None:
         """Remove the icon and make run() return. Safe to call more than once,
-        and from SIGINT/SIGTERM handlers before run() has started."""
+        from any thread, before run() has started and while it is starting."""
         with self._lock:
             self._stopped = True
-            icon = self._icon
-        if icon is None:
+            icon = self._icon if self._running else None
+        if icon is None:  # not started yet: run() or _setup() sees _stopped
             return
+        self._stop_icon(icon)
+
+    @staticmethod
+    def _stop_icon(icon: Any) -> None:
         try:
             icon.stop()
         except Exception as exc:
