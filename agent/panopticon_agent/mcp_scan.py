@@ -14,6 +14,13 @@ Why it is built this way:
   file paths in "args". So an McpServer keeps four fields only: the client, the
   server's name, the transport and a target (the command's file name, or the URL
   host). Everything else is dropped while parsing and never stored, logged or sent.
+- A command with whitespace in it ("uvx --token=s3cret", "npx\n--secret") gets an
+  empty target (A73, from the T11c review): splitting it would mean guessing where the
+  program name ends, and a wrong guess could keep a scrap of an argument or a path.
+  The server is still reported, just without a target.
+- McpWatch keys on (client, name, target), not (client, name) (A73): Claude Code can
+  have a global "fs" and a project "fs" with different targets, and with the old key
+  they overwrote each other and showed up as "changed" on every scan.
 - Pure functions around one thin I/O layer (scan), like pac.py and policy.py.
 - The event shape is the **A64 proposal**, not yet in contract/. It is not validated
   against agent-event.schema.json, and nothing sends it until the contract change and
@@ -51,7 +58,8 @@ class McpServer:
     client: str     # "Claude Desktop", "Claude Code", "Cursor", "VS Code", "Windsurf"
     name: str       # the server's key in the config file
     transport: str  # "stdio", "http" or "sse"
-    target: str     # stdio: file name of the command ("npx"); http/sse: URL host only
+    target: str     # stdio: file name of the command ("npx"), "" if the command has
+                    # whitespace in it (A73); http/sse: URL host only
 
 
 def config_paths(system: str, home: Path, env: Mapping[str, str]) -> list[tuple[str, Path]]:
@@ -104,13 +112,23 @@ def config_paths(system: str, home: Path, env: Mapping[str, str]) -> list[tuple[
     return paths
 
 
-def _command_name(command: str) -> str:
+def _command_name(command: str) -> str | None:
     """The file name of a command: "/usr/local/bin/npx" -> "npx".
+
+    A command with any whitespace left after trimming the ends (space, tab, newline)
+    gives "" (A73). It may be a program plus arguments ("uvx --token=s3cret") or a
+    path with a space in it ("/Users/Jane Doe/bin/x"); we can't tell which, so we
+    keep nothing rather than a piece that might be an argument or part of a path.
+
+    None if there is no file name at all ("/usr/bin/"): not a usable command.
 
     Splits on both / and \\ so a Windows path works on any OS (Path would only
     split on this OS's separator).
     """
-    return re.split(r"[\\/]", command.strip())[-1]
+    command = command.strip()
+    if any(ch.isspace() for ch in command):
+        return ""
+    return re.split(r"[\\/]", command)[-1] or None
 
 
 def _url_host(url: str) -> str | None:
@@ -128,34 +146,44 @@ def _server(client: str, name: Any, entry: Any) -> McpServer | None:
     Reads only "type", "command" and "url". args, env, headers and the rest of the
     URL are never looked at.
     """
-    if not isinstance(name, str) or not isinstance(entry, dict):
+    # An empty name is skipped (T11c review): it can't be shown or told apart.
+    if not isinstance(name, str) or not name or not isinstance(entry, dict):
         return None
 
+    # An empty or blank "command" or "url" counts as not given (T11c review), so
+    # {"command": "", "url": ...} is an http server, not a broken stdio one.
     command = entry.get("command")
+    if not isinstance(command, str) or not command.strip():
+        command = None
     url = entry.get("url")
+    if not isinstance(url, str) or not url.strip():
+        url = None
     given = entry.get("type")
 
     # "type" if given and one we know; else stdio for a command, http for a url (card)
     if given in TRANSPORTS:
         transport = given
-    elif isinstance(command, str):
+    elif command is not None:
         transport = "stdio"
-    elif isinstance(url, str):
+    elif url is not None:
         transport = "http"
     else:
         return None
 
     if transport == "stdio":
-        if not isinstance(command, str):
+        if command is None:
             return None
+        # "" when the command has whitespace in it (A73): the server is still kept
         target = _command_name(command)
+        if target is None:
+            return None
     else:
-        if not isinstance(url, str):
+        if url is None:
             return None
         target = _url_host(url)
+        if not target:
+            return None
 
-    if not target:
-        return None
     return McpServer(client, name, transport, target)
 
 
@@ -217,16 +245,21 @@ class McpWatch:
     """Remembers the last scan, to report only what is new or changed."""
 
     def __init__(self) -> None:
-        self._last: dict[tuple[str, str], McpServer] = {}
+        self._last: dict[tuple[str, str, str], McpServer] = {}
 
     def changes(self, servers: list[McpServer]) -> list[McpServer]:
-        """Servers new or changed since the previous call, keyed by (client, name).
+        """Servers new or changed since the previous call, keyed by (client, name, target).
+
+        The key has the target in it (A73) so a global and a project server with the
+        same name are two servers, not one that flips every scan. A new target shows
+        up as a new key, so it is still reported; a changed transport is a change of
+        the same key.
 
         The previous call's list is replaced by this one, so a server that is removed
         and later added back is reported again.
         """
-        new = [s for s in servers if self._last.get((s.client, s.name)) != s]
-        self._last = {(s.client, s.name): s for s in servers}
+        new = [s for s in servers if self._last.get((s.client, s.name, s.target)) != s]
+        self._last = {(s.client, s.name, s.target): s for s in servers}
         return new
 
 
