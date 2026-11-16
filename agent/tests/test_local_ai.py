@@ -9,6 +9,7 @@ nothing depends on what is actually listening on this machine.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 
@@ -153,3 +154,76 @@ def test_local_ai_event_has_no_identity():
     )
     assert [e.message for e in VALIDATOR.iter_errors(event)] == []
     assert "sk-test" not in json.dumps(event)
+
+
+def test_list_listeners_falls_back_per_process(monkeypatch):
+    def deny(*args, **kwargs):
+        raise psutil.AccessDenied()
+
+    class FakeProcess:
+        def __init__(self, pid, name, cmdline, conns, deny_access=False):
+            self.pid = pid
+            self._name = name
+            self._cmdline = cmdline
+            self._conns = conns
+            self._deny_access = deny_access
+
+        def name(self):
+            if self._deny_access:
+                raise psutil.AccessDenied()
+            return self._name
+
+        def cmdline(self):
+            if self._deny_access:
+                raise psutil.AccessDenied()
+            return self._cmdline
+
+        def net_connections(self, kind="inet"):
+            if self._deny_access:
+                raise psutil.AccessDenied()
+            return self._conns
+
+    ollama_conn = SimpleNamespace(
+        status=psutil.CONN_LISTEN,
+        laddr=SimpleNamespace(ip="0.0.0.0", port=11434),
+        raddr=(),
+    )
+    denied_proc = FakeProcess(100, "", [], [], deny_access=True)
+    ollama_proc = FakeProcess(101, "ollama", ["ollama", "serve"], [ollama_conn])
+    procs = {100: denied_proc, 101: ollama_proc}
+
+    monkeypatch.setattr(psutil, "net_connections", deny)
+    monkeypatch.setattr(
+        psutil, "process_iter", lambda *args, **kwargs: [denied_proc, ollama_proc]
+    )
+    monkeypatch.setattr(psutil, "Process", lambda pid: procs[pid])
+
+    listeners = list_listeners()
+    assert len(listeners) == 1
+    assert listeners[0].ip == "0.0.0.0"
+    assert listeners[0].port == 11434
+    assert listeners[0].process == "ollama"
+    assert "ollama" in listeners[0].identity
+
+
+def test_underscore_name_matches():
+    listeners = [Listener("0.0.0.0", 11434, "ollama_serve", "ollama_serve")]
+    assert find_exposed(listeners) == [
+        Exposure(11434, "0.0.0.0", "Ollama", "ollama_serve"),
+    ]
+
+
+def test_process_cut_to_128():
+    exposure = Exposure(11434, "0.0.0.0", "Ollama", "o" * 300)
+    event = local_ai_event(
+        agent_id=AGENT_ID,
+        policy_version=POLICY_VERSION,
+        exposure=exposure,
+    )
+    assert len(event["process"]) == 128
+    assert [e.message for e in VALIDATOR.iter_errors(event)] == []
+
+
+def test_listener_repr_has_no_identity():
+    listener = Listener("0.0.0.0", 11434, "ollama", "ollama serve --api-key=sk-test")
+    assert "sk-test" not in repr(listener)
