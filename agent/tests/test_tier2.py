@@ -96,7 +96,7 @@ def test_other_entities_ignored() -> None:
 
 
 def test_greek_text_also_runs_el() -> None:
-    text = "Ο Γιώργος έστειλε μήνυμα"
+    text = "Please send the file to Ο Γιώργος today, thanks a lot"
     fake = _FakeAnalyzer()
     Tier2(analyzer=fake).scan(text)
     assert set(fake.languages) == {"en", "el"}
