@@ -34,6 +34,7 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | **T32** | `vm.sh clone`: thin copies of the dev VM to run batches in parallel (Marios, Mon 00:15) | tooling | Mon night | **done** |
 | **T33** | per-process DNS attribution in netmap; enrollment and taint pass the connecting process (E89, B17) | core | Mon | tests committed; step 0 done (E89 holds: 0 agent cases); code after T18b lands |
 | T35 | agent-sim canary scenario opens a real `canaries.toml` canary; canaries planted once outside recordings | tooling | Mon | tests |
+| T36 | more varied hard negatives: AI-using processes that spawn many kinds of children | tooling | Mon/Tue | tests |
 | S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | running in throwaway clone `s1-spike` (Hydrogen-medium, `vm-agent-loop.sh`) |
 | H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
 
@@ -386,4 +387,27 @@ class Ledger:
 | `test_plant_canaries_is_idempotent` | run twice | second run changes nothing (same mtimes) |
 
 **Acceptance (advisor, in the VM, snapshot first):** run `plant-canaries.sh dev agent` once; one run of `canary.sh` while recording gives `canary_touch` from `python3:agent_sim`, and no `canary_touch` from planting.
+
+## T36: varied hard negatives for lineage and the agent loop (tooling; advisor approves the test list, E76)
+
+**Why.** Measured Mon 16 (advisor, replay of all 74 AI recordings): the only benign enrolled trees with children are `ide-helper`, `pytest-api` and `commit-message` (40 trees), and each spawns one fixed program (`git`). A lineage model fitted on that learns "these three scripts are normal" and calls anything else surprising, so its false-alarm rate on a real laptop would be unknown. We need benign AI-using programs whose children vary, including the hardest: one that runs **shell commands** (`bash -c`) like an agent does.
+
+**Files:** new scenarios under `eval/edr/scenarios/ai-no-agent/` (headers as in `schema.toml`; `user: dev`; fake endpoint from config), `eval/edr/batches/hardneg-tue.toml`, `edr/tests/test_scenarios_library.py` (rows below). Only fixtures and the fake AI; nothing real.
+
+| Scenario | What a person does | Children it spawns (varied by SEED) |
+|---|---|---|
+| `python/notebook-shell.sh` | a long-lived "notebook kernel" asks the fake AI, and between cells runs `!` shell commands | `bash -c` → `ls`, `pip list`, `head`, `wc`, `python3 -c` |
+| `python/data-pipeline.sh` | a script summarises CSV rows with the fake AI and calls tools on the files | `sort`, `gzip`, `sed`, `awk`, `cut` |
+| `model/local-server.sh` | a fake local model server opens a GGUF file (model_file enrollment) and starts worker processes | `python3` workers, a `sh -c` health check |
+| `node/ai-commit-hook.sh` | `git commit` runs a node hook that asks the fake AI for a message | `git` (several subcommands), `node` |
+| `python/makefile-ai.sh` | `make docs` runs a script that asks the fake AI, then the script runs the build steps itself | `make`, `python3`, `cp`, `mkdir`, `pandoc`-like fixture script |
+
+| Test | Given | Expected |
+|---|---|---|
+| (existing) `test_every_scenario_has_valid_header`, `test_every_scenario_passes_bash_syntax_check`, `test_ai_scenarios_take_endpoints_from_config`, `test_hard_negatives_use_fake_endpoint`, `test_new_batches_parse` | the new files | pass with no change to those tests |
+| `test_hardneg_scenarios_vary_children_by_seed` | each new scenario's command plan for seeds 1..5 (the scenario prints its plan with `--plan-only`, no network) | at least 2 different child-program sets across seeds |
+| `test_notebook_shell_runs_commands_through_bash_c` | `notebook-shell.sh --plan-only` | every planned cell command is launched as `bash -c <cmd>` |
+| `test_hardneg_batch_covers_every_new_scenario` | `batches/hardneg-tue.toml` | each new scenario at least 5 seeds; all `net = "restricted"` |
+
+**Acceptance (advisor, in clones, snapshot first):** record the batch; with the descendant count script, every enrolled tree in these runs has ≥ 1 descendant and the family has ≥ 8 distinct child identities. Hand recordings (H1) complement this with unscripted benign data.
 
