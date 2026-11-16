@@ -508,6 +508,22 @@ Code-only (no new test): `__main__` uses public accessors instead of `pipeline._
 | `test_weight_from_wilson_bounds` | 7/7 positives, 0/13 negatives | w ≈ 1.49 bits (TPR_lower ≈ 0.65, FPR_upper ≈ 0.23) |
 | `test_leave_one_scenario_out_reports_each_scenario` | 3 benign scenarios | one false-alarm rate per held-out scenario |
 
+**Fix round (Mon 16 evening, after the Claude review of 8093f1a; E109, E110). Test rows awaiting Marios's approval.**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_other_counts_distinct_raw_identities` (E109) | vocabulary {node, shell, git}; an enrolled tree runs `shell→curl`, `shell→nc`, `shell→base64` | 3 distinct edges for the count (bits as `other`); one finding when each exceeds τ |
+| `test_other_raw_identities_capped` (E109) | 10 different programs under `other` in one tree | at most `min_edges` raw identities stored per root; still one finding |
+| `test_merge_moves_lineage_state` (E110) | lower root 2 surprising edges, higher root 2 others; merge | one finding for the merged root |
+| `test_merge_does_not_realarm` (E110) | lower root already alarmed; merge; more edges in the higher root | no second finding |
+| `test_detail_uses_card_wording` | 3 surprising edges | detail = "started 3 kinds of program AI clients don't normally start: …", ≤ 120 chars, `+N more` when cut |
+| `test_fit_tool_reports_weight` | a fit dir (benign + ai-no-agent) and a tune dir with agent and non-agent runs | report includes `wilson_weight` from the tune split's tree-level TPR/FPR |
+| `test_leave_one_scenario_out_counts_trees` | a held-out recording with 5 enrolled trees, 1 alarmed | rate 1/5 for that recording's trees, not 1/1 |
+| `test_missing_scenario_is_an_error` | a meta file with neither `scenario` nor `family` | `ValueError` naming the file (no silent leave-one-recording-out) |
+| `test_program_named_other_is_safe` | a benign process whose identity is `other` | fit completes; it counts in the `other` bucket |
+
+Code-only: τ's source says "unverified"; the detail formatter is "take edges while they fit, then `+N more`"; the docstring states the per-root memory bound ((|V|+1)² edges) and that τ is fitted in-sample (leave-one-scenario-out is the guard).
+
 ## T39a: freeze responder (core; test list approved by Marios Mon 16)
 
 **Why.** E106: v1 only logs. On a near-certain trigger (`canary_touch`, `taint_flow`) and only when switched on, the sensor stops the agent's processes with `SIGSTOP`, so the judges see detection **and** containment. Honest limit for the slide: Tracee reports after the fact, so this stops what comes next, not the first leak.
