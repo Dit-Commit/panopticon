@@ -26,6 +26,10 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 
 **Quota:** Argon 0% until Sun 22. Hydrogen ~30% week (Sat 21): implementers only. Claude: 5-hour window resets 21:00, week resets Tue 01:59. **Fable draws from the general Claude pool** (not free) and is only available until 23:59 Mon. Plan: from 21:00/02:00 Claude implements + reviews, Hydrogen reviews Claude's code.
 
+**Session 7 (Mon 16 evening, advisor) added:** E116-E118, Q-70. T38 fix round done (de5da2c, 23/23) + wiring rows on card (after landing). T40 done (e31ca63, 76/76, real Ollama enrolls). T42 tests 0504d4d, **t42-impl running** (will conflict with T30 in `__main__.py`: small). Lineage preview fit (scratchpad, unreviewed code + T26 split): 16 enrolled edges, τ≈6 bits; LOSO alarms on makefile-ai 1.0, notebook-shell 0.83; agent trees 2/37 (agy 2/5, agent-sim 0/32), non-agent 0/39 → weight 0. `tune_weight` crashes on a tune dir with no negatives (T38 review). **Quizzes deferred by Marios until after Fri 20: keep writing Q&A into JUDGE-QA.md; don't block landing on them, still ask before landing.**
+
+**After 01:59 (week resets), in order:** Claude reviews T30 re-review → T25 + VM acceptance; T26 (apply E118 in the fix round); T40; T38 (+ wiring task); T36. Then Claude Code batch (Haiku mostly + 2 Sonnet, agy tasks; Claude Code still logged in in base VM) for Q-70. Copilot CLI: when Marios has access, install in base VM, he logs in, snapshot, 3 probes with today's sensor. T39a ready to land when Marios says.
+
 **Waiting on the team (Marios):** E97 `include:` line: teammate confirmed Mon 16 20:40, they add it to the root compose (verify on origin before T25 acceptance); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
 
 ## Quota (check, don't guess)
