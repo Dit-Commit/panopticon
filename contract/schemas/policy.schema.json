@@ -28,8 +28,18 @@
         "approved_alternative": {
           "description": "OPEN: the sanctioned tool to suggest instead, such as Microsoft Copilot. null for none.",
           "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }]
+        },
+        "allowed_mcp_servers": {
+          "description": "Optional. The MCP servers employees may use: each entry is a server's name in the client's config file, the host of its URL, or its package name (\"@modelcontextprotocol/server-filesystem\"). Compared in lower case, exact. Missing or null: the company keeps no list, and sensors leave mcp.allowed out. An empty list allows none.",
+          "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }]
         }
       }
+    },
+    "mcp_server_list": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 200,
+      "items": { "type": "string", "minLength": 1, "maxLength": 253 }
     },
     "record": {
       "type": "object",
@@ -50,7 +60,8 @@
         "blocked_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
         "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
         "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
-        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] }
+        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] },
+        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] }
       },
       "allOf": [
         {
@@ -83,11 +94,12 @@
         "blocked_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
         "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
         "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
-        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] }
+        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] },
+        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] }
       }
     },
     "update_request": {
-      "description": "PUT /api/policies/{id} — send every editable field. Send expected_version so two people editing at once don't overwrite each other (409 on mismatch).",
+      "description": "PUT /api/policies/{id} — send every editable field (allowed_mcp_servers may be left out: the server then keeps its current value, so a page that doesn't edit it can't wipe it). Send expected_version so two people editing at once don't overwrite each other (409 on mismatch).",
       "type": "object",
       "additionalProperties": false,
       "required": ["expected_version", "mode", "fail_mode", "allowed_ai_tools", "blocked_ai_tools", "dlp_categories", "coach_message"],
@@ -99,7 +111,8 @@
         "blocked_ai_tools": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/ai_tool_name" } }, { "type": "null" }] },
         "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
         "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
-        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] }
+        "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] },
+        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] }
       }
     }
   }

@@ -3,6 +3,8 @@ package tests
 // P1 · Scoring (internal/scoring). Pure, no database.
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Dit-Commit/panopticon/server/internal/scoring"
@@ -60,7 +62,14 @@ func TestScore(t *testing.T) {
 		{"IBAN + email into medium tool", "dlp_match", claude, []string{"iban", "email"}, 60, "high"},
 		{"card + email into medium tool", "dlp_match", claude, []string{"credit_card", "email"}, 70, "high"},
 		{"email into sanctioned tool", "dlp_match", copilot, []string{"email"}, 10, "low"},
-		{"unknown category weighs 0", "dlp_match", chatgpt, []string{"person_name"}, 30, "medium"},
+		{"unknown category weighs 0", "dlp_match", chatgpt, []string{"national_id"}, 30, "medium"},
+		{"name into ChatGPT", "dlp_match", chatgpt, []string{"person_name"}, 40, "medium"},
+		{"phone + email into ChatGPT", "dlp_match", chatgpt, []string{"phone", "email"}, 45, "medium"},
+		{"name next to an IBAN: +5 extra, +10 name bonus", "dlp_match", chatgpt, []string{"person_name", "iban"}, 80, "critical"},
+		{"name next to an AFM", "dlp_match", claude, []string{"person_name", "afm"}, 75, "critical"},
+		{"name + phone: no bonus (not identifying data)", "dlp_match", chatgpt, []string{"person_name", "phone"}, 45, "medium"},
+		{"bonus counts once", "dlp_match", chatgpt, []string{"person_name", "iban", "credit_card"}, 95, "critical"},
+		{"MCP server found (tool points 0 at ingest)", "mcp_server", noTool, nil, 10, "low"},
 		{"taint flow to medium tool", "taint_flow", claude, nil, 60, "high"},
 		{"taint flow by unknown tool (Claude Code)", "taint_flow", unknown, nil, 70, "high"},
 		{"canary touched by high-risk tool", "canary_touch", chatgpt, nil, 90, "critical"},
@@ -132,6 +141,57 @@ func TestLookup(t *testing.T) {
 	for _, c := range cases {
 		if got := scoring.Lookup(catalog, c.tool, c.domain); got != c.want {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRateTool(t *testing.T) {
+	yes, no := true, false
+	eea, us := "eea", "us"
+	d0, d30, d31 := 0, 30, 31
+	cases := []struct {
+		name    string
+		attrs   scoring.ToolAttrs
+		rating  string
+		reasons string
+	}{
+		{"all safe", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &eea, RetentionDays: &d30}, "low", ""},
+		{"zero retention", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &eea, RetentionDays: &d0}, "low", ""},
+		{"retention 31", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &eea, RetentionDays: &d31}, "medium", "retention_over_30_days:5"},
+		{"outside EEA", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &us, RetentionDays: &d30}, "medium", "outside_eea:10"},
+		{"trains", scoring.ToolAttrs{TrainsOnData: &yes, DataRegion: &eea, RetentionDays: &d30}, "medium", "trains_on_data:15"},
+		{"US + retention", scoring.ToolAttrs{TrainsOnData: &no, DataRegion: &us, RetentionDays: nil}, "medium", "outside_eea:10 retention_unknown:5"},
+		{"trains + outside", scoring.ToolAttrs{TrainsOnData: &yes, DataRegion: &us, RetentionDays: &d30}, "high", "trains_on_data:15 outside_eea:10"},
+		{"all unknown", scoring.ToolAttrs{}, "high", "trains_on_data_unknown:15 region_unknown:10 retention_unknown:5"},
+		{"worst", scoring.ToolAttrs{TrainsOnData: &yes, DataRegion: &us, RetentionDays: &d31}, "high", "trains_on_data:15 outside_eea:10 retention_over_30_days:5"},
+	}
+	for _, c := range cases {
+		rating, reasons := scoring.RateTool(c.attrs)
+		var got []string
+		for _, r := range reasons {
+			got = append(got, fmt.Sprintf("%s:%d", r.Reason, r.Points))
+		}
+		if rating != c.rating || strings.Join(got, " ") != c.reasons {
+			t.Errorf("%s: %s %v, want %s [%s]", c.name, rating, got, c.rating, c.reasons)
+		}
+		if reasons == nil {
+			t.Errorf("%s: reasons is nil; the contract wants [] for none", c.name)
+		}
+	}
+}
+
+func TestAccountToolPoints(t *testing.T) {
+	for _, c := range []struct {
+		account    string
+		tool, want int
+	}{
+		{"", 30, 30}, {"unknown", 20, 20}, // not reported or unknown: the tool decides
+		{"corporate", 30, 0}, {"corporate", 0, 0}, // company tenant counts as sanctioned
+		{"personal", 0, 20}, {"personal", 10, 20}, {"personal", 30, 30}, // at least 20
+		{"anonymous", 0, 30}, {"anonymous", 10, 30},
+	} {
+		if got := scoring.AccountToolPoints(c.account, c.tool); got != c.want {
+			t.Errorf("AccountToolPoints(%q, %d) = %d, want %d", c.account, c.tool, got, c.want)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
+	"github.com/Dit-Commit/panopticon/server/internal/scoring"
 )
 
 var t0 = time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
@@ -109,6 +110,49 @@ func TestRateLimitConfigFromEnv(t *testing.T) {
 	} {
 		if _, err := ratelimit.FromEnv(env(m)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestAttempts(t *testing.T) {
+	a := ratelimit.NewAttempts()
+	for i := range 5 {
+		if !a.Allowed("k", t0) {
+			t.Fatalf("attempt %d refused", i+1)
+		}
+		a.Fail("k", t0)
+	}
+	if a.Allowed("k", t0) {
+		t.Fatal("6th attempt allowed")
+	}
+	if !a.Allowed("other", t0) {
+		t.Error("another key is limited too")
+	}
+	if !a.Allowed("k", t0.Add(12*time.Second)) {
+		t.Error("12 s later still refused")
+	}
+	a.Reset("k")
+	if !a.Allowed("k", t0) {
+		t.Error("refused after Reset")
+	}
+}
+
+func TestMCPPoints(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		name               string
+		allowed, hasSecret *bool
+		want               int
+	}{
+		{"no flags (old agents, or no list)", nil, nil, 0},
+		{"allowed, no secret", &yes, &no, 0},
+		{"not allowed", &no, nil, 20},
+		{"secret", nil, &yes, 20},
+		{"not allowed + secret", &no, &yes, 40},
+		{"allowed + secret", &yes, &yes, 20},
+	} {
+		if got := scoring.MCPPoints(c.allowed, c.hasSecret); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}
 }

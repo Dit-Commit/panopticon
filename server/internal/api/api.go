@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Dit-Commit/panopticon/server/internal/auth"
 	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
 	"github.com/Dit-Commit/panopticon/server/internal/webhook"
 	"github.com/go-chi/chi/v5"
@@ -21,6 +22,17 @@ type API struct {
 	Version string
 	Limit   *ratelimit.Limiter // per-agent cap on POST /api/events; nil = no limit
 	Webhook *webhook.Sender    // new high/critical alerts go here; nil = ALERT_WEBHOOK_URL unset
+	Auth    *auth.Auth         // dashboard login (D4); nil = DASHBOARD_LOGIN off
+
+	// enrollCode (D3): when set, register needs it. Set through SetEnrollCode.
+	enrollCode     string
+	enrollFailures *ratelimit.Attempts
+}
+
+// SetEnrollCode turns on the enrollment check (D3) with code ("" = off).
+func (a *API) SetEnrollCode(code string) {
+	a.enrollCode = code
+	a.enrollFailures = ratelimit.NewAttempts()
 }
 
 // maxBody caps sensor request bodies. 50 events with 160-character snippets fit easily.
@@ -82,7 +94,20 @@ func (a *API) Routes() http.Handler {
 		r.Post("/api/events", a.IngestEvents)
 	})
 
-	// dashboard API: no login yet (contract decision D4 is open)
+	// dashboard login (D4): open routes; Session itself answers 401 when login is on and nobody is signed in
+	r.Post("/api/login", a.Login)
+	r.Post("/api/logout", a.Logout)
+	r.Get("/api/session", a.Session)
+
+	// dashboard API: behind DashboardAuth, which lets everything through while login is off
+	r.Group(func(r chi.Router) {
+		r.Use(a.DashboardAuth)
+		a.dashboardRoutes(r)
+	})
+	return r
+}
+
+func (a *API) dashboardRoutes(r chi.Router) {
 	r.Get("/api/overview", a.Overview)
 	r.Get("/api/events", a.ListEvents)
 	r.Get("/api/events/{event_id}", a.GetEvent)
@@ -101,5 +126,6 @@ func (a *API) Routes() http.Handler {
 	r.Patch("/api/ai-tools/{name}", a.UpdateAITool)
 	r.Get("/api/analytics/timeseries", a.Timeseries)
 	r.Get("/api/analytics/breakdown", a.Breakdown)
-	return r
+	r.Post("/api/employees/{employee_id}/reveal", a.RevealEmployee)
+	r.Get("/api/mcp-servers", a.ListMCPServers)
 }

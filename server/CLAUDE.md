@@ -17,9 +17,11 @@ Work list and schedule: `server/TODO.md`. Keep it up to date as items land.
 ## Layout
 
 ```
-main.go                 env config, migrate, optional seed, serve api.Routes()
+main.go                 env config, migrate, optional seed, jobs, serve api.Routes()
+cmd/hashpw/             bcrypt hash for a DASHBOARD_USERS entry (password on stdin)
 internal/api/           HTTP handlers, one file per resource; api.go has Routes() and helpers
   auth.go               SensorAuth middleware (bearer token → agents row)
+  session.go            dashboard login (D4): DashboardAuth, login/logout/session, reveal, pseudonym helpers
   events.go             POST /api/events: the ingest transaction
   dash_*.go             dashboard API (events + CSV, overview + endpoints, alerts, policies, people + tools, analytics)
 internal/contract/      request types + validation for sensor and dashboard bodies, mirroring contract/schemas (pure)
@@ -27,7 +29,9 @@ internal/dashboard/     dashboard query logic: filters, cursors, SQL WHERE, buck
 internal/scoring/       risk score + severity + employee risk + catalog lookup (pure)
 internal/policy/        effective policy from default/department/employee records (pure)
 internal/ratelimit/     per-agent token buckets for POST /api/events (pure, fake clock in tests)
-internal/jobs/          nightly retention + employee risk recompute (at startup, then 03:00 Athens)
+internal/jobs/          nightly retention + employee risk recompute (at startup, then 03:00 Athens); silent sensors (every minute)
+internal/auth/          dashboard users (bcrypt), in-memory sessions, failed-login limit (pure but bcrypt)
+internal/privacy/       employee pseudonym emp-xxxx (webhook + dashboard with login on)
 internal/webhook/       alert webhook: body, pseudonym, signature (pure) + background sender with 3 tries
 internal/db/            embedded migration runner + demo seed loader
 internal/dbtest/        fresh migrated DB per test (needs TEST_DATABASE_URL)
@@ -67,7 +71,7 @@ podman compose logs -f server
 - **Every test lives in `server/tests/`** (package `tests`), not next to the code. One file per area:
   `scoring_test.go`, `policy_test.go`, `contract_test.go`, `contract_dashboard_test.go`, `dashboard_test.go`,
   `ratelimit_test.go` (pure); `db_test.go`, `api_sensor_test.go`, `api_dashboard_test.go`, `jobs_test.go`
-  (need Postgres); `webhook_test.go` (both: a local httptest receiver, plus one ingest test). New areas get a new file.
+  (need Postgres); `webhook_test.go`, `auth_test.go` (both pure and Postgres). New areas get a new file.
 - **Every TODO item lands with its tests.** Add them in the same change; the TODO line names the file.
 - Tests see only exported APIs: pure packages directly, HTTP through `api.Routes()`. If logic is worth
   testing on its own, put it in a pure exported package (like `internal/contract`), don't export handler internals.
@@ -80,10 +84,14 @@ podman compose logs -f server
 
 ## Conventions
 
-- Go 1.26, chi router, pgx/v5 pool, golang.org/x/time/rate. No ORM. New dependencies: ask first.
+- Go 1.26, chi router, pgx/v5 pool, golang.org/x/time/rate, golang.org/x/crypto/bcrypt. No ORM. New dependencies: ask first.
 - Errors: `writeError(w, status, msg)` → `{"error": "..."}`. Log the cause server-side, keep 500s generic.
 - Timestamps out: UTC RFC 3339 ending in `Z`. "Today" and chart buckets: Europe/Athens (D8).
 - Never log tokens, the hash key, snippets or request bodies.
 - SQL values always go through `dashboard.Args` / `$n` placeholders, never into the SQL text.
+- Any new response field with an employee's name or identity must go through `a.pseudoName` /
+  `privacy.Pseudonym` when login is on (`a.pseudonymous(ctx)`); `TestDashboardLoginOnPseudonymsAndReveal` lists the routes.
+- Editing hand-formatted contract JSON (`common.schema.json`, `agent-event.schema.json`, examples): text edits,
+  not `json.dump`, so the diff shows only the change.
 - Scoring, policy resolution and payload validation are pure functions with table-driven tests; handlers stay thin.
 - Commit on a branch, small commits; don't push or merge unless asked.

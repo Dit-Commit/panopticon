@@ -42,6 +42,9 @@ CASES = {
     "health.json":                     ("dashboard.schema.json", "/$defs/health"),
     "error.json":                      ("common.schema.json", "/$defs/error"),
     "alert-webhook.json":              ("alert-webhook.schema.json", ""),
+    "login-request.json":              ("dashboard.schema.json", "/$defs/login_request"),
+    "session.json":                    ("dashboard.schema.json", "/$defs/session"),
+    "employee-reveal.json":            ("dashboard.schema.json", "/$defs/employee_reveal"),
 }
 # examples that are arrays of one schema each
 LISTS = {
@@ -49,6 +52,7 @@ LISTS = {
     "employees.json": ("dashboard.schema.json", "/$defs/employee"),
     "agents.json":    ("dashboard.schema.json", "/$defs/endpoint"),
     "ai-tools.json":  ("dashboard.schema.json", "/$defs/ai_tool"),
+    "mcp-servers.json": ("dashboard.schema.json", "/$defs/mcp_server"),
 }
 
 

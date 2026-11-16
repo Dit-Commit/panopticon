@@ -5,10 +5,16 @@ package tests
 
 import (
 	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
+	"github.com/Dit-Commit/panopticon/server/internal/db"
+	"github.com/Dit-Commit/panopticon/server/internal/dbtest"
 	"github.com/Dit-Commit/panopticon/server/internal/jobs"
 )
 
@@ -155,5 +161,174 @@ func TestRunNightlyOnSeedData(t *testing.T) {
 	jobs.RunNightly(context.Background(), e.pool, time.Now())
 	if n := e.scalar(`SELECT count(*) FROM events`); n != int64(5) {
 		t.Errorf("%v events after the nightly run, want the 5 fresh ones", n)
+	}
+}
+
+// One sensor_silent event (high alert) per silence, for an extension or EDR sensor that went
+// quiet while the laptop's agent is online; cleared when the sensor reports again.
+func TestSilentSensors(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	agent := e.registerAgent() // FIN-LAPTOP-07, Test Person
+	ext := e.register(`{"kind":"extension","hostname":"browser-1","os":"windows","os_version":"","agent_version":"0.1.0","os_user":"test@example.com","browser":"chrome"}`)
+	edr := e.register(`{"kind":"edr","hostname":"FIN-LAPTOP-07","os":"linux","os_version":"x","agent_version":"0.1.0","os_user":"mpapadopoulou"}`)
+	lone := e.register(`{"kind":"edr","hostname":"OTHER-HOST","os":"linux","os_version":"x","agent_version":"0.1.0","os_user":"someone"}`)
+	now := time.Now().UTC()
+	seen := func(id string, ago time.Duration) {
+		if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $2 WHERE id = $1`, id, now.Add(-ago)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen(agent.AgentID, time.Minute)   // agent online
+	seen(ext.AgentID, 11*time.Minute)  // extension quiet > 10 min → silent
+	seen(edr.AgentID, 11*time.Minute)  // EDR on the agent's host quiet → silent
+	seen(lone.AgentID, 30*time.Minute) // EDR on a host with no agent online → not reported
+
+	alerts, err := jobs.SilentSensors(ctx, e.pool, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 2 {
+		t.Fatalf("%d alerts, want 2 (extension + EDR)", len(alerts))
+	}
+	for _, a := range alerts {
+		if a.EventType != "sensor_silent" || a.RiskScore != 50 || a.Severity != "high" {
+			t.Errorf("alert %+v, want sensor_silent 50 high", a)
+		}
+	}
+	var n int
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM events e JOIN alerts a USING (event_id)
+		WHERE e.event_type = 'sensor_silent' AND e.agent_id IN ($1, $2)`, ext.AgentID, edr.AgentID).Scan(&n)
+	if n != 2 {
+		t.Errorf("%d sensor_silent events with alerts for the two sensors, want 2", n)
+	}
+	if r := e.scalar(`SELECT risk_score FROM employees WHERE id = $1`, e.employeeID); r == int16(0) {
+		t.Error("employee risk didn't follow the new high events")
+	}
+
+	// a minute later: still silent, already reported → nothing new
+	if again, _ := jobs.SilentSensors(ctx, e.pool, now.Add(time.Minute)); len(again) != 0 {
+		t.Errorf("second run: %d alerts, want 0 (one event per silence)", len(again))
+	}
+
+	// the extension heartbeats (clears the mark), then goes quiet again → a new event
+	hb := contractExample(t, "heartbeat-request.json")
+	if code := e.do("POST", "/api/agents/"+ext.AgentID+"/heartbeat", ext.Token, hb, nil); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d", code)
+	}
+	if s := e.scalar(`SELECT silent_since IS NULL FROM agents WHERE id = $1`, ext.AgentID); s != true {
+		t.Fatal("heartbeat didn't clear silent_since")
+	}
+	later := now.Add(20 * time.Minute)
+	if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $2 WHERE id = $1`, agent.AgentID, later.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if third, _ := jobs.SilentSensors(ctx, e.pool, later); len(third) != 1 {
+		t.Errorf("after speaking and going quiet again: %d alerts, want 1", len(third))
+	}
+
+	// agent offline → an idle extension isn't reported (the laptop is probably off)
+	if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $1, silent_since = NULL WHERE kind IN ('agent', 'extension')`, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if off, _ := jobs.SilentSensors(ctx, e.pool, now); len(off) != 0 {
+		t.Errorf("laptop offline: %d alerts, want 0", len(off))
+	}
+
+	// the dashboard can filter for them
+	var page pageOfEvents
+	e.get("/api/events?event_type=sensor_silent", &page)
+	if len(page.Items) != 3 {
+		t.Errorf("?event_type=sensor_silent: %d, want 3", len(page.Items))
+	}
+}
+
+// DEMO ONLY keepalive: the seed's 45 "online" laptops show online with a label, the 5 offline ones
+// stay offline, real sensors are never touched, and a real register into a seeded row stops it.
+func TestDemoKeepalive(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	script, err := os.ReadFile(filepath.Join(dbtest.ServerDir(), "seed", "demo.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Seed(ctx, e.pool, string(script)); err != nil {
+		t.Fatal(err)
+	}
+	real := e.registerAgent() // FIN-LAPTOP-07, a real sensor
+	long := time.Now().Add(-time.Hour)
+	if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $1`, long); err != nil { // everyone silent
+		t.Fatal(err)
+	}
+
+	n, err := jobs.DemoKeepalive(ctx, e.pool, time.Now())
+	if err != nil || n != 45 {
+		t.Fatalf("keepalive refreshed %d (%v), want 45", n, err)
+	}
+	var list []map[string]any
+	e.get("/api/agents", &list)
+	count := map[string]int{}
+	for _, a := range list {
+		count[a["status"].(string)]++
+		switch {
+		case a["id"] == real.AgentID:
+			if a["status"] != "offline" || a["detail"] != nil {
+				t.Errorf("real sensor touched: %v", a)
+			}
+		case a["status"] == "online" && a["detail"] != "demo seed: status simulated":
+			t.Errorf("simulated row without its label: %v", a)
+		case a["status"] == "offline" && a["detail"] != "demo seed: offline on purpose":
+			t.Errorf("seeded offline row without its label: %v", a)
+		}
+	}
+	if count["online"] != 45 || count["offline"] != 6 {
+		t.Errorf("statuses %v, want 45 online, 6 offline (5 seeded + the real one)", count)
+	}
+
+	// a real sensor registering as a seeded laptop takes the row over: no more simulation
+	if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $1`, long); err != nil {
+		t.Fatal(err)
+	}
+	e.register(`{"kind":"agent","hostname":"NET-LIN-003","os":"linux","os_version":"x","agent_version":"0.1.0","os_user":"netemployee3"}`)
+	if s := e.scalar(`SELECT coalesce(demo_status, 'real') FROM agents WHERE hostname = 'NET-LIN-003'`); s != "real" {
+		t.Errorf("seeded row taken over by a real register still demo_status %v", s)
+	}
+	if n, _ := jobs.DemoKeepalive(ctx, e.pool, time.Now()); n != 44 {
+		t.Errorf("after the takeover: %d refreshed, want 44", n)
+	}
+}
+
+// A105: the demo services' agent (os_user "demo") gets a block policy for the six tier-1 categories.
+func TestDemoWorkstationPolicyBlocks(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	script, _ := os.ReadFile(filepath.Join(dbtest.ServerDir(), "seed", "demo.sql"))
+	if err := db.Seed(ctx, e.pool, string(script)); err != nil {
+		t.Fatal(err)
+	}
+	ag := e.register(`{"kind":"agent","hostname":"demo-linux-01","os":"linux","os_version":"x","agent_version":"0.1.0","os_user":"demo"}`)
+	if ag.EmployeeID == nil {
+		t.Fatal("os_user demo matched no employee")
+	}
+	var eff struct {
+		Mode          string              `json:"mode"`
+		DLPCategories []string            `json:"dlp_categories"`
+		AIToolDomains map[string][]string `json:"ai_tool_domains"`
+	}
+	e.do("GET", "/api/agents/"+ag.AgentID+"/policy", ag.Token, nil, &eff)
+	if eff.Mode != "block" || strings.Join(eff.DLPCategories, ",") != "iban,credit_card,afm,amka,api_key,email" {
+		t.Errorf("demo workstation policy: mode %s, categories %v", eff.Mode, eff.DLPCategories)
+	}
+	if len(eff.AIToolDomains["Mock AI"]) != 1 {
+		t.Error("Mock AI missing from the demo agent's domain map")
+	}
+	// everyone else keeps the default (warn)
+	var def struct {
+		Mode string `json:"mode"`
+	}
+	other := e.registerAgent()
+	e.do("GET", "/api/agents/"+other.AgentID+"/policy", other.Token, nil, &def)
+	if def.Mode != "warn" {
+		t.Errorf("other employees' mode %s, want the default warn", def.Mode)
 	}
 }

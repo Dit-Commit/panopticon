@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sentinel.example/schemas/register-request.schema.json",
   "title": "POST /api/agents/register — request",
-  "description": "Sent once by a desktop agent, a browser extension or the Linux EDR sensor on first start. OPEN: whether this call needs an enrollment code (see README, decision D3).",
+  "description": "Sent once by a desktop agent, a browser extension or the Linux EDR sensor on first start. Enrollment code (decision D3): when the server sets ENROLL_CODE, the request must carry it in enroll_code, or register answers 401.",
   "type": "object",
   "additionalProperties": false,
   "required": ["kind", "hostname", "os", "agent_version", "os_user"],
@@ -22,6 +22,10 @@
     "browser": {
       "description": "Extension only.",
       "enum": ["chrome", "edge"]
+    },
+    "enroll_code": {
+      "description": "The deployment's enrollment code (ENROLL_CODE in the server's .env), given to sensors at install time. Required only when the server has one; ignored otherwise. Never logged.",
+      "type": "string", "minLength": 1, "maxLength": 128
     }
   }
 }

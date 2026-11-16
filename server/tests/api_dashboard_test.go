@@ -67,7 +67,7 @@ var (
 		"process", "action_taken", "dlp_matches", "redacted_snippet", "content_hash", "policy_version", "seq",
 		"received_at", "severity", "risk_score", "source", "employee_id", "employee_name", "department",
 		"hostname", "sanctioned", "alert_id"}
-	storedEventOptional = map[string]bool{"upload": true, "process_chain": true, "evidence": true, "local_ai": true}
+	storedEventOptional = map[string]bool{"upload": true, "process_chain": true, "evidence": true, "local_ai": true, "account": true, "mcp": true}
 )
 
 func checkStoredEvent(t *testing.T, ev map[string]any) {
@@ -279,7 +279,8 @@ func TestGetEvent(t *testing.T) {
 	}
 	// the EDR event keeps its chain and evidence; the others don't carry them
 	e.get("/api/events/3f9a2c71-5b8e-4d0a-9c6f-1e2d3b4a5c6d", &ev)
-	if ev["process_chain"] == nil || ev["evidence"] == nil || ev["sanctioned"] != nil {
+	// Claude Code is in the catalog since migration 008 (rated, not sanctioned)
+	if ev["process_chain"] == nil || ev["evidence"] == nil || ev["sanctioned"] != false {
 		t.Fatalf("EDR event: %v", ev)
 	}
 }
@@ -353,8 +354,8 @@ func TestOverview(t *testing.T) {
 		t.Fatalf("top tools %+v", o.TopAITools)
 	}
 	for _, tool := range o.TopAITools {
-		if tool.AITool == "Claude Code" && tool.Sanctioned != nil {
-			t.Error("a tool outside the catalog must have sanctioned: null")
+		if tool.AITool == "Claude Code" && (tool.Sanctioned == nil || *tool.Sanctioned) {
+			t.Error("Claude Code is a catalog tool (008), not sanctioned: want sanctioned false")
 		}
 	}
 }
@@ -607,7 +608,7 @@ func TestEmployeesDepartmentsAndDetail(t *testing.T) {
 		LastEventAt *string `json:"last_event_at"`
 	}
 	e.get("/api/employees", &emps)
-	if len(emps) != 2 || emps[0].Name != "Test Person" || emps[0].RiskScore != 50 || emps[0].DeviceCount != 1 ||
+	if len(emps) != 2 || emps[0].Name != "Test Person" || emps[0].RiskScore != 47 || emps[0].DeviceCount != 1 ||
 		emps[0].LastEventAt == nil || emps[1].LastEventAt != nil {
 		t.Fatalf("employees %+v", emps)
 	}
@@ -653,6 +654,11 @@ func TestAIToolsListAndUpdate(t *testing.T) {
 		FirstSeen  *string  `json:"first_seen"`
 		Events30d  int      `json:"events_30d"`
 		Users30d   int      `json:"users_30d"`
+		Region     *string  `json:"data_region"`
+		Reasons    []struct {
+			Reason string `json:"reason"`
+			Points int    `json:"points"`
+		} `json:"rating_reasons"`
 	}
 	var tools []tool
 	e.get("/api/ai-tools", &tools)
@@ -665,13 +671,28 @@ func TestAIToolsListAndUpdate(t *testing.T) {
 		t.Fatalf("tools %+v", tools)
 	}
 
+	// Copilot: no training, EEA, 30 days → low with no reasons
+	if c := byName["Microsoft Copilot"]; c.RiskRating != "low" || len(c.Reasons) != 0 {
+		t.Fatalf("Copilot %+v", c)
+	}
+
+	// Moving Copilot's data to the US and marking retention unknown: 10 + 5 = 15 → medium
 	before := e.heartbeatVersion()
 	var updated tool
-	if code := e.do("PATCH", "/api/ai-tools/Microsoft%20Copilot", "", `{"sanctioned":false,"risk_rating":"medium"}`, &updated); code != http.StatusOK {
+	if code := e.do("PATCH", "/api/ai-tools/Microsoft%20Copilot", "", `{"sanctioned":false,"data_region":"us","retention_days":null}`, &updated); code != http.StatusOK {
 		t.Fatalf("patch: %d", code)
 	}
-	if updated.Sanctioned || updated.RiskRating != "medium" {
+	if updated.Sanctioned || updated.RiskRating != "medium" || len(updated.Reasons) != 2 ||
+		updated.Reasons[0].Reason != "outside_eea" || updated.Reasons[1].Reason != "retention_unknown" {
 		t.Fatalf("updated %+v", updated)
+	}
+	// ingest scores with the stored rating, so it must follow too
+	if r := e.scalar(`SELECT risk_rating FROM ai_tools WHERE name = 'Microsoft Copilot'`); r != "medium" {
+		t.Fatalf("stored risk_rating %v, want medium", r)
+	}
+	// the rating isn't settable any more
+	if code := e.do("PATCH", "/api/ai-tools/ChatGPT", "", `{"risk_rating":"low"}`, nil); code != http.StatusBadRequest {
+		t.Errorf("risk_rating in the body: %d, want 400", code)
 	}
 	if after := e.heartbeatVersion(); after <= before {
 		t.Fatalf("tool change didn't raise the policy version (%d → %d)", before, after)
@@ -783,5 +804,295 @@ func TestBreakdown(t *testing.T) {
 		if code := e.do("GET", "/api/analytics/breakdown?"+bad, "", nil, nil); code != http.StatusBadRequest {
 			t.Errorf("?%s: %d, want 400", bad, code)
 		}
+	}
+}
+
+// account changes the tool's points, and can be filtered and broken down by.
+func TestAccountScoringFilterAndBreakdown(t *testing.T) {
+	e := newDashEnv(t) // the contract batch: its ChatGPT event says account "personal"
+	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	ev := func(id, account string) map[string]any {
+		m := map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
+			"event_type": "dlp_match", "ai_tool": "Microsoft Copilot", "domain": "copilot.microsoft.com",
+			"action_taken": "logged", "policy_version": 1,
+			"dlp_matches":      []map[string]any{{"category": "iban", "count": 1}},
+			"redacted_snippet": "GR16 **** **** **** 2300 695",
+			"content_hash":     "hmac:" + strings.Repeat("ab", 32)}
+		if account != "" {
+			m["account"] = account
+		}
+		return m
+	}
+	// IBAN into sanctioned Copilot: 0 + 0 (sanctioned) + 35 = 35 medium; from a personal account the
+	// tool counts at least 20 → 55 high (alert); anonymous 30 → 65.
+	batch := []map[string]any{
+		ev("a0000000-0000-4000-8000-000000000001", ""),
+		ev("a0000000-0000-4000-8000-000000000002", "corporate"),
+		ev("a0000000-0000-4000-8000-000000000003", "personal"),
+		ev("a0000000-0000-4000-8000-000000000004", "anonymous"),
+		ev("a0000000-0000-4000-8000-000000000005", "unknown"),
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, batch, &resp); resp.Accepted != 5 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+	for id, want := range map[string]int{"…01": 35, "…02": 35, "…03": 55, "…04": 65, "…05": 35} {
+		full := "a0000000-0000-4000-8000-0000000000" + id[len(id)-2:]
+		if got := e.scalar(`SELECT risk_score FROM events WHERE event_id = $1`, full); got != int16(want) {
+			t.Errorf("%s: risk %v, want %d", full, got, want)
+		}
+	}
+	if acc := e.scalar(`SELECT coalesce(account, 'NULL') FROM events WHERE event_id = 'a0000000-0000-4000-8000-000000000001'`); acc != "NULL" {
+		t.Errorf("no account sent → stored %v, want NULL", acc)
+	}
+
+	var page pageOfEvents
+	e.get("/api/events?account=personal", &page)
+	if len(page.Items) != 2 { // the contract's ChatGPT event + …03
+		t.Fatalf("?account=personal: %d events, want 2", len(page.Items))
+	}
+	for _, it := range page.Items {
+		if it["account"] != "personal" {
+			t.Errorf("filtered event has account %v", it["account"])
+		}
+	}
+	if code := e.do("GET", "/api/events?account=work", "", nil, nil); code != http.StatusBadRequest {
+		t.Errorf("bad account filter: %d, want 400", code)
+	}
+
+	var br struct {
+		Items []struct {
+			Key   string `json:"key"`
+			Count int    `json:"count"`
+		} `json:"items"`
+	}
+	e.get("/api/analytics/breakdown?by=account", &br)
+	got := map[string]int{}
+	for _, it := range br.Items {
+		got[it.Key] = it.Count
+	}
+	if got["personal"] != 2 || got["corporate"] != 1 || got["anonymous"] != 1 || got["unknown"] != 1 || len(got) != 4 {
+		t.Errorf("by=account %v (events without an account are left out)", got)
+	}
+	e.get("/api/analytics/breakdown?by=ai_tool&account=anonymous", &br)
+	if len(br.Items) != 1 || br.Items[0].Key != "Microsoft Copilot" || br.Items[0].Count != 1 {
+		t.Errorf("breakdown filtered by account: %+v", br.Items)
+	}
+}
+
+// Tools a sensor reports that match no catalog tool (by name or domain) show up as shadow AI.
+func TestAIToolsListShadowAI(t *testing.T) {
+	e := newDashEnv(t)
+	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	access := func(id, tool, domain string) map[string]any {
+		return map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
+			"event_type": "ai_access", "ai_tool": tool, "domain": domain, "action_taken": "logged", "policy_version": 1}
+	}
+	batch := []map[string]any{
+		access("b0000000-0000-4000-8000-000000000001", "Notion AI", "notion.so"),
+		access("b0000000-0000-4000-8000-000000000002", "Notion AI", "www.notion.so"),
+		// a different name, but a catalog domain: that's ChatGPT, not shadow AI
+		access("b0000000-0000-4000-8000-000000000003", "ChatGPT Team", "chatgpt.com"),
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, batch, &resp); resp.Accepted != 3 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+
+	code, body := request(t, e.srv, "GET", "/api/ai-tools", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list: %d", code)
+	}
+	var rows []map[string]any
+	json.Unmarshal(body, &rows)
+	var shadow []map[string]any
+	inCatalog := 0
+	for _, r := range rows {
+		if r["in_catalog"] == false {
+			shadow = append(shadow, r)
+		} else if r["in_catalog"] == true {
+			inCatalog++
+		}
+	}
+	var catalogSize int64
+	e.pool.QueryRow(context.Background(), `SELECT count(*) FROM ai_tools`).Scan(&catalogSize)
+	if int64(inCatalog) != catalogSize {
+		t.Errorf("%d catalog rows, want %d", inCatalog, catalogSize)
+	}
+	if len(shadow) != 1 || shadow[0]["name"] != "Notion AI" || shadow[0]["risk_rating"] != "high" ||
+		shadow[0]["events_30d"] != float64(2) || shadow[0]["sanctioned"] != false {
+		t.Fatalf("shadow rows %v (the contract batch's tools are all in the catalog by name or domain)", shadow)
+	}
+	if d := shadow[0]["domains"].([]any); len(d) != 2 {
+		t.Errorf("shadow domains %v, want both seen", d)
+	}
+	raw, _ := json.Marshal(shadow[0])
+	sameKeysItem(t, "shadow tool", raw, "ai-tools.json")
+	if code := e.do("PATCH", "/api/ai-tools/Notion%20AI", "", `{"sanctioned":true}`, nil); code != http.StatusNotFound {
+		t.Errorf("PATCH a shadow tool: %d, want 404 (not in the catalog)", code)
+	}
+}
+
+// sameKeysItem: an object has exactly the keys of the first item of a contract example list.
+func sameKeysItem(t *testing.T, what string, body []byte, example string) {
+	t.Helper()
+	var list []json.RawMessage
+	json.Unmarshal([]byte(contractExample(t, example)), &list)
+	got, want := keysOf(t, body), keysOf(t, list[0])
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("%s keys %v, contract %v", what, got, want)
+	}
+}
+
+// mcp_server events are stored with their mcp object, score 10, and feed GET /api/mcp-servers.
+func TestMCPServerEventsAndInventory(t *testing.T) {
+	e := newDashEnv(t)
+	edr := e.register(contractExample(t, "register-request.edr.json")) // a second device (no employee)
+	now := time.Now().UTC().Add(-time.Minute)
+	mk := func(agentID, id, client, name string, at time.Time) map[string]any {
+		var m map[string]any
+		json.Unmarshal([]byte(contractExample(t, "agent-event.mcp-server.json")), &m)
+		m["event_id"], m["agent_id"], m["occurred_at"] = id, agentID, at.Format(time.RFC3339)
+		m["ai_tool"] = client
+		m["mcp"] = map[string]any{"client": client, "name": name, "transport": "stdio", "target": "npx"}
+		return m
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, []map[string]any{
+		mk(e.agent.AgentID, "c0000000-0000-4000-8000-000000000001", "Claude Desktop", "filesystem", now.Add(-time.Hour)),
+		mk(e.agent.AgentID, "c0000000-0000-4000-8000-000000000002", "Claude Desktop", "filesystem", now), // seen again
+		mk(e.agent.AgentID, "c0000000-0000-4000-8000-000000000003", "Cursor", "github", now),
+	}, &resp); resp.Accepted != 3 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+	if e.do("POST", "/api/events", edr.Token, []map[string]any{
+		mk(edr.AgentID, "c0000000-0000-4000-8000-000000000004", "Claude Desktop", "filesystem", now),
+	}, &resp); resp.Accepted != 1 {
+		t.Fatalf("ingest from the second device: %+v", resp)
+	}
+
+	// 10 base + 20 (Claude Desktop, medium); no allowed/has_secret flags → nothing more
+	if r := e.scalar(`SELECT risk_score FROM events WHERE event_id = 'c0000000-0000-4000-8000-000000000001'`); r != int16(30) {
+		t.Errorf("mcp_server risk %v, want 30", r)
+	}
+	var page pageOfEvents
+	e.get("/api/events?event_type=mcp_server", &page)
+	if len(page.Items) != 4 {
+		t.Fatalf("%d mcp_server events, want 4", len(page.Items))
+	}
+	if m, _ := page.Items[0]["mcp"].(map[string]any); m == nil || m["transport"] != "stdio" {
+		t.Errorf("stored event lost mcp: %v", page.Items[0])
+	}
+	checkStoredEvent(t, page.Items[0])
+
+	code, body := request(t, e.srv, "GET", "/api/mcp-servers", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("mcp-servers: %d %s", code, body)
+	}
+	var list []map[string]any
+	json.Unmarshal(body, &list)
+	if len(list) != 2 {
+		t.Fatalf("%d servers, want 2 (deduplicated): %s", len(list), body)
+	}
+	raw, _ := json.Marshal(list[0])
+	sameKeysItem(t, "mcp server", raw, "mcp-servers.json")
+	fs := list[0]
+	if fs["name"] != "filesystem" || fs["device_count"] != float64(2) || fs["employee_count"] != float64(1) ||
+		fs["first_seen"] == fs["last_seen"] {
+		t.Errorf("filesystem row %v: want 2 devices, 1 employee (the EDR sensor has none), first < last", fs)
+	}
+
+	e.get("/api/mcp-servers?client=Cursor", &list)
+	if len(list) != 1 || list[0]["name"] != "github" {
+		t.Errorf("?client=Cursor: %v", list)
+	}
+	e.get("/api/mcp-servers?employee_id="+e.employeeID, &list)
+	if len(list) != 2 {
+		t.Errorf("?employee_id: %d, want 2", len(list))
+	}
+	if code := e.do("GET", "/api/mcp-servers?employee_id=nope", "", nil, nil); code != http.StatusBadRequest {
+		t.Errorf("bad employee_id: %d", code)
+	}
+}
+
+// MCP scoring (architecture doc, agent T24): base 10 + the client's tool risk + 20 when the agent
+// says allowed false + 20 when it says has_secret true. The list travels in the policy.
+func TestMCPScoringAllowListAndSecret(t *testing.T) {
+	e := newDashEnv(t)
+	var policies []map[string]any
+	e.get("/api/policies", &policies)
+	def := policies[0]
+	if def["scope"] != "default" || def["allowed_mcp_servers"] != nil {
+		t.Fatalf("default policy %v: want no list (null)", def)
+	}
+	var eff map[string]any
+	e.do("GET", "/api/agents/"+e.agent.AgentID+"/policy", e.agent.Token, nil, &eff)
+	if v, ok := eff["allowed_mcp_servers"]; !ok || v != nil {
+		t.Fatalf("effective policy without a list: %v (want null)", v)
+	}
+
+	// set a list on the default policy; sensors get it
+	put := map[string]any{"expected_version": def["version"]}
+	for _, k := range []string{"mode", "fail_mode", "allowed_ai_tools", "blocked_ai_tools", "dlp_categories", "coach_message"} {
+		put[k] = def[k]
+	}
+	put["allowed_mcp_servers"] = []string{"@modelcontextprotocol/server-filesystem", "mcp.notion.com"}
+	var rec map[string]any
+	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, &rec); code != http.StatusOK {
+		t.Fatalf("PUT: %d", code)
+	}
+	e.do("GET", "/api/agents/"+e.agent.AgentID+"/policy", e.agent.Token, nil, &eff)
+	if l, _ := eff["allowed_mcp_servers"].([]any); len(l) != 2 {
+		t.Fatalf("sensors don't get the allow list: %v", eff["allowed_mcp_servers"])
+	}
+
+	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	mk := func(id, client string, flags map[string]any) map[string]any {
+		m := map[string]any{"client": client, "name": "srv", "transport": "stdio", "target": "npx"}
+		for k, v := range flags {
+			m[k] = v
+		}
+		return map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
+			"event_type": "mcp_server", "ai_tool": client, "action_taken": "logged", "policy_version": 1, "mcp": m}
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, []map[string]any{
+		mk("d0000000-0000-4000-8000-000000000001", "Claude Desktop", map[string]any{"allowed": true, "has_secret": false}),
+		mk("d0000000-0000-4000-8000-000000000002", "Claude Desktop", map[string]any{"allowed": false, "has_secret": false}),
+		mk("d0000000-0000-4000-8000-000000000003", "Claude Desktop", map[string]any{"allowed": false, "has_secret": true}),
+		mk("d0000000-0000-4000-8000-000000000004", "Cursor", map[string]any{"allowed": false}),
+		mk("d0000000-0000-4000-8000-000000000005", "Claude Desktop", map[string]any{"has_secret": true}),
+	}, &resp); resp.Accepted != 5 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+	for id, want := range map[string]int{
+		"1": 30, // 10 + 20 (Claude Desktop, medium)
+		"2": 50, // + 20 not allowed: an alert
+		"3": 70, // + 20 not allowed + 20 secret
+		"4": 60, // Cursor is unreviewed (high, 30) + 20 not allowed
+		"5": 50, // no list (allowed left out), but a secret
+	} {
+		if got := e.scalar(`SELECT risk_score FROM events WHERE event_id = $1`, "d0000000-0000-4000-8000-00000000000"+id); got != int16(want) {
+			t.Errorf("event %s: risk %v, want %d", id, got, want)
+		}
+	}
+
+	// a PUT without the field keeps the list (today's Policies page doesn't send it)
+	delete(put, "allowed_mcp_servers")
+	put["expected_version"] = rec["version"]
+	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, &rec); code != http.StatusOK {
+		t.Fatalf("PUT without allowed_mcp_servers: %d", code)
+	}
+	if l, _ := rec["allowed_mcp_servers"].([]any); len(l) != 2 {
+		t.Errorf("PUT without the field changed it: %v", rec["allowed_mcp_servers"])
+	}
+	// null on the default = no list again; duplicates are refused
+	put["expected_version"], put["allowed_mcp_servers"] = rec["version"], nil
+	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, &rec); code != http.StatusOK || rec["allowed_mcp_servers"] != nil {
+		t.Errorf("default back to no list: %d %v", code, rec["allowed_mcp_servers"])
+	}
+	put["expected_version"], put["allowed_mcp_servers"] = rec["version"], []string{"a", "a"}
+	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, nil); code != http.StatusBadRequest {
+		t.Errorf("duplicate entries: %d, want 400", code)
 	}
 }

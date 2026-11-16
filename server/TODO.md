@@ -10,11 +10,12 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 
 ## Status (Mon 16 Nov)
 
-- **Done and merged to main:** P0, P1 (sensor API) and P2 (dashboard API). Every path in
-  `contract/openapi.yaml` exists; Steve has been told the real server is ready.
-- **Tests:** 93 in `server/tests/`, all passing, also with `-race`.
-- **P3 in progress** on branch `server/p3-hardening`: rate limit, `.env`, nightly job, webhook done.
-- **Next:** P3. Settle the open decisions (D3 enroll code, D4 login) with the team first.
+- **Done:** P0, P1 (sensor API), P2 (dashboard API), P3 part 1 (merged); P3 part 2 on branch
+  `server/p3-tools-and-catalog`: tool ratings, catalog, account, shadow AI, silent sensors, login (D4).
+- **Tests:** 104 in `server/tests/`, all passing, also with `-race`.
+- **`mcp_server`** events, `person_name`/`phone` and `GET /api/mcp-servers`: done on branch `server/mcp-servers`.
+- **Next:** P4 (fresh-clone test, README). MCP's +20s wait for the agent team (allowed list, secret flag).
+  Still open with the team: D3 enroll code.
 - **Routes live:** every path in `contract/openapi.yaml`.
 
 ## Progress log
@@ -24,6 +25,9 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
 | Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |
+| Mon 16 | D3 enrollment code; MCP scoring per the doc (allow list in the policy, secret flag, client tool risk; Claude Desktop/Code, VS Code in the catalog) | 111 tests, all pass with `-race` |
+| Mon 16 | MCP: `mcp_server` events stored and scored, `person_name`/`phone` weights + name bonus, `GET /api/mcp-servers` | 106 tests (2 new, several extended); live container accepts the contract's `mcp_server` example (rejected before) and lists it in the inventory |
+| Mon 16 | P3 part 2 (contract first for each): computed tool ratings, 104-tool catalog, account, shadow AI, silent sensors, dashboard login + pseudonyms + reveal | 104 tests (11 new), all pass with `-race`; mutation checks (shadow domain rule, silent dedupe, event pseudonyms, name search) each fail their test; live container with `DASHBOARD_LOGIN=on`: 401 without cookie, demo reviewer signs in through nginx, employees as `emp-xxxx`, reveal returns the name and logs it |
 | Mon 16 | P3 part 1: `.env.example`, per-agent rate limit, nightly job (retention + risk decay), alert webhook (contract + server) | 93 tests (18 new); deliberate bugs (no token refund on refusal, retention ignoring alerts) fail their tests; live container: 4th batch over a burst of 3 → 429 `Retry-After: 10`, 3 alerts reached a local receiver with valid signatures, nightly job ran at startup |
 | Mon 16 | P2: all 18 dashboard routes (overview, events + live feed + CSV, alerts, endpoints, policies CRUD, employees, departments, AI tools, analytics) | 75 tests (35 new); 3 deliberate bugs (no version bump on delete, CSV formulas not escaped, `to` defaulting to now) each fail their tests; live container against seed data: "which teams" = Finance 3, Engineering 2, HR 2, Sales 1 |
 
@@ -132,7 +136,10 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       (`contract/schemas/alert-webhook.schema.json` + example + `webhooks:` in openapi.yaml); posted after commit,
       in the background; optional `ALERT_WEBHOOK_SECRET` signs the body (`X-Panopticon-Signature: sha256=…`)
       → `tests/webhook_test.go`
-- [ ] Larger AI tool catalog (~100 tools) in a new migration
+- [x] Larger AI tool catalog: 104 tools (migration 005). AI-specific hostnames only; attributes unreviewed
+      (NULL → high) except region for clear cn/eea vendors; only Copilot sanctioned
+      → `TestCatalogDomainsDontOverlap`, `TestCatalogRatingsMatchAttributes`. **Tell the agent team:** the
+      policy's `ai_tool_domains` grows from 9 to ~110 domains, incl. API hosts (`api.openai.com`, `api.anthropic.com`)
 - [x] `HASH_KEY` out of `docker-compose.yaml` into `.env` / `.env.example` (rules: secrets only via .env).
       Compose loads `.env.example` (public demo key, so a fresh clone works) then `.env` on top if present
       → checked with `podman compose config`, with and without `.env`
@@ -141,20 +148,65 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       → `TestRecomputeRiskDecaysOldEvents`
 - [x] Demo seed: agents had no `policy_version`, so Endpoints showed "—" for every seeded sensor; now the
       default policy's version → `TestDemoSeedLoadsOnceAndMatchesSchema`
-- [ ] Demo data: seeded sensors show online for ~90 s after `compose up`, then offline for good (nobody
-      heartbeats for them). The demo services (agent-headless, traffic-gen) are what keep sensors live;
-      check with the agent team that they're in compose by Wed
-- [ ] AI tool inventory lists only catalog tools. Tools seen in events but not in the catalog (shadow AI)
-      could be listed too; needs a contract change (risk_rating/sanctioned for an unrated tool)
-- [ ] From the build plan (Tue 17), missing until now: `account` in scoring and as a breakdown filter
-- [ ] From the build plan (Tue 17): dashboard login and reviewer reveal (blocked on D4)
-- [ ] From the build plan (Wed 18): tool attributes and the catalog-built domain map
-- [ ] Tell the team: new `contract/` webhook schema (outbound only, no client changes); compose now reads
+- [x] Demo data, DEMO ONLY: `agents.demo_status` (migration 010) marks the seed's laptops; with `SEED_DEMO=true`
+      `jobs.DemoKeepalive` refreshes the 45 "online" ones every 30 s, the 5 "offline" ones stay offline; the
+      Endpoints page shows "demo seed: status simulated". No events or scores; real sensors untouched; a real
+      register into a seeded row stops it → `TestDemoKeepalive`. The real live sensor is agent T25's `demo-linux-01`
+- [x] A105 (agent T25): seed employee "Demo Workstation" (os_user `demo`, department Demo) with a block override for
+      the six tier-1 categories, so traffic-gen's 403s count → `TestDemoWorkstationPolicyBlocks`.
+      **Agent team:** set `USER=demo` on `agent-headless` (getpass reads it)
+- [x] Shadow AI in the inventory: GET /api/ai-tools also lists tools seen in events that match no catalog
+      tool by name or domain (`in_catalog: false`, rated high, not PATCHable) → `TestAIToolsListShadowAI`.
+      Follow-up if wanted: POST /api/ai-tools to add a shadow tool to the catalog (not in the contract)
+- [x] `account` on events (contract first; migration 006): scoring corporate 0 / personal max(tool, 20) /
+      anonymous 30 in place of tool risk; `?account=` on events/CSV/breakdown, `by=account`
+      → `TestAccountToolPoints`, `TestParseEvent`, `TestAccountScoringFilterAndBreakdown`
+- [x] Dashboard login (D4, contract first): `DASHBOARD_LOGIN=on|off` (off by default), `DASHBOARD_USERS`
+      (bcrypt, `cmd/hashpw`), analyst/reviewer, HttpOnly SameSite=Strict session cookie on every dashboard route,
+      pseudonyms everywhere (events, alerts, endpoints, employees, CSV, breakdown; name search off),
+      `POST /api/employees/{id}/reveal` reviewers only and logged, `reviewed_by` from the session
+      → `tests/auth_test.go`. **Needs Steve:** login page, 401 handling, Reveal button (`GET /api/session` first)
+- [x] From the build plan (Wed 18): tool attributes and computed rating (contract first; migration 004,
+      `scoring.RateTool`, PATCH sets attributes, `risk_rating` read-only, `rating_reasons`). The domain map was
+      already built from the catalog (P1) → `TestRateTool`, `TestAIToolsListAndUpdate`, `TestCatalogRatingsMatchAttributes`
+- [x] Tell the team: written up per team in `docs/SERVER_CHANGES_2026-11-16.md` (post the link in the chat).
+      Covers the items below and the MCP/DB notes
+- [x] ~~Tell the team (P3 part 2):~~ AI tool PATCH takes attributes not `risk_rating` (Steve's dropdown 400s until
+      changed); `in_catalog`, `account`, `sensor_silent`, login endpoints in the contract; agent team: bigger
+      `ai_tool_domains`, optional `account` on events. Details: `server/docs/P3_REVIEW.md` part 2
+- [x] ~~Tell the team: new `contract/` webhook schema~~ (outbound only, no client changes); compose now reads
       `.env.example` / `.env`; sensors may get 429 + `Retry-After` on `/api/events` (the agent's outbox already retries)
-- [ ] Open decisions to settle with the team first: D3 enroll code, D4 dashboard login + pseudonyms,
-      silent-sensor events (`sensor_silent` is not in the contract yet), tool attributes / computed rating
+- [x] Silent sensors (contract first; migration 007): every minute, an extension quiet 10 min while the
+      employee's agent heartbeats, or an EDR sensor quiet while its host's agent is up → one server-side
+      `sensor_silent` event (base 50, high alert, webhook) per silence (`agents.silent_since`, cleared on
+      heartbeat/ingest); sensors can't send it → `TestSilentSensors`, `TestParseEvent`
+- [x] D3 enrollment code (contract first): optional `ENROLL_CODE`; register needs `enroll_code` when set (401),
+      constant-time compare, wrong codes limited per client IP (`ratelimit.Attempts`, shared with login)
+      → `TestRegisterEnrollmentCode`, `TestAttempts`
+- [ ] Sensors send `enroll_code`: branches `agent/d3-enroll-code` (Evgenii) and `edr/d3-enroll-code` (Marios),
+      pushed, not merged. The extension isn't in the repo yet
+
+## MCP servers and tier-2 categories (Mon 16, after P3)
+
+- [x] Accept `mcp_server` events (contract `ecd75db`, DB migration 003 by the DB team): `mcp` validated (client,
+      name, transport, target; never args/env), only on `mcp_server`, stored and returned in events and CSV.
+      Scored on its own: base 10, no tool points (the AI tool is the MCP client) → `TestParseMCPServerEvent`, `TestScore`
+- [x] `person_name`, `phone`: weight 10 each; +10 once when a name comes with afm, amka, iban or credit_card → `TestScore`
+- [x] `GET /api/mcp-servers` (contract first): deduplicated by client + name + transport + target, employee and
+      device counts, first/last seen; `?employee_id=`, `?client=` → `TestMCPServerEventsAndInventory`
+- [x] MCP scoring as in the doc, aligned with the agent team's T24 (A94–A97; migrations 008, 009): base 10 + the
+      client's tool points + 20 when `mcp.allowed` is false + 20 when `mcp.has_secret` is true (the agent decides
+      both). `allowed_mcp_servers` is an optional policy field (null = no list; PUT keeps it when left out). AI clients Claude Desktop, Claude Code (medium), VS Code (unreviewed)
+      added to the catalog → `TestMCPPoints`, `TestMCPScoringAllowListAndSecret`, `TestPolicyAllowedMCPServersInheritAndOverride`
+- [x] (agent team, T24) the agent sets `allowed`/`has_secret`; my earlier `secret_in_config` draft is dropped
+- [x] "Mock AI" (domain `mock-ai`) in the catalog for the demo services (agent T25, A102; migration 009)
+      → `TestMockAIInSensorDomainMap`
+- [x] (in the team doc) Tell the DB team: migration 003's comment lists `mcp` fields (command, package, env names, secret flag)
+      that aren't in the contract (client, name, transport, target). Harmless (JSONB), but misleading.
 
 ## P4 · Ship (Thu 19)
 
-- [ ] Fresh clone `docker compose up --build` on a clean Linux VM
-- [ ] Server section of the README: endpoints, env vars, scoring table
+- [x] `scripts/fresh-clone-check.sh`: clone, build with no cache and no `.env`, 15 checks (health, dashboard,
+      seed, sensor round trip, scoring, CSV, no secrets in logs). 15/15 under podman on Mon 16
+- [ ] Run it on a clean Linux VM with Docker (Thu)
+- [x] Server section of the README: run, settings, endpoints, scoring table, privacy and retention, jobs

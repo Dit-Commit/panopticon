@@ -21,6 +21,8 @@ var base = map[string]int{
 	"taint_flow":       40,
 	"canary_touch":     60,
 	"local_model":      10,
+	"mcp_server":       10, // + MCPPoints
+	"sensor_silent":    50, // server-generated (jobs.SilentSensors): always a high alert
 }
 
 // dataWeight per DLP category. afm and amka are the doc's national_id (40), which the
@@ -33,7 +35,15 @@ var dataWeight = map[string]int{
 	"iban":        35,
 	"source_code": 30,
 	"email":       10,
+	"person_name": 10, // agent tier 2 (Presidio); +10 more with a national ID, IBAN or card (NameBonus)
+	"phone":       10,
 }
+
+// NameBonus: a name next to a national ID, IBAN or card in the same request identifies whose it
+// is (architecture doc). Added once.
+const NameBonus = 10
+
+var identifying = []string{"afm", "amka", "iban", "credit_card"}
 
 // UnknownToolPoints is what a tool that isn't in the ai_tools catalog scores. Decided on
 // Sun 15 Nov: unknown tools are the shadow AI the brief is about, so they count as high risk.
@@ -67,6 +77,37 @@ func ToolPoints(t Tool) int {
 	}
 }
 
+// AccountToolPoints applies the account kind to the tool's points (architecture doc, "Company
+// accounts"): corporate 0, personal max(tool, 20), anonymous 30. unknown or not reported (""):
+// the tool's own points.
+func AccountToolPoints(account string, toolPoints int) int {
+	switch account {
+	case "corporate":
+		return 0
+	case "personal":
+		return max(toolPoints, 20)
+	case "anonymous":
+		return 30
+	default:
+		return toolPoints
+	}
+}
+
+// MCPPoints are mcp_server's extra points (architecture doc; contract from agent T24): +20 when
+// the agent says the server isn't allowed (allowed false), +20 when its config holds a secret
+// (has_secret true). The agent decides both, because it compares package names that never leave
+// the laptop; a missing flag adds nothing.
+func MCPPoints(allowed, hasSecret *bool) int {
+	p := 0
+	if allowed != nil && !*allowed {
+		p += 20
+	}
+	if hasSecret != nil && *hasSecret {
+		p += 20
+	}
+	return p
+}
+
 // Score returns the risk score and severity for one event. categories may repeat; each
 // distinct category beyond the heaviest adds 5.
 func Score(eventType string, toolPoints int, categories []string) (int, string) {
@@ -85,7 +126,16 @@ func Score(eventType string, toolPoints int, categories []string) (int, string) 
 	if len(seen) > 1 {
 		extra = 5 * (len(seen) - 1)
 	}
-	risk := min(100, base[eventType]+toolPoints+heaviest+extra)
+	bonus := 0
+	if seen["person_name"] {
+		for _, c := range identifying {
+			if seen[c] {
+				bonus = NameBonus
+				break
+			}
+		}
+	}
+	risk := min(100, base[eventType]+toolPoints+heaviest+extra+bonus)
 	return risk, Severity(risk)
 }
 
@@ -148,4 +198,58 @@ func Lookup(tools []CatalogTool, name, domain *string) Tool {
 		}
 	}
 	return Tool{Named: true}
+}
+
+// ---------------------------------------------------------------- tool rating
+
+// ToolAttrs are a catalog tool's data facts (ai_tools columns). nil = unknown.
+type ToolAttrs struct {
+	TrainsOnData  *bool
+	DataRegion    *string // eea | us | cn | other
+	RetentionDays *int
+}
+
+// RatingReason is one attribute that added points (contract dashboard.schema.json#/$defs/rating_reason).
+type RatingReason struct {
+	Reason string `json:"reason"`
+	Points int    `json:"points"`
+}
+
+// RateTool computes a tool's risk rating from its attributes (architecture doc, "tool ratings"):
+// trains on your data +15, stored outside the EEA +10, retention over 30 days +5. Unknown counts
+// as the risky answer (decided Mon 16 Nov, like an unknown tool scoring as high risk).
+// 0 points = low, 5-15 = medium, 20+ = high. Sanctioning doesn't change the rating; it makes
+// ToolPoints 0.
+func RateTool(a ToolAttrs) (string, []RatingReason) {
+	reasons := []RatingReason{}
+	switch {
+	case a.TrainsOnData == nil:
+		reasons = append(reasons, RatingReason{"trains_on_data_unknown", 15})
+	case *a.TrainsOnData:
+		reasons = append(reasons, RatingReason{"trains_on_data", 15})
+	}
+	switch {
+	case a.DataRegion == nil:
+		reasons = append(reasons, RatingReason{"region_unknown", 10})
+	case *a.DataRegion != "eea":
+		reasons = append(reasons, RatingReason{"outside_eea", 10})
+	}
+	switch {
+	case a.RetentionDays == nil:
+		reasons = append(reasons, RatingReason{"retention_unknown", 5})
+	case *a.RetentionDays > 30:
+		reasons = append(reasons, RatingReason{"retention_over_30_days", 5})
+	}
+	points := 0
+	for _, r := range reasons {
+		points += r.Points
+	}
+	switch {
+	case points == 0:
+		return "low", reasons
+	case points < 20:
+		return "medium", reasons
+	default:
+		return "high", reasons
+	}
 }

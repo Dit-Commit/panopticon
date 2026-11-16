@@ -196,6 +196,10 @@ func TestParseEvent(t *testing.T) {
 			e["local_ai"] = map[string]any{"port": 11434, "bind_address": "0.0.0.0", "server": "Ollama"}
 		}, ""},
 
+		{"account personal", baseEvent, func(e map[string]any) { e["account"] = "personal" }, ""},
+		{"account null", baseEvent, func(e map[string]any) { e["account"] = nil }, ""},
+		{"unknown account kind", baseEvent, func(e map[string]any) { e["account"] = "work" }, "account"},
+
 		{"not an object", nil, nil, "JSON object"},
 		{"unknown field", baseEvent, func(e map[string]any) { e["prompt"] = "x" }, "unknown field"},
 		{"unknown nested field", baseEvent, func(e map[string]any) {
@@ -204,7 +208,14 @@ func TestParseEvent(t *testing.T) {
 		{"missing event_id", baseEvent, func(e map[string]any) { delete(e, "event_id") }, "event_id"},
 		{"uppercase UUID", baseEvent, func(e map[string]any) { e["event_id"] = strings.ToUpper(e["event_id"].(string)) }, "event_id"},
 		{"bad agent_id", baseEvent, func(e map[string]any) { e["agent_id"] = "agent-1" }, "agent_id"},
-		{"unknown event_type", baseEvent, func(e map[string]any) { e["event_type"] = "mcp_server" }, "event_type"},
+		{"unknown event_type", baseEvent, func(e map[string]any) { e["event_type"] = "mcp_tool" }, "event_type"},
+		{"person_name and phone categories", baseEvent, func(e map[string]any) {
+			e["dlp_matches"] = []any{map[string]any{"category": "person_name", "count": 2}, map[string]any{"category": "phone", "count": 1}}
+		}, ""},
+		{"mcp on a dlp_match event", baseEvent, func(e map[string]any) {
+			e["mcp"] = map[string]any{"client": "Cursor", "name": "github", "transport": "http", "target": "api.github.com"}
+		}, "only for mcp_server"},
+		{"sensors can't send sensor_silent", baseEvent, func(e map[string]any) { e["event_type"] = "sensor_silent" }, "event_type"},
 		{"unknown action", baseEvent, func(e map[string]any) { e["action_taken"] = "ignored" }, "action_taken"},
 		{"old category national_id", baseEvent, func(e map[string]any) {
 			e["dlp_matches"] = []any{map[string]any{"category": "national_id", "count": 1}}
@@ -316,6 +327,41 @@ func TestEventIDOf(t *testing.T) {
 	} {
 		if got := contract.EventIDOf(json.RawMessage(raw)); got != want {
 			t.Errorf("EventIDOf(%s) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// The contract's mcp_server example, and what breaks it.
+func TestParseMCPServerEvent(t *testing.T) {
+	ex := contractExample(t, "agent-event.mcp-server.json")
+	if e, err := contract.ParseEvent(json.RawMessage(ex), validateNow); err != nil || *e.MCP.Name != "filesystem" {
+		t.Fatalf("contract example: %v", err)
+	}
+	for name, c := range map[string]struct {
+		mutate  func(map[string]any)
+		wantErr string
+	}{
+		"no mcp":           {func(e map[string]any) { delete(e, "mcp") }, "need mcp"},
+		"bad transport":    {func(e map[string]any) { e["mcp"].(map[string]any)["transport"] = "websocket" }, "mcp.transport"},
+		"empty name":       {func(e map[string]any) { e["mcp"].(map[string]any)["name"] = "" }, "mcp.name"},
+		"name too long":    {func(e map[string]any) { e["mcp"].(map[string]any)["name"] = strings.Repeat("n", 129) }, "mcp.name"},
+		"no target":        {func(e map[string]any) { delete(e["mcp"].(map[string]any), "target") }, "mcp.target"},
+		"empty target ok":  {func(e map[string]any) { e["mcp"].(map[string]any)["target"] = "" }, ""},
+		"both flags":       {func(e map[string]any) { m := e["mcp"].(map[string]any); m["allowed"] = false; m["has_secret"] = true }, ""},
+		"old secret field": {func(e map[string]any) { e["mcp"].(map[string]any)["secret_in_config"] = true }, "unknown field"},
+		"args not allowed": {func(e map[string]any) { e["mcp"].(map[string]any)["args"] = []string{"--token", "x"} }, "unknown field"},
+		"env not allowed":  {func(e map[string]any) { e["mcp"].(map[string]any)["env"] = map[string]string{"K": "v"} }, "unknown field"},
+	} {
+		var m map[string]any
+		json.Unmarshal([]byte(ex), &m)
+		c.mutate(m)
+		raw, _ := json.Marshal(m)
+		_, err := contract.ParseEvent(raw, validateNow)
+		switch {
+		case c.wantErr == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)):
+			t.Errorf("%s: error %v, want %q", name, err, c.wantErr)
 		}
 	}
 }

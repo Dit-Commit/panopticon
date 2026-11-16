@@ -89,19 +89,21 @@ func Time(q url.Values, name string) (*time.Time, error) {
 // EventFilter is every filter GET /api/events takes. Breakdown, timeseries and the CSV export
 // use subsets of it. Zero values mean "no filter".
 type EventFilter struct {
-	From        *time.Time
-	To          *time.Time
-	AfterSeq    *int64
-	Severities  []string
-	EventType   string
-	ActionTaken string
-	AITool      string
-	DLPCategory string
-	EmployeeID  string
-	Department  string
-	Source      string
-	Sanctioned  *bool
-	Q           string
+	From         *time.Time
+	To           *time.Time
+	AfterSeq     *int64
+	Severities   []string
+	EventType    string
+	ActionTaken  string
+	AITool       string
+	DLPCategory  string
+	EmployeeID   string
+	Department   string
+	Source       string
+	Account      string
+	Sanctioned   *bool
+	Q            string
+	NoNameSearch bool // q doesn't match employee names (pseudonyms on: a match would reveal who is who)
 }
 
 // ParseEventFilter reads and validates the filters. from defaults to DefaultRange before now;
@@ -152,6 +154,10 @@ func ParseEventFilter(q url.Values, now time.Time) (EventFilter, error) {
 	f.Source = q.Get("source")
 	if f.Source != "" && !contract.IsSensorKind(f.Source) {
 		return f, errors.New("source must be agent, extension, demo or edr")
+	}
+	f.Account = q.Get("account")
+	if f.Account != "" && !contract.IsAccount(f.Account) {
+		return f, errors.New("account must be corporate, personal, anonymous or unknown")
 	}
 	if s := q.Get("sanctioned"); s != "" {
 		b, err := strconv.ParseBool(s)
@@ -239,6 +245,9 @@ func (f EventFilter) Where(args *Args) string {
 	if f.Source != "" {
 		c = append(c, "a.kind = "+args.Add(f.Source))
 	}
+	if f.Account != "" {
+		c = append(c, "e.account = "+args.Add(f.Account))
+	}
 	if f.Sanctioned != nil {
 		if *f.Sanctioned {
 			c = append(c, "t.sanctioned IS TRUE")
@@ -249,7 +258,11 @@ func (f EventFilter) Where(args *Args) string {
 	}
 	if f.Q != "" {
 		p := args.Add("%" + EscapeLike(f.Q) + "%")
-		c = append(c, "(a.hostname ILIKE "+p+" OR emp.name ILIKE "+p+" OR e.redacted_snippet ILIKE "+p+")")
+		if f.NoNameSearch {
+			c = append(c, "(a.hostname ILIKE "+p+" OR e.redacted_snippet ILIKE "+p+")")
+		} else {
+			c = append(c, "(a.hostname ILIKE "+p+" OR emp.name ILIKE "+p+" OR e.redacted_snippet ILIKE "+p+")")
+		}
 	}
 	if len(c) == 0 {
 		return "TRUE"

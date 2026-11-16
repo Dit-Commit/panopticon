@@ -106,14 +106,28 @@ function WhichTeams() {
           <p className="mb-4 text-sm text-ink-2">
             <span className="text-2xl font-semibold text-ink">{formatNumber(total)}</span>{' '}
             {total === 1 ? 'prompt or file' : 'prompts or files'} with sensitive data went to unsanctioned tools since{' '}
-            {formatDayLong(from)}. <span className="font-medium text-ink">{items[0].label}</span> leads with{' '}
-            {formatNumber(items[0].count)}.
+            {formatDayLong(from)}. <Leaders items={items} />
           </p>
           <RankedBars items={items.map((i) => ({ ...i, to: logs(i.key) }))} />
           <p className="mt-3 text-xs text-ink-3">Includes attempts that were blocked or masked. Select a team to see its events.</p>
         </>
       )}
     </Card>
+  );
+}
+
+/** "Finance leads with 3." · "Finance and Sales lead with 1 each." · "All from Finance." Items are sorted by count. */
+function Leaders({ items }: { items: { label: string; count: number }[] }) {
+  const strong = (t: string) => <span className="font-medium text-ink">{t}</span>;
+  if (items.length === 1) return <>All from {strong(items[0].label)}.</>;
+  const top = items.filter((i) => i.count === items[0].count);
+  if (top.length === 1) return <>{strong(top[0].label)} leads with {formatNumber(top[0].count)}.</>;
+  const names = top.map((i) => i.label);
+  const list = `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return (
+    <>
+      {strong(list)} lead with {formatNumber(top[0].count)} each.
+    </>
   );
 }
 

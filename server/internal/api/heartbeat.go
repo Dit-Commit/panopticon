@@ -31,7 +31,7 @@ func (a *API) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		detail = nil // a healthy sensor has nothing to explain; clears an old degraded reason
 	}
 	if _, err := a.DB.Exec(r.Context(), `
-		UPDATE agents SET status = $2, detail = $3, queue_depth = $4, last_seen = now()
+		UPDATE agents SET status = $2, detail = $3, queue_depth = $4, last_seen = now(), silent_since = NULL
 		WHERE id = $1`,
 		s.ID, req.Status, detail, req.QueueDepth,
 	); err != nil {

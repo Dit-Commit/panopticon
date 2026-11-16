@@ -51,6 +51,14 @@ contract/
 | `edr` in `sensor_kind`; event types `agent_detected`, `taint_flow`, `canary_touch`, `local_model`; optional `process_chain` and `evidence` (required on those four types) | The Linux EDR sensor (architecture doc, open decisions 17–18). It uses the same four calls. Base scores for the server: 25 / 40 / 60 / 10. |
 | `alert-webhook.schema.json` and `webhooks: alertCreated` in openapi.yaml | The server posts new high/critical alerts to `ALERT_WEBHOOK_URL` (SIEM or chat), pseudonymized. Outbound only: no sensor or dashboard change. |
 | `mcp_server` event type and `mcp` object; `person_name` and `phone` in `dlp_category` | The agent lists MCP servers from AI clients' config files (architecture doc, "MCP servers") and finds names and phone numbers with Presidio (tier 2). Server: store `mcp` and show MCP servers; accept the two categories (agent A64, A80, A84) |
+| `ai_tool`: `trains_on_data`, `data_region`, `retention_days`, `rating_reasons`; `risk_rating` computed, no longer in the PATCH body | Tool risk from facts instead of a hand-picked label (architecture doc, "tool ratings"). **Dashboard:** the AI tools page edits the three attributes instead of the rating, and can show `rating_reasons`. |
+| `account` on events (`corporate`/`personal`/`anonymous`/`unknown`, optional); `?account=` filter; `by=account` breakdown | Which kind of account a tool was used with (architecture doc, "Company accounts"). Scoring replaces the tool risk: 0 / max(tool, 20) / 30. **Sensors:** send it when you know it, leave it out otherwise. Only the kind, never the address. |
+| `in_catalog` on `ai_tool`; GET /api/ai-tools also lists tools seen in events but not in the catalog | Shadow AI is what the brief is about: the inventory shows it. **Dashboard:** mark `in_catalog: false` rows (no PATCH for them). |
+| `sensor_silent` in `event_type` (server-generated; sensors must not send it) | A disabled extension or a stopped EDR sensor on a laptop that is still online (architecture doc, "silent sensors"). Base score 50: always a high alert. The event's `agent_id` and `source` are the silent sensor's. |
+| Dashboard login (D4): `POST /api/login`, `POST /api/logout`, `GET /api/session`, `POST /api/employees/{id}/reveal`; `employee.email`/`os_username` nullable | Analyst and reviewer roles, pseudonyms in every view, logged reveal (architecture doc, "Dashboard access"). Behind `DASHBOARD_LOGIN` (off by default), so the dashboard keeps working until its login page exists. **Dashboard:** call `GET /api/session` first; on `login_required` show a login page, handle 401, show the Reveal button to reviewers. |
+| `GET /api/mcp-servers` (`mcp_server` in dashboard.schema.json) | An inventory of the MCP servers the agents report, deduplicated, with how many employees and devices have each. **Dashboard:** an "MCP servers" page or section. |
+| `enroll_code` on register (D3) | Register needs the deployment's code when the server sets `ENROLL_CODE` (off by default). **Sensors:** send `enroll_code` when configured (branches `agent/d3-enroll-code`, `edr/d3-enroll-code`). |
+| `allowed_mcp_servers` in the policy (optional; effective, record, create and update); optional `allowed` and `has_secret` on `mcp` (agent T24, A94–A97) | The two +20s of MCP scoring (architecture doc, scoring table). The agent compares each server with the list and looks for a secret in its config, then sends two booleans; the package name and the secret stay on the laptop. **Server:** resolves and returns the list like the other policy fields; +20 when `mcp.allowed` is `false`, +20 when `mcp.has_secret` is `true`; a missing field adds nothing. A PUT that leaves the list out keeps it. **Dashboard:** an "Allowed MCP servers" list on the Policies page. |
 
 ## Decisions to agree today
 
@@ -60,8 +68,8 @@ The defaults are what the schemas already assume. Tick or change them in the tea
 |---|---|---|---|
 | D1 | This folder is the source of truth; PRs change schema + example together | Yes | Agree |
 | D2 | DLP categories for v1 | `iban`, `credit_card`, `afm`, `amka`, `api_key`, `email`; `source_code` is a stretch | Agree |
-| D3 | Can anyone call register? | Open in the demo. Optional `ENROLL_CODE` env var later | **OPEN** |
-| D4 | Dashboard login | None in the demo; say so in the README and pitch | **OPEN** (the pen test will flag it) |
+| D3 | Can anyone call register? | Optional `ENROLL_CODE` (off by default); sensors send `enroll_code` | Decided Mon 16 |
+| D4 | Dashboard login | Built behind `DASHBOARD_LOGIN` (off by default): analyst/reviewer, pseudonyms, logged reveal | Decided Mon 16 (server side); on once the login page exists |
 | D5 | Severity and risk scoring weights | The table on the architecture page | Agree |
 | D6 | Policy resolution | Most specific scope wins field by field; `null` = inherit; one global version counter | Agree |
 | D7 | Does the server use an LLM (the brief says "GenAI-powered")? | No LLM. Rules + checksums only | **OPEN** |
@@ -78,6 +86,5 @@ Search the schemas for `OPEN` to find them.
 - `source_code` detection (stretch).
 - `approved_alternative` in policies: keep or drop.
 - `reviewed_by` is free text until there is a login (D4).
-- Register auth (D3).
 - Scanning file contents on upload: v1 reports name and size only (`upload.scanned: false`).
 - Prompt injection detection (bonus in the brief): no event type yet. Add `prompt_injection` to `event_type` if someone builds it.

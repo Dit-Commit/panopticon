@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/contract"
 	"github.com/jackc/pgx/v5"
@@ -33,6 +36,9 @@ func (a *API) Register(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !a.enrolled(w, r, req.EnrollCode) {
 		return
 	}
 
@@ -65,7 +71,8 @@ func (a *API) Register(w http.ResponseWriter, r *http.Request) {
 		ON CONFLICT ON CONSTRAINT agents_identity_uniq DO UPDATE SET
 			browser = EXCLUDED.browser, employee_id = EXCLUDED.employee_id, os = EXCLUDED.os,
 			os_version = EXCLUDED.os_version, agent_version = EXCLUDED.agent_version,
-			token_hash = EXCLUDED.token_hash, status = 'ok', detail = NULL, last_seen = now()
+			token_hash = EXCLUDED.token_hash, status = 'ok', detail = NULL, last_seen = now(),
+			demo_status = NULL -- a real sensor took over a seeded row: stop simulating it
 		RETURNING id::text`,
 		req.Kind, req.Browser, employeeID, req.Hostname, req.OS, req.OSVersion, req.AgentVersion,
 		req.OSUser, tokenHash,
@@ -103,4 +110,41 @@ func (a *API) policyVersion(ctx context.Context, employeeID *string) (int64, err
 		employeeID,
 	).Scan(&v)
 	return v, err
+}
+
+// enrolled checks the enrollment code (D3) when the server has one (ENROLL_CODE), and answers
+// 401 or 429 itself. Wrong codes are limited per client IP (ratelimit.Attempts). The code is
+// compared in constant time, through SHA-256 so the lengths don't matter, and never logged.
+func (a *API) enrolled(w http.ResponseWriter, r *http.Request, code *string) bool {
+	if a.enrollCode == "" {
+		return true
+	}
+	ip := clientIP(r)
+	now := time.Now()
+	if !a.enrollFailures.Allowed(ip, now) {
+		writeError(w, http.StatusTooManyRequests, "too many wrong enrollment codes; wait a minute")
+		return false
+	}
+	want := sha256.Sum256([]byte(a.enrollCode))
+	got := sha256.Sum256([]byte(deref(code)))
+	if code == nil || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
+		a.enrollFailures.Fail(ip, now)
+		log.Printf("register: missing or wrong enrollment code from %s", ip)
+		writeError(w, http.StatusUnauthorized, "enrollment code missing or wrong")
+		return false
+	}
+	a.enrollFailures.Reset(ip)
+	return true
+}
+
+// clientIP is the caller's address: nginx's X-Real-IP when present (the server's own port is
+// published on localhost only, so only nginx and local tools reach it), else the TCP peer.
+func clientIP(r *http.Request) string {
+	if ip := r.Header.Get("X-Real-IP"); ip != "" {
+		return ip
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }

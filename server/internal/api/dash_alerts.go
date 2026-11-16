@@ -58,6 +58,7 @@ func (a *API) queryAlerts(ctx context.Context, tail string, args []any) ([]alert
 			return nil, err
 		}
 		x.Event.finish(received)
+		x.Event.EmployeeName = a.pseudoName(ctx, x.Event.EmployeeID, x.Event.EmployeeName)
 		x.CreatedAt = formatTime(x.created)
 		if reviewedAt != nil {
 			s := formatTime(*reviewedAt)
@@ -145,7 +146,7 @@ func (a *API) UpdateAlert(w http.ResponseWriter, r *http.Request) {
 			note        = CASE WHEN $4 THEN $5 ELSE note END
 		WHERE id = $1::uuid
 		RETURNING id::text`,
-		id, req.Status, req.ReviewedBy, req.Note.Set, req.Note.Value,
+		id, req.Status, reviewer(r.Context(), req.ReviewedBy), req.Note.Set, req.Note.Value,
 	).Scan(&updated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "alert not found")
@@ -163,4 +164,13 @@ func (a *API) UpdateAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, items[0])
+}
+
+// reviewer is who reviewed: the signed-in user when login is on (the body can't claim another
+// name), otherwise the free text from the body.
+func reviewer(ctx context.Context, fromBody *string) *string {
+	if s, ok := sessionFrom(ctx); ok {
+		return &s.User.Name
+	}
+	return fromBody
 }

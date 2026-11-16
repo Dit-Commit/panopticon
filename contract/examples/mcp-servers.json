@@ -1,0 +1,22 @@
+[
+  {
+    "client": "Claude Desktop",
+    "name": "filesystem",
+    "transport": "stdio",
+    "target": "npx",
+    "employee_count": 4,
+    "device_count": 5,
+    "first_seen": "2026-11-12T09:10:00Z",
+    "last_seen": "2026-11-16T15:00:00Z"
+  },
+  {
+    "client": "Cursor",
+    "name": "github",
+    "transport": "http",
+    "target": "api.githubcopilot.com",
+    "employee_count": 1,
+    "device_count": 1,
+    "first_seen": "2026-11-16T08:30:00Z",
+    "last_seen": "2026-11-16T14:55:00Z"
+  }
+]

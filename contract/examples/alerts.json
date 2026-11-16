@@ -36,7 +36,8 @@
         "department": "Finance",
         "hostname": "browser-k3f9a2",
         "sanctioned": false,
-        "alert_id": "df1582b0-eab4-47d2-a415-479c65dc9f50"
+        "alert_id": "df1582b0-eab4-47d2-a415-479c65dc9f50",
+        "account": "personal"
       }
     },
     {
@@ -75,7 +76,8 @@
         "department": "Finance",
         "hostname": "FIN-LAPTOP-07",
         "sanctioned": false,
-        "alert_id": "1a28f7b3-24e4-425a-95fc-899e4fd58dbe"
+        "alert_id": "1a28f7b3-24e4-425a-95fc-899e4fd58dbe",
+        "account": null
       }
     },
     {
@@ -114,7 +116,8 @@
         "department": "Engineering",
         "hostname": "eng-thinkpad-11",
         "sanctioned": false,
-        "alert_id": "9c9011ef-256b-4df9-a7e6-529bce76e9f4"
+        "alert_id": "9c9011ef-256b-4df9-a7e6-529bce76e9f4",
+        "account": null
       }
     },
     {
@@ -157,7 +160,8 @@
         "department": "Sales",
         "hostname": "demo-linux-01",
         "sanctioned": false,
-        "alert_id": "4d82feac-ab62-46cd-b672-d6ae12b80aed"
+        "alert_id": "4d82feac-ab62-46cd-b672-d6ae12b80aed",
+        "account": "personal"
       }
     }
   ],
