@@ -1,44 +1,60 @@
-#Temporary docker compose file for initial testing
+# Panopticon stack: PostgreSQL + Go server + dashboard. One command:  docker compose up --build
+# Beginner guide (start, stop, reset, psql, backups): docs/DATABASE.md
+#
+# Settings come from two places:
+#   * .env.example (public demo values) and then .env (yours, git-ignored) are passed to the server.
+#   * ${POSTGRES_...} below are filled from .env if it exists, otherwise from the defaults after ":-".
+#     The defaults are the same demo values as in .env.example, so a fresh clone works as is.
 services:
   db:
-    image: postgres:16
-    volumes:
-      - pgdata:/var/lib/postgresql/data   # the server applies migrations; reset with `down -v`
+    image: postgres:16                    # official image (hackathon rule); data format is tied to 16
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: sentinel
-      POSTGRES_PASSWORD: sentinel
-      POSTGRES_DB: sentinel
+      POSTGRES_USER: ${POSTGRES_USER:-sentinel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentinel}   # read only when the volume is empty (first start)
+      POSTGRES_DB: ${POSTGRES_DB:-sentinel}
+    volumes:
+      - pgdata:/var/lib/postgresql/data   # the data lives here; the server applies migrations. Wipe with `down -v`
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sentinel"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 2s
+      timeout: 3s
       retries: 15
     ports:
-      - "5432:5432"   # dev only (go test against it); not published in the final compose
+      - "127.0.0.1:5432:5432"   # this machine only: psql and the server team's DB tests. Not reachable from the LAN
+    networks: [panopticon-net]
 
   server:
     build: ./server
-    # Settings and secrets (HASH_KEY, webhook, rate limits): .env.example has working demo
-    # values; a local .env (git-ignored) overrides them. See .env.example.
+    restart: unless-stopped
+    # HASH_KEY, SEED_DEMO, webhook, rate limits: .env.example has working demo values,
+    # a local .env (git-ignored) overrides them.
     env_file:
       - path: .env.example
       - path: .env
         required: false
     environment:
-      DATABASE_URL: postgres://sentinel:sentinel@db:5432/sentinel?sslmode=disable
+      DATABASE_URL: postgres://${POSTGRES_USER:-sentinel}:${POSTGRES_PASSWORD:-sentinel}@db:5432/${POSTGRES_DB:-sentinel}?sslmode=disable
     ports:
-      - "8080:8080"   # dev only (go run / curl); clients use :3000. Not published in the final compose
+      - "127.0.0.1:8080:8080"   # this machine only (go run / curl). Every client uses :3000
     depends_on:
       db:
         condition: service_healthy
+    networks: [panopticon-net]
 
   # The one public address (D11): the React app, plus /api/ forwarded to server:8080.
   # Agents, extensions and the dashboard all use http://<host>:3000.
   dashboard:
     build: ./dashboard
+    restart: unless-stopped
     ports:
       - "3000:3000"
     depends_on:
       - server
+    networks: [panopticon-net]
+
+networks:
+  panopticon-net:
 
 volumes:
   pgdata:
