@@ -40,7 +40,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
 | T23 | Follow-up: tier 2 inside JSON bodies (false name, missed name, redact → block), tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card needed; smoke run done by the advisor Mon 16 Nov (findings under the T23 heading); Evgenii's `install` run still to do | | | |
 | T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98; after T25 | contract review by Dimitris | | |
-| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; branch `agent/T25-demo-services`; tests | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
+| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; review running (Antigravity); then a fix round (A106 volume + review findings) | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
 
 ---
 
@@ -1863,6 +1863,12 @@ def run_once(prompts, send, mode) -> dict                   # send(text) -> stat
 | `test_metrics_no_positives` | only `tn` | precision and recall `None`, no exception |
 | `test_run_once_uses_injected_send` | fake `send` | one call per prompt, in order; nothing real is opened |
 | `test_compose_has_demo_services` | `docker-compose.yaml` parsed as YAML | the three services exist, none has `profiles`, traffic-gen has the shared network mode, agent-headless has the hostname |
+
+**Fix round (approved by Evgenii, Mon 16 Nov; A104–A106 from the code report, plus what the review finds):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_compose_agent_data_on_volume` | `docker-compose.yaml` | agent-headless mounts the named volume `demo-agent-data` at `/data`, the volume is declared at the top level, and `--data-dir /data` is in its command (A106) |
 
 ---
 

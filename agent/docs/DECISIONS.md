@@ -113,6 +113,9 @@ A1–A10 were written down on Sun 15 Nov from what the code on `main` and the ar
 | A101 | T25: mock-ai makes its certificate with `openssl` at first start into the volume `demo-certs`; the agent's `~/.mitmproxy` is the volume `demo-mitm-ca`, which traffic-gen trusts | No key or certificate in git (Evgenii, Mon 16 Nov) |
 | A102 | T25: the server catalog gets a tool "Mock AI" with domain `mock-ai` (Dimitris), so the synced policy routes it through the proxy | `ai_tool_domains` is built from the catalog (Evgenii, Mon 16 Nov) |
 | A103 | T25 scope for Wed 18 Nov: text prompts only. Files, OCR, the tenant switch, the :3100 chat page and Tesseract/spaCy in the image come later; the image runs tier 1 alone at first | Deadline (Evgenii, Mon 16 Nov) |
+| A104 | T25: mock-ai's private key stays inside its own container (`/var/lib/mock-ai`, 0600); only `mock-ai.pem` goes into `demo-certs`. A recreated mock-ai makes a new certificate and agent-headless must then restart | Smallest exposure: agent-headless sees the certificate only (Evgenii, Mon 16 Nov, from the T25 code report) |
+| A105 | T25: traffic-gen judges in `block` mode only (`PANOPTICON_MODE=block`: 403 = caught). The demo policy must block all six tier-1 categories for "Mock AI" (Dimitris, with A102). Reading the synced policy per category is later work | warn and redact both return 200, so the status can't tell them apart (Evgenii, Mon 16 Nov) |
+| A106 | T25: agent-headless keeps its state on a third volume, `demo-agent-data:/data`, so `demo-linux-01` keeps one agent id across recreates | Otherwise each new container registers as another sensor with the same hostname (Evgenii, Mon 16 Nov) |
 
 ## Open
 
