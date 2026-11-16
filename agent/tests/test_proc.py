@@ -156,3 +156,89 @@ def test_default_lister_falls_back_per_process(monkeypatch: pytest.MonkeyPatch) 
         (("127.0.0.1", 50123), ("127.0.0.1", 8899), 42),
         (("127.0.0.1", 50124), ("127.0.0.1", 443), 42),
     ]
+
+
+def test_os_error_returns_none() -> None:
+    def raise_os_error() -> list[Any]:
+        raise OSError(22, "Invalid argument")
+
+    result_from_lister = process_for_port(
+        50123,
+        list_connections=raise_os_error,
+        process_name=lambda pid: "Safari",
+    )
+    assert result_from_lister is None
+
+    conn = SimpleNamespace(
+        laddr=("127.0.0.1", 50123),
+        raddr=("127.0.0.1", 8899),
+        pid=42,
+    )
+
+    def raise_os_error_for_pid(pid: int) -> str:
+        raise OSError(22, "Invalid argument")
+
+    result_from_namer = process_for_port(
+        50123,
+        list_connections=lambda: [conn],
+        process_name=raise_os_error_for_pid,
+    )
+    assert result_from_namer is None
+
+
+def test_fallback_skips_process_with_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def deny_net_connections(kind: str = "inet") -> list[Any]:
+        assert kind == "tcp"
+        raise psutil.AccessDenied()
+
+    class _FirstProc:
+        pid = 10
+
+        def net_connections(self, kind: str = "inet") -> list[Any]:
+            assert kind == "tcp"
+            return [SimpleNamespace(laddr=("127.0.0.1", 50123), raddr=("127.0.0.1", 8899))]
+
+    class _BrokenProc:
+        pid = 20
+
+        def net_connections(self, kind: str = "inet") -> list[Any]:
+            assert kind == "tcp"
+            raise OSError(22, "Invalid argument")
+
+    class _ThirdProc:
+        pid = 42
+
+        def net_connections(self, kind: str = "inet") -> list[Any]:
+            assert kind == "tcp"
+            return [SimpleNamespace(laddr=("127.0.0.1", 50124), raddr=("127.0.0.1", 443))]
+
+    monkeypatch.setattr(psutil, "net_connections", deny_net_connections)
+    monkeypatch.setattr(
+        psutil,
+        "process_iter",
+        lambda *args, **kwargs: [_FirstProc(), _BrokenProc(), _ThirdProc()],
+    )
+
+    conns = _all_tcp_connections()
+
+    assert [(c.laddr, c.raddr, c.pid) for c in conns] == [
+        (("127.0.0.1", 50123), ("127.0.0.1", 8899), 10),
+        (("127.0.0.1", 50124), ("127.0.0.1", 443), 42),
+    ]
+
+
+def test_listening_socket_skipped() -> None:
+    conn = SimpleNamespace(
+        laddr=("127.0.0.1", 50123),
+        raddr=(),
+        pid=42,
+    )
+
+    result = process_for_port(
+        50123,
+        list_connections=lambda: [conn],
+        process_name=lambda pid: "Safari",
+    )
+
+    assert result is None
+
