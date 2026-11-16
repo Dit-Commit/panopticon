@@ -17,20 +17,23 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 | T15 | realism report | tooling | Mon | fix round f9d29b2, Argon re-review; then E78 (σ_min) |
 | T16 | turn benchmark | — | — | **dropped** (E75) |
 | T18 | taint-lite | core | Mon | impl f509a24 (297 pass); fix round: `.pem` (Fable 6), `observe` returns a list; Argon review; quiz |
-| T18b | taint follow-ups (Argon review of 995fb63, advisor scope E76): a read deduped while connected is still buffered and fires a spurious flow at a later connect; `**/.env` misses `/.env` at the root; `Flow.domain` should be the canonical AI domain (`eu.api.openai.com` → `api.openai.com`, like enroll.py); add `forget(root)` (clears `_last_flow_ns`, `_live_conns`, `_reads`); compile patterns in `load_sensitive_rules` instead of `object.__setattr__`. Canary vs taint on the same open: T20 round 2 skips taint for an event that produced a canary Touch | core | Mon | card; after T18 lands |
-| T19 | runner follow-up for real agents (preflight, stop after 2 failures, fetch turns) | tooling | Mon | card needed |
+| T18b | taint follow-ups (Argon review of 995fb63, advisor scope E76): a read deduped while connected is still buffered and fires a spurious flow at a later connect; `**/.env` misses `/.env` at the root; `Flow.domain` should be the canonical AI domain (`eu.api.openai.com` → `api.openai.com`, like enroll.py); add `forget(root)` (clears `_last_flow_ns`, `_live_conns`, `_reads`); compile patterns in `load_sensitive_rules` instead of `object.__setattr__`. Canary vs taint on the same open: T20 round 2 skips taint for an event that produced a canary Touch | core | Mon | **card below: test list for Marios** |
+| T19 | runner follow-up for real agents: stop after 2 consecutive failures, fetch agy turns files | tooling | Sun night | card below |
 | **T20** | `Pipeline` (no I/O) + `detectors/base.py` + `replay` command | glue | Mon | **interface for Marios to freeze**; test list below |
 | **T21** | event sources: Tracee stream, replay with rebase, `reorder`, `drop_pids` | glue | Mon | **interface for Marios to freeze**; test list below |
 | **T22** | settings, main loop (`runner.py`), `run` command | glue | Tue | **interface for Marios to freeze**; test list below |
-| T23 | `stats.py` (robust z, CUSUM) + `detectors/agent_loop.py` | core | Tue | card Mon, after T20's interface |
+| T23 | `stats.py` (robust z, CUSUM) + `detectors/agent_loop.py` | core | Mon | **card below: test list for Marios** |
 | T24 | fusion ledger, `agent_detected`, `local_model` | core | Wed | card Tue |
-| T25 | Dockerfile, compose services, demo config overlay (E74) | glue | Wed | card after S1 |
-| T26 | evaluation harness (`tools/evaluate.py`) | core (method) | Tue | card Mon |
+| T25 | Dockerfile, compose services, demo config overlay (E74); default stack unprivileged, Tracee behind `profiles: [ebpf]` (E88) | glue | Wed | card after S1 |
+| T26 | evaluation harness (`tools/evaluate.py`) | core (method) | Mon | **card below: test list for Marios** |
 | **T27** | scenarios: real-network benign + hard negatives + Mon-night batch (E77) | tooling | Mon | test list below |
 | T28 | long agy tasks (3–5 min) | tooling | Mon | after T14 lands; one `tasks.toml` change |
-| T29 | `Enrollment.roots()` / `forget(root)`; one config-directory function for enroll/canary | glue | Mon | small; card with T20 |
+| T29 | `Enrollment.roots()` / `forget(key)`; one config-directory function; pipeline forgets pruned keys in enrollment | glue | Sun night | card below |
 | T30 | degraded sources: strace on agent-sim (E79 level 2), `/proc` of agent-sim (level 3), `--source auto` | glue | Wed | card after S1 |
-| S1 | VM spike: Tracee + agent-sim under compose; FIFO vs file; `pid: "service:…"`; strace in a container | advisor + Marios | Mon eve | not a card |
+| **T31** | runner: optional `net` per `[[run]]` in a batch overrides the scenario header (Marios: real network for the night batch) | tooling | Sun night | test list below |
+| **T32** | `vm.sh clone`: thin copies of the dev VM to run batches in parallel (Marios, Mon 00:15) | tooling | Mon night | spec below; no test writer (qemu operations), advisor verifies live |
+| **T33** | per-process DNS attribution in netmap; enrollment and taint pass the connecting process (E89, B17) | core | Mon | **card below: test list for Marios**; after T18b lands (both touch `taint.py`) |
+| S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | not a card |
 | H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | VM desktop install first (snapshot) |
 
 ---
@@ -1119,3 +1122,210 @@ def run(settings: Settings, source: Source, pipeline_factory: Callable[[str], Pi
 | `test_hard_negatives_use_fake_endpoint` | the three new `ai-no-agent` scripts | `net: restricted`, AI calls go through `ai_endpoint` |
 | `test_new_batches_parse` | `mon-night.toml`, `soak-1.toml` | the runner's batch parser accepts both; open runs grouped before restricted |
 | `test_soak_duration` | `soak-1.toml` | sum of maximum `duration_s` between 6 and 8 h |
+
+
+## T31: batch-level network mode override
+
+**Why.** Marios wants real network traffic during the night batch. The runner takes the network mode from each scenario's `net:` header, and the hard negatives and night-1's benign scenarios say `restricted`. A batch must be able to run them on the open network without changing the scenarios.
+
+**Files:** `edr/tools/scenarios.py`, `edr/tests/test_scenarios_runner.py` (new rows only), `dev/vm/SCENARIOS.md` (batch file format), `eval/edr/batches/night-open-1.toml` (hard negatives, `net = "open"`), `eval/edr/batches/night-open-2.toml` (benign/net + soak runs, `net = "open"`).
+**Relies on:** E24, E26, E77; T11a.
+
+**Rule.** A `[[run]]` may have `net = "open"` or `"restricted"`. It overrides the scenario header's `net` for that run only: the plan groups by the effective mode, and the recording's metadata `net` is the effective mode (what really happened). Any other value is an error naming the run. Without `net` nothing changes.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_run_net_override_groups_by_effective_mode` | two runs of a `restricted` scenario, one with `net = "open"` | plan has an `open` group and a `restricted` group, each run in its effective group |
+| `test_run_net_override_in_metadata` | a run with `net = "open"` on a `restricted` scenario | the record step's metadata has `net: "open"` |
+| `test_run_without_net_uses_header` | no `net` key | unchanged behaviour (header's mode) |
+| `test_run_net_invalid_value` | `net = "wifi"` | load error naming the scenario and the bad value |
+| `test_night_open_batches_parse` | `night-open-1.toml`, `night-open-2.toml` | parse; every run's effective mode is `open` |
+
+
+## T32: parallel VMs (`vm.sh clone`)
+
+**Why.** One VM runs one recording at a time; a 90-run batch takes ~10 h. The VM uses ~1.3 GB of its 8 GB, and the laptop has 12 cores, so 4 smaller copies can record in parallel, and the soak gets 4 host-hours per wall-clock hour.
+
+**Files:** `dev/vm/vm.sh`, `dev/vm/README` section or `dev/vm/SCENARIOS.md` ("Parallel VMs").
+
+**Spec.** `VM_NAME=<source> ./vm.sh clone <NEW> [--from <snapshot>]`:
+1. The source must exist and be **stopped**; `<NEW>` must not exist; names match `[a-z0-9-]+`.
+2. A frozen base per source: `$VM_HOME/<source>/clone-base.qcow2`, made once with `qemu-img convert -O qcow2` from the source disk (from `--from <snapshot>` if given: `-l snapshot.name=<snapshot>`), and made read-only (`chmod a-w`). If it already exists, it is reused; `--rebase-base` (or deleting it) makes a new one. The base is never written again.
+3. `$VM_HOME/<NEW>/disk.qcow2` = a qcow2 overlay with that backing file (`qemu-img create -f qcow2 -b <base> -F qcow2`). Copy the source's `seed.iso` and `.setup-done`; a fresh `known_hosts` (none).
+4. Print how to start it: `VM_NAME=<NEW> SSH_PORT=<port> FORWARDS="" MEM=3G CPUS=2 ./vm.sh start`.
+5. `VM_NAME=<NEW> ./vm.sh destroy-clone` removes a clone's folder only if its disk has a backing file (never a real VM).
+6. Nothing in the source's folder changes except the new `clone-base.qcow2`. The shared key in `$VM_HOME` is untouched and never printed or copied.
+
+Running batches: the runner and `scenarios.sh` reach the VM only through `vm.sh`, so each batch process sets `VM_NAME`, `SSH_PORT`, `FORWARDS=""` in its environment. Each clone has its own fake-DNS state and its own `~/recordings`; `vm.sh fetch` from each copies into the same laptop folder (run names are unique per seed).
+
+
+## T29: enrollment cleanup and one config directory
+
+**Why.** Fable's review: `Enrollment._roots` and `_seen` grow forever (enroll.py), and enroll.py, canary.py and taint use three ways to find `config/`; the Docker image (T25) must set one `SENTINEL_EDR_CONFIG` that all of them honour. The pipeline has a `TODO(T29)` where pruned processes should be forgotten.
+
+**Files:** `edr/sentinel_edr/enroll.py`, `edr/sentinel_edr/canary.py`, `edr/sentinel_edr/pipeline.py` (replace the `TODO(T29)`), `edr/tests/test_enroll.py`, `edr/tests/test_pipeline.py` (new rows only).
+**Relies on:** E39, E80, E84; `config.config_path` (on main).
+
+**Interface:** `Enrollment.roots() -> list[ProcKey]` (current top roots, oldest first); `Enrollment.forget(key: ProcKey) -> None` (drops the key as a root with its signals, and every "already signalled" entry of that process; unknown key: no-op). enroll.py and canary.py find their default files through `config.config_path(name)` only (their own `_default_config_dir` goes). `Pipeline.tick` calls `enrollment.forget(key)` for every key `tree.prune` returns.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_roots_lists_top_roots` | two separate trees enroll, then a child of one | `roots()` = the two top roots, oldest first |
+| `test_forget_root_removes_tree` | an enrolled root; `forget(root)` | `roots()` empty; `root_of(child)` is None; `signals(root)` empty |
+| `test_forget_unknown_key_noop` | `forget` of a key never seen | no error, `roots()` unchanged |
+| `test_forget_clears_seen` | a process signalled; `forget(key)`; the same process shows the same signal again | a new `Signal` is returned |
+| `test_all_loaders_honour_config_env` | `SENTINEL_EDR_CONFIG` set to a tmp dir with minimal valid files | `load_ai_signal_rules()`, `load_canary_rules()`, `load_sensitive_rules()` all read from it |
+| `test_pipeline_forgets_pruned_roots_in_enrollment` | an enrolled tree exits; `Pipeline.tick` past grace | `enrollment.roots()` no longer has it (through the pipeline's public tree/stats only, or a small accessor if the card's interface allows; otherwise via `stats.live_roots == 0`) |
+
+## T19: runner follow-up for real-agent batches
+
+**Why.** A real agent can fail for reasons a script can't (logged out, quota used up, a hung process); a 20-run agy batch must not burn the night on 20 failures. And the agy turns file (T14) stays in `~agent/agy-turns/` in the VM, where `vm.sh fetch` doesn't look. Preflight per run already exists in `run-task.sh` (T14), so no batch-level preflight.
+
+**Files:** `edr/tools/scenarios.py`, `edr/tests/test_scenarios_runner.py` (new rows only), `dev/vm/SCENARIOS.md` (two sentences).
+**Relies on:** E24, E45, E46, E72; T11a, T14, T31.
+
+**Rules.**
+1. `batch ... --max-consecutive-failures N` (default 2; 0 = never stop): after N runs in a row whose outcome is not `ok`, the batch stops; the remaining runs are reported `not run (stopped after N failures)` and the summary says why.
+2. For a run whose scenario is under `agent/agy/`, after its `stop` step the plan has a `turns` step: in the VM, copy `~agent/agy-turns/<run_id>.turns.json` (sudo, since it belongs to `agent`) to `~/recordings/<run name>.turns.json` and make it readable by `dev`, so the normal `fetch` brings it next to the recording. A missing turns file is a warning in the summary, not a failure.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_stops_after_two_consecutive_failures` | fake executor: runs 1–2 fail, 3–5 not executed | batch stops; runs 3–5 reported "not run (stopped after 2 failures)" |
+| `test_failure_then_ok_resets_count` | fail, ok, fail, ok | all runs execute |
+| `test_max_failures_zero_never_stops` | `--max-consecutive-failures 0`, all fail | every run executes |
+| `test_turns_step_only_for_agy_runs` | a batch with one agy run and one benign run | exactly one `turns` step, after the agy run's `stop`, naming its run id and run name |
+| `test_missing_turns_file_is_warning` | the turns step's command fails | run outcome stays as recorded; summary lists a warning |
+
+
+## T23: robust statistics and the agent-loop detector (core; Marios approves the test list)
+
+**Why.** v1's one statistical detector (E73). A coding agent works in a loop: ask the model, run commands, ask again. Real agents reuse one HTTPS connection, so the sensor can't see the model calls (Q-25 → E75); it sees the **commands**: new processes inside the enrolled tree. Measured (Fable): all 99 enrolled trees of AI-without-agent runs start 0 processes, the 7 real-agent trees start 3–68. A CUSUM on "processes started per window", scored against a benign baseline, turns that into evidence in bits, and stays quiet on a tree that starts one `git` now and then.
+
+**Files:** `edr/sentinel_edr/stats.py` (new), `edr/sentinel_edr/detectors/agent_loop.py` (new), `edr/config/agent_loop.toml` (new, R4), `edr/tests/test_stats.py`, `edr/tests/test_agent_loop.py`.
+**Relies on:** E3, E39, E73, E75, E78, E80, E84; T20 (`Detector`, `Finding`), T29 (`forget`).
+
+**The math (Marios's conventions; how sure in brackets):**
+- Count `x` = new processes (a `Fork` that is not a thread) whose `root_of` is the tree's root, per window of `window_s` (5 s, judgement: Fable's simulation alarms 4 of 5 agy runs and both Claude probes at 5 s, misses Claude at 10 s) [medium].
+- `z = clip((x − median) / max(1.4826·MAD, σ_min), −c, c)` with `σ_min = 1` (one process, E78) and `c = 4` [convention]. `median` and `MAD` come from `agent_loop.toml`, **fitted on non-agent enrolled trees** of the fit split (E25, E42), never on the tree being scored [convention]. Today both are 0, so `z = min(x, 4)`.
+- `S = max(0, S + z − k)`, `k = δ/2`, `δ = 2` (detect a shift of 2 processes per window; judgement) [convention for k; δ judgement]. Alarm when `S > h`; `h = 4` until T26's replay of the hard negatives sets it at a target false-alarm rate [judgement, then tuned].
+- On alarm: one `Finding` with `bits = δ·S / ln 2` (the log-likelihood ratio the CUSUM has accumulated, in bits, under its Gaussian shift model; approximate for counts) [medium], `event_type = None` (fusion decides, T24), detail `"<n> commands in <t> s"`, never "turns" (E75). Then `S = 0` (re-arm).
+- Windows are event-time: a window closes when an event or `tick(now)` passes its end; empty windows count as `x = 0`.
+
+**Interface:**
+```python
+# stats.py: pure functions, no state
+def median(xs: Sequence[float]) -> float
+def mad(xs: Sequence[float]) -> float                       # median absolute deviation (unscaled)
+def robust_z(x: float, median: float, mad: float, *, sigma_min: float, c: float) -> float
+def cusum_step(s: float, z: float, k: float) -> float        # max(0, s + z - k)
+
+# detectors/agent_loop.py
+@dataclass(frozen=True)
+class AgentLoopConfig: window_s: float; median: float; mad: float; sigma_min: float; c: float; delta: float; h: float
+def load_agent_loop_config(path: Path | None = None) -> AgentLoopConfig
+class AgentLoopDetector:            # implements detectors.base.Detector
+    name = "agent_loop"
+    def __init__(self, cfg: AgentLoopConfig) -> None
+```
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_median_odd_and_even` | `[3,1,2]`, `[4,1,3,2]` | 2, 2.5 |
+| `test_mad_known_values` | `[1,2,3,4,100]` | 1 |
+| `test_robust_z_scale_is_1_4826_mad` | median 0, MAD 1, x 1.4826, σ_min 0.1 | z = 1 |
+| `test_robust_z_floor_when_mad_zero` | MAD 0, σ_min 1, x 3 | z = 3 |
+| `test_robust_z_clipped` | x 100, c 4 | z = 4 (and −4 for −100) |
+| `test_cusum_resets_at_zero` | s 0, z 0.5, k 1 | 0 |
+| `test_cusum_accumulates` | s 2, z 3, k 1 | 4 |
+| `test_quiet_tree_never_alarms` | enrolled tree, no new processes, ticks for 120 s | no finding |
+| `test_occasional_git_does_not_alarm` | one new process every 10 s for 5 min (commit-message pattern) | no finding |
+| `test_burst_alarms_once_with_bits` | 6 new processes per 5 s for 3 windows | exactly one finding; `bits == δ·S/ln2` at the alarm; detail "N commands in T s" |
+| `test_rearm_after_alarm` | the burst continues for 3 more windows | a second finding only after S rises past h again |
+| `test_threads_not_counted` | 50 thread `Fork`s | no finding |
+| `test_unenrolled_tree_ignored` | a burst in a tree with `root=None` | no finding |
+| `test_window_closes_on_tick` | 6 processes, then only `tick` calls | the window closes on tick and counts |
+| `test_forget_clears_state` | S > 0, `forget(root)`, then one quiet window | no finding; no state for that root |
+| `test_config_values_have_sources` | `agent_loop.toml` | every value has a `source` and says `fitted` or `judgement` |
+| `test_replay_real_agents` | `claude-probe-*-1`, `agy-manual-*-1` (skip if missing) | both Claude probes alarm; ≥ 4 of 5 agy runs alarm (Fable's simulation; calibration data, E46) |
+| `test_replay_non_agents_no_alarm` | every benign and ai-no-agent recording, including the night's hard negatives (skip if missing) | 0 findings; if any, the test prints the recording and the tree |
+
+## T18b: taint follow-ups (core; Marios approves the test list)
+
+**Why.** Argon's review of T18 (995fb63) found three small bugs and a missing `forget`; T20 now keeps canary opens out of taint (E84), so the special case in `sensitive.toml` can go.
+
+**Files:** `edr/sentinel_edr/detectors/taint.py`, `edr/config/sensitive.toml`, `edr/tests/test_taint.py` (new rows; the `id_ed25519_backup` row changes as below).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_deduped_read_does_not_fire_later` | connected tree reads `customers.csv` (flow), reads it again 9 min later (deduped), connects again 2 min after that | no second flow |
+| `test_root_level_env_matches` | a read of `/.env` in a connected tree | one flow, label `env file` |
+| `test_flow_domain_is_canonical` | the AI connection's DNS name is `eu.api.openai.com` | `Flow.domain == "api.openai.com"` (the `ai_domains.toml` entry it matches, like enroll.py) |
+| `test_forget_root_clears_state` | a connected tree with a pending read; `forget(root)`; a new tree reuses nothing | no flow from the forgotten tree's state; internal state for that root gone (through a later read giving no flow) |
+| `test_canary_exclusion_removed` | `sensitive.toml` | no `id_ed25519_backup` exclusion (E84: the pipeline keeps canary opens out of taint) |
+
+Also, without a new test: compile the path patterns in `load_sensitive_rules` instead of `object.__setattr__` inside a frozen dataclass (Argon: easier to explain).
+
+## T33: per-process DNS attribution (core; Marios approves the test list)
+
+**Why.** E89. Shared Google anycast IPs carry AI and non-AI names, so a benign `curl` to `www.googleapis.com` enrolled as AI because another process had resolved `generativelanguage.googleapis.com` (all 7 night `net-google-apis` runs). From now on only the connecting process's own DNS answers count.
+
+**Files:** `edr/sentinel_edr/netmap.py`, `edr/sentinel_edr/enroll.py`, `edr/sentinel_edr/detectors/taint.py`, `edr/sentinel_edr/pipeline.py`, `edr/tests/test_netmap.py`, `edr/tests/test_enroll.py`, `edr/tests/test_taint.py`, `edr/tests/test_pipeline.py`. The test writer may update existing calls in these test files to the new signatures, without changing what they check.
+
+**Interface (frozen by this card):**
+```python
+NetMap.apply(ev: Dns, asker: ProcKey | None) -> None  # asker = tree node key of ev's process; None = unknown, stored nowhere
+NetMap.names_for(addr: str, now_ns: int, asker: ProcKey) -> frozenset[str]  # only names `asker` resolved, within the hold
+```
+- `pipeline.feed` passes the key of the node `tree.apply(ev)` returned for the `Dns` event; enrollment and taint pass the connecting node's key.
+- The asker is the **process** (`ProcKey` = PID + process start), never the thread: glibc and Node resolve in a worker thread of the same process.
+- Unchanged: CNAME walk and the solicited-names rule, the 15-min hold, the size cap counted per IP, protection by name (E33, E37).
+
+**Implementation notes (advisor, E76):** an entry keeps `names: dict[name, dict[ProcKey, last_seen_ns]]`; expiry drops (name, asker) pairs past the hold, and a name with no asker left. No `forget(key)`: dead askers expire with the hold, which bounds memory.
+
+**Step 0 (implementer, before code; put the numbers in the report):** on every recording in `edr/recordings/`, count `Connect` events to an IP whose answer was seen only by a *different* process. If AI-domain connects of agy, Claude Code or agent-sim show up there, stop and report: E89's assumption "answers reach the asking process" is wrong for that client.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_names_only_for_asker` | process A gets an answer `1.2.3.4 → api.openai.com` | `names_for("1.2.3.4", t, A) == {"api.openai.com"}`; for process B: empty |
+| `test_shared_ip_split_by_asker` | A resolves `generativelanguage.googleapis.com → ip`, B resolves `www.googleapis.com → ip` | A sees only the AI name, B only `www.googleapis.com` |
+| `test_same_pid_new_start_is_another_asker` | A (pid 100, start t1) resolves; a new process (pid 100, start t2) connects | empty for the new one (PID reuse) |
+| `test_unknown_asker_not_stored` | `apply(ev, asker=None)` | no name for any process |
+| `test_asker_expires_after_hold` | A resolves; 16 min pass with no refresh | empty for A |
+| `test_protection_unchanged_with_askers` | the existing flood and protected-entry scenarios, with askers | same results as before (E33, E37) |
+| `test_enroll_sibling_lookup_does_not_enroll` | in one tree, `getent` resolves the AI domain; sibling `curl` resolves `www` to the same IP and connects | no `ai_domain` signal |
+| `test_enroll_own_lookup_enrolls` | `curl` resolves the AI domain itself and connects | one `ai_domain` signal, as before |
+| `test_enroll_resolver_thread_counts` | the answer arrives on a thread (`tid != pid`) of the connecting process | signal (the asker is the process) |
+| `test_taint_needs_own_lookup` | a tree reads `customers.csv`; a different process resolved the AI domain; the reader's process connects to that IP | no flow |
+| `test_pipeline_passes_asker` | pipeline: a Dns answer then a Connect from the same process; then the same Connect from another process | AI signal for the first, none for the second |
+| `test_replay_net_google_apis_not_enrolled` | the night `net-google-apis-*` recordings (skip if missing) | no root enrolled |
+| `test_replay_agents_still_enrolled` | the real-agent recordings (agy, Claude Code, agent-sim; skip if missing) | the same roots enrolled as on main before T33 (the test writer records the expected sets from main) |
+| `test_replay_fakeai_dns_recording` (existing) | updated to the new signature | still maps the fake AI IP for the asking process |
+
+**Review:** Argon (different model from Hydrogen). **Quiz for Marios before merge:** why the process and not the thread; what we lose (hard-coded IPs, a helper process resolving for another); why no fallback to other processes' answers.
+
+## T26: evaluation harness (core: its numbers go on a slide; Marios approves the test list)
+
+**Why.** The numbers judges will ask for, computed the same way every time, from replays through the real `Pipeline` (T20) with the detectors on: detection per agent with a 95% Wilson interval, false alarms per host-hour, delay, throughput. And the honest split (E25, E42, E46) so we never report on data we tuned on.
+
+**Files:** `edr/tools/evaluate.py` (new), `edr/sentinel_edr/stats.py` (add `wilson_interval` only, after T23 lands; or in `evaluate.py` if T23 isn't in yet), `edr/tests/test_evaluate.py`.
+**Relies on:** E24, E25, E42, E46, E73, E75, E77; T20, T23.
+
+**Rules.**
+1. **Splits:** scripted runs are split by **(class, family)** pair (E42), deterministically (a hash of the pair, 60/20/20 fit/tune/report), so a whole pair is in one split. agy runs are calibration (fit/tune only). Claude Code runs and `driver: human` runs are the test set only; `split: probe` runs are never counted (E46). The report states which recordings went where.
+2. **Per recording:** replay through `Pipeline` with all detectors; record payloads by type, the first payload's time, the enrollment time of the agent's root (via `run_id` in the command line, E24), events, wall time of the replay.
+3. **Detection:** for each agent family (agent-sim, agy, Claude Code, human), detected = at least one `agent_detected` or `taint_flow` on the agent's tree; rate with a **95% Wilson interval**.
+4. **False alarms:** payloads on non-agent recordings (benign + ai-no-agent) per **host-hour** of recorded time; with 0 alarms report "0 in H h, below 3/H per hour at 95%" (rule of three).
+5. **Delay:** first detection time − enrollment time of the agent's root, median and max.
+6. **Cost:** replay throughput (events/s) and peak RSS of the replay process.
+7. Output: a text table and `--json`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_wilson_interval_known_values` | 5 of 5; 0 of 10; 25 of 25 | [0.566, 1.0]; [0.0, 0.278]; [0.867, 1.0] (±0.001) |
+| `test_rule_of_three_bound` | 0 alarms in 10 h | "below 0.3 per hour" |
+| `test_split_keeps_pairs_together` | metadata of 30 runs over 6 (class, family) pairs | each pair entirely in one split; same result on a second call |
+| `test_claude_and_human_only_in_test_set` | Claude, human, agy, probe runs | Claude/human → test; agy → calibration; probe → excluded |
+| `test_detection_rate_per_family` | fake replay results | counts and Wilson intervals per family |
+| `test_false_alarms_per_host_hour` | 2 payloads over 4 h of non-agent recordings | 0.5 per hour |
+| `test_delay_from_enrollment` | enrollment at 10 s, first payload at 25 s | delay 15 s |
+| `test_report_json_and_text` | a small run on `eval/edr/samples/` | text table and parseable JSON with the same numbers |
