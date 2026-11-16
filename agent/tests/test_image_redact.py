@@ -142,3 +142,70 @@ def test_ocr_words_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess, "run", _timeout)
 
     assert ocr_words(_white_png()) is None
+
+
+# --- T22a: T21 review leftovers ----------------------------------------------
+
+
+def test_transparent_image_background_white() -> None:
+    img = Image.new("RGBA", (200, 50), color=(0, 0, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    words = [Word("4111111111111111", 60, 10, 100, 20)]
+    matches = [Match("credit_card", "4111111111111111", 0, 16)]
+
+    out = redact_image(buf.getvalue(), words, matches)
+    assert out is not None
+
+    out_img = Image.open(io.BytesIO(out)).convert("RGB")
+    assert out_img.getpixel((5, 5)) == (255, 255, 255)
+    assert out_img.getpixel((100, 20)) == (0, 0, 0)
+
+
+def test_bad_word_box_skipped() -> None:
+    data = _white_png(200, 50)
+    words = [
+        Word("4111111111111111", 60, 10, 100, 20),
+        Word("4111111111111111", 10, 10, -50, 20),
+    ]
+    matches = [
+        Match("credit_card", "4111111111111111", 0, 16),
+        Match("credit_card", "4111111111111111", 17, 33),
+    ]
+
+    out = redact_image(data, words, matches)
+    assert out is not None
+
+    out_img = Image.open(io.BytesIO(out))
+    assert out_img.format == "PNG"
+    rgb = out_img.convert("RGB")
+    for x in range(60, 160):
+        for y in range(10, 30):
+            assert rgb.getpixel((x, y)) == (0, 0, 0)
+    assert rgb.getpixel((5, 5)) == (255, 255, 255)
+
+
+def test_nan_confidence_row_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    tsv = "\n".join(
+        [
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+            "5\t1\t1\t1\t1\t1\t10\t20\t40\t15\tnan\tghost",
+            "5\t1\t1\t1\t1\t2\t60\t20\t120\t15\t92\t4111111111111111",
+        ]
+    )
+
+    def _fake_run(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=0,
+            stdout=tsv.encode("utf-8"),
+            stderr=b"",
+        )
+
+    monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/tesseract")
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    words = ocr_words(_white_png())
+    assert words == [Word("4111111111111111", 60, 20, 120, 15)]
+

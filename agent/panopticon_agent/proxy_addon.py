@@ -37,6 +37,17 @@ Why it is built this way:
   event from a flow on that connection carries the name; unknown, refused or a
   failed lookup gives null, never a guess and never a changed decision.
 
+- Tier 2 (Presidio: names, phones; T18, A80) is optional: None or not ready means
+  tier 1 alone. In the proxy it runs only on the last PROXY_TIER2_TAIL characters of
+  the text (A91): Presidio takes ~2 s on 64 KB, and a chat body carries the history
+  with the new prompt last. Its offsets are shifted back to the full text, so the
+  snippet and redaction see the right place. Tier 1 still scans everything. Any
+  error from tier 2 counts as "no tier-2 matches", never as scan failed (T22a card):
+  tier 2 adds findings, so losing it must not block traffic tier 1 already passed.
+  That includes .ready raising, scan() returning a non-list or failing mid-way, and
+  matches with impossible offsets (dropped), all handled in localscan.tier2_matches,
+  which both entry points share (A93).
+
 Hooks used: client_connected, client_disconnected, http_connect, request.
 websocket_message (Q-3) and tls_failed_client (B2) are not used.
 
@@ -52,9 +63,11 @@ from typing import Any
 
 from mitmproxy import http
 
-from panopticon_agent.dlp import Match, scan
+from panopticon_agent.dlp import Match, drop_overlaps, scan
+from panopticon_agent.dlp.tier2 import Tier2
 from panopticon_agent.events import ai_access_event, dlp_match_event
 from panopticon_agent.extract.body import body_text
+from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
 from panopticon_agent.redact import RedactFailed, redact_body
@@ -73,6 +86,10 @@ AI_ACCESS_EVERY = 300.0
 # mitmproxy's Headers are case-insensitive (checked in the venv, mitmproxy 12.3.1:
 # "x-panopticon-ext" in headers is True for "X-Panopticon-Ext"). Sure.
 EXT_HEADER = "X-Panopticon-Ext"
+
+# A91: tier 2 runs on at most the last 8 KB (characters) of the extracted text in the
+# proxy; Presidio takes ~20 ms on 1 KB and ~2 s on 64 KB (T18 re-review). Sure (decided).
+PROXY_TIER2_TAIL = 8 * 1024
 
 # A9: only these methods carry a prompt body. Sure (decided).
 SCANNED_METHODS = ("POST", "PUT", "PATCH")
@@ -202,6 +219,22 @@ def read_body(request: http.Request, content_type: str) -> str:
     return text
 
 
+def tier2_tail_matches(text: str, tier2: Tier2 | None) -> list[Match]:
+    """Tier 2 on the last PROXY_TIER2_TAIL characters of text, offsets in the full text (A91).
+
+    The work, the offset checks and the error handling are in localscan.tier2_matches,
+    shared with :8897 so both follow A93 the same way: any tier-2 fault gives [] (or
+    drops a bad-offset match) and never becomes a scan failure.
+    """
+    offset = max(0, len(text) - PROXY_TIER2_TAIL)
+    return tier2_matches(text, tier2, offset)
+
+
+def scan_text(text: str, tier2: Tier2 | None) -> list[Match]:
+    """Tier 1 on all of text plus tier 2 on its tail, overlaps dropped as in tier 1 (A27)."""
+    return drop_overlaps(scan(text) + tier2_tail_matches(text, tier2))
+
+
 def refuse(flow: http.HTTPFlow, reason: str) -> None:
     """Answer the request ourselves with a 403, so it never reaches the AI server.
 
@@ -230,6 +263,7 @@ class PanopticonAddon:
         fallback_policy: dict | None = None,
         notify: Callable[[str, str, list[str]], None] | None = None,
         process_for_port: Callable[[int], str | None] | None = None,
+        tier2: Tier2 | None = None,
     ) -> None:
         # sync: anything with .policy, .agent_id and .hash_key (the real Sync, or a fake)
         self._sync = sync
@@ -246,6 +280,9 @@ class PanopticonAddon:
         # client connection id -> its process name, from client_connected until
         # client_disconnected (T15)
         self._processes: dict[str, str | None] = {}
+        # Tier 2 (T18): loaded once by __main__ and shared with :8897 (A80);
+        # None = tier 1 only (dev run, most tests)
+        self._tier2 = tier2
 
     # --- helpers ---
 
@@ -463,7 +500,7 @@ class PanopticonAddon:
             return
 
         text = body_text(content_type, body)
-        found_matches = scan(text)
+        found_matches = scan_text(text, self._tier2)
         # A46: only categories the policy lists are counted and decide the action.
         # A50 (4): the rest are still masked in the snippet.
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
@@ -521,7 +558,7 @@ class PanopticonAddon:
 
         # Scan what will actually go upstream, read back the same way as the first time.
         try:
-            again = scan(body_text(content_type, read_body(req, content_type)))
+            again = scan_text(body_text(content_type, read_body(req, content_type)), self._tier2)
         except ScanFailed:
             self._scan_failed(flow, req.method, "rewritten body not readable")
             return False

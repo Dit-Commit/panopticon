@@ -1677,6 +1677,17 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 | `test_bad_word_box_skipped` | one good word box over a match, one with negative width | output PNG returned; the good box is black |
 | `test_nan_confidence_row_dropped` | TSV with conf `nan` | that row is not a `Word` |
 
+**Fix round (approved by Evgenii, Mon 16 Nov; from the T22a review, A93):** adds `agent/panopticon_agent/events.py` (VISIBLE_ENDS only) and `tests/test_events.py` to the card's files.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_proxy_tier2_bad_offsets_ignored` | warn mode; fake Tier2 returns Matches at (-5, 2), (0, 10_000), (3, 3) | request passes (no `flow.response`), no 403, no tier-2 category in the event |
+| `test_scan_tier2_bad_offsets_ignored` | `/scan` with the same fake | 200; `masked_text` unchanged by those matches |
+| `test_proxy_tier2_scan_returning_none_ignored` | fake `scan()` returns `None` | request handled as tier 1 alone |
+| `test_tier2_ready_raising_ignored` | fake whose `ready` property raises; proxy request and `/scan` | proxy passes as tier 1; `/scan` 200 |
+| `test_tier2_error_mid_iteration_ignored` | fake `scan()` returns a generator that yields one Match then raises | proxy passes as tier 1 alone (the partial result is dropped) |
+| `test_person_name_snippet_fully_masked` | `redacted_snippet("Hi John Smith", [Match("person_name", ..., 3, 13)])` | no letter of "John Smith" in the snippet; `phone` keeps only its last 2 digits |
+
 ### T22b: tray on the main thread, Presidio load, flags
 
 **Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T22b-main-wiring`, after T17 and T18 are merged.
