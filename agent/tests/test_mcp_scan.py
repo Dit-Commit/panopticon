@@ -322,3 +322,32 @@ def test_mcp_event_validates_against_contract():
         occurred_at=datetime(2026, 11, 16, 12, 0, 0, tzinfo=timezone.utc),
     )
     validator.validate(event)
+
+
+# --- T19 fix round (A88) ---
+
+
+def test_mcp_event_cuts_long_name():
+    server = McpServer("Claude Code", "n" * 300, "stdio", "npx")
+    event = mcp_event(
+        agent_id=AGENT_ID,
+        policy_version=1,
+        server=server,
+        event_id="11111111-2222-4333-8444-555555555555",
+        occurred_at=datetime(2026, 11, 16, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    assert len(event["mcp"]["name"]) == 128
+    validator_for("agent-event.schema.json").validate(event)
+
+
+def test_mcp_event_cuts_long_target():
+    server = McpServer("Claude Code", "fs", "stdio", "t" * 300)
+    event = mcp_event(
+        agent_id=AGENT_ID,
+        policy_version=1,
+        server=server,
+        event_id="11111111-2222-4333-8444-555555555555",
+        occurred_at=datetime(2026, 11, 16, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    assert len(event["mcp"]["target"]) == 253
+    validator_for("agent-event.schema.json").validate(event)
