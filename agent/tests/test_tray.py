@@ -149,3 +149,368 @@ def test_notifier_missing_command_warns_once(caplog: pytest.LogCaptureFixture) -
     assert len(warnings) == 1
     assert "FileNotFoundError" in warnings[0].getMessage()
     assert "osascript not found" not in warnings[0].getMessage()
+
+
+# --- T20: tray icon (pystray) and the scan-failed message (A63, A77, A82) ---
+
+import builtins  # noqa: E402
+import inspect  # noqa: E402
+
+
+class _FakeMenuItem:
+    """Minimal pystray.MenuItem stand-in supporting callable text/enabled and 0-2 arg actions."""
+
+    def __init__(
+        self,
+        text,
+        action=None,
+        checked=None,
+        radio: bool = False,
+        default: bool = False,
+        visible=True,
+        enabled=True,
+    ) -> None:
+        self._text = text if callable(text) else (lambda _item: text)
+        self._action = action
+        self._enabled = enabled if callable(enabled) else (lambda _item: bool(enabled))
+        self._visible = visible if callable(visible) else (lambda _item: bool(visible))
+
+    @property
+    def text(self) -> str:
+        return self._text(self)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._enabled(self))
+
+    @property
+    def visible(self) -> bool:
+        return bool(self._visible(self))
+
+    def __call__(self, icon: "_FakeIcon") -> None:
+        if self._action is None:
+            return
+        sig = inspect.signature(self._action)
+        params = [
+            p
+            for p in sig.parameters.values()
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(p.kind == p.VAR_POSITIONAL for p in sig.parameters.values())
+        if has_varargs or len(params) >= 2:
+            self._action(icon, self)
+        elif len(params) == 1:
+            self._action(icon)
+        else:
+            self._action()
+
+
+class _FakeMenu:
+    """Minimal pystray.Menu stand-in supporting static items or a generator callable."""
+
+    SEPARATOR = _FakeMenuItem("- - - -", None)
+
+    def __init__(self, *items) -> None:
+        self._items = items
+
+    @property
+    def items(self) -> tuple[_FakeMenuItem, ...]:
+        if (
+            len(self._items) == 1
+            and not isinstance(self._items[0], _FakeMenuItem)
+            and callable(self._items[0])
+        ):
+            return tuple(self._items[0]())
+        return tuple(self._items)
+
+    def __iter__(self):
+        return iter(item for item in self.items if item.visible)
+
+
+class _FakeIcon:
+    """Minimal pystray.Icon stand-in; run() returns immediately after optional on_run hook."""
+
+    def __init__(
+        self,
+        name: str,
+        icon=None,
+        title: str | None = None,
+        menu=None,
+        *,
+        _on_run=None,
+        **kwargs,
+    ) -> None:
+        self.name = name
+        self.icon = icon
+        self.title = title or ""
+        self._menu = (
+            menu
+            if isinstance(menu, _FakeMenu)
+            else _FakeMenu(*menu)
+            if menu is not None
+            else None
+        )
+        self._on_run = _on_run
+        self.kwargs = kwargs
+        self.run_called = False
+        self.stopped = False
+        self.update_menu_count = 0
+
+    @property
+    def menu(self):
+        return self._menu
+
+    @menu.setter
+    def menu(self, value) -> None:
+        self._menu = (
+            value
+            if isinstance(value, _FakeMenu)
+            else _FakeMenu(*value)
+            if value is not None
+            else None
+        )
+        self.update_menu()
+
+    def run(self, setup=None) -> None:
+        self.run_called = True
+        if setup is not None:
+            setup(self)
+        if self._on_run is not None:
+            self._on_run(self)
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def update_menu(self) -> None:
+        self.update_menu_count += 1
+
+
+class _FakePystray:
+    """Fake pystray module exposing Icon, Menu, and MenuItem without GUI/OS calls."""
+
+    Menu = _FakeMenu
+    MenuItem = _FakeMenuItem
+
+    def __init__(self, on_run=None) -> None:
+        self._on_run = on_run
+        self.icons: list[_FakeIcon] = []
+
+    def Icon(
+        self, name: str, icon=None, title: str | None = None, menu=None, **kwargs
+    ) -> _FakeIcon:
+        created = _FakeIcon(
+            name,
+            icon=icon,
+            title=title,
+            menu=menu,
+            _on_run=self._on_run,
+            **kwargs,
+        )
+        self.icons.append(created)
+        return created
+
+
+def test_message_unscanned_reason() -> None:
+    _, body = message("Claude", "blocked", [], None, reason="unscanned")
+    assert body.startswith("Claude: the request could not be scanned.")
+    assert "not allowed" not in body
+
+
+def test_notifier_passes_reason() -> None:
+    calls: list[list[str]] = []
+    notifier = Notifier(system="Darwin", run=calls.append, now=lambda: 0.0)
+
+    notifier("Claude", "blocked", [], reason="unscanned")
+
+    assert len(calls) == 1
+    assert "could not be scanned" in calls[0][-1]
+
+
+def test_tray_menu_has_status_last_and_quit() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    fake = _FakePystray()
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    icon = fake.icons[-1]
+    items = list(icon.menu)
+    assert [item.text for item in items] == [
+        "Panopticon: registered",
+        "No action yet",
+        "Quit",
+    ]
+    assert items[0].enabled is False
+    assert items[1].enabled is False
+    assert items[2].enabled is True
+
+
+def test_tray_record_updates_last_action() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    observed_texts: list[str] = []
+
+    def while_running(icon: _FakeIcon) -> None:
+        tray.record("Claude", "blocked", ["credit_card"])
+        observed_texts.extend(item.text for item in icon.menu)
+
+    fake = _FakePystray(on_run=while_running)
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    assert "Claude: blocked, credit_card" in observed_texts
+    assert fake.icons[-1].update_menu_count >= 1
+
+
+def test_tray_quit_calls_on_quit() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    quit_calls = 0
+
+    def on_quit() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
+
+    def while_running(icon: _FakeIcon) -> None:
+        quit_item = next(item for item in icon.menu if item.text == "Quit")
+        quit_item(icon)
+
+    fake = _FakePystray(on_run=while_running)
+    tray = TrayIcon(
+        on_quit=on_quit,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    assert quit_calls == 1
+    assert fake.icons[-1].stopped is True
+
+
+def test_tray_run_without_backend_returns_false() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    def missing_backend():
+        raise ImportError("no display")
+
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: waiting for server",
+        backend=missing_backend,
+    )
+
+    assert tray.run() is False
+
+
+def test_tray_icon_image_is_drawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image, ImageDraw  # noqa: F401
+    from panopticon_agent.tray import TrayIcon
+
+    def no_file_read(*args, **kwargs):
+        raise AssertionError("TrayIcon must draw its icon in memory without reading files")
+
+    fake = _FakePystray()
+    with monkeypatch.context() as m:
+        m.setattr(builtins, "open", no_file_read)
+        m.setattr(Image, "open", no_file_read)
+        m.setattr(Path, "open", no_file_read)
+        m.setattr(Path, "read_bytes", no_file_read)
+        m.setattr(Path, "read_text", no_file_read)
+        tray = TrayIcon(
+            on_quit=lambda: None,
+            status=lambda: "Panopticon: registered",
+            backend=lambda: fake,
+        )
+        assert tray.run() is True
+
+    img = fake.icons[-1].icon
+    assert isinstance(img, Image.Image)
+    assert img.size == (64, 64)
+
+
+# --- T20 fix round (A90) ---
+
+
+def test_tray_quit_twice_calls_on_quit_once() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    quit_calls = 0
+
+    def on_quit() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
+
+    def while_running(icon: _FakeIcon) -> None:
+        quit_item = next(item for item in icon.menu if item.text == "Quit")
+        quit_item(icon)
+        quit_item(icon)
+
+    fake = _FakePystray(on_run=while_running)
+    tray = TrayIcon(
+        on_quit=on_quit,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    assert quit_calls == 1
+
+
+def test_tray_stop_before_run_builds_no_icon() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    fake = _FakePystray()
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    tray.stop()
+
+    assert tray.run() is True
+    assert fake.icons == []
+
+
+def test_tray_icon_dropped_after_run() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    fake = _FakePystray()
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    icon = fake.icons[-1]
+    assert icon.update_menu_count == 0
+
+    tray.record("Claude", "blocked", ["credit_card"])
+
+    assert icon.update_menu_count == 0
+
+
+def test_unscanned_notice_has_no_coach_message() -> None:
+    _, body = message("Claude", "blocked", [], POLICY, reason="unscanned")
+    assert body == "Claude: the request could not be scanned."
+
+
+def test_rate_limit_keys_on_reason() -> None:
+    calls: list[list[str]] = []
+    t = 0.0
+    notifier = Notifier(system="Darwin", run=calls.append, now=lambda: t)
+
+    notifier("Claude", "blocked", [])
+    t = 5.0
+    notifier("Claude", "blocked", [], reason="unscanned")
+
+    assert len(calls) == 2
