@@ -191,6 +191,15 @@ class AgentLoopDetector:            # implements detectors.base.Detector
 
 Also, without a new test: compile the path patterns in `load_sensitive_rules` instead of `object.__setattr__` inside a frozen dataclass (Argon: easier to explain).
 
+**Fix round after the Claude review of 29bf438 (E96; tests approved by Marios Mon 16):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_merge_keeps_lower_process_reads` | agent process enrolls as a root and reads `.env` (no connection yet); its ancestor enrolls, so the pipeline merges and calls `forget(agent)` while `root_of(agent)` is the ancestor; the agent then connects to an AI domain | exactly one flow, attributed to the higher root |
+| `test_merge_moves_dedupe_to_new_root` | flow for `env file` under the lower root; merge (`forget(lower)` with `root_of(lower)` = higher); within 10 min the same label is read and an AI connection made in the tree | no second flow |
+
+Also, without a new test: match patterns with `re.fullmatch` (and `re.DOTALL`) instead of `re.match` with `$` (reviewer nit: trailing newline). Wiring taint/canary `forget` into the pipeline is **not** in T18b (E95, goes to T24).
+
 ## T33: per-process DNS attribution (core; Marios approves the test list)
 
 **Why.** E89. Shared Google anycast IPs carry AI and non-AI names, so a benign `curl` to `www.googleapis.com` enrolled as AI because another process had resolved `generativelanguage.googleapis.com` (all 7 night `net-google-apis` runs). From now on only the connecting process's own DNS answers count.
@@ -307,3 +316,55 @@ class Ledger:
 | `test_replay_non_agents_no_agent_detected` | every benign and ai-no-agent recording (skip if missing) | 0 `agent_detected`; if any, print the recording, tree and evidence |
 
 **Quiz for Marios before merge:** why decay at all; why one alarm suffices (and what that says about the "fusion" claim); why `local_model` isn't agent evidence; what lineage would add.
+
+**Added Mon 16 (E95, E90 (4)):** the implementer also (1) adds the shared detector factory `default_detectors(config_dir)` and wires it into `run`/`replay`, (2) calls `forget` on taint and canary in the pipeline's prune and merge paths. Proposed new `test_pipeline.py` row (needs Marios's approval): `test_prune_forgets_taint_state`: a tree with a taint flow is pruned, a new tree reuses its PID with a new start time and repeats the read and connect → one flow (nothing left over).
+
+## T25: compose services for the EDR (glue; advisor approves the test list, E76)
+
+**Why.** Judges run `git clone` + `docker compose up --build`. E88: the default stack shows the EDR working with **no extra privileges**; Tracee is opt-in behind `--profile ebpf` with the 4 capabilities S1 measured (`docs/S1-FINDINGS.md`, experiment B). Live run Mon 16 (advisor, base VM): Tracee → `run --source tracee` following a regular file → server gave `taint_flow` and `canary_touch`; that is the ebpf profile's path.
+
+**Files:** `edr/Dockerfile` (python:3.11-slim, stdlib only, non-root uid 1000), `edr/compose.yaml` (services `edr`, `agent-sim`, `mock-ai`, `tracee`), `edr/demo/config/` (E74 overlay: `ai_domains.toml` adds `mock-ai`; canaries planted in agent-sim's home), `edr/demo/agent-sim/Dockerfile` + `loop.sh` (runs the agent-sim scenarios in a loop, uid 1000), `edr/demo/replay/` (small labelled sample from `eval/edr/`), `edr/README.md` (capability table), `edr/tests/test_compose.py`. Root `docker-compose.yaml`: **one `include:` line, owned by a teammate (Q-59)**.
+
+**Shape (from S1, verified):**
+- `edr`: `pid: "service:agent-sim"`, no `cap_add`, **same uid as agent-sim** (S1 A: otherwise `fd/`, `exe`, `environ` give EACCES), `SENTINEL_EDR_CONFIG=/app/demo/config`, `--server-url http://server:8080`, `--source auto` (T30; until T30 lands: `replay` of the labelled sample, looped).
+- `tracee`: `profiles: [ebpf]`, `pid: host`, `cgroup: host`, `cap_add: [SYS_ADMIN, SYS_RESOURCE, NET_ADMIN, SYSLOG]`, `--capabilities bypass=true`, `/etc/os-release:/etc/os-release-host:ro`, output `json:/out/tracee.ndjson` on a shared volume (S1 C: regular file, not a FIFO), `option:parse-arguments,exec-hash=dev-inode`. Image pinned `aquasec/tracee:0.24.1`.
+- Nothing depends on these services; none publishes a port.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_default_services_have_no_privileges` | `compose.yaml` | `edr`, `agent-sim`, `mock-ai`: no `privileged`, `cap_add`, `pid: host`, `security_opt`, `devices` |
+| `test_edr_shares_agent_sim_pid_namespace` | `compose.yaml` | `edr.pid == "service:agent-sim"`; both `user` equal |
+| `test_tracee_is_opt_in_with_four_caps` | `compose.yaml` | `tracee.profiles == ["ebpf"]`; `cap_add` is exactly the 4 S1 capabilities; no `privileged` |
+| `test_tracee_writes_regular_file_on_shared_volume` | `compose.yaml` | Tracee `--output json:/out/…ndjson`; `edr` mounts the same volume read-only |
+| `test_tracee_image_pinned` | `compose.yaml` | image tag is an exact version, not `latest` |
+| `test_edr_reports_to_server` | `compose.yaml` | `edr` command/env gives `http://server:8080`; no `depends_on` from other teams' services onto EDR services |
+| `test_demo_overlay_marks_mock_ai` | `demo/config` loaded through `config_dir` | `ai_destination_for("mock-ai")` is not None; the main `config/ai_domains.toml` does not contain it (E74) |
+| `test_readme_lists_each_capability` | `README.md` | each of the 4 capabilities appears with a reason |
+
+**Acceptance (advisor, in the VM, snapshot first):** fresh clone → `docker compose up --build` → EDR events in `GET /api/events` within 3 min; then `--profile ebpf` → `taint_flow` from agent-sim.
+
+**Open:** Q-59 (root include), Q-60 (YAML parser for tests), Q-61 (mock-ai: TLS or plain HTTP).
+
+## T30: degraded source: `/proc` polling of agent-sim, `--source auto` (glue; advisor approves the test list, E76)
+
+**Why.** E88: the default stack has no eBPF, so `edr` watches agent-sim's processes by polling `/proc` in the shared PID namespace (E79 level 3). Strace (level 2) needs `SYS_PTRACE` and moves to the roadmap (E88). Events carry "degraded: demo container only".
+
+**Files:** `edr/sentinel_edr/procsource.py` (new), `edr/sentinel_edr/sources.py` (`auto`), `edr/sentinel_edr/settings.py` (`proc`, `auto` in `ALLOWED_SOURCES`), `edr/tests/test_procsource.py` (new; fake `/proc` tree in `tmp_path`).
+
+**Interface:** `proc_source(proc_root: Path, *, min_gap_s, max_gap_s, clock, sleep) -> Source` yielding `events.py` types built from **snapshot diffs**: new `(pid, starttime)` → `Fork` (parent from `stat` ppid at first sight) + `Exec`; changed `cmdline`/`exe` for the same key → `Exec`; vanished key → `Exit`; new fd pointing at a file → `FileOpen`; new socket inode in `net/tcp{,6}` owned by a process fd, state SYN_SENT or ESTABLISHED → `Connect`. No `Dns` (not visible in `/proc`; Q-62). Process key = (pid, starttime from `stat` field 22) as everywhere else.
+**Gaps:** exponential back-off between polls while nothing changes, reset to `min_gap_s` on any change; ceiling `max_gap_s`, no floor beyond `min_gap_s` (CLAUDE.local "Fallback").
+**Known blind spots (say so in the README):** opens and connects shorter than the gap are missed; parent of a process that exits before the first poll is unknown.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_new_process_gives_fork_and_exec` | fake `/proc` gains pid 200 (ppid 100) between polls | `Fork(100→200)` then `Exec` with argv from `cmdline` |
+| `test_pid_reuse_is_a_new_process` | pid 200 vanishes, reappears with a new starttime | `Exit` for the old key, `Fork`+`Exec` for the new |
+| `test_exec_in_place_detected` | same key, `cmdline` changes | one `Exec`, no `Fork` |
+| `test_new_file_fd_gives_file_open` | pid 200 gains fd 5 → `/work/customers.csv` | one `FileOpen` with that path, attributed to the key |
+| `test_socket_fd_gives_connect` | fd → `socket:[999]`, inode 999 in `net/tcp` with remote 10.0.0.5:443 | one `Connect` to 10.0.0.5:443 |
+| `test_unreadable_proc_entry_is_skipped` | `fd/` raises PermissionError | no crash, counted in `SourceStats` |
+| `test_gap_grows_when_idle_and_resets_on_change` | three idle polls, then a change | sleeps grow ×2 up to `max_gap_s`, back to `min_gap_s` after the change |
+| `test_auto_prefers_tracee_then_proc_then_replay` | tracee file present / absent with `/proc` readable / neither | picks `tracee`, `proc`, `replay` |
+
+**Open:** Q-62 (how a degraded run enrolls without DNS), Q-63 (canaries in degraded mode).
+
