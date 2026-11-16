@@ -100,4 +100,13 @@ func TestDemoSeedLoadsOnceAndMatchesSchema(t *testing.T) {
 	if uploadsWithoutObject != 0 {
 		t.Fatalf("%d upload events without the contract's upload object", uploadsWithoutObject)
 	}
+	// Seeded sensors have pulled the effective policy, like real ones after register.
+	var withoutVersion int
+	pool.QueryRow(ctx, `
+		SELECT count(*) FROM agents
+		WHERE policy_version IS DISTINCT FROM (SELECT version FROM policies WHERE scope = 'default')`,
+	).Scan(&withoutVersion)
+	if withoutVersion != 0 {
+		t.Fatalf("%d seeded agents without the default policy's version", withoutVersion)
+	}
 }

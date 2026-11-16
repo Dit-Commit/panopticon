@@ -139,6 +139,8 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] `employees.risk_score` only changes at ingest, so it never decays as events age past 30 days:
       recomputed for every employee in the nightly job (ingest shares `jobs.UpdateEmployeeRisk`)
       → `TestRecomputeRiskDecaysOldEvents`
+- [x] Demo seed: agents had no `policy_version`, so Endpoints showed "—" for every seeded sensor; now the
+      default policy's version → `TestDemoSeedLoadsOnceAndMatchesSchema`
 - [ ] Demo data: seeded sensors show online for ~90 s after `compose up`, then offline for good (nobody
       heartbeats for them). The demo services (agent-headless, traffic-gen) are what keep sensors live;
       check with the agent team that they're in compose by Wed
