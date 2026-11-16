@@ -39,9 +39,10 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T22a | Tier 2 + redacted images in proxy and `:8897` (A91, A93) | review: changes needed; fix round (A93); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
 | T23 | Follow-up: tier 2 inside JSON bodies (false name, missed name, redact → block), tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card needed; smoke run done by the advisor Mon 16 Nov (findings under the T23 heading); Evgenii's `install` run still to do | | | |
-| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | ready: test list approved (Mon 16 Nov), A94–A98, A107; the contract part is done (Dimitris merged `server/mcp-align-t24`, which follows our draft); agent part next | | | |
-| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; reviewed by Antigravity (Hydrogen): approve with leftovers; fix round (five tests, approved Mon 16 Nov): tests `a936d49`, code `1cf81ad`, 511 passed; re-review by Antigravity (Hydrogen): approve, leftovers to the backlog; **merged Mon 16 Nov (`bcbbfb7`)**. Not yet built or run in a container: Dimitris's podman run and the clean VM on Thursday | "Mock AI" is in the catalog (migration 009, on main); still open with Dimitris: the demo policy must block all six tier-1 categories (A105) | | |
-| T26 | `enroll_code` at register (D3): adopt Dimitris's proposal branch `agent/d3-enroll-code` | test list approved (Mon 16 Nov), A108; branch `agent/T26-enroll-code` (starts from Dimitris's `agent/d3-enroll-code`); tests; the Compose row waits for T25 on main | | proposal: Claude (for Dimitris) | proposal: the same agent, so it needs an independent review |
+| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98, A107; contract part done (Dimitris merged `server/mcp-align-t24`, which follows our draft); agent part: branch `agent/T24-mcp-flags`; tests `1dc00c8`, `2c1a6ec` (Antigravity; 20 fail, the contract test passes already; one old assertion that pinned the four `mcp` keys loosened); code: Claude Code hit its 5-hour limit before writing anything, so a fresh Antigravity session implements and Claude reviews after 03:10 | | | |
+| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; reviewed by Antigravity (Hydrogen): approve with leftovers; fix round (five tests, approved Mon 16 Nov): tests `a936d49`, code `1cf81ad`, 511 passed; re-review by Antigravity (Hydrogen): approve, leftovers to the backlog; **merged Mon 16 Nov (`bcbbfb7`)**. Run by Dimitris under podman on Mon 16 Nov with a `contract/examples` mount (see T27): `demo-linux-01` registers, traffic-gen 5 tp / 6 tn / 0 fp / 0 fn; the shared network namespace works there (A99). Docker on the clean VM: Thursday | "Mock AI" is in the catalog (migration 009, on main); still open with Dimitris: the demo policy must block all six tier-1 categories (A105) | | |
+| T26 | `enroll_code` at register (D3): adopt Dimitris's proposal branch `agent/d3-enroll-code` | test list approved (Mon 16 Nov), A108; branch `agent/T26-enroll-code` (starts from Dimitris's `agent/d3-enroll-code`); tests `c3fbe78`, `ab19881` (Antigravity); Compose line `b74475c` (Claude Code); main merged in (`5766223`); 518 passed; reviewed by Antigravity (Hydrogen): approve with leftovers; proposal note dropped (`4fe3634`); **merged Mon 16 Nov (`270230a`)**; Compose conflict with Dimitris's `USER: demo` resolved by keeping both variables | | proposal: Claude (for Dimitris) | proposal: the same agent, so it needs an independent review |
+| T27 | The agent package imports without the repo around it (B38, first half): no file read at import in `proxy_addon.py`. Dimitris hit the crash under podman and works around it with a read-only mount of `contract/examples` on agent-headless | test list approved (Mon 16 Nov), A109; branch `agent/T27-import-outside-repo`; tests | | | |
 
 ---
 
@@ -1915,6 +1916,28 @@ class Sync:
 | `test_enroll_code_not_in_state_file` | register succeeds with a code | `state.json` does not contain the code |
 | `test_build_agent_reads_enroll_code_from_env` | `PANOPTICON_ENROLL_CODE` set with monkeypatch; unset | `Sync` gets that value; `None` |
 | `test_compose_passes_enroll_code_to_agent` | `docker-compose.yaml` | agent-headless's environment has `PANOPTICON_ENROLL_CODE` taken from `ENROLL_CODE` |
+
+### T27: the agent imports without the repo around it (B38, first half)
+
+**Status:** approved by Evgenii, Mon 16 Nov (A109). Branch `agent/T27-import-outside-repo`. Dimitris met the same crash on his podman run and added a read-only mount of `contract/examples` to agent-headless as a workaround; with that mount the full demo passes (`server/TODO.md`: `demo-linux-01` online, traffic-gen 5 tp / 6 tn / 0 fp / 0 fn). The mount stays until he removes it: it also gives the demo agent a fallback policy before its first sync. Found while reading the backlog after T25 merged: the agent-headless image installs the package with `pip install .`, and `proxy_addon.py` ends with `addons = [_dev_addon()]`, which reads `contract/examples/policy-effective.json` **at import**. In the image that file is not there, so `python -m panopticon_agent` dies with `FileNotFoundError` before any flag is read. Reproduced without Docker: a copy of `panopticon_agent/` in an empty folder, `import panopticon_agent.__main__` → `FileNotFoundError` (the T25 tests and both reviews missed it: every test runs inside the repo).
+**Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/dev_addon.py` (new), `agent/tests/test_proxy_addon.py`, `agent/tests/test_main.py`, and the places that name the `mitmdump -s` dev run (`agent/AGENTS.md`, docstrings).
+**Relies on:** A10, A51 (a missing fallback file means no policy until the first sync; `load_fallback_policy` already logs and returns `None`), A41 (the `mitmdump -s` dev run), B38.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where does the `mitmdump -s` dev entry go? | A new small module `dev_addon.py` holding `addons = [...]` and `_dev_addon()`. `proxy_addon.py` reads no file at import. The dev command becomes `mitmdump -s panopticon_agent/dev_addon.py`. Plainer than catching the error at import or a lazy module attribute. |
+| 2 | In the image there is no fallback policy file | Nothing new: A51 already says no file → no policy until the first sync, with one warning. The demo agent gets its policy from the server seconds after start. Shipping a policy inside the package (the second half of B38) stays in the backlog. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_package_imports_outside_the_repo` | the `panopticon_agent` folder copied to `tmp_path` (nothing else), `python -c "import panopticon_agent.__main__, panopticon_agent.proxy_addon"` run as a subprocess with that folder first on the path | exit code 0 |
+| `test_proxy_addon_reads_no_file_at_import` | `proxy_addon` module | it has no `addons` attribute |
+| `test_dev_addon_has_one_addon_with_the_example_policy` | `panopticon_agent.dev_addon` imported inside the repo | `addons` is a list of one `PanopticonAddon` whose fallback policy equals the contract example |
+| `test_main_outside_the_repo_has_no_fallback_policy` | `load_fallback_policy(<a path that does not exist>)` | `None`, one warning naming only the exception class (exists today; kept as the guard for decision 2) |
 
 ---
 
