@@ -27,6 +27,32 @@ tags:
   - name: dashboard
     description: Called by the React app
   - name: ops
+  - name: outbound
+    description: Sent by the server to a URL from its .env, not called by clients
+
+webhooks:
+  alertCreated:
+    post:
+      tags: [outbound]
+      summary: New high or critical alert, POSTed to ALERT_WEBHOOK_URL
+      description: |
+        Sent after the ingest transaction commits, only when ALERT_WEBHOOK_URL is set.
+        3 tries (1 s, then 4 s apart); any 2xx counts as delivered. Pseudonymized, no snippets.
+        With ALERT_WEBHOOK_SECRET set: X-Panopticon-Signature: sha256=<hex HMAC-SHA256 of the body>.
+      parameters:
+        - name: X-Panopticon-Signature
+          in: header
+          required: false
+          schema: { type: string, pattern: '^sha256=[0-9a-f]{64}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/alert-webhook.schema.json' }
+            examples:
+              critical: { externalValue: './examples/alert-webhook.json' }
+      responses:
+        '2XX': { description: Delivered }
 
 components:
   securitySchemes:

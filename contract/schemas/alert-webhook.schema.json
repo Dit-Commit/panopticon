@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel.example/schemas/alert-webhook.schema.json",
+  "title": "Alert webhook",
+  "description": "What the server POSTs to ALERT_WEBHOOK_URL for every new high or critical alert, after the ingest transaction commits (3 tries). For a SIEM or a chat channel: Slack and Teams incoming webhooks show the text field and ignore the rest. Pseudonymized: no name, email, hostname, OS user or snippet. If ALERT_WEBHOOK_SECRET is set, the header X-Panopticon-Signature: sha256=<hex HMAC-SHA256 of the raw body, keyed with the secret> lets the receiver check the sender.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["alert_id", "event_id", "severity", "risk_score", "event_type", "action_taken", "ai_tool", "dlp_matches", "employee", "department", "occurred_at", "text"],
+  "properties": {
+    "alert_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "event_id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "severity": { "enum": ["high", "critical"] },
+    "risk_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "event_type": { "$ref": "common.schema.json#/$defs/event_type" },
+    "action_taken": { "$ref": "common.schema.json#/$defs/action_taken" },
+    "ai_tool": {
+      "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }]
+    },
+    "dlp_matches": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/dlp_match" }
+    },
+    "employee": {
+      "description": "Pseudonym: 'emp-' + the first 4 hex characters of HMAC-SHA256(hash_key, employee_id). The same employee always gets the same pseudonym on one deployment. null when the sensor isn't linked to an employee. OPEN: D4 may reuse this scheme in the dashboard.",
+      "oneOf": [{ "type": "string", "pattern": "^emp-[0-9a-f]{4}$" }, { "type": "null" }]
+    },
+    "department": { "type": ["string", "null"] },
+    "occurred_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "text": {
+      "description": "One line for humans, built from the fields above only.",
+      "type": "string",
+      "maxLength": 300
+    }
+  }
+}
