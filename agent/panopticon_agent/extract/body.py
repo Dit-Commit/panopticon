@@ -4,6 +4,8 @@ What it does: JSON bodies are walked and every string value and number is
 collected; form bodies (application/x-www-form-urlencoded) are URL-decoded
 field by field; a string that is itself JSON (Gemini's f.req is JSON inside a
 string inside a form) is walked too. Everything else is returned as it is.
+body_pieces() returns those strings one by one (tier 2 reads each on its own,
+A113); body_text() is the same strings joined with "\\n" (tier 1 and redaction).
 
 Why a generic walk: ChatGPT, Claude and Gemini change their internal web APIs
 often. Collecting every string, instead of reading messages[].content.parts[]
@@ -133,7 +135,7 @@ def _collect_string(text: str, depth: int, out: list[str]) -> None:
     out.append(text)
 
 
-def _form_text(body: str) -> str:
+def _form_pieces(body: str) -> list[str]:
     """URL-decode each form value ("+" is a space); a value that is JSON is walked.
 
     A48: a body sent as a form but holding JSON (curl -d '{...}' without -H
@@ -145,7 +147,7 @@ def _form_text(body: str) -> str:
         ok, parsed = _parse_json(body, MAX_JSON_DEPTH)
         if ok:
             _walk(parsed, 0, out)
-            return "\n".join(out)
+            return out
 
     # Fields are separated by "&" (WHATWG URL standard,
     # application/x-www-form-urlencoded parsing. Sure).
@@ -159,27 +161,40 @@ def _form_text(body: str) -> str:
         # A48: through the string rule, so only text starting with [ or { is
         # tried as JSON; "4111111111111111.123456783" stays exact text.
         _collect_string(unquote_plus(text), 0, out)
-    return "\n".join(out)
+    return out
 
 
-def body_text(content_type: str, body: str) -> str:
-    """Return the text to scan from a request body with this Content-Type.
+def body_pieces(content_type: str, body: str) -> list[str]:
+    """Return the strings to scan from a request body with this Content-Type, one by one.
 
-    JSON: every string value and number, joined with "\\n"; the body unchanged
-    if it is not valid JSON or nests deeper than MAX_JSON_DEPTH.
-    Form: every decoded value (or segment without "="), joined with "\\n";
-    a form body that is JSON is walked as JSON.
-    Anything else (text/plain, multipart, no type): the body unchanged.
-    Multipart is T12.
+    JSON: every string value and number, in document order; [body] if it is not
+    valid JSON or nests deeper than MAX_JSON_DEPTH.
+    Form: every decoded value (or segment without "="); a form body that is JSON
+    is walked as JSON.
+    Anything else (text/plain, multipart, no type): [body]. Multipart is T12.
+
+    Why the pieces are kept apart (T23, A113): tier 2 (Presidio) reads the words
+    around a name, so it must see each string on its own. On the joined text it
+    read "user\\nSummarise the Q3 ..." and took "Summarise" for a name (smoke run,
+    Mon 16 Nov).
     """
     media_type = _media_type(content_type)
     if _is_json_type(media_type):
         ok, parsed = _parse_json(body, MAX_JSON_DEPTH)
         if not ok:
-            return body
+            return [body]
         out: list[str] = []
         _walk(parsed, 0, out)
-        return "\n".join(out)
+        return out
     if media_type == "application/x-www-form-urlencoded":
-        return _form_text(body)
-    return body
+        return _form_pieces(body)
+    return [body]
+
+
+def body_text(content_type: str, body: str) -> str:
+    """Return the text to scan from a request body: body_pieces joined with "\\n".
+
+    Tier 1, the snippet, the hash and redaction read this one text (A113: it is
+    exactly what it was before body_pieces existed).
+    """
+    return "\n".join(body_pieces(content_type, body))

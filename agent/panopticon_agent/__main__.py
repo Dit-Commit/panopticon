@@ -325,7 +325,23 @@ def build_agent(config: Config) -> Agent:
     sync = Sync(server_url=config.server_url, state_path=data_dir / STATE_FILE, outbox=outbox,
                 enroll_code=os.environ.get("PANOPTICON_ENROLL_CODE"))
     fallback = load_fallback_policy(config.fallback_policy_path)
+    # A113: Presidio logs about 15 warnings while it loads and one per scan ("Entity
+    # CARDINAL is not mapped..."), which bury our own lines; errors still show. Set
+    # before Tier2() so the load is quiet too; Tier2 only raises a level below WARNING,
+    # so ERROR stays. The logger name "presidio-analyzer" was checked in
+    # presidio-analyzer 2.2.366 (dlp/tier2.py, Tier2.__init__). Sure.
+    logging.getLogger("presidio-analyzer").setLevel(logging.ERROR)
     tier2 = Tier2()
+    # A113: one line saying whether tier 2 runs (in the smoke run it was silently off).
+    # Reading .ready may raise (A93): then it counts as not ready.
+    try:
+        tier2_ready = bool(tier2.ready)
+    except Exception:  # noqa: BLE001 - A93
+        tier2_ready = False
+    if tier2_ready:
+        logger.info("tier 2 ready")
+    else:
+        logger.info("tier 2 not ready: tier 1 only")
     agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback, tier2=tier2,
                   upstream_ca=config.upstream_ca)
     agent.addon = PanopticonAddon(
