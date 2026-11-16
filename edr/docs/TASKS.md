@@ -648,3 +648,12 @@ class Freezer:
 ## T40b: wire the live GGUF magic check (core; after T40 lands)
 
 Sonnet review of e31ca63, finding 1: `Pipeline` builds `Enrollment` without `read_file`, so live mode trusts `sha256-*` blob paths alone (design: model files detected by magic bytes). Files: `edr/sentinel_edr/pipeline.py` (pass a reader in live modes only, never in replay), `edr/tests/test_pipeline.py`. Reader reads at most the first 8 bytes; unreadable or short file → trust the path and log once. Also the review's missing tests: IPv4-mapped loopback, the absolute `/usr/share/ollama/...` path, `local_model` asserted for a blob signal. Rows: advisor drafts, Marios approves (core).
+
+## T26 fix round (core; Sonnet review of 88c02f4, Mon 16 ~22:55; E118, E120, E121)
+Rows approved by Marios Mon 16 ~23:40. `assign_split`: class `agent` → tune if bucket < 50 else report (not `bucket % 2`: all four hashes are even); agy → tune; drop `calibration`. False alarms count only E121's types and print the rule; headline = report split (E120), hand recordings on their own line. Plus review findings 4-7 (host-hours from meta start/end, warn on dropped detections, delay clamp only above -1 s with n of m, cost labelled replay speed and peak RSS).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_agent_families_split_tune_report` (parametrised) | metas for agent-sim-coding, -mcp, -taint, -canary, agy | coding, mcp, agy → tune; taint, canary → report; no scripted agent meta → fit |
+| `test_false_alarm_types_e121` | a benign run with one `local_model` and one `canary_touch` | 1 false alarm; `local_model` listed as inventory |
+| `test_headline_false_alarms_report_only` | benign runs in report and test splits | headline counts report only; test (hand) runs on their own line |
