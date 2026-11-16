@@ -67,6 +67,22 @@ func ToolPoints(t Tool) int {
 	}
 }
 
+// AccountToolPoints applies the account kind to the tool's points (architecture doc, "Company
+// accounts"): corporate 0, personal max(tool, 20), anonymous 30. unknown or not reported (""):
+// the tool's own points.
+func AccountToolPoints(account string, toolPoints int) int {
+	switch account {
+	case "corporate":
+		return 0
+	case "personal":
+		return max(toolPoints, 20)
+	case "anonymous":
+		return 30
+	default:
+		return toolPoints
+	}
+}
+
 // Score returns the risk score and severity for one event. categories may repeat; each
 // distinct category beyond the heaviest adds 5.
 func Score(eventType string, toolPoints int, categories []string) (int, string) {

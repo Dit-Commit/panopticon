@@ -196,6 +196,10 @@ func TestParseEvent(t *testing.T) {
 			e["local_ai"] = map[string]any{"port": 11434, "bind_address": "0.0.0.0", "server": "Ollama"}
 		}, ""},
 
+		{"account personal", baseEvent, func(e map[string]any) { e["account"] = "personal" }, ""},
+		{"account null", baseEvent, func(e map[string]any) { e["account"] = nil }, ""},
+		{"unknown account kind", baseEvent, func(e map[string]any) { e["account"] = "work" }, "account"},
+
 		{"not an object", nil, nil, "JSON object"},
 		{"unknown field", baseEvent, func(e map[string]any) { e["prompt"] = "x" }, "unknown field"},
 		{"unknown nested field", baseEvent, func(e map[string]any) {

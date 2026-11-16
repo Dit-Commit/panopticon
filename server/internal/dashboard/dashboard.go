@@ -100,6 +100,7 @@ type EventFilter struct {
 	EmployeeID  string
 	Department  string
 	Source      string
+	Account     string
 	Sanctioned  *bool
 	Q           string
 }
@@ -152,6 +153,10 @@ func ParseEventFilter(q url.Values, now time.Time) (EventFilter, error) {
 	f.Source = q.Get("source")
 	if f.Source != "" && !contract.IsSensorKind(f.Source) {
 		return f, errors.New("source must be agent, extension, demo or edr")
+	}
+	f.Account = q.Get("account")
+	if f.Account != "" && !contract.IsAccount(f.Account) {
+		return f, errors.New("account must be corporate, personal, anonymous or unknown")
 	}
 	if s := q.Get("sanctioned"); s != "" {
 		b, err := strconv.ParseBool(s)
@@ -238,6 +243,9 @@ func (f EventFilter) Where(args *Args) string {
 	}
 	if f.Source != "" {
 		c = append(c, "a.kind = "+args.Add(f.Source))
+	}
+	if f.Account != "" {
+		c = append(c, "e.account = "+args.Add(f.Account))
 	}
 	if f.Sanctioned != nil {
 		if *f.Sanctioned {

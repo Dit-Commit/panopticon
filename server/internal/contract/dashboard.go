@@ -21,6 +21,7 @@ func IsDLPCategory(s string) bool { return dlpCategories[s] }
 func IsSeverity(s string) bool    { return severities[s] }
 func IsSensorKind(s string) bool  { return sensorKinds[s] }
 func IsUUID(s string) bool        { return uuidRe.MatchString(s) }
+func IsAccount(s string) bool     { return accounts[s] }
 func IsDomain(s string) bool      { return len(s) <= 253 && domainRe.MatchString(s) }
 
 // Opt is a field that may be absent, null or set. Policy updates need all three:

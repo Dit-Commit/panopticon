@@ -67,7 +67,7 @@ var (
 		"process", "action_taken", "dlp_matches", "redacted_snippet", "content_hash", "policy_version", "seq",
 		"received_at", "severity", "risk_score", "source", "employee_id", "employee_name", "department",
 		"hostname", "sanctioned", "alert_id"}
-	storedEventOptional = map[string]bool{"upload": true, "process_chain": true, "evidence": true, "local_ai": true}
+	storedEventOptional = map[string]bool{"upload": true, "process_chain": true, "evidence": true, "local_ai": true, "account": true}
 )
 
 func checkStoredEvent(t *testing.T, ev map[string]any) {
@@ -803,5 +803,78 @@ func TestBreakdown(t *testing.T) {
 		if code := e.do("GET", "/api/analytics/breakdown?"+bad, "", nil, nil); code != http.StatusBadRequest {
 			t.Errorf("?%s: %d, want 400", bad, code)
 		}
+	}
+}
+
+// account changes the tool's points, and can be filtered and broken down by.
+func TestAccountScoringFilterAndBreakdown(t *testing.T) {
+	e := newDashEnv(t) // the contract batch: its ChatGPT event says account "personal"
+	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	ev := func(id, account string) map[string]any {
+		m := map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
+			"event_type": "dlp_match", "ai_tool": "Microsoft Copilot", "domain": "copilot.microsoft.com",
+			"action_taken": "logged", "policy_version": 1,
+			"dlp_matches":      []map[string]any{{"category": "iban", "count": 1}},
+			"redacted_snippet": "GR16 **** **** **** 2300 695",
+			"content_hash":     "hmac:" + strings.Repeat("ab", 32)}
+		if account != "" {
+			m["account"] = account
+		}
+		return m
+	}
+	// IBAN into sanctioned Copilot: 0 + 0 (sanctioned) + 35 = 35 medium; from a personal account the
+	// tool counts at least 20 → 55 high (alert); anonymous 30 → 65.
+	batch := []map[string]any{
+		ev("a0000000-0000-4000-8000-000000000001", ""),
+		ev("a0000000-0000-4000-8000-000000000002", "corporate"),
+		ev("a0000000-0000-4000-8000-000000000003", "personal"),
+		ev("a0000000-0000-4000-8000-000000000004", "anonymous"),
+		ev("a0000000-0000-4000-8000-000000000005", "unknown"),
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, batch, &resp); resp.Accepted != 5 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+	for id, want := range map[string]int{"…01": 35, "…02": 35, "…03": 55, "…04": 65, "…05": 35} {
+		full := "a0000000-0000-4000-8000-0000000000" + id[len(id)-2:]
+		if got := e.scalar(`SELECT risk_score FROM events WHERE event_id = $1`, full); got != int16(want) {
+			t.Errorf("%s: risk %v, want %d", full, got, want)
+		}
+	}
+	if acc := e.scalar(`SELECT coalesce(account, 'NULL') FROM events WHERE event_id = 'a0000000-0000-4000-8000-000000000001'`); acc != "NULL" {
+		t.Errorf("no account sent → stored %v, want NULL", acc)
+	}
+
+	var page pageOfEvents
+	e.get("/api/events?account=personal", &page)
+	if len(page.Items) != 2 { // the contract's ChatGPT event + …03
+		t.Fatalf("?account=personal: %d events, want 2", len(page.Items))
+	}
+	for _, it := range page.Items {
+		if it["account"] != "personal" {
+			t.Errorf("filtered event has account %v", it["account"])
+		}
+	}
+	if code := e.do("GET", "/api/events?account=work", "", nil, nil); code != http.StatusBadRequest {
+		t.Errorf("bad account filter: %d, want 400", code)
+	}
+
+	var br struct {
+		Items []struct {
+			Key   string `json:"key"`
+			Count int    `json:"count"`
+		} `json:"items"`
+	}
+	e.get("/api/analytics/breakdown?by=account", &br)
+	got := map[string]int{}
+	for _, it := range br.Items {
+		got[it.Key] = it.Count
+	}
+	if got["personal"] != 2 || got["corporate"] != 1 || got["anonymous"] != 1 || got["unknown"] != 1 || len(got) != 4 {
+		t.Errorf("by=account %v (events without an account are left out)", got)
+	}
+	e.get("/api/analytics/breakdown?by=ai_tool&account=anonymous", &br)
+	if len(br.Items) != 1 || br.Items[0].Key != "Microsoft Copilot" || br.Items[0].Count != 1 {
+		t.Errorf("breakdown filtered by account: %+v", br.Items)
 	}
 }

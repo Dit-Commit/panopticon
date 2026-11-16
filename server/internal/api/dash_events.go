@@ -37,6 +37,7 @@ type storedEvent struct {
 	ProcessChain    []string        `json:"process_chain,omitempty"`
 	Evidence        json.RawMessage `json:"evidence,omitempty"`
 	LocalAI         json.RawMessage `json:"local_ai,omitempty"`
+	Account         *string         `json:"account"`
 	Seq             int64           `json:"seq"`
 	ReceivedAt      string          `json:"received_at"`
 	Severity        string          `json:"severity"`
@@ -56,7 +57,7 @@ type storedEvent struct {
 const storedEventCols = `
 	e.event_id::text, e.agent_id::text, e.occurred_at, e.event_type, e.ai_tool, e.domain, e.process,
 	e.action_taken, e.dlp_matches, e.redacted_snippet, e.content_hash, e.policy_version, e.upload,
-	e.process_chain, e.evidence, e.local_ai, e.seq, e.received_at, e.severity, e.risk_score,
+	e.process_chain, e.evidence, e.local_ai, e.account, e.seq, e.received_at, e.severity, e.risk_score,
 	a.kind, e.employee_id::text, emp.name, emp.department, a.hostname, t.sanctioned, al.id::text`
 
 // scanTargets are the Scan destinations for storedEventCols, in the same order. Call finish
@@ -64,7 +65,7 @@ const storedEventCols = `
 func (e *storedEvent) scanTargets(received *time.Time) []any {
 	return []any{&e.EventID, &e.AgentID, &e.occurred, &e.EventType, &e.AITool, &e.Domain, &e.Process,
 		&e.ActionTaken, &e.DLPMatches, &e.RedactedSnippet, &e.ContentHash, &e.PolicyVersion, &e.Upload,
-		&e.ProcessChain, &e.Evidence, &e.LocalAI, &e.Seq, received, &e.Severity, &e.RiskScore,
+		&e.ProcessChain, &e.Evidence, &e.LocalAI, &e.Account, &e.Seq, received, &e.Severity, &e.RiskScore,
 		&e.Source, &e.EmployeeID, &e.EmployeeName, &e.Department, &e.Hostname, &e.Sanctioned, &e.AlertID}
 }
 
@@ -172,7 +173,7 @@ const maxExportRows = 50_000
 var exportColumns = []string{
 	"event_id", "agent_id", "occurred_at", "event_type", "ai_tool", "domain", "process", "action_taken",
 	"dlp_matches", "redacted_snippet", "content_hash", "policy_version", "upload", "process_chain",
-	"evidence", "local_ai", "seq", "received_at", "severity", "risk_score", "source", "employee_id",
+	"evidence", "local_ai", "account", "seq", "received_at", "severity", "risk_score", "source", "employee_id",
 	"employee_name", "department", "hostname", "sanctioned", "alert_id",
 }
 
@@ -206,7 +207,7 @@ func (a *API) ExportEvents(w http.ResponseWriter, r *http.Request) {
 			dashboard.CSVCell(deref(e.Process)), e.ActionTaken, dashboard.DLPMatchesCSV(matches),
 			dashboard.CSVCell(deref(e.RedactedSnippet)), deref(e.ContentHash),
 			strconv.FormatInt(e.PolicyVersion, 10), compact(e.Upload), strings.Join(e.ProcessChain, " > "),
-			compact(e.Evidence), compact(e.LocalAI), strconv.FormatInt(e.Seq, 10), e.ReceivedAt,
+			compact(e.Evidence), compact(e.LocalAI), deref(e.Account), strconv.FormatInt(e.Seq, 10), e.ReceivedAt,
 			e.Severity, strconv.Itoa(e.RiskScore), e.Source, deref(e.EmployeeID),
 			dashboard.CSVCell(deref(e.EmployeeName)), dashboard.CSVCell(deref(e.Department)),
 			dashboard.CSVCell(e.Hostname), boolCell(e.Sanctioned), deref(e.AlertID),

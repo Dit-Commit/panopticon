@@ -172,3 +172,19 @@ func TestRateTool(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountToolPoints(t *testing.T) {
+	for _, c := range []struct {
+		account    string
+		tool, want int
+	}{
+		{"", 30, 30}, {"unknown", 20, 20}, // not reported or unknown: the tool decides
+		{"corporate", 30, 0}, {"corporate", 0, 0}, // company tenant counts as sanctioned
+		{"personal", 0, 20}, {"personal", 10, 20}, {"personal", 30, 30}, // at least 20
+		{"anonymous", 0, 30}, {"anonymous", 10, 30},
+	} {
+		if got := scoring.AccountToolPoints(c.account, c.tool); got != c.want {
+			t.Errorf("AccountToolPoints(%q, %d) = %d, want %d", c.account, c.tool, got, c.want)
+		}
+	}
+}
