@@ -9,6 +9,8 @@ All test values are published examples (Visa 4111111111111111, Greek IBAN GR16..
 """
 import io
 import logging
+import os
+from pathlib import Path
 import shutil
 import subprocess
 import time
@@ -432,3 +434,165 @@ def test_sniff_zip_entry_cap() -> None:
         entries[f"word/e_{i}.txt"] = b""
     data = _make_zip(entries)
     assert sniff(data) == "unknown"
+
+
+# --- T17: OCR of scanned PDF pages, and a hard PDF timeout (A81, B53) --------
+
+_OCR_LOG_ENV = "_PANOPTICON_TEST_OCR_LOG"
+
+
+def _make_image_only_pdf(pages: int = 1) -> bytes:
+    """Build a valid PDF with image-only pages and no text layer."""
+    from PIL import Image
+
+    buf = io.BytesIO()
+    imgs = [Image.new("RGB", (200, 100), color="white") for _ in range(pages)]
+    imgs[0].save(buf, format="PDF", save_all=True, append_images=imgs[1:])
+    return buf.getvalue()
+
+
+def _make_repeated_stream_pdf(repeat: int = 200, ops_per_stream: int = 1000) -> bytes:
+    """Build a 1-page PDF whose /Contents repeats one stream object `repeat` times."""
+    chunk = b"BT /F1 12 Tf 72 720 Td (a) Tj ET\n" * ops_per_stream
+    refs = " ".join(["4 0 R"] * repeat)
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        (
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents ["
+            + refs.encode("ascii")
+            + b"] /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
+        ),
+        (
+            b"4 0 obj\n<< /Length "
+            + str(len(chunk)).encode("ascii")
+            + b" >>\nstream\n"
+            + chunk
+            + b"\nendstream\nendobj\n"
+        ),
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "ascii"
+        )
+    )
+    return bytes(buf)
+
+
+def _ocr_card_on_png(data: bytes) -> str:
+    if not data.startswith(b"\x89PNG"):
+        return "not-png"
+    return "card 4111111111111111"
+
+
+def _ocr_record_call(data: bytes) -> str:
+    log_path = os.environ.get(_OCR_LOG_ENV)
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("1\n")
+    return "ocr text"
+
+
+def _ocr_none_record_call(data: bytes) -> None:
+    log_path = os.environ.get(_OCR_LOG_ENV)
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("1\n")
+    return None
+
+
+def _worker_sleep(seconds: float) -> str:
+    time.sleep(seconds)
+    return "done"
+
+
+def _worker_ok() -> str:
+    return "ok"
+
+
+def _worker_boom() -> str:
+    raise RuntimeError("secret 4111111111111111")
+
+
+def test_scanned_pdf_page_is_ocred() -> None:
+    pdf = _make_image_only_pdf(1)
+    res = file_text(pdf, ocr=_ocr_card_on_png)
+    assert res.scanned is True
+    assert res.kind == "pdf"
+    assert "4111111111111111" in res.text
+
+
+def test_text_pages_are_not_ocred(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_path = tmp_path / "ocr_calls.txt"
+    monkeypatch.setenv(_OCR_LOG_ENV, str(log_path))
+    pdf = _make_pdf("card 4111111111111111")
+    res = file_text(pdf, ocr=_ocr_record_call)
+    assert res.scanned is True
+    assert "4111111111111111" in res.text
+    assert not log_path.exists()
+
+
+def test_ocr_page_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log_path = tmp_path / "ocr_calls.txt"
+    monkeypatch.setenv(_OCR_LOG_ENV, str(log_path))
+    pdf = _make_image_only_pdf(12)
+    res = file_text(pdf, ocr=_ocr_record_call)
+    calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+    assert len(calls) == 10
+    assert res.scanned is False
+    assert res.kind == "pdf"
+
+
+def test_no_ocr_available_pdf_not_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_path = tmp_path / "ocr_calls.txt"
+    monkeypatch.setenv(_OCR_LOG_ENV, str(log_path))
+    pdf = _make_image_only_pdf(1)
+    res = file_text(pdf, ocr=_ocr_none_record_call)
+    calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+    assert len(calls) >= 1
+    assert res.scanned is False
+    assert res.kind == "pdf"
+
+
+def test_worker_timeout_kills() -> None:
+    t0 = time.monotonic()
+    with pytest.raises(files._NotScanned):
+        files._run_in_worker(_worker_sleep, (5.0,), 0.5)
+    assert time.monotonic() - t0 < 2.0
+
+
+def test_worker_returns_result() -> None:
+    assert files._run_in_worker(_worker_ok, (), 2.0) == "ok"
+
+
+def test_worker_crash_not_scanned() -> None:
+    with pytest.raises(files._NotScanned) as exc_info:
+        files._run_in_worker(_worker_boom, (), 2.0)
+    assert "4111" not in str(exc_info.value)
+    assert "secret" not in str(exc_info.value)
+
+
+def test_heavy_single_page_pdf_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(files, "PDF_SECONDS", 0.5)
+    pdf = _make_repeated_stream_pdf(repeat=200)
+    t0 = time.monotonic()
+    res = file_text(pdf)
+    elapsed = time.monotonic() - t0
+    assert res.scanned is False
+    assert res.kind == "pdf"
+    assert elapsed < 3.0
