@@ -2,38 +2,43 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md`, and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`**: open it only to look something up.
 
-## State (Mon 16 Nov 2026, ~23:20, advisor session 8)
+## State (Tue 17 Nov 2026, ~01:00, end of advisor session 8)
 
-**Pushed:** `origin/main` = 41366cc. Nothing unpushed on `main`. Old session notes: `HANDOFF-history.md` ("Session 6-7 state").
+**Pushed:** `origin/main` = 01495aa. **On `main`, not pushed:** docs (E123-E125, cards T25/T38/T42/T43/T44/T45/T40b, board, handoff) and **T43 landed c0bfe1a** (Dimitris's `enroll_code`, 27/27). Push when Marios says (merge origin first, `contract/validate.py`, EDR schema tests).
 
-**Landed on main:** T24, T30, T36, T37, T39a, T40. Decisions up to E125; Q-70 open. Quizzes deferred until after Fri 20 (Q&A goes in JUDGE-QA.md; still ask before landing).
+**Landed on main:** T24, T30, T36, T37, T39a, T40, T43. Decisions up to E125; Q-70 open. Quizzes deferred until after Fri 20 (Q&A in JUDGE-QA.md; still ask before landing).
 
-**In flight (Tue 17 ~00:35):** all four fix rounds implemented (Hydrogen); **Claude reviews start by themselves at 02:01** (`.advisor/tools/start-0201.sh`, log `logs/start-0201.log`; prompts `prompts/T26-rereview`, `T38-review3`, `T25-review2`, `T42-review2`). Approve loops start with them.
-- **T26**: squashed onto main as `edr/T26-on-main` b14fa87 (original branch sat on old T24); full suite on main **561 passed, 0 failed** (the 9 "pre-existing" failures came from the stale base). Fix 5bcb27e, advisor test fix 3f339ed.
-- **T38** fix round 2: 5eb3b2d (tests a4c64f8, advisor ff523bd). 1 full-suite failure (ollama-run-b*) expected to pass on main (branch predates T40): check after rebase.
-- **T25** fix round: a9c6fc1, 561/561 (advisor test fix 6f1ac4e). Known gap E125 → T44.
-- **T42** fix round: 3b76e7e (advisor helper fix 61a7f16), implementer full suite clean after the fix.
-- **T43** (`enroll_code`, Dimitris's proposal) on `edr/T43-enroll-code` 00d602e: ready to land on Marios's OK.
+**Running unattended:**
+- **02:01: `.advisor/tools/start-0201.sh`** (pid 3886932, detached) opens 4 Claude reviewers in herdr workspace **w7** with approve loops: `t26-rev3` (Sonnet, `panopticon-T26`, branch `edr/T26-on-main`), `t38-rev3` (Opus), `t25-rev2`, `t42-rev2` (Sonnet). Each writes its worktree's `docs/REVIEW-latest.md`. Log: `.advisor/logs/start-0201.log`. Prompts: `.advisor/prompts/T26-rereview`, `T38-review3`, `T25-review2`, `T42-review2`.
+- **`t45-tests`** (Hydrogen, `panopticon-T45`, branch `edr/T45-demo-runs` on top of T25) and **`t40b-tests`** (Hydrogen, `panopticon-T40b`). Then implementers (different agents), then Claude reviews.
 
-**Next, in order:**
-1. After reviews: land T26, T42, T25 (then T44: E125), T38 (+ wiring rows), T43, each on Marios's OK. Rebase each onto main first and run the full suite.
-2. T25 VM: `docker compose config` with a local `include:` line, then acceptance (after T44).
-3. **T40b rows waiting for Marios** (card in TASKS.md). Then tests/impl.
-4. T41 card. T39b (first to cut). Lineage real tune run (E122) once T26 + T38 land.
-5. Claude Code batch for Q-70 (after Marios decides Q-70); Copilot CLI probes when Marios has access.
-6. Marios: add the autoMode allow rule to `.claude/settings.local.json` (advisor may approve agent prompts and restart loops; the classifier blocks it otherwise).
+**Task state:**
+| Task | State | Next |
+|---|---|---|
+| T26 evaluation (core) | `edr/T26-on-main` b14fa87 = original commits squashed onto main; 561/561 | re-review (+ advisor findings A: unlabelled runs counted as benign, B: detection pools tune+report) → fix round if needed → land |
+| T38 lineage (core) | fix round 2 5eb3b2d (32/32); one full-suite failure expected to vanish on main (predates T40) | review → rebase → full suite → land; then wiring rows (on card) and set `lineage.toml` from the E122 run below |
+| T25 compose (glue) | fix round a9c6fc1 (561/561); E123 verified in VM | review → land → T45 → T44 → teammate adds root `include:` |
+| T45 demo runs (glue) | VM `up` found: `edr` exits 1 (`resolve_canary_paths` PermissionError on `/root/...`), agent-sim crash-loops (`agent_sim.py:69` `parents[4]`) | tests running → impl → VM acceptance (clone `compose-test`) |
+| T42 canary manifest (glue) | fix round 3b76e7e | review → land → T44 |
+| T44 manifest path vs sensor state (glue, E125) | rows approved | after T42 + T25 land |
+| T40b live GGUF magic (core) | rows approved Tue 17 | tests running → impl → review |
+| T43 enroll_code | **landed** c0bfe1a | compose env line `SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}` after T25 |
+| T39b freeze wiring, T41 | not started | T39b first to cut |
 
-**Waiting on the team (Marios):** E97 `include:` line (teammate confirmed Mon 16 20:40; not on origin at 23:45; land T25 fix round first, E123); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
+**Critical path to the freeze (Thu evening):** T25 → T45 → T44 → teammate's `include:` line → fresh-clone VM acceptance with and without eBPF. As of Tue 01:00 the default stack would show **no EDR events** (T45).
 
-**Measured (Mon 16 night, VM clones):** sim-tue 24 runs: taint/mcp/canary 18/18, agent-loop 15/24, coding 2/6 (honest gap, E46). Hardneg-tue 30 runs: 0 false alarms. Details in history.
+**Results tonight (`.advisor/reviews/eval-tue17/`):**
+- **First full evaluation** (`report.txt`): 316 recordings in 2 min 18 s, 32,700 events/s, peak RSS 148 MB. Fit: 0 false alarms in 8.6 h (< 0.35/h at 95%). The 4 "report false alarms" were all `e2e-mon16` (unlabelled attack test). **Relabelled Tue 17** (local metas, backups in `meta-backup/`): `e2e-mon16` attack/agent/probe, `smoke`, `q9-shebang`, `fakeai-dns` benign/probe → all excluded. Rerun after T26 lands.
+- **Lineage E122 grid** (`lineage-grid.txt`, `lineage.tuned.toml`, `lineage_model.json`): fit 200 recordings, tune 37 agent vs 39 non-agent trees → **τ 6, min_edges 2, weight 2.44 bits (24/37 vs 0/39)**; τ 5 ties. Report-split number still to do.
+- **VM compose** (`compose-up2.txt`): root `include:` works (E123); team services up and `/api/events` answers; ours crash (T45). Test tree `../panopticon-composetest` has a **local, uncommitted `include:` line: never commit it**. `vm.sh sync` skips `*.ndjson`: copy `eval/edr/samples/claude-taint-sample.ndjson` in by hand (`vm.sh ssh -- 'cat > …' < file`).
 
-**Lineage, E122 grid run properly (Tue 17 ~01:05; T38 5eb3b2d + T26 split; `.advisor/reviews/eval-tue17/lineage-grid.txt`, `lineage.tuned.toml`, `lineage_model.json`).** Fit split 200 recordings (16 enrolled edges, fitted τ 6.00), tune split 37 agent trees vs 39 non-agent trees. Chosen: **τ 6, min_edges 2, weight 2.44 bits (24/37 vs 0/39)**; τ 5 ties (higher τ wins by rule). min_edges 3 collapses (≤ 3/37) above τ 3. Same numbers as session 8's sweep (it used the same split). Still to do: report-split number once T38 + T26 land.
+**Waiting on the team (Marios):** tell the teammate the `include:` line is verified but must wait until T25 + T45 land; Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
 
-**First full evaluation (T26-on-main, Tue 17 ~01:00; `.advisor/reviews/eval-tue17/report.txt`):** 316 recordings in 2 min 18 s, 32,700 events/s, peak RSS 148 MB. Fit 0 false alarms in 8.6 h (< 0.35/h at 95%). **Headline "4 false alarms" are all `e2e-mon16`, an unlabelled attack test (meta label "FILL IN")**: T26 counts unlabelled runs as benign (finding A for the re-review). Detection table pools tune + report (finding B). Marios: label `e2e-mon16`, `fakeai-dns`, `q9-shebang`, `smoke` (or leave them excluded once A is fixed).
+**Settings:** Marios added (via advisor, Tue 17) an `autoMode.allow` rule in `.claude/settings.local.json`: the advisor may approve sub-agent prompts one at a time and restart loops. Takes effect after a settings reload.
 
 ## Quota (check, don't guess)
-- `timeout 60 agy -p "/usage"`: Gemini Hydrogen 24% week left (Mon 23:10, resets Sat 21), Argon 1%, agy Claude pool 0% until Sun 22.
-- `timeout 60 claude -p "/usage"`: Claude Code week resets Tue 01:59 Athens; Fable only until 23:59 Mon.
+- `timeout 60 agy -p "/usage"`: Gemini week 22% left (Tue 00:55, resets Sat 21), Argon 1%, agy Claude pool 0% until Sun 22.
+- `timeout 60 claude -p "/usage"`: Claude Code week reset Tue 01:59 Athens (was 95% used before).
 
 ## Standing rules (also in memory and CLAUDE.local.md)
 - Advisor may run `dev/vm/vm.sh`; snapshot before any VM change; sub-agents never run vm.sh, ssh, sudo or docker.
