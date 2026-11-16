@@ -278,7 +278,7 @@ func TestIngestContractBatchScoresAlertsAndDeduplicates(t *testing.T) {
 		t.Fatalf("resend: %+v, want 5 duplicates", resp)
 	}
 
-	// ChatGPT high, Gemini/Claude medium, Claude Code not in the catalog (unknown = 30).
+	// ChatGPT high, Gemini/Claude medium, Claude Code medium (in the catalog since 008).
 	want := map[string]struct {
 		risk  int
 		sev   string
@@ -288,7 +288,7 @@ func TestIngestContractBatchScoresAlertsAndDeduplicates(t *testing.T) {
 		"72fdf202-2a96-4b1a-94a0-f9e77f1b103c": {65, "high", true},    // card → Gemini
 		"43c71b9a-bd87-4865-97b6-fb7ebfeaa155": {65, "high", true},    // api key → Claude
 		"796f74ad-faf5-4496-988a-f3fbd39630d6": {30, "medium", false}, // opens Claude
-		"3f9a2c71-5b8e-4d0a-9c6f-1e2d3b4a5c6d": {70, "high", true},    // taint flow, Claude Code
+		"3f9a2c71-5b8e-4d0a-9c6f-1e2d3b4a5c6d": {60, "high", true},    // taint flow, Claude Code (medium since 008)
 	}
 	for id, w := range want {
 		var risk int
@@ -312,9 +312,9 @@ func TestIngestContractBatchScoresAlertsAndDeduplicates(t *testing.T) {
 		t.Errorf("%v alerts after a resend, want 4 (no alert for duplicates)", n)
 	}
 
-	// 0.6 × 70 + 0.4 × min(100, 5 × 4 high) = 42 + 8
-	if r := e.scalar(`SELECT risk_score FROM employees WHERE id = $1`, e.employeeID); r != int16(50) {
-		t.Errorf("employee risk %v, want 50", r)
+	// 0.6 × 65 + 0.4 × min(100, 5 × 4 high) = 39 + 8
+	if r := e.scalar(`SELECT risk_score FROM employees WHERE id = $1`, e.employeeID); r != int16(47) {
+		t.Errorf("employee risk %v, want 47", r)
 	}
 	var chain []string
 	var evidence json.RawMessage
@@ -432,4 +432,49 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// D3: with an enrollment code set, register needs it; wrong codes are limited per client IP.
+func TestRegisterEnrollmentCode(t *testing.T) {
+	e := newEnvWith(t, func(a *api.API) { a.SetEnrollCode("demo-enroll-code") })
+	body := func(code string) string {
+		var m map[string]any
+		json.Unmarshal([]byte(contractExample(t, "register-request.agent.json")), &m)
+		if code != "" {
+			m["enroll_code"] = code
+		}
+		return mustJSON(t, m)
+	}
+	reg := func(code, ip string) (int, []byte) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/agents/register", strings.NewReader(body(code)))
+		req.Header.Set("X-Real-IP", ip)
+		rec := httptest.NewRecorder()
+		e.srv.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
+	if code, _ := reg("", "10.0.0.1"); code != http.StatusUnauthorized {
+		t.Errorf("no code: %d, want 401", code)
+	}
+	if code, _ := reg("wrong", "10.0.0.1"); code != http.StatusUnauthorized {
+		t.Errorf("wrong code: %d, want 401", code)
+	}
+	if code, body := reg("demo-enroll-code", "10.0.0.1"); code != http.StatusCreated {
+		t.Fatalf("right code: %d %s", code, body)
+	}
+	for range 5 {
+		reg("wrong", "10.0.0.2")
+	}
+	if code, _ := reg("demo-enroll-code", "10.0.0.2"); code != http.StatusTooManyRequests {
+		t.Errorf("after 5 wrong codes from one IP: %d, want 429", code)
+	}
+	if code, _ := reg("demo-enroll-code", "10.0.0.3"); code != http.StatusCreated {
+		t.Errorf("another IP: %d, want 201", code)
+	}
+
+	// without ENROLL_CODE the field is accepted and ignored
+	open := newEnv(t)
+	if code, _, _ := call(t, open.srv, "POST", "/api/agents/register", "", body("anything")); code != http.StatusCreated {
+		t.Errorf("no ENROLL_CODE, code sent: %d, want 201", code)
+	}
 }

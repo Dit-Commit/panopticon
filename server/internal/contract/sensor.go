@@ -27,8 +27,9 @@ type RegisterRequest struct {
 	OS           string  `json:"os"`         // windows | macos | linux
 	OSVersion    string  `json:"os_version"` // optional
 	AgentVersion string  `json:"agent_version"`
-	OSUser       string  `json:"os_user"` // agent: OS login; extension: work email
-	Browser      *string `json:"browser"` // extension only: chrome | edge
+	OSUser       string  `json:"os_user"`     // agent: OS login; extension: work email
+	Browser      *string `json:"browser"`     // extension only: chrome | edge
+	EnrollCode   *string `json:"enroll_code"` // D3: required when the server has ENROLL_CODE
 }
 
 var versionRe = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
@@ -55,6 +56,9 @@ func (req RegisterRequest) Validate() error {
 	}
 	if len(req.OSUser) == 0 || len(req.OSUser) > 254 {
 		return errors.New("os_user must be 1-254 characters")
+	}
+	if req.EnrollCode != nil && (len(*req.EnrollCode) == 0 || len(*req.EnrollCode) > 128) {
+		return errors.New("enroll_code must be 1-128 characters")
 	}
 	if req.Browser != nil {
 		if req.Kind != "extension" {

@@ -58,6 +58,7 @@ type PolicyFields struct {
 	DLPCategories       Opt[[]string] `json:"dlp_categories"`
 	CoachMessage        Opt[string]   `json:"coach_message"`
 	ApprovedAlternative Opt[string]   `json:"approved_alternative"`
+	AllowedMCPServers   Opt[[]string] `json:"allowed_mcp_servers"` // may be left out: keeps its value
 }
 
 // validateValues checks every field that has a value; null and absent pass.
@@ -90,6 +91,13 @@ func (f PolicyFields) validateValues() error {
 	}
 	if v := f.ApprovedAlternative.Value; v != nil && (*v == "" || utf8.RuneCountInString(*v) > 64) {
 		return errors.New("approved_alternative must be 1-64 characters")
+	}
+	if v := f.AllowedMCPServers.Value; v != nil {
+		for _, s := range *v {
+			if s == "" || utf8.RuneCountInString(s) > 253 {
+				return errors.New("allowed_mcp_servers items must be 1-253 characters")
+			}
+		}
 	}
 	return nil
 }

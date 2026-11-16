@@ -25,6 +25,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
 | Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |
+| Mon 16 | D3 enrollment code; MCP scoring per the doc (allow list in the policy, secret flag, client tool risk; Claude Desktop/Code, VS Code in the catalog) | 111 tests, all pass with `-race` |
 | Mon 16 | MCP: `mcp_server` events stored and scored, `person_name`/`phone` weights + name bonus, `GET /api/mcp-servers` | 106 tests (2 new, several extended); live container accepts the contract's `mcp_server` example (rejected before) and lists it in the inventory |
 | Mon 16 | P3 part 2 (contract first for each): computed tool ratings, 104-tool catalog, account, shadow AI, silent sensors, dashboard login + pseudonyms + reveal | 104 tests (11 new), all pass with `-race`; mutation checks (shadow domain rule, silent dedupe, event pseudonyms, name search) each fail their test; live container with `DASHBOARD_LOGIN=on`: 401 without cookie, demo reviewer signs in through nginx, employees as `emp-xxxx`, reveal returns the name and logs it |
 | Mon 16 | P3 part 1: `.env.example`, per-agent rate limit, nightly job (retention + risk decay), alert webhook (contract + server) | 93 tests (18 new); deliberate bugs (no token refund on refusal, retention ignoring alerts) fail their tests; live container: 4th batch over a burst of 3 → 429 `Retry-After: 10`, 3 alerts reached a local receiver with valid signatures, nightly job ran at startup |
@@ -175,8 +176,10 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       employee's agent heartbeats, or an EDR sensor quiet while its host's agent is up → one server-side
       `sensor_silent` event (base 50, high alert, webhook) per silence (`agents.silent_since`, cleared on
       heartbeat/ingest); sensors can't send it → `TestSilentSensors`, `TestParseEvent`
-- [ ] Open decisions to settle with the team first: D3 enroll code. (D4 built behind the flag; tool attributes
-      and silent sensors done.)
+- [x] D3 enrollment code (contract first): optional `ENROLL_CODE`; register needs `enroll_code` when set (401),
+      constant-time compare, wrong codes limited per client IP (`ratelimit.Attempts`, shared with login)
+      → `TestRegisterEnrollmentCode`, `TestAttempts`
+- [ ] Sensors send `enroll_code` (agent, extension, EDR): branches for their owners
 
 ## MCP servers and tier-2 categories (Mon 16, after P3)
 
@@ -186,8 +189,11 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] `person_name`, `phone`: weight 10 each; +10 once when a name comes with afm, amka, iban or credit_card → `TestScore`
 - [x] `GET /api/mcp-servers` (contract first): deduplicated by client + name + transport + target, employee and
       device counts, first/last seen; `?employee_id=`, `?client=` → `TestMCPServerEventsAndInventory`
-- [ ] MCP +20 if not in the policy's `allowed_mcp_servers`, +20 if a secret is in its config: needs both in the
-      contract (policy field, a flag on `mcp`) and the agent to send the flag. Agent team.
+- [x] MCP scoring as in the doc (contract first; migration 008): base 10 + the client's tool points + 20 not in
+      `allowed_mcp_servers` (policy field, matched by `mcp.name` or `mcp.target`, editable per scope, PUT keeps it
+      when left out) + 20 `secret_in_config`. AI clients Claude Desktop, Claude Code (medium), VS Code (unreviewed)
+      added to the catalog → `TestMCPPoints`, `TestMCPScoringAllowListAndSecret`, `TestPolicyAllowedMCPServersInheritAndOverride`
+- [ ] Agent: set `secret_in_config` in mcp events (branch for the agent team, see below)
 - [x] (in the team doc) Tell the DB team: migration 003's comment lists `mcp` fields (command, package, env names, secret flag)
       that aren't in the contract (client, name, transport, target). Harmless (JSONB), but misleading.
 
