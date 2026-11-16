@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -136,5 +137,42 @@ func TestCatalogRatingsMatchAttributes(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("empty catalog")
+	}
+}
+
+// The catalog's domains become every sensor's ai_tool_domains, so a domain that repeats, or sits
+// inside another tool's domain, would make two tools fight over the same traffic.
+func TestCatalogDomainsDontOverlap(t *testing.T) {
+	pool := dbtest.New(t)
+	rows, err := pool.Query(context.Background(), `SELECT name, unnest(domains) FROM ai_tools`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	owner := map[string]string{}
+	for rows.Next() {
+		var name, d string
+		if err := rows.Scan(&name, &d); err != nil {
+			t.Fatal(err)
+		}
+		if prev, ok := owner[d]; ok {
+			t.Errorf("%s is listed by both %s and %s", d, prev, name)
+		}
+		owner[d] = name
+	}
+	for d, a := range owner {
+		for e, b := range owner {
+			if a != b && strings.HasSuffix(d, "."+e) {
+				t.Errorf("%s (%s) sits inside %s (%s)", d, a, e, b)
+			}
+		}
+	}
+	if len(owner) < 100 {
+		t.Errorf("%d domains; the catalog should cover about 100 tools", len(owner))
+	}
+	var tools, sanctioned int
+	pool.QueryRow(context.Background(), `SELECT count(*), count(*) FILTER (WHERE sanctioned) FROM ai_tools`).Scan(&tools, &sanctioned)
+	if tools < 100 || sanctioned != 1 {
+		t.Errorf("%d tools, %d sanctioned; want ~100 and only Microsoft Copilot", tools, sanctioned)
 	}
 }

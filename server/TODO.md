@@ -132,7 +132,10 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       (`contract/schemas/alert-webhook.schema.json` + example + `webhooks:` in openapi.yaml); posted after commit,
       in the background; optional `ALERT_WEBHOOK_SECRET` signs the body (`X-Panopticon-Signature: sha256=…`)
       → `tests/webhook_test.go`
-- [ ] Larger AI tool catalog (~100 tools) in a new migration
+- [x] Larger AI tool catalog: 104 tools (migration 005). AI-specific hostnames only; attributes unreviewed
+      (NULL → high) except region for clear cn/eea vendors; only Copilot sanctioned
+      → `TestCatalogDomainsDontOverlap`, `TestCatalogRatingsMatchAttributes`. **Tell the agent team:** the
+      policy's `ai_tool_domains` grows from 9 to ~110 domains, incl. API hosts (`api.openai.com`, `api.anthropic.com`)
 - [x] `HASH_KEY` out of `docker-compose.yaml` into `.env` / `.env.example` (rules: secrets only via .env).
       Compose loads `.env.example` (public demo key, so a fresh clone works) then `.env` on top if present
       → checked with `podman compose config`, with and without `.env`
