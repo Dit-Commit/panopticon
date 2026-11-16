@@ -51,8 +51,9 @@ Why it is built this way:
 Hooks used: client_connected, client_disconnected, http_connect, request.
 websocket_message (Q-3) and tls_failed_client (B2) are not used.
 
-Dev run (A41: example policy, no outbox, logs only):
-    mitmdump --listen-host 127.0.0.1 -p 8899 --flow-detail 0 -s panopticon_agent/proxy_addon.py
+This module reads no file when it is imported (A109): the installed agent has only
+the package, not contract/examples, so an import-time read crashed
+`python -m panopticon_agent` there. The `mitmdump -s` dev run lives in dev_addon.py.
 """
 import json
 import logging
@@ -94,7 +95,10 @@ PROXY_TIER2_TAIL = 8 * 1024
 # A9: only these methods carry a prompt body. Sure (decided).
 SCANNED_METHODS = ("POST", "PUT", "PATCH")
 
-# A10: the example policy from the contract, used by the dev run below.
+# A10: the example policy from the contract, the default --fallback-policy (__main__.py)
+# and the dev run's policy (dev_addon.py). Only a path: nothing here opens it (A109).
+# It exists only in a repo checkout (parents[2] is the repo root); elsewhere the file is
+# missing and A51 applies (no policy until the first sync).
 EXAMPLE_POLICY_FILE = Path(__file__).resolve().parents[2] / "contract/examples/policy-effective.json"
 
 
@@ -567,11 +571,3 @@ class PanopticonAddon:
             return False
         return True
 
-
-def _dev_addon() -> PanopticonAddon:
-    """`mitmdump -s` run (A41): the example policy, no sync, no outbox, logs only."""
-    policy = json.loads(EXAMPLE_POLICY_FILE.read_text())
-    return PanopticonAddon(sync=None, outbox=None, fallback_policy=policy)
-
-
-addons = [_dev_addon()]
