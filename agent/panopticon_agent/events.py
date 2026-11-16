@@ -48,10 +48,15 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     # so nothing secret shows; the last 4 are like the contract's "sk-****...a9f2".
     # Source: A25 (docs/DECISIONS.md). Sure.
     "api_key": (2, 4),
+    # A93 (T22a review: "John Smith" became "**** *mith"): a name keeps nothing visible,
+    # since any letters of it identify the person. Sure (decided).
+    "person_name": (0, 0),
+    # A93: a phone keeps its last 2 digits, like afm/amka. Sure (decided).
+    "phone": (0, 2),
 }
 
 # Fallback (visible at start, visible at end) for any category not in VISIBLE_ENDS
-# (e.g. email, which keeps the fallback by A25, and personal_name).
+# (e.g. email, which keeps the fallback by A25).
 # Source: A19 (docs/DECISIONS.md). Sure.
 DEFAULT_VISIBLE_ENDS: tuple[int, int] = (0, 4)
 

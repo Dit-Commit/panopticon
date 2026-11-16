@@ -33,7 +33,9 @@ Why it is built this way:
 - Tier 2 (Presidio, T18) runs after tier 1 on the whole text, any length (A80, A91:
   only the proxy cuts to a tail; Tier2 chunks long text itself). It is optional:
   None or not ready means tier 1 alone, and any error from it counts as "no tier-2
-  matches", logged by class name only (T22a card).
+  matches", logged by class name only (T22a card). tier2_matches() is the one place
+  that calls Tier2, shared with the proxy: a raising .ready, a non-list result or an
+  error mid-way gives []; a match with impossible offsets is dropped (A93).
 - The handler checks the Origin before it reads the body (T9 review, T22a): a
   refused caller gets 403 and not one byte of its body is read.
 """
@@ -108,7 +110,7 @@ class BadRequest(Exception):
 
 
 class FileTextResult(Protocol):
-    """What extract.files.file_text returns (T12's FileText); only these two fields are read."""
+    """What extract.files.file_text returns (T12's FileText); only these three fields are read."""
 
     text: str
     scanned: bool
@@ -192,24 +194,55 @@ def read_body(headers: email.message.Message, rfile: BinaryIO, limit: int) -> by
     return body
 
 
-def _tier2_matches(text: str, tier2: Tier2 | None) -> list[Match]:
-    """Tier 2 on the whole text. None, not ready or any error: [] (T22a card).
+def tier2_matches(text: str, tier2: Tier2 | None, offset: int = 0) -> list[Match]:
+    """Tier 2 on text[offset:], with offsets in the full text. Never raises (A93).
 
-    Only the exception class is logged: a library's message can quote the text.
+    Used by both the proxy (offset = start of its A91 tail) and this API (offset 0),
+    so the two can't drift apart. All tier-2 work sits in one try (A93, "A50 for
+    tier 2"; T22a review: a bad Presidio offset blocked a request):
+    - None, not ready, or reading .ready raising: [] (tier 1 alone).
+    - scan() raising, returning something that is not a list (None, a generator), or
+      an element that is not a Match: [] for the whole result, so a partial result is
+      never used.
+    - A match whose start/end is not 0 <= start < end <= len(the text tier 2 saw) is
+      dropped on its own (A93 "bad offsets dropped"); its neighbours are kept. Checked
+      before the shift, so a shifted match can never point outside the tail.
+    Only the exception class is logged, and only a count for dropped offsets: a
+    library's message can quote the text. Sure (tests in the T22a fix round).
     """
-    if tier2 is None or not tier2.ready:
+    if tier2 is None:
         return []
     try:
-        return list(tier2.scan(text))
+        if not tier2.ready:
+            return []
+        seen = text[offset:]
+        found = tier2.scan(seen)
+        # T18's Tier2.scan returns a list; anything else means it misbehaved (A93).
+        if not isinstance(found, list):
+            raise TypeError("tier 2 returned a non-list")
+        kept: list[Match] = []
+        dropped = 0
+        for m in found:
+            if not isinstance(m, Match):
+                raise TypeError("tier 2 returned a non-Match")
+            if not (isinstance(m.start, int) and isinstance(m.end, int)
+                    and 0 <= m.start < m.end <= len(seen)):
+                dropped += 1
+                continue
+            # Shift from the tail back to where the match sits in the full text (A91).
+            kept.append(Match(m.category, m.value, m.start + offset, m.end + offset))
     except Exception as exc:  # noqa: BLE001 - see docstring
         logger.warning("tier 2 scan failed (%s); tier 1 only", type(exc).__name__)
         return []
+    if dropped:
+        logger.warning("tier 2: %d match(es) with bad offsets dropped", dropped)
+    return kept
 
 
 def _policy_matches(text: str, policy: dict, tier2: Tier2 | None = None) -> list[Match]:
     """Tier 1 + tier 2 over text (overlaps dropped as in tier 1, A27), keeping only
     the categories the policy lists (A46)."""
-    found = drop_overlaps(scan(text) + _tier2_matches(text, tier2))
+    found = drop_overlaps(scan(text) + tier2_matches(text, tier2))
     return [m for m in found if m.category in policy["dlp_categories"]]
 
 

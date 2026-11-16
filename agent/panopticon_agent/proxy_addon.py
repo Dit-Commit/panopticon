@@ -44,6 +44,9 @@ Why it is built this way:
   snippet and redaction see the right place. Tier 1 still scans everything. Any
   error from tier 2 counts as "no tier-2 matches", never as scan failed (T22a card):
   tier 2 adds findings, so losing it must not block traffic tier 1 already passed.
+  That includes .ready raising, scan() returning a non-list or failing mid-way, and
+  matches with impossible offsets (dropped), all handled in localscan.tier2_matches,
+  which both entry points share (A93).
 
 Hooks used: client_connected, client_disconnected, http_connect, request.
 websocket_message (Q-3) and tls_failed_client (B2) are not used.
@@ -64,6 +67,7 @@ from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.tier2 import Tier2
 from panopticon_agent.events import ai_access_event, dlp_match_event
 from panopticon_agent.extract.body import body_text
+from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
 from panopticon_agent.redact import RedactFailed, redact_body
@@ -218,19 +222,12 @@ def read_body(request: http.Request, content_type: str) -> str:
 def tier2_tail_matches(text: str, tier2: Tier2 | None) -> list[Match]:
     """Tier 2 on the last PROXY_TIER2_TAIL characters of text, offsets in the full text (A91).
 
-    None or not ready: []. Any exception: [] and one WARNING with the class name only
-    (the message could quote the text); it never becomes a scan failure (T22a card).
+    The work, the offset checks and the error handling are in localscan.tier2_matches,
+    shared with :8897 so both follow A93 the same way: any tier-2 fault gives [] (or
+    drops a bad-offset match) and never becomes a scan failure.
     """
-    if tier2 is None or not tier2.ready:
-        return []
     offset = max(0, len(text) - PROXY_TIER2_TAIL)
-    try:
-        found = tier2.scan(text[offset:])
-    except Exception as exc:  # noqa: BLE001 - see docstring
-        logger.warning("tier 2 scan failed (%s); tier 1 only", type(exc).__name__)
-        return []
-    # Shift each match from the tail back to where it sits in the full text.
-    return [Match(m.category, m.value, m.start + offset, m.end + offset) for m in found]
+    return tier2_matches(text, tier2, offset)
 
 
 def scan_text(text: str, tier2: Tier2 | None) -> list[Match]:
