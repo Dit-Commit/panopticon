@@ -9,10 +9,10 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 |---|---|---|---|
 | T1–T5, T7–T12, T14, T17–T24, T27, T29–T33, T35–T37, T39a, T40 | tree, enrollment, canaries, taint, agent loop, fusion, `/proc` source, freeze responder, local LLMs, scenarios, tooling | — | **done** (on main) |
 | T6, T13, T16 | replay CLI, host `/proc` poller, turn benchmark | — | superseded / roadmap / dropped |
-| **T25** | Dockerfile, compose services, demo overlay (E74, E88) | glue | code + review fixes on `edr/T25-compose` (cfb0d96). Next: rebase on main, full suite, land, VM acceptance. **Blocked on E97:** root `include:` line not on origin yet (checked 23:45) |
+| **T25** | Dockerfile, compose services, demo overlay (E74, E88) | glue | rebased on main (276fe26), 553/554: the failure is E123 (name clash with root `mock-ai`). Fix round (E123, E124, `--source auto`): rows approved (advisor); **tests running**. Then VM `docker compose config` + acceptance. Root `include:` line not on origin yet |
 | **T26** | evaluation harness | core (method) | fix-round tests 86f0499 (checked); **`t26-impl` running** (Hydrogen); then Sonnet re-review |
-| **T38** | lineage detector | core | fix round de5da2c; review: changes needed (small) + E122 (τ/min_edges on tune). Next: fix-round rows for Marios. Wiring rows on card (after landing) |
-| T42 | canary manifest, `canaries plant\|list\|remove` (E112) | glue | impl cba1bfc; review: changes needed (sensor never reads the manifest). Next: fix-round rows (advisor) |
+| **T38** | lineage detector | core | fix round de5da2c; review: changes needed (small). **Fix round 2 rows waiting for Marios** (card below). Sweep: min_edges 2, τ 5 → 24/37 vs 0/39, 2.44 bits. Wiring rows on card |
+| T42 | canary manifest, `canaries plant\|list\|remove` (E112) | glue | impl cba1bfc; review: changes needed. Fix-round rows approved (advisor); **tests running** |
 | T40b | wire the live GGUF magic check | core | rows to draft for Marios |
 | T39b | wire the freeze (E106) | core | ready (T24, T30 landed); first to cut |
 | T41 | `/proc` vs Tracee side by side (T30 acceptance) | tooling | card next |
@@ -625,6 +625,52 @@ class Freezer:
 ## T40b: wire the live GGUF magic check (core; after T40 lands)
 
 Sonnet review of e31ca63, finding 1: `Pipeline` builds `Enrollment` without `read_file`, so live mode trusts `sha256-*` blob paths alone (design: model files detected by magic bytes). Files: `edr/sentinel_edr/pipeline.py` (pass a reader in live modes only, never in replay), `edr/tests/test_pipeline.py`. Reader reads at most the first 8 bytes; unreadable or short file → trust the path and log once. Also the review's missing tests: IPv4-mapped loopback, the absolute `/usr/share/ollama/...` path, `local_model` asserted for a blob signal. Rows: advisor drafts, Marios approves (core).
+
+## T25 fix round (glue; advisor approves the rows, E76; E123, E124)
+Why: the root compose already has `mock-ai` and puts its services on `panopticon-net` only, so `include: edr/compose.yaml` would fail and `edr` couldn't reach `server`; in `/proc` mode `edr` can't see agent-sim's decoys. Files: `edr/compose.yaml`, `edr/demo/agent-sim/Dockerfile`, `edr/demo/agent-sim/loop.sh`, `edr/demo/config/` (rename), `edr/README.md`, `edr/tests/test_compose.py` (test writer). Remove `demo/replay/claude-taint-sample.ndjson` only if nothing else uses it.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_no_service_name_clashes_with_root` | `edr/compose.yaml` + root `docker-compose.yaml` | no EDR service name is also a root service name; the mock is `edr-mock-ai` |
+| `test_mock_name_used_consistently` | compose + `demo/config` | agent-sim's `MOCK_AI_URL` host is `edr-mock-ai`; the demo overlay marks `edr-mock-ai` as AI and no longer `mock-ai` |
+| `test_edr_services_on_panopticon_net` | compose | `edr`, `agent-sim`, `edr-mock-ai` list `panopticon-net`; the top-level declaration equals the root file's |
+| `test_edr_runs_live_source_auto` | compose | `edr` command is `run --source auto` with `--server-url http://server:8080`; no replay loop, no `sleep infinity` |
+| `test_decoys_and_state_shared_read_only` | compose | named volumes `agent-home` (agent-sim's home) and `canary-state` (path = `SENTINEL_EDR_STATE_DIR`, same value in both services) mounted in both; read-only in `edr`; same mount paths |
+| `test_planting_at_start_not_build` | agent-sim `Dockerfile` + `loop.sh` | the Dockerfile doesn't run `plant-canaries.sh`; `loop.sh` plants before the first scenario, with the wrapper's existing arguments |
+| `test_edr_waits_for_planted_canaries` | compose | agent-sim has a healthcheck; `edr.depends_on.agent-sim.condition == service_healthy` |
+| (existing) `test_edr_reports_to_server` | root compose on main | passes (no root service depends on an EDR service) |
+
+Acceptance (advisor, VM, snapshot first): clone of main with the `include:` line added locally → `docker compose config` clean → `docker compose up --build` → EDR events in `GET /api/events` within 3 min, incl. a `canary_touch` from agent-sim; then `--profile ebpf`.
+
+## T42 fix round (glue; advisor approves the rows, E76; E112, E124; review of cba1bfc)
+Files: `sentinel_edr/canaries_admin.py`, `sentinel_edr/canary.py`, `sentinel_edr/pipeline.py` (manifest parameter only), `sentinel_edr/procsource.py` (`build_canary_watch` only), `sentinel_edr/__main__.py` (`run` passes the state-dir manifest in live modes), tests. Live: alarm only on planted decoys; replay: no manifest, old behaviour (existing row). Review finding 2 is B22. Also code-only: explain the `type: ignore` in `canary.py`; docstring says what happens with no manifest.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_pipeline_live_alarms_only_on_manifest_decoys` | `Pipeline` with a manifest listing one of two configured canary paths | open of the listed decoy → `canary_touch`; open of the other configured path → nothing |
+| `test_proc_canary_watch_uses_manifest` | `build_canary_watch` with a manifest | watches exactly the manifest's intact decoys |
+| `test_run_live_reads_state_dir_manifest` | `run --source proc` (or tracee) with `SENTINEL_EDR_STATE_DIR` set | the pipeline gets `<state_dir>/canaries.json`; `--source replay` gets none |
+| `test_plant_fails_before_writing_when_state_unwritable` | unwritable state dir (default or explicit) | non-zero exit, clear message, **no decoy on disk** |
+| `test_replant_replaces_entry_for_same_path` | plant, delete a decoy, plant again | one manifest entry per path, matching the new inode |
+| `test_corrupt_manifest_is_empty_with_warning` | `canaries.json` = `{`, or an entry without `dev` | sensor start, `list`, `remove`: no exception, one warning, treated as empty |
+| `test_remove_without_manifest_says_nothing_planted` | no manifest | message "nothing planted", exit 0 |
+| `test_manifest_world_readable` | after plant | mode 0644 |
+| `test_plant_refuses_symlinked_parent` | `~/.aws` is a symlink | that decoy is skipped with a warning; nothing written through the link |
+
+## T38 fix round 2 (core; **rows for Marios to approve**; E122 + Claude review of de5da2c)
+Files: `sentinel_edr/detectors/lineage.py`, `tools/fit_lineage.py`, `config/lineage.toml`, `tests/test_lineage.py`. Grid (E122, 12 points): τ ∈ {2, 3, 4, 5, 6, fitted 95th percentile} × `min_edges` ∈ {2, 3}; ties → higher τ, then higher `min_edges` (fewer false alarms). Code-only: docstring says a merge-completed alarm appears on the root's next event (review 2e).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_wilson_weight_zero_without_negatives` | pos 5, neg 0; and pos 0, neg 5 | weight 0.0, one warning each; `wilson_interval(k, 0)` still raises |
+| `test_tune_grid_has_twelve_points` | fit dir + tune dir | 12 rows (τ, min_edges, tp/pos, fp/neg, weight), all printed |
+| `test_tune_grid_picks_max_weight` | tune dir where (5, 2) beats (6, 3) | chosen (τ, min_edges) = (5, 2) |
+| `test_tune_grid_tie_prefers_stricter` | two points with equal weight | the higher τ (then min_edges) wins |
+| `test_tune_uses_config_min_edges` | `tune_weight` with a config whose `min_edges` = 2 | trees scored with 2 (no second default of 3) |
+| `test_write_config_records_choice` | `--write-config PATH` | writes `tau`, `min_edges`, `weight` with a source comment naming the tune split and E122; the sensor's `load_lineage_config` reads it back |
+| `test_config_has_only_detector_keys` | `lineage.toml` | `alpha` and `vocab_cap` are gone from the config (they are fit-tool arguments; alpha lives in the model JSON) |
+| `test_merge_detail_order_is_stable` | merge moves 3 edges | detail lists them in first-seen order |
+| `test_report_states_tau_tuned_on_agent_runs` | CLI output | says τ and min_edges were chosen on the tune split's agent runs, not fitted on benign only |
 
 ## T26 fix round (core; Sonnet review of 88c02f4, Mon 16 ~22:55; E118, E120, E121)
 Rows approved by Marios Mon 16 ~23:40. `assign_split`: class `agent` → tune if bucket < 50 else report (not `bucket % 2`: all four hashes are even); agy → tune; drop `calibration`. False alarms count only E121's types and print the rule; headline = report split (E120), hand recordings on their own line. Plus review findings 4-7 (host-hours from meta start/end, warn on dropped detections, delay clamp only above -1 s with n of m, cost labelled replay speed and peak RSS).
