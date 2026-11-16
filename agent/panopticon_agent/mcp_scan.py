@@ -28,10 +28,17 @@ Why it is built this way:
   event_type "mcp_server" plus an "mcp" object. Tests validate it against
   agent-event.schema.json. It is sent only with --send-mcp-events (wired in T22) until
   the server accepts it (A84).
+- mcp_event() cuts the name to 128 characters and the target to 253 (A88, from the
+  T19 review): those are the contract's maxLength values, and one over-long value
+  would make the server reject the whole batch (A31). Only the event is cut;
+  McpServer and McpWatch keep the full values, so two long names that share their
+  first 128 characters are still two servers to McpWatch.
 - The project-folder walk is bounded on purpose (A83): a few known code folders, depth
   3, junk and hidden folders skipped, at most 2,000 folders in total, so a scan every
   few minutes stays cheap even in a home folder full of repositories. It never follows
-  a symlink, so a link cannot pull the walk outside those folders or into a loop.
+  a symlink below a root, so a link cannot pull the walk outside those folders or
+  into a loop. A root that is itself a symlink (~/code -> /Volumes/dev) is walked as
+  given (A88): the user or the defaults chose that folder.
   It only looks at folder names and checks whether three file names exist; file
   content is read later by scan(), which keeps only the four McpServer fields.
 """
@@ -71,6 +78,14 @@ PROJECT_FILES = ((".mcp.json", "Claude Code"),
 MAX_DEPTH = 3         # a root is depth 0; folders deeper than 3 are not walked (A83)
 MAX_FOLDERS = 2000    # folders listed per call, counted across all roots (A83)
 SKIP = {".git", "node_modules", ".venv"}  # never walked; nor is any name starting with "." (A83)
+
+# Longest name and target an mcp_server event may carry: the "maxLength" of mcp.name
+# and mcp.target in contract/schemas/agent-event.schema.json (branch contract/mcp-and-pii,
+# A84). Values cut to these by mcp_event() (A88). Sure: read from the schema, and the
+# fix-round tests validate an over-long value against it. 253 is also the longest DNS
+# host name (RFC 1035), which is what an http/sse target holds.
+MAX_NAME = 128
+MAX_TARGET = 253
 
 
 @dataclass(frozen=True)
@@ -298,7 +313,7 @@ def project_config_paths(roots: list[Path]) -> list[tuple[str, Path]]:
     to MAX_DEPTH are listed. SKIP and hidden folders are never entered, symlinks are
     never followed (os.scandir entries checked with follow_symlinks=False), and at
     most MAX_FOLDERS folders are listed in total. A folder that can't be listed is
-    skipped. The root itself is used as given.
+    skipped. The root itself is used as given, even if it is a symlink (A88).
 
     Results are in walk order. Nothing is logged except counts: folder names can
     hold a person's or a client's name.
@@ -372,6 +387,11 @@ def mcp_event(*, agent_id: str, policy_version: int, server: McpServer,
     "mcp_server" and an "mcp" object with exactly client, name, transport and target.
     Validated against agent-event.schema.json in the tests. The other fields follow
     ai_access_event in events.py. Sent only with --send-mcp-events (A84, wired in T22).
+
+    name and target are cut to MAX_NAME and MAX_TARGET characters (A88) so the event
+    always passes the contract's maxLength; a plain cut, no "..." added, so the kept
+    part is exactly the start of the real value. Python's len() and JSON Schema's
+    maxLength both count characters (code points), so the two agree.
     """
     return {
         "event_id": _event_id(event_id),
@@ -388,8 +408,8 @@ def mcp_event(*, agent_id: str, policy_version: int, server: McpServer,
         "policy_version": policy_version,
         "mcp": {
             "client": server.client,
-            "name": server.name,
+            "name": server.name[:MAX_NAME],
             "transport": server.transport,
-            "target": server.target,
+            "target": server.target[:MAX_TARGET],
         },
     }
