@@ -1,0 +1,438 @@
+/**
+ * In-memory mock database, seeded from contract/examples (./data) plus ~14 days of generated
+ * history so Logs can page, Analytics has something to chart and Employees have events.
+ *
+ * - Every example timestamp is shifted so the newest example is "now".
+ * - History comes from a seeded random generator, so every reload shows the same data.
+ * - Scores follow the team's scoring table (architecture doc, "Scoring"):
+ *     risk = min(100, base(event_type) + tool_risk + max(data_weight) + 5 × extra categories)
+ *     0–24 low · 25–49 medium · 50–74 high · 75–100 critical
+ */
+import type {
+  AiTool,
+  Alert,
+  AlertList,
+  DepartmentList,
+  DlpCategory,
+  Employee,
+  Endpoint,
+  EventPage,
+  Overview,
+  PolicyRecord,
+  StoredEvent,
+} from '../api/schema';
+import type { components } from '../api/types';
+import { riskLevel, toIso } from '../lib/format';
+import agentsJson from './data/agents.json';
+import aiToolsJson from './data/ai-tools.json';
+import alertsJson from './data/alerts.json';
+import departmentsJson from './data/departments.json';
+import employeesJson from './data/employees.json';
+import eventsPageJson from './data/events-page.json';
+import overviewJson from './data/overview.json';
+import policiesJson from './data/policies.json';
+import policyEffectiveJson from './data/policy-effective.json';
+
+type EffectivePolicy = components['schemas']['effective'];
+
+// ---------------------------------------------------------------- time shift
+
+const EXAMPLE_NOW = Date.parse('2026-11-16T10:00:00Z');
+const SHIFT = Date.now() - EXAMPLE_NOW;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+/** Deep-clone and move every UTC timestamp forward so the newest example is "now". */
+function shifted<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value), (_k, v) =>
+    typeof v === 'string' && ISO.test(v) ? toIso(Date.parse(v) + SHIFT) : v,
+  ) as T;
+}
+
+// ---------------------------------------------------------------- state
+
+const DIMITRIS = '36f675cc-81e7-4ef5-a8e2-5d940ed90475';
+
+/** The examples have no EDR sensor; add one so EDR events have a real source. */
+const EDR_SENSOR: Endpoint = {
+  id: '5e0c1d6a-3b1f-4c8e-9a51-7d2f0b9e4c11',
+  kind: 'edr',
+  browser: null,
+  hostname: 'eng-thinkpad-11',
+  os: 'linux',
+  os_version: 'Ubuntu 24.04',
+  agent_version: '0.1.0',
+  employee_id: DIMITRIS,
+  employee_name: 'Dimitris Lamprou',
+  last_seen: toIso(Date.now() - 9_000),
+  status: 'online',
+  detail: null,
+  policy_version: 4,
+};
+
+export const db = {
+  overview: shifted(overviewJson as Overview),
+  events: shifted((eventsPageJson as EventPage).items),
+  alerts: shifted((alertsJson as AlertList).items),
+  agents: [...shifted(agentsJson as Endpoint[]), EDR_SENSOR],
+  aiTools: shifted(aiToolsJson as AiTool[]),
+  employees: shifted(employeesJson as Employee[]),
+  policies: shifted(policiesJson as PolicyRecord[]),
+  departments: departmentsJson as DepartmentList,
+  effectivePolicy: policyEffectiveJson as EffectivePolicy,
+};
+
+// ---------------------------------------------------------------- generator
+
+type Rng = () => number;
+
+/** Small seeded PRNG (mulberry32) so generated history is the same on every reload. */
+function mulberry32(seed: number): Rng {
+  let a = seed;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const pick = <T,>(r: Rng, arr: readonly T[]): T => arr[Math.floor(r() * arr.length)];
+
+function weighted<T>(r: Rng, items: readonly T[], weight: (t: T) => number): T {
+  const total = items.reduce((s, t) => s + weight(t), 0);
+  let x = r() * total;
+  for (const t of items) {
+    x -= weight(t);
+    if (x <= 0) return t;
+  }
+  return items[items.length - 1];
+}
+
+const hex = (r: Rng, n: number) => Array.from({ length: n }, () => Math.floor(r() * 16).toString(16)).join('');
+const uuid = (r: Rng) => `${hex(r, 8)}-${hex(r, 4)}-4${hex(r, 3)}-a${hex(r, 3)}-${hex(r, 12)}`;
+
+const TOOL_WEIGHT: Record<string, number> = { ChatGPT: 40, 'Microsoft Copilot': 28, Claude: 14, Gemini: 10, DeepSeek: 4 };
+const TOOL_RISK = { low: 10, medium: 20, high: 30 } as const;
+const DATA_WEIGHT: Record<DlpCategory, number> = {
+  api_key: 45,
+  credit_card: 45,
+  afm: 40,
+  amka: 40,
+  iban: 35,
+  source_code: 30,
+  email: 10,
+};
+
+/** Already-masked snippets, as a sensor would send them. Never raw values. */
+const DLP_SAMPLES: { cats: { category: DlpCategory; count: number }[]; snippet: string; w: number }[] = [
+  { w: 5, cats: [{ category: 'iban', count: 1 }], snippet: 'Please check IBAN GR16 **** **** **** 4421 before Friday' },
+  { w: 3, cats: [{ category: 'iban', count: 1 }], snippet: 'Στείλε το ποσό στο IBAN GR72 **** **** **** 9034 σήμερα' },
+  { w: 3, cats: [{ category: 'credit_card', count: 1 }], snippet: 'card **** **** **** 1234 exp 09/28' },
+  { w: 2, cats: [{ category: 'credit_card', count: 2 }], snippet: 'refund to **** **** **** 8841 and **** **** **** 0077' },
+  {
+    w: 3,
+    cats: [
+      { category: 'afm', count: 1 },
+      { category: 'amka', count: 1 },
+    ],
+    snippet: 'ΑΦΜ *******42, ΑΜΚΑ *********17 του πελάτη',
+  },
+  { w: 3, cats: [{ category: 'afm', count: 1 }], snippet: 'Τιμολόγιο προς ΑΦΜ *******85, ποσό 1.240€' },
+  { w: 2, cats: [{ category: 'amka', count: 1 }], snippet: 'ΑΜΚΑ *********63 για την αίτηση του εργαζομένου' },
+  { w: 3, cats: [{ category: 'api_key', count: 1 }], snippet: 'export OPENAI_KEY=sk-****…a9f2' },
+  { w: 2, cats: [{ category: 'api_key', count: 1 }], snippet: 'aws_access_key_id = AKIA****…7Q2X' },
+  { w: 3, cats: [{ category: 'email', count: 3 }], snippet: 'cc g***@example.com, m***@example.com, k***@example.com' },
+  {
+    w: 2,
+    cats: [
+      { category: 'iban', count: 1 },
+      { category: 'email', count: 1 },
+    ],
+    snippet: 'wire to GR44 **** **** **** 2210, confirm with n***@example.com',
+  },
+];
+
+const UPLOADS = [
+  { file_name: 'q3-clients.csv', size_bytes: 48_213, mime_type: 'text/csv' },
+  { file_name: 'payroll-october.xlsx', size_bytes: 221_804, mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+  { file_name: 'contract-draft-v4.docx', size_bytes: 91_330, mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  { file_name: 'screenshot-2026-11-12.png', size_bytes: 612_455, mime_type: 'image/png' },
+  { file_name: 'πελάτες-2026.pdf', size_bytes: 1_204_118, mime_type: 'application/pdf' },
+];
+
+type EdrTemplate = Pick<StoredEvent, 'event_type' | 'process' | 'process_chain' | 'evidence'> & {
+  base: number;
+  tool: string | null;
+  domain: string | null;
+};
+
+const EDR_TEMPLATES: EdrTemplate[] = [
+  {
+    event_type: 'taint_flow',
+    base: 40,
+    tool: 'Claude',
+    domain: 'api.anthropic.com',
+    process: 'python3',
+    process_chain: ['bash', 'node:claude', 'python3'],
+    evidence: [
+      { detector: 'taint', bits: 5.2, detail: 'Read label:customer-export, then connected to api.anthropic.com' },
+      { detector: 'lineage', bits: 2.1, detail: 'Descends from node:claude' },
+    ],
+  },
+  {
+    event_type: 'agent_detected',
+    base: 25,
+    tool: null,
+    domain: null,
+    process: 'node',
+    process_chain: ['zsh', 'node:claude', 'mcp:filesystem'],
+    evidence: [
+      { detector: 'agent_loop', bits: 4.0, detail: '38 tool-like exec/read cycles in 60 s' },
+      { detector: 'lineage', bits: 1.5, detail: 'MCP server spawned by node:claude' },
+    ],
+  },
+  {
+    event_type: 'canary_touch',
+    base: 60,
+    tool: null,
+    domain: null,
+    process: 'python3',
+    process_chain: ['bash', 'python3'],
+    evidence: [{ detector: 'canary', bits: 8, detail: 'Opened canary label:aws-credentials' }],
+  },
+  {
+    event_type: 'local_model',
+    base: 10,
+    tool: null,
+    domain: null,
+    process: 'llama-server',
+    process_chain: ['bash', 'llama-server'],
+    evidence: [{ detector: 'model_load', bits: 3.3, detail: 'Loaded a 4.1 GB GGUF model file' }],
+  },
+];
+
+function processFor(r: Rng, a: Endpoint): string {
+  if (a.kind === 'extension') return a.browser === 'edge' ? 'msedge' : 'chrome';
+  if (a.kind === 'demo') return 'python3';
+  if (a.os === 'windows') return pick(r, ['chrome.exe', 'msedge.exe', 'firefox.exe']);
+  if (a.os === 'macos') return pick(r, ['Safari', 'firefox', 'Claude']);
+  return pick(r, ['firefox', 'python3', 'curl']);
+}
+
+const sensors = () => db.agents.filter((a) => a.kind !== 'edr');
+const SENSOR_WEIGHT = (a: Endpoint) => (a.status === 'offline' ? 1 : a.kind === 'demo' ? 2 : 3);
+
+/** Build one stored event the way the server would return it. */
+export function makeEvent(r: Rng, timeMs: number, seq: number): StoredEvent {
+  const roll = r();
+  const tool = weighted(r, db.aiTools, (t) => TOOL_WEIGHT[t.name] ?? 5);
+  const toolRisk = tool.sanctioned ? 0 : TOOL_RISK[tool.risk_rating];
+  const toolBlocked = db.effectivePolicy.blocked_ai_tools.includes(tool.name);
+
+  let agent = weighted(r, sensors(), SENSOR_WEIGHT);
+  let body: Partial<StoredEvent>;
+  let score: number;
+
+  if (roll < 0.07) {
+    // EDR
+    agent = EDR_SENSOR;
+    const t = pick(r, EDR_TEMPLATES);
+    const edrTool = t.tool ? db.aiTools.find((x) => x.name === t.tool) : undefined;
+    score = t.base + (edrTool ? (edrTool.sanctioned ? 0 : TOOL_RISK[edrTool.risk_rating]) : 0);
+    body = {
+      event_type: t.event_type,
+      ai_tool: t.tool,
+      domain: t.domain,
+      process: t.process,
+      process_chain: t.process_chain,
+      evidence: t.evidence,
+      action_taken: 'logged',
+      sanctioned: edrTool ? edrTool.sanctioned : null,
+    };
+  } else if (roll < 0.1) {
+    agent = weighted(r, sensors().filter((a) => a.kind === 'agent'), SENSOR_WEIGHT);
+    const lm = r() < 0.7;
+    score = 30;
+    body = {
+      event_type: 'local_ai_exposed',
+      ai_tool: null,
+      domain: null,
+      process: lm ? 'ollama' : 'lm-studio',
+      action_taken: 'logged',
+      local_ai: { port: lm ? 11434 : 1234, bind_address: '0.0.0.0', server: lm ? 'Ollama' : 'LM Studio' },
+      sanctioned: null,
+    };
+  } else if (roll < 0.2) {
+    score = 15 + toolRisk;
+    body = {
+      event_type: 'upload',
+      action_taken: toolBlocked ? 'blocked' : 'logged',
+      upload: { ...pick(r, UPLOADS), scanned: false },
+    };
+  } else if (roll < 0.52) {
+    const s = weighted(r, DLP_SAMPLES, (x) => x.w);
+    const weights = s.cats.map((c) => DATA_WEIGHT[c.category]);
+    score = toolRisk + Math.max(...weights) + 5 * (s.cats.length - 1);
+    const dept = db.employees.find((e) => e.id === agent.employee_id)?.department;
+    const action = toolBlocked
+      ? 'blocked'
+      : dept === 'Finance'
+        ? weighted(r, ['blocked', 'redacted'] as const, (a) => (a === 'blocked' ? 3 : 1))
+        : weighted(r, ['warned', 'redacted', 'blocked'] as const, (a) => ({ warned: 45, redacted: 35, blocked: 20 })[a]);
+    body = {
+      event_type: 'dlp_match',
+      action_taken: action,
+      dlp_matches: s.cats,
+      redacted_snippet: s.snippet,
+      content_hash: `hmac:${hex(r, 64)}`,
+    };
+  } else {
+    score = 10 + toolRisk;
+    body = { event_type: 'ai_access', action_taken: toolBlocked ? 'blocked' : 'logged' };
+  }
+
+  score = Math.min(100, score);
+  const emp = db.employees.find((e) => e.id === agent.employee_id);
+  return {
+    event_id: uuid(r),
+    agent_id: agent.id,
+    occurred_at: toIso(timeMs - 2_000),
+    ai_tool: tool.name,
+    domain: tool.domains[0],
+    process: processFor(r, agent),
+    dlp_matches: [],
+    redacted_snippet: null,
+    content_hash: null,
+    policy_version: 4,
+    seq,
+    received_at: toIso(timeMs),
+    severity: riskLevel(score),
+    risk_score: score,
+    source: agent.kind,
+    employee_id: agent.employee_id,
+    employee_name: agent.employee_name,
+    department: emp?.department ?? null,
+    hostname: agent.hostname,
+    sanctioned: tool.sanctioned,
+    alert_id: null,
+    ...body,
+  } as StoredEvent;
+}
+
+/** The server raises an alert for every high or critical event. */
+export function alertFor(ev: StoredEvent, r: Rng, ageMs: number): Alert {
+  const id = uuid(r);
+  ev.alert_id = id;
+  const open = ageMs < 30 * 3_600_000 ? r() < 0.6 : ageMs < 72 * 3_600_000 ? r() < 0.15 : false;
+  const status = open ? 'new' : r() < 0.7 ? 'reviewed' : 'dismissed';
+  return {
+    id,
+    status,
+    severity: ev.severity,
+    created_at: ev.received_at,
+    reviewed_by: open ? null : 'analyst',
+    reviewed_at: open ? null : toIso(Date.parse(ev.received_at) + 20 * 60_000 + Math.floor(r() * 3 * 3_600_000)),
+    note: open
+      ? null
+      : status === 'dismissed'
+        ? pick(r, ['Test data, confirmed with the employee.', 'Duplicate of an earlier alert.', null])
+        : pick(r, ['Spoke to the employee; reminded them of the policy.', 'Real client data. Escalated to the DPO.', null]),
+    event: ev,
+  };
+}
+
+// ---------------------------------------------------------------- seed history
+
+(function seedHistory() {
+  const r = mulberry32(20261116);
+  const oldestExample = Math.min(...db.events.map((e) => Date.parse(e.occurred_at)));
+  const minSeq = Math.min(...db.events.map((e) => e.seq));
+  const N = 420;
+  const times: number[] = [];
+  while (times.length < N) {
+    const t = oldestExample - 60_000 - Math.floor(r() * 14 * 86_400_000);
+    const athensHour = (new Date(t).getUTCHours() + 2) % 24; // close enough for mock data
+    const working = athensHour >= 8 && athensHour < 19;
+    if (working || r() < 0.12) times.push(t);
+  }
+  times.sort((a, b) => b - a);
+  const now = Date.now();
+  times.forEach((t, i) => {
+    const ev = makeEvent(r, t, minSeq - 1 - i);
+    if (ev.severity === 'high' || ev.severity === 'critical') db.alerts.push(alertFor(ev, r, now - t));
+    db.events.push(ev);
+  });
+  db.alerts.sort((a, b) => b.created_at.localeCompare(a.created_at));
+})();
+
+// ---------------------------------------------------------------- live feed
+
+/** Add one event "now" (called from the live-feed poll) and update the counters. */
+export function generateLiveEvent(): StoredEvent {
+  const now = Date.now();
+  const maxSeq = Math.max(0, ...db.events.map((e) => e.seq));
+  const ev = makeEvent(Math.random, now, maxSeq + 1);
+  const o = db.overview;
+  o.events_today += 1;
+  if (ev.action_taken === 'blocked') o.blocked_today += 1;
+  if (ev.action_taken === 'redacted') o.redacted_today += 1;
+  if (ev.severity === 'high' || ev.severity === 'critical') {
+    o.high_risk_today += 1;
+    const alert = alertFor(ev, () => 0, 0); // rng 0 → always "new"
+    alert.id = crypto.randomUUID();
+    ev.alert_id = alert.id;
+    db.alerts.unshift(alert);
+  }
+  ev.event_id = crypto.randomUUID();
+  db.events.unshift(ev);
+  if (db.events.length > 1500) db.events.length = 1500;
+  return ev;
+}
+
+// ---------------------------------------------------------------- derived views
+
+/** Employee risk per the scoring doc: 0.6 × highest score (30 d) + 0.4 × min(100, 5 × high/critical events). */
+export function employeesView(): Employee[] {
+  const since = toIso(Date.now() - 30 * 86_400_000);
+  return db.employees
+    .map((e) => {
+      const evs = db.events.filter((x) => x.employee_id === e.id && x.occurred_at >= since);
+      const top = Math.max(0, ...evs.map((x) => x.risk_score));
+      const serious = evs.filter((x) => x.severity === 'high' || x.severity === 'critical').length;
+      return {
+        ...e,
+        risk_score: Math.round(0.6 * top + 0.4 * Math.min(100, 5 * serious)),
+        device_count: db.agents.filter((a) => a.employee_id === e.id).length,
+        last_event_at: evs.length ? evs.reduce((m, x) => (x.occurred_at > m ? x.occurred_at : m), evs[0].occurred_at) : null,
+      };
+    })
+    .sort((a, b) => b.risk_score - a.risk_score);
+}
+
+/** The catalog with usage counted from events, busiest first (what the server's query does). */
+export function aiToolsView(): AiTool[] {
+  const since = toIso(Date.now() - 30 * 86_400_000);
+  return db.aiTools
+    .map((t) => {
+      const all = db.events.filter((e) => e.ai_tool === t.name);
+      const recent = all.filter((e) => e.occurred_at >= since);
+      return {
+        ...t,
+        first_seen: all.length ? all.reduce((m, e) => (e.occurred_at < m ? e.occurred_at : m), all[0].occurred_at) : null,
+        events_30d: recent.length,
+        users_30d: new Set(recent.map((e) => e.employee_id).filter(Boolean)).size,
+      };
+    })
+    .sort((a, b) => b.events_30d - a.events_30d || a.name.localeCompare(b.name));
+}
+
+export function overviewView(): Overview {
+  return {
+    ...db.overview,
+    generated_at: toIso(Date.now()),
+    total_agents: db.agents.length,
+    active_agents: db.agents.filter((a) => a.status !== 'offline').length,
+    open_alerts: db.alerts.filter((a) => a.status === 'new').length,
+  };
+}

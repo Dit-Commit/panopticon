@@ -3,7 +3,7 @@ services:
   db:
     image: postgres:16
     volumes:
-      - ./server/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql
+      - pgdata:/var/lib/postgresql/data   # the server applies migrations; reset with `down -v`
     environment:
       POSTGRES_USER: sentinel
       POSTGRES_PASSWORD: sentinel
@@ -13,15 +13,28 @@ services:
       interval: 2s
       retries: 15
     ports:
-      - "5432:5432"
+      - "5432:5432"   # dev only (go test against it); not published in the final compose
 
   server:
     build: ./server
     environment:
       DATABASE_URL: postgres://sentinel:sentinel@db:5432/sentinel?sslmode=disable
       HASH_KEY: 9670911603250151debb67a2bb0ff78800c0ec2e831b4881e56cca199ea03c33
+      SEED_DEMO: "true"
     ports:
-      - "8080:8080"
+      - "8080:8080"   # dev only (go run / curl); clients use :3000. Not published in the final compose
     depends_on:
       db:
         condition: service_healthy
+
+  # The one public address (D11): the React app, plus /api/ forwarded to server:8080.
+  # Agents, extensions and the dashboard all use http://<host>:3000.
+  dashboard:
+    build: ./dashboard
+    ports:
+      - "3000:3000"
+    depends_on:
+      - server
+
+volumes:
+  pgdata:

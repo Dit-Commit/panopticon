@@ -1,0 +1,35 @@
+/** Friendly names over the generated contract types (src/api/types.ts, never edit that file). */
+import type { components } from './types';
+
+type S = components['schemas'];
+
+export type StoredEvent = S['stored_event'];
+export type EventPage = S['event_page'];
+export type Overview = S['overview'];
+export type Alert = S['alert'];
+export type AlertList = S['alert_list'];
+export type AlertUpdate = S['alert_update_request'];
+export type Endpoint = S['endpoint'];
+export type Employee = S['employee'];
+export type EmployeeDetail = S['employee_detail'];
+export type AiTool = S['ai_tool'];
+export type AiToolUpdate = S['ai_tool_update_request'];
+export type RiskRating = S['risk_rating'];
+export type PolicyRecord =S['record'];
+export type Timeseries = S['timeseries'];
+export type Breakdown = S['breakdown'];
+export type DepartmentList = S['department_list'];
+
+export type Severity = S['severity'];
+export type ActionTaken = S['action_taken'];
+export type EventType = S['event_type'];
+export type SensorKind = S['sensor_kind'];
+export type DlpCategory = S['dlp_category'];
+export type AlertStatus = S['alert_status'];
+export type EvidenceItem = S['evidence_item'];
+export type EndpointStatus = Endpoint['status'];
+
+export const SEVERITIES: Severity[] = ['low', 'medium', 'high', 'critical'];
+export const SENSOR_KINDS: SensorKind[] = ['agent', 'extension', 'demo', 'edr'];
+export const ENDPOINT_STATUSES: EndpointStatus[] = ['online', 'degraded', 'offline'];
+export const EDR_EVENT_TYPES: EventType[] = ['agent_detected', 'taint_flow', 'canary_touch', 'local_model'];

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -37,6 +39,11 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, v any) error {
 	return dec.Decode(v)
 }
 
+// formatTime writes a timestamp the way the contract wants it: UTC, seconds, Z.
+func formatTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05Z")
+}
+
 type healthResp struct {
 	Status  string `json:"status"` // ok | degraded
 	DB      string `json:"db"`     // ok | down
@@ -52,4 +59,43 @@ func (a *API) Health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, healthResp{"ok", "ok", a.Version})
+}
+
+// Routes builds the HTTP router. main and the handler tests both use it.
+func (a *API) Routes() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Logger, middleware.Recoverer) // Logger logs method, path, status: no bodies
+
+	r.Get("/api/health", a.Health)
+	r.Post("/api/agents/register", a.Register)
+
+	// sensor API: bearer token from register. Group middleware runs after routing, so
+	// SensorAuth can read {agent_id}.
+	r.Group(func(r chi.Router) {
+		r.Use(a.SensorAuth)
+		r.Post("/api/agents/{agent_id}/heartbeat", a.Heartbeat)
+		r.Get("/api/agents/{agent_id}/policy", a.SensorPolicy)
+		r.Post("/api/events", a.IngestEvents)
+	})
+
+	// dashboard API: no login yet (contract decision D4 is open)
+	r.Get("/api/overview", a.Overview)
+	r.Get("/api/events", a.ListEvents)
+	r.Get("/api/events/{event_id}", a.GetEvent)
+	r.Get("/api/export/events.csv", a.ExportEvents)
+	r.Get("/api/alerts", a.ListAlerts)
+	r.Patch("/api/alerts/{alert_id}", a.UpdateAlert)
+	r.Get("/api/agents", a.ListAgents)
+	r.Get("/api/policies", a.ListPolicies)
+	r.Post("/api/policies", a.CreatePolicy)
+	r.Put("/api/policies/{policy_id}", a.UpdatePolicy)
+	r.Delete("/api/policies/{policy_id}", a.DeletePolicy)
+	r.Get("/api/employees", a.ListEmployees)
+	r.Get("/api/employees/{employee_id}", a.GetEmployee)
+	r.Get("/api/departments", a.ListDepartments)
+	r.Get("/api/ai-tools", a.ListAITools)
+	r.Patch("/api/ai-tools/{name}", a.UpdateAITool)
+	r.Get("/api/analytics/timeseries", a.Timeseries)
+	r.Get("/api/analytics/breakdown", a.Breakdown)
+	return r
 }

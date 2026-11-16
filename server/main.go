@@ -8,11 +8,10 @@ import (
 	"os"
 	"regexp"
 	"time"
+	_ "time/tzdata" // Europe/Athens for "today" and chart buckets, without relying on the image
 
 	"github.com/Dit-Commit/panopticon/server/internal/api"
 	"github.com/Dit-Commit/panopticon/server/internal/db"
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 )
 
 // The schema and the demo data are compiled into the binary, so the image needs no extra files
@@ -63,11 +62,6 @@ func main() {
 
 	a := &api.API{DB: pool, HashKey: hk, Version: version}
 
-	router := chi.NewRouter()
-	router.Use(middleware.Logger, middleware.Recoverer)
-	router.Get("/api/health", a.Health)
-	router.Post("/api/agents/register", a.Register)
-
 	log.Printf("listening on :%s", port)
-	log.Fatal(http.ListenAndServe(":"+port, router))
+	log.Fatal(http.ListenAndServe(":"+port, a.Routes()))
 }

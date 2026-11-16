@@ -1,0 +1,169 @@
+{
+  "id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+  "name": "Maria Papadopoulou",
+  "email": "maria.papadopoulou@demo.sentinel",
+  "department": "Finance",
+  "os_username": "mpapadopoulou",
+  "risk_score": 82,
+  "device_count": 2,
+  "last_event_at": "2026-11-16T09:58:00Z",
+  "agents": [
+    {
+      "id": "8d116ece-1738-47d9-bd9c-172411e20b8f",
+      "kind": "agent",
+      "browser": null,
+      "hostname": "FIN-LAPTOP-07",
+      "os": "windows",
+      "os_version": "11 23H2",
+      "agent_version": "0.1.0",
+      "employee_id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+      "employee_name": "Maria Papadopoulou",
+      "last_seen": "2026-11-16T09:59:48Z",
+      "status": "online",
+      "detail": null,
+      "policy_version": 4
+    },
+    {
+      "id": "90c192cf-d3ac-44af-8f21-ddb66cad4a26",
+      "kind": "extension",
+      "browser": "chrome",
+      "hostname": "browser-k3f9a2",
+      "os": "windows",
+      "os_version": "",
+      "agent_version": "0.1.0",
+      "employee_id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+      "employee_name": "Maria Papadopoulou",
+      "last_seen": "2026-11-16T09:59:40Z",
+      "status": "online",
+      "detail": null,
+      "policy_version": 4
+    }
+  ],
+  "recent_events": [
+    {
+      "event_id": "6b4cb242-4a23-4596-a217-beaddbc496cb",
+      "agent_id": "90c192cf-d3ac-44af-8f21-ddb66cad4a26",
+      "occurred_at": "2026-11-16T09:58:00Z",
+      "event_type": "dlp_match",
+      "ai_tool": "ChatGPT",
+      "domain": "chatgpt.com",
+      "process": "chrome",
+      "action_taken": "redacted",
+      "dlp_matches": [
+        {
+          "category": "iban",
+          "count": 1
+        }
+      ],
+      "redacted_snippet": "Please check IBAN GR16 **** **** **** 4421 before Friday",
+      "content_hash": "hmac:439536b3216fdaeeb975729fae923d5a4fd12aabfe228f219e9cb0eb53f16947",
+      "policy_version": 4,
+      "seq": 1042,
+      "received_at": "2026-11-16T09:58:02Z",
+      "severity": "high",
+      "risk_score": 65,
+      "source": "extension",
+      "employee_id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+      "employee_name": "Maria Papadopoulou",
+      "department": "Finance",
+      "hostname": "browser-k3f9a2",
+      "sanctioned": false,
+      "alert_id": "df1582b0-eab4-47d2-a415-479c65dc9f50"
+    },
+    {
+      "event_id": "72fdf202-2a96-4b1a-94a0-f9e77f1b103c",
+      "agent_id": "8d116ece-1738-47d9-bd9c-172411e20b8f",
+      "occurred_at": "2026-11-16T09:54:00Z",
+      "event_type": "dlp_match",
+      "ai_tool": "Gemini",
+      "domain": "gemini.google.com",
+      "process": "msedge.exe",
+      "action_taken": "blocked",
+      "dlp_matches": [
+        {
+          "category": "credit_card",
+          "count": 1
+        }
+      ],
+      "redacted_snippet": "card **** **** **** 1234 exp 09/28",
+      "content_hash": "hmac:c84d8dbc74254770f58904dba41ecccc3fc1626e53a13043b026c48bbf33feff",
+      "policy_version": 4,
+      "seq": 1041,
+      "received_at": "2026-11-16T09:54:02Z",
+      "severity": "critical",
+      "risk_score": 75,
+      "source": "agent",
+      "employee_id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+      "employee_name": "Maria Papadopoulou",
+      "department": "Finance",
+      "hostname": "FIN-LAPTOP-07",
+      "sanctioned": false,
+      "alert_id": "1a28f7b3-24e4-425a-95fc-899e4fd58dbe"
+    },
+    {
+      "event_id": "a4b9a9c4-b753-41ee-b083-60852789d059",
+      "agent_id": "90c192cf-d3ac-44af-8f21-ddb66cad4a26",
+      "occurred_at": "2026-11-16T09:29:00Z",
+      "event_type": "ai_access",
+      "ai_tool": "Microsoft Copilot",
+      "domain": "copilot.microsoft.com",
+      "process": "chrome",
+      "action_taken": "logged",
+      "dlp_matches": [],
+      "redacted_snippet": null,
+      "content_hash": null,
+      "policy_version": 4,
+      "seq": 1036,
+      "received_at": "2026-11-16T09:29:02Z",
+      "severity": "low",
+      "risk_score": 10,
+      "source": "extension",
+      "employee_id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+      "employee_name": "Maria Papadopoulou",
+      "department": "Finance",
+      "hostname": "browser-k3f9a2",
+      "sanctioned": true,
+      "alert_id": null
+    }
+  ],
+  "effective_policy": {
+    "policy_version": 4,
+    "mode": "warn",
+    "fail_mode": "closed",
+    "allowed_ai_tools": [
+      "Microsoft Copilot"
+    ],
+    "blocked_ai_tools": [
+      "DeepSeek"
+    ],
+    "dlp_categories": [
+      "iban",
+      "credit_card",
+      "afm",
+      "amka",
+      "api_key"
+    ],
+    "ai_tool_domains": {
+      "ChatGPT": [
+        "chatgpt.com",
+        "chat.openai.com",
+        "oaiusercontent.com"
+      ],
+      "Claude": [
+        "claude.ai"
+      ],
+      "Gemini": [
+        "gemini.google.com"
+      ],
+      "Microsoft Copilot": [
+        "copilot.microsoft.com"
+      ],
+      "DeepSeek": [
+        "chat.deepseek.com"
+      ]
+    },
+    "heartbeat_seconds": 30,
+    "coach_message": "Client and payment data must not go into public AI tools. Use Microsoft Copilot with your work account instead.",
+    "approved_alternative": "Microsoft Copilot"
+  }
+}

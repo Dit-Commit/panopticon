@@ -2,6 +2,14 @@
 CLAUDE.local.md
 .claude/settings.local.json
 
+# Server review notes, quiz and scratch scripts (personal, not shared)
+server/scratch/
+
+# Go workspace: a per-machine editor fix (`go work init ./server`). It pins the local
+# toolchain version, so committing it would force that version on everyone.
+go.work
+go.work.sum
+
 # Secrets: only .env.example goes in git
 .env
 .env.*
@@ -22,6 +30,7 @@ venv/
 
 # Go
 server/bin/
+server/server
 
 # Node / dashboard
 node_modules/

@@ -1,0 +1,27 @@
+{
+  "by": "ai_tool",
+  "from": "2026-11-09T00:00:00Z",
+  "to": "2026-11-16T10:00:00Z",
+  "items": [
+    {
+      "key": "ChatGPT",
+      "label": "ChatGPT",
+      "count": 412
+    },
+    {
+      "key": "Microsoft Copilot",
+      "label": "Microsoft Copilot",
+      "count": 288
+    },
+    {
+      "key": "Claude",
+      "label": "Claude",
+      "count": 131
+    },
+    {
+      "key": "Gemini",
+      "label": "Gemini",
+      "count": 77
+    }
+  ]
+}

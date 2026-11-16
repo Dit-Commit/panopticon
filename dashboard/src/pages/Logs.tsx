@@ -1,0 +1,261 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { qs, type Query } from '../api/client';
+import { useAiTools, useDebounced, useDepartments, useEmployees, useEventsPaged } from '../api/hooks';
+import { SENSOR_KINDS, SEVERITIES, type ActionTaken, type DlpCategory, type EventType } from '../api/schema';
+import { SeverityBadge } from '../components/Badges';
+import { Card, PageHeader } from '../components/Card';
+import { btn, FilterChip, Select, TextField } from '../components/Controls';
+import { EventDrawer } from '../components/EventDetail';
+import { EventTable } from '../components/EventTable';
+import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
+import {
+  athensDateInputToUtc,
+  athensStartOfDay,
+  athensStartOfHour,
+  formatDayLong,
+  label,
+  toIso,
+  useNow,
+} from '../lib/format';
+
+const EVENT_TYPES: EventType[] = [
+  'ai_access', 'dlp_match', 'upload', 'local_ai_exposed', 'agent_detected', 'taint_flow', 'canary_touch', 'local_model',
+];
+const ACTIONS: ActionTaken[] = ['logged', 'warned', 'redacted', 'blocked'];
+const CATEGORIES: DlpCategory[] = ['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email', 'source_code'];
+const RANGES = [
+  { value: '24h', label: 'Last 24 hours' },
+  { value: '7d', label: 'Last 7 days' },
+  { value: '30d', label: 'Last 30 days' },
+  { value: 'all', label: 'All time' },
+  { value: 'custom', label: 'Custom dates' },
+];
+/** Filters passed straight through to GET /api/events. */
+const PASS_THROUGH = ['severity', 'event_type', 'action_taken', 'ai_tool', 'dlp_category', 'department', 'source', 'sanctioned', 'employee_id', 'q'];
+const opts = (values: readonly string[]) => values.map((v) => ({ value: v, label: label(v) }));
+
+/** URL params → the from/to the API wants. Rounded so the query key stays stable between renders. */
+function timeRange(p: URLSearchParams): { from?: string; to?: string } {
+  const explicit = p.get('from'); // set by links from Analytics
+  if (explicit) return { from: explicit };
+  const range = p.get('range') ?? '7d';
+  if (range === '24h') return { from: toIso(athensStartOfHour() - 23 * 3_600_000) };
+  if (range === '30d') return { from: toIso(athensStartOfDay(Date.now(), -29)) };
+  if (range === 'all') return { from: '2000-01-01T00:00:00Z' };
+  if (range === 'custom') {
+    const a = p.get('from_date');
+    const b = p.get('to_date');
+    return {
+      from: a ? toIso(athensDateInputToUtc(a)) : '2000-01-01T00:00:00Z',
+      to: b ? toIso(athensDateInputToUtc(b, 1)) : undefined,
+    };
+  }
+  return { from: toIso(athensStartOfDay(Date.now(), -6)) };
+}
+
+export default function Logs() {
+  const [params, setParams] = useSearchParams();
+  const now = useNow();
+  const get = (k: string) => params.get(k) ?? '';
+
+  const set = (changes: Record<string, string | null>) => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(changes)) {
+      if (v) next.set(k, v);
+      else next.delete(k);
+    }
+    setParams(next, { replace: true });
+  };
+
+  // Search box: type freely, the URL (and the request) follow 300 ms later.
+  const [search, setSearch] = useState(get('q'));
+  const debounced = useDebounced(search);
+  useEffect(() => {
+    if (debounced !== get('q')) set({ q: debounced || null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debounced]);
+
+  const key = params.toString();
+  const apiParams = useMemo(() => {
+    const p: Query = { ...timeRange(params) };
+    for (const k of PASS_THROUGH) if (params.get(k)) p[k] = params.get(k);
+    return p;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  const query = useEventsPaged(apiParams);
+  const tools = useAiTools();
+  const departments = useDepartments();
+  const employees = useEmployees();
+
+  const items = query.data?.pages.flatMap((p) => p.items) ?? [];
+  const severities = get('severity').split(',').filter(Boolean);
+  const range = get('range') || '7d';
+  const openId = params.get('event');
+  const activeFilters = [...PASS_THROUGH, 'from', 'from_date', 'to_date'].filter((k) => params.get(k)).length + (range !== '7d' ? 1 : 0);
+
+  const toggleSeverity = (s: string) => {
+    const next = severities.includes(s) ? severities.filter((x) => x !== s) : [...severities, s];
+    set({ severity: next.join(',') || null });
+  };
+
+  const employeeName = employees.data?.find((e) => e.id === get('employee_id'))?.name;
+
+  return (
+    <>
+      <PageHeader title="Logs">Every event the sensors reported. Times are Europe/Athens.</PageHeader>
+
+      <Card className="mb-4" bodyClassName="p-4 space-y-3">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
+          <TextField
+            id="q"
+            type="search"
+            label="Search"
+            placeholder="Device, employee or snippet"
+            value={search}
+            onChange={setSearch}
+            className="col-span-2"
+          />
+          {params.get('from') ? (
+            <div className="flex flex-col gap-1 text-xs text-ink-3">
+              Period
+              <FilterChip onRemove={() => set({ from: null })}>Since {formatDayLong(get('from'))}</FilterChip>
+            </div>
+          ) : (
+            <Select id="range" label="Period" value={range} allLabel={null} options={RANGES}
+              onChange={(v) => set({ range: v === '7d' ? null : v, from_date: null, to_date: null })} />
+          )}
+          <Select id="type" label="Event type" value={get('event_type')} onChange={(v) => set({ event_type: v })} options={opts(EVENT_TYPES)} />
+          <Select id="action" label="Action" value={get('action_taken')} onChange={(v) => set({ action_taken: v })} options={opts(ACTIONS)} />
+          <Select id="tool" label="AI tool" value={get('ai_tool')} onChange={(v) => set({ ai_tool: v })}
+            options={(tools.data ?? []).map((t) => ({ value: t.name, label: t.name }))} />
+          <Select id="category" label="Data category" value={get('dlp_category')} onChange={(v) => set({ dlp_category: v })} options={opts(CATEGORIES)} />
+          <Select id="department" label="Department" value={get('department')} onChange={(v) => set({ department: v })}
+            options={(departments.data ?? []).map((d) => ({ value: d.name, label: d.name }))} />
+          <Select id="source" label="Source" value={get('source')} onChange={(v) => set({ source: v })} options={opts(SENSOR_KINDS)} />
+          <Select id="sanctioned" label="Tool approval" value={get('sanctioned')} onChange={(v) => set({ sanctioned: v })}
+            options={[
+              { value: 'true', label: 'Sanctioned' },
+              { value: 'false', label: 'Unsanctioned' },
+            ]} />
+          {range === 'custom' && !params.get('from') && (
+            <>
+              <TextField id="from_date" type="date" label="From" value={get('from_date')} onChange={(v) => set({ from_date: v })} />
+              <TextField id="to_date" type="date" label="To (inclusive)" value={get('to_date')} onChange={(v) => set({ to_date: v })} />
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span id="sev-label" className="text-xs text-ink-3">
+            Severity
+          </span>
+          <div role="group" aria-labelledby="sev-label" className="flex flex-wrap gap-1.5">
+            {SEVERITIES.map((s) => (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={severities.includes(s)}
+                onClick={() => toggleSeverity(s)}
+                className={`rounded-full p-0.5 ${severities.includes(s) ? 'ring-2 ring-accent' : 'opacity-70 hover:opacity-100'}`}
+              >
+                <SeverityBadge severity={s} />
+              </button>
+            ))}
+          </div>
+          {get('employee_id') && (
+            <FilterChip onRemove={() => set({ employee_id: null })}>Employee: {employeeName ?? 'selected'}</FilterChip>
+          )}
+          {activeFilters > 0 && (
+            <button
+              type="button"
+              className="ml-auto text-xs font-medium text-accent hover:underline"
+              onClick={() => {
+                setSearch('');
+                setParams({}, { replace: true });
+              }}
+            >
+              Clear all filters ({activeFilters})
+            </button>
+          )}
+        </div>
+      </Card>
+
+      <Card
+        bodyClassName=""
+        title={query.isSuccess ? `${items.length}${query.hasNextPage ? '+' : ''} events` : 'Events'}
+        action={
+          <div className="flex items-center gap-2">
+            <button type="button" className={btn} onClick={() => query.refetch()} disabled={query.isFetching}>
+              {query.isFetching && !query.isFetchingNextPage ? 'Refreshing…' : '↻ Refresh'}
+            </button>
+            <ExportButton params={apiParams} disabled={items.length === 0} />
+          </div>
+        }
+      >
+        {query.isLoading ? (
+          <div className="p-4">
+            <SkeletonRows rows={8} />
+          </div>
+        ) : query.isError ? (
+          <ErrorState error={query.error} onRetry={() => query.refetch()} />
+        ) : items.length === 0 ? (
+          <EmptyState title={activeFilters ? 'No events match these filters' : 'No events in the last 7 days'}>
+            {activeFilters ? 'Try a longer period or remove a filter.' : 'Events appear here once a sensor reports them.'}
+          </EmptyState>
+        ) : (
+          <>
+            <EventTable events={items} now={now} onOpen={(e) => set({ event: e.event_id })} />
+            <div className="border-t border-line p-3 text-center text-xs text-ink-3">
+              {query.hasNextPage ? (
+                <button type="button" className={btn} disabled={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>
+                  {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                </button>
+              ) : (
+                'End of results'
+              )}
+            </div>
+          </>
+        )}
+      </Card>
+
+      {openId && (
+        <EventDrawer eventId={openId} seed={items.find((e) => e.event_id === openId)} onClose={() => set({ event: null })} />
+      )}
+    </>
+  );
+}
+
+/**
+ * CSV download with the current filters. Uses fetch + a blob link instead of a plain <a href>,
+ * so it works with mock data too and can show an error.
+ */
+function ExportButton({ params, disabled }: { params: Query; disabled: boolean }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'error'>('idle');
+
+  const run = async () => {
+    setState('busy');
+    try {
+      const res = await fetch(`/api/export/events.csv${qs(params)}`);
+      if (!res.ok) throw new Error(String(res.status));
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `panopticon-events-${toIso(Date.now()).slice(0, 10)}.csv`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setState('idle');
+    } catch {
+      setState('error');
+    }
+  };
+
+  return (
+    <button type="button" className={btn} onClick={run} disabled={disabled || state === 'busy'} title="Download these events as CSV (max 50,000 rows)">
+      {state === 'busy' ? 'Exporting…' : state === 'error' ? '⚠ Export failed, retry' : '⤓ Export CSV'}
+    </button>
+  );
+}

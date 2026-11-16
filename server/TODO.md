@@ -2,26 +2,31 @@
 
 Schedule: `docs/Panopticon_Architecture.html` → Build plan. API shapes: `contract/`.
 `[x]` done and verified · `[~]` in progress · `[ ]` not started. Add new work at the bottom of the right phase,
-and a line to the progress log when something lands.
+and a line to the progress log when something lands. **An item is done only with its tests in `server/tests/`**;
+the `→ tests/...` note on each line says where they live.
 
 Where the plan says we should be: **Sat 14** migrations, register, heartbeat, ingest ·
 **Sun 15** scoring, alerts, policy resolver · **Mon 16** first end-to-end run (agent + extension → dashboard).
 
-## Status (Sun 15 Nov, evening)
+## Status (Mon 16 Nov)
 
-- **Done:** P0. The DB comes up with the schema and demo data, and `register` + `health` work against it.
-- **Not committed yet:** P0 is in the working tree on `main`. Next step: branch + commit.
-- **Behind schedule by:** heartbeat + ingest (Sat 14), scoring, alerts, policy resolver (Sun 15).
-- **Next:** P1 in this order: scoring → policy resolver → auth → heartbeat → policy GET → events ingest.
-- **Routes live:** `GET /api/health`, `POST /api/agents/register`. Nothing else yet.
+- **Done and merged to main:** P0 and P1 (sensor API).
+- **Done on branch `server/p2-dashboard-api`, not committed:** P2. Every dashboard endpoint in
+  `contract/openapi.yaml` exists, so Steve can switch the dashboard from mocks to the real server today.
+- **Tests:** 75 in `server/tests/` (45 pure, 30 need Postgres), all passing.
+- **Next:** P3. Settle the open decisions (D3 enroll code, D4 login) with the team first.
+- **Routes live:** every path in `contract/openapi.yaml`.
 
 ## Progress log
 
 | Date | What landed | Verified by |
 |---|---|---|
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
+| Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
+| Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |
+| Mon 16 | P2: all 18 dashboard routes (overview, events + live feed + CSV, alerts, endpoints, policies CRUD, employees, departments, AI tools, analytics) | 75 tests (35 new); 3 deliberate bugs (no version bump on delete, CSV formulas not escaped, `to` defaulting to now) each fail their tests; live container against seed data: "which teams" = Finance 3, Engineering 2, HR 2, Sales 1 |
 
-## P0 · Database works (step 0) · done Sun 15, not committed
+## P0 · Database works (step 0) · done Sun 15, merged
 
 - [x] Server applies embedded migrations at startup (`schema_migrations` table); no initdb mount
 - [x] Schema matches the contract: `agents.kind/browser/os_user/detail/policy_version`, `events.seq`,
@@ -40,34 +45,68 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 - [x] IDE shows false "go.mod not found" errors when the repo root is open: add a root `go.work`
       (`go work init ./server`) or open `server/` as the workspace
 
-## P1 · Sensor API (blocks Monday's end-to-end run)
+## P1 · Sensor API · done Sun 15, merged Mon 16
 
 - [x] `POST /api/agents/register` (done in P0; open to anyone until D3 is decided)
-- [ ] Bearer auth middleware: SHA-256 token lookup, constant-time compare, 401 `{"error"}`; path agent_id must match token
-- [ ] `POST /api/agents/{id}/heartbeat`: status, detail, queue_depth, last_seen → `{policy_version, server_time}`
-- [ ] Policy resolver (`internal/policy`): default → department → employee, field by field, null = inherit;
-      `ai_tool_domains` from `ai_tools`; `heartbeat_seconds` 30. Pure function + table tests
-- [ ] `GET /api/agents/{id}/policy`: effective policy (contract `policy#effective`), records `agents.policy_version`
-- [ ] Scoring (`internal/scoring`): pure, table-driven tests from the Go server section
+- [x] Bearer auth middleware (`api/auth.go`) → `tests/api_sensor_test.go`: SHA-256 token lookup, 401 `{"error"}`; path agent_id must match token
+      (lookup by hash makes a separate constant-time compare unnecessary; see the comment there)
+- [x] `POST /api/agents/{id}/heartbeat`: status, detail, queue_depth, last_seen → `{policy_version, server_time}` → `tests/api_sensor_test.go`
+- [x] Policy resolver (`internal/policy`): default → department → employee, field by field, null = inherit;
+      `ai_tool_domains` from `ai_tools`; `heartbeat_seconds` 30. Pure function → `tests/policy_test.go`
+- [x] `GET /api/agents/{id}/policy`: effective policy (contract `policy#effective`), records `agents.policy_version` → `tests/api_sensor_test.go`
+- [x] Scoring (`internal/scoring`): pure, table-driven tests from the Go server section
       (ai_access 10 / upload 15 / dlp_match 0 / agent_detected 25 / taint_flow 40 / canary_touch 60 / local_model 10;
-      tool sanctioned 0 / low 10 / medium 20 / high 30; data weights; +5 per extra category; severity bands)
-- [ ] `POST /api/events`: strict validation (unknown fields rejected, conditional required fields from
+      tool sanctioned 0 / low 10 / medium 20 / high 30; data weights; +5 per extra category; severity bands) → `tests/scoring_test.go`
+- [x] `POST /api/events`: strict validation (unknown fields rejected, conditional required fields from
       `agent-event.schema.json`, ≤50 per batch, ≤24 h in the future), enrich → score → insert ON CONFLICT DO NOTHING
       → alert for high/critical, one transaction; response `{accepted, duplicates, rejected[]}`
-- [ ] After ingest: `agents.last_seen`, recompute `employees.risk_score`
-- [ ] Contract check in Go tests: run `contract/examples/*` through the handlers and compare shapes
+      → `tests/contract_test.go` (validation), `tests/api_sensor_test.go` (ingest)
+- [x] After ingest: `agents.last_seen`, recompute `employees.risk_score` → `tests/api_sensor_test.go`
+- [x] Contract check in Go tests: contract examples go through the handlers; responses have the examples' keys
 
-## P2 · Dashboard API (Steve needs these Mon–Tue)
+## Decisions made (Sun 15)
 
-- [ ] `GET /api/agents` (endpoint: online/degraded/offline from 90 s)
-- [ ] `GET /api/overview` ("today" = Europe/Athens, D8)
-- [ ] `GET /api/events`: live feed `?after_seq=`, filters, cursor paging; `GET /api/events/{id}`
-- [ ] `GET /api/alerts`, `PATCH /api/alerts/{id}`
-- [ ] `GET /api/policies`, `POST /api/policies`, `PUT /api/policies/{id}` (expected_version → 409), `DELETE`
-- [ ] `GET /api/employees`, `GET /api/employees/{id}`, `GET /api/departments`
-- [ ] `GET /api/ai-tools`, `PATCH /api/ai-tools/{name}` (bumps policy version)
-- [ ] `GET /api/analytics/timeseries`, `GET /api/analytics/breakdown` (incl. the "which teams" query)
-- [ ] `GET /api/export/events.csv` (max 50,000 rows)
+- Unknown tool (named, not in the catalog) scores 30 tool points, like high risk. `ai_tool: null` scores 0.
+- `local_ai_exposed` base score 30 (not in the design's table).
+- A tool is found by name first, then by domain (exact or subdomain).
+- Token for agent A on agent B's path → 401 (the contract defines no 403 for sensor routes).
+- Bad batch shape (not an array, 0 or >50 events) → 400; one bad event → `rejected[]`, the rest are stored.
+- Error messages never repeat a field's value (snippets must not reach logs or responses).
+
+Mon 16 (P2):
+- Events sort by `occurred_at` newest first, `seq` breaking ties; the cursor carries both. Sorting by
+  `seq` (arrival) would scramble the seed's history on the Logs page.
+- `GET /api/events` applies `to` only when sent. A default of "now" would hide events from a sensor
+  whose clock runs fast, so they'd never reach the live feed. Analytics still defaults `to` to now.
+- Deleting an override, or changing an AI tool, gives the default policy the next version, so the
+  version every sensor sees goes up and they re-pull. (A delete alone would lower it: no re-pull.)
+- `sanctioned=false` means "a named tool that isn't sanctioned", tools outside the catalog included.
+- Day buckets and "today" start at 00:00 Europe/Athens (D8); hour buckets are UTC hours (same instants).
+- Breakdown leaves out rows with no value for the dimension (no tool, unknown employee): their key
+  couldn't filter Logs. `by=dlp_category` counts events, not matches.
+- CSV export: UTF-8 BOM so Excel shows Greek; cells starting with `= + - @` get a leading `'`
+  (CSV/formula injection: snippets are text the employee typed).
+- Creating an override needs the department to have employees, or the employee to exist (400 otherwise).
+
+## P2 · Dashboard API · done Mon 16, on branch `server/p2-dashboard-api`
+
+Pure logic: `internal/dashboard` (filters, cursors, SQL WHERE, buckets, endpoint status, CSV) → `tests/dashboard_test.go`;
+request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_test.go`. HTTP → `tests/api_dashboard_test.go`.
+
+- [x] `GET /api/agents` (endpoint: online/degraded/offline from 90 s) → `TestEndpointsStatus`
+- [x] `GET /api/overview` ("today" = Europe/Athens, D8) → `TestOverview`
+- [x] `GET /api/events`: live feed `?after_seq=`, filters, cursor paging; `GET /api/events/{id}`
+      → `TestEventsPagingAndLiveFeed`, `TestEventsFilters`, `TestEventsShowAFastClockInTheLiveFeed`, `TestGetEvent`
+- [x] `GET /api/alerts`, `PATCH /api/alerts/{id}` → `TestAlertsReviewReopenAndPaging`
+- [x] `GET /api/policies`, `POST /api/policies`, `PUT /api/policies/{id}` (expected_version → 409), `DELETE`
+      → `TestPoliciesCreateUpdateDelete`
+- [x] `GET /api/employees`, `GET /api/employees/{id}`, `GET /api/departments` → `TestEmployeesDepartmentsAndDetail`
+- [x] `GET /api/ai-tools`, `PATCH /api/ai-tools/{name}` (bumps policy version) → `TestAIToolsListAndUpdate`
+- [x] `GET /api/analytics/timeseries`, `GET /api/analytics/breakdown` (incl. the "which teams" query)
+      → `TestTimeseries`, `TestBreakdown`
+- [x] `GET /api/export/events.csv` (max 50,000 rows) → `TestExportCSV`
+- [x] Every response has the contract examples' keys, on seed data → `TestDashboardShapesMatchTheContractOnSeedData`
+- [ ] Tell Steve: real server is ready; differences from the mocks are the Mon 16 decisions above
 
 ## P3 · Hardening and proposals (Wed 18)
 
@@ -76,6 +115,13 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 - [ ] Alert webhook (`ALERT_WEBHOOK_URL`, 3 tries, pseudonymized)
 - [ ] Larger AI tool catalog (~100 tools) in a new migration
 - [ ] `HASH_KEY` out of `docker-compose.yaml` into `.env` / `.env.example` (rules: secrets only via .env)
+- [ ] `employees.risk_score` only changes at ingest, so it never decays as events age past 30 days:
+      recompute it in the nightly job
+- [ ] Demo data: seeded sensors show online for ~90 s after `compose up`, then offline for good (nobody
+      heartbeats for them). The demo services (agent-headless, traffic-gen) are what keep sensors live;
+      check with the agent team that they're in compose by Wed
+- [ ] AI tool inventory lists only catalog tools. Tools seen in events but not in the catalog (shadow AI)
+      could be listed too; needs a contract change (risk_rating/sanctioned for an unrated tool)
 - [ ] Open decisions to settle with the team first: D3 enroll code, D4 dashboard login + pseudonyms,
       silent-sensor events (`sensor_silent` is not in the contract yet), tool attributes / computed rating
 
