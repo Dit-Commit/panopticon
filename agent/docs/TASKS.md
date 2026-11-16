@@ -18,18 +18,18 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T5 | `sync.py`: register, heartbeat, policy pull, send batches (covers B20) | test list approved (Sun 15 Nov), A33–A38; tests `0ec5eac`, `dca0f73` (proxy row corrected), `8010374` (A39); code `be375b4`, `b9de37f`; 170 passed; reviewed by Antigravity `t1q`: approve, but 401 loop and bad-policy crash found → A40, B24–B27; fix round (A40): tests `9c4872b`, `37cb8d3`, code `c925a67`, 175 passed; reviewed by Antigravity `t1r`: approve, leftovers B28–B30; done (merged Sun 15 Nov) | T4; server endpoints beyond register **unverified** (ask Dimitris) | Antigravity (herdr `t1d`) | Claude Code (herdr `t1h`) |
 | T6a | `extract/body.py`: text out of JSON and form bodies (fixes B14) | tests `4136e0a`, `8e77a4a` (offset fix); code `d600887`; 186 passed; reviewed by Antigravity `t1t`: approve, but a slow-body stall and missed text found → A48; fix round (A48): tests `6aa1250`, code `4b9d985`, 192 passed; reviewed by Antigravity `t1w`: approve, leftovers B33; done (merged Sun 15 Nov, with T6b) | | Antigravity (herdr `t1d`) | Claude Code (herdr `t1s`) |
 | T6b | Proxy uses `scan()`, the synced policy and the outbox; emits events (covers B28, Q-6) | test list approved (Sun 15 Nov), A41–A47, A49; tests `1e6a91e`; T6a merged into the branch; code `1b1957d`; T6a fix merged in, 213 passed; reviewed by Antigravity `t1w`: changes needed (fail-open on hook errors, snippet leak, Host spoofing) → A50; fix round (A50): tests `c36421e`, code `f4d7091`, 223 passed; reviewed by Antigravity `t1y` (Gemini 4 Hydrogen; Argon quota ran out): approve, leftovers B34–B36; done (merged Sun 15 Nov) | T5, T6a | Antigravity (herdr `t1d`) | Claude Code (new herdr session) |
-| T7a | `redact.py`: `mask_text`, `redact_body` (A62) | test list waiting for approval (Mon 16 Nov) | | | |
-| T7b | `warned` and `redacted` in the proxy; `notify` hook (A61, A62) | test list waiting for approval (Mon 16 Nov) | T7a | | |
-| T8 | `tray.py`: notifications for warn, redact, block, through the OS (A63) | test list waiting for approval (Mon 16 Nov) | | | |
-| T9 | `localscan.py`: `POST /scan`, `POST /scan-file` for the extension (A67, A68) | test list waiting for approval (Mon 16 Nov); shape to confirm with Steve | T7a (code), T12 interface | | |
+| T7a | `redact.py`: `mask_text`, `redact_body` (A62) | test list approved (Mon 16 Nov) | | | |
+| T7b | `warned` and `redacted` in the proxy; `notify` hook (A61, A62) | test list approved (Mon 16 Nov) | T7a | | |
+| T8 | `tray.py`: notifications for warn, redact, block, through the OS (A63) | test list approved (Mon 16 Nov) | | | |
+| T9 | `localscan.py`: `POST /scan`, `POST /scan-file` for the extension (A67, A68) | test list approved (Mon 16 Nov); shape to confirm with Steve | T7a (code), T12 interface | | |
 | T10 | `osconf/` (macOS and Linux GNOME, A56): `install` / `uninstall` set the auto-proxy URL and trust the CA; commands mocked in tests | test list approved (Sun 15 Nov), A56–A60; tests `7c80776`; code `d73b9de`; 256 passed; reviewed by Antigravity `t23` (Hydrogen): approve, leftovers B40–B44; done (merged Sun 15 Nov); **next: Evgenii's first `install` run** | T13 | Antigravity (Hydrogen) | Claude Code |
-| T11a | `proc.py`: process for a source port (A65) | test list waiting for approval (Mon 16 Nov) | | | |
-| T11b | `local_ai.py` + `events.local_ai_event` (A65) | test list waiting for approval (Mon 16 Nov) | | | |
-| T11c | `mcp_scan.py`, sends nothing until the contract change (A64) | test list waiting for approval (Mon 16 Nov) | contract change (Evgenii) for events | | |
-| T12 | `extract/files.py`: text, PDF, Office, images via `tesseract` if present (A66); Presidio to the backlog | test list waiting for approval (Mon 16 Nov) | | | |
+| T11a | `proc.py`: process for a source port (A65) | test list approved (Mon 16 Nov) | | | |
+| T11b | `local_ai.py` + `events.local_ai_event` (A65) | test list approved (Mon 16 Nov) | | | |
+| T11c | `mcp_scan.py`, sends nothing until the contract change (A64) | test list approved (Mon 16 Nov) | contract change (Evgenii) for events | | |
+| T12 | `extract/files.py`: text, PDF, Office, images via `tesseract` if present (A66); Presidio to the backlog | test list approved (Mon 16 Nov) | | | |
 | T13 | `__main__.py`: start the PAC server, embedded mitmproxy and the sync loop in one process (A41; tray is T8, OS settings T10) | test list approved (Sun 15 Nov), A51–A55; tests `7fadb9b`, `a2bcfbf` (no network in `main()` tests); code `f106aa6`; 236 passed; reviewed by Antigravity `t21` (Hydrogen): approve, leftovers B39; done (merged Sun 15 Nov); **next: Evgenii's first live run** | T6b; covers B22, B26 (B25 stays in the backlog, A54) | Antigravity (Hydrogen) | Claude Code |
 | T14 | `events.py`: mask per category (A19) | done (merged Sun 15 Nov; reviewed by Claude Code `t5`) | | Claude Code (`t2`) | Antigravity (`t3`, Gemini 4 Argon) |
-| T15 | Wire T7b–T12 into `__main__` (notifier, local scan API, 5-minute scanner, process names) | test list waiting for approval (Mon 16 Nov) | all of the above | | |
+| T15 | Wire T7b–T12 into `__main__` (notifier, local scan API, 5-minute scanner, process names) | test list approved (Mon 16 Nov) | all of the above | | |
 
 ---
 
@@ -876,7 +876,7 @@ def pac_for(get_policy: Callable[[], dict | None]) -> str
 
 ### T7a: `redact.py`, mask text and rewrite a body (pure)
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T7a-redact`.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T7a-redact`.
 **Files:** `agent/panopticon_agent/redact.py` (new), `agent/tests/test_redact.py` (new).
 **Relies on:** A62 (token, replace + rescan), A27 (`scan()` already drops overlaps), `Match` from `dlp/__init__.py`.
 **Why first:** T7b (proxy) and T9 (local scan API) both use these two functions, so they must agree on the token.
@@ -926,7 +926,7 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str
 
 ### T7b: the proxy redacts, and tells the notifier
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T7b-proxy-redact`, **starts after T7a is merged**.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T7b-proxy-redact`, **starts after T7a is merged**.
 **Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py` (test writer: replace `test_redact_mode_blocks_until_t7`, add the tests below; use the existing helpers `make_policy`, `request_flow`, `drain_events`).
 **Relies on:** A61, A62 (replaces A44), A46, A50 (1) and (4), T7a.
 
@@ -962,7 +962,7 @@ class PanopticonAddon:
 
 ### T8: `tray.py`, notifications through the OS
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T8-notify`.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T8-notify`.
 **Files:** `agent/panopticon_agent/tray.py`, `agent/tests/test_tray.py` (new).
 **Relies on:** A61, A63. Wiring into the agent is T15.
 
@@ -1015,7 +1015,7 @@ class Notifier:
 
 ### T9: `localscan.py`, scan API for the extension on `127.0.0.1:8897`
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T9-localscan`. Tests can start now; the code **starts after T7a is merged** (it uses `mask_text`). The shape is a draft (A68): **Evgenii confirms it with Steve.**
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T9-localscan`. Tests can start now; the code **starts after T7a is merged** (it uses `mask_text`). The shape is a draft (A68): **Evgenii confirms it with Steve.**
 **Files:** `agent/panopticon_agent/localscan.py`, `agent/tests/test_localscan.py` (new).
 **Relies on:** A46, A62, A67, A68, T7a (`mask_text`), T12's interface (passed in, so tests use a fake). Starting it is T15.
 
@@ -1068,7 +1068,7 @@ def serve_localscan(*, extension_ids: set[str], get_policy, file_text=None) -> T
 
 ### T11a: `proc.py`, which process made a request
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T11a-proc`.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11a-proc`.
 **Files:** `agent/panopticon_agent/proc.py`, `agent/tests/test_proc.py` (new). (`psutil` is added to `pyproject.toml` on the docs branch, A65; `pip install -e '.[test]'`.) Using it in the proxy is T15.
 **Relies on:** A65.
 
@@ -1109,7 +1109,7 @@ def _all_tcp_connections() -> list[Any]
 
 ### T11b: `local_ai.py`, local AI servers open to the network
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T11b-local-ai`.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11b-local-ai`.
 **Files:** `agent/panopticon_agent/local_ai.py`, `agent/panopticon_agent/events.py` (add `local_ai_event` only), `agent/tests/test_local_ai.py` (new). Scheduling every 5 minutes is T15.
 **Relies on:** A65, architecture doc (ports, name check), contract `local_ai_exposed`.
 
@@ -1176,7 +1176,7 @@ def local_ai_event(*, agent_id: str, policy_version: int, exposure: "Exposure",
 
 ### T11c: `mcp_scan.py`, MCP servers from client config files
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T11c-mcp-scan`. Sends nothing until the contract change (A64) is accepted.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T11c-mcp-scan`. Sends nothing until the contract change (A64) is accepted.
 **Files:** `agent/panopticon_agent/mcp_scan.py`, `agent/tests/test_mcp_scan.py` (new).
 **Relies on:** A64; architecture doc, "Discovery from config files" (paths **unverified**: "confirm each path"). Project-folder search goes to the backlog.
 
@@ -1237,7 +1237,7 @@ def mcp_event(*, agent_id: str, policy_version: int, server: McpServer,
 
 ### T12: `extract/files.py`, text out of files
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T12-files`.
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T12-files`.
 **Files:** `agent/panopticon_agent/extract/files.py` (new), `agent/tests/test_files.py` (new). (`pypdf` is added to `pyproject.toml` on the docs branch, A66.) Test fixtures are built in the test (zip + XML written by hand; a minimal PDF with a text layer); no binary files in the repo.
 **Relies on:** A66; architecture doc ("Chooses by magic bytes, not by file extension"; "10 OCR pages and 3 s per file").
 
@@ -1298,7 +1298,7 @@ def file_text(data: bytes, file_name: str | None = None, *,
 
 ### T15: wire it all into `python -m panopticon_agent`
 
-**Status:** test list waiting for Evgenii's approval (Mon 16 Nov). Branch `agent/T15-wiring`, **starts after T7b, T8, T9, T11a, T11b, T11c and T12 are merged** (last task of the day).
+**Status:** test list approved by Evgenii (Mon 16 Nov). Branch `agent/T15-wiring`, **starts after T7b, T8, T9, T11a, T11b, T11c and T12 are merged** (last task of the day).
 **Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/proxy_addon.py` (`client_connected` / `client_disconnected` and `process` on events only), `agent/tests/test_main.py`, `agent/tests/test_proxy_addon.py` (add the tests below).
 **Relies on:** A55 (threads), A61–A68, all tasks above.
 
