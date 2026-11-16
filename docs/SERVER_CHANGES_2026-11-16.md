@@ -62,7 +62,10 @@ Run `npm run types` first.
   with bursts). The outbox already keeps 429'd batches; reading `Retry-After` is optional.
 - **D3:** `enroll_code` on register (send it when the deployment has one). Branch
   `agent/d3-enroll-code` is waiting for Evgenii's review (env `PANOPTICON_ENROLL_CODE`).
-- **T25:** keeping the seeded laptops online is ours (server side); see "Still to decide together".
+- **T25:** done on the server: "Mock AI" (`mock-ai`) is in the catalog (A102), and the seed adds
+  "Demo Workstation" (OS user `demo`) with a **block** policy for the six tier-1 categories (A105).
+  Please set **`USER=demo`** on `agent-headless` so it registers as that employee. The seeded laptops
+  are kept looking online by the server (demo only, labelled "demo seed: status simulated").
 - **Silent sensors:** if the extension stays quiet for 10 minutes while the agent on the same
   employee's laptop heartbeats, the server raises a `sensor_silent` alert. Same for an EDR sensor
   quiet while its host's agent is up. Keep heartbeats going even when idle.
@@ -90,7 +93,5 @@ Run `npm run types` first.
 
 - **D3:** decided: an optional `ENROLL_CODE` (off by default). Sensors need to send it before we
   switch it on.
-- **Demo data:** seeded laptops show offline about 90 s after start, because nothing heartbeats for
-  them. Will agent-headless and traffic-gen be in compose by Wednesday?
 - **When to turn on `DASHBOARD_LOGIN`:** once the login page exists. The pen test will flag
   running without it.
