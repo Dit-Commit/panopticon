@@ -57,6 +57,7 @@ contract/
 | `sensor_silent` in `event_type` (server-generated; sensors must not send it) | A disabled extension or a stopped EDR sensor on a laptop that is still online (architecture doc, "silent sensors"). Base score 50: always a high alert. The event's `agent_id` and `source` are the silent sensor's. |
 | Dashboard login (D4): `POST /api/login`, `POST /api/logout`, `GET /api/session`, `POST /api/employees/{id}/reveal`; `employee.email`/`os_username` nullable | Analyst and reviewer roles, pseudonyms in every view, logged reveal (architecture doc, "Dashboard access"). Behind `DASHBOARD_LOGIN` (off by default), so the dashboard keeps working until its login page exists. **Dashboard:** call `GET /api/session` first; on `login_required` show a login page, handle 401, show the Reveal button to reviewers. |
 | `GET /api/mcp-servers` (`mcp_server` in dashboard.schema.json) | An inventory of the MCP servers the agents report, deduplicated, with how many employees and devices have each. **Dashboard:** an "MCP servers" page or section. |
+| `enroll_code` on register (D3); `allowed_mcp_servers` in the policy; `secret_in_config` on `mcp` | D3: register needs the deployment's code when the server sets `ENROLL_CODE` (off by default). MCP scoring as in the architecture doc: +20 for a server not on the list (matched by `mcp.name` or `mcp.target`), +20 for a secret in its config. **Sensors:** send `enroll_code` when configured; the agent sets `secret_in_config`. **Dashboard:** edit the allow list on the Policies page. |
 
 ## Decisions to agree today
 
@@ -66,7 +67,7 @@ The defaults are what the schemas already assume. Tick or change them in the tea
 |---|---|---|---|
 | D1 | This folder is the source of truth; PRs change schema + example together | Yes | Agree |
 | D2 | DLP categories for v1 | `iban`, `credit_card`, `afm`, `amka`, `api_key`, `email`; `source_code` is a stretch | Agree |
-| D3 | Can anyone call register? | Open in the demo. Optional `ENROLL_CODE` env var later | **OPEN** |
+| D3 | Can anyone call register? | Optional `ENROLL_CODE` (off by default); sensors send `enroll_code` | Decided Mon 16 |
 | D4 | Dashboard login | Built behind `DASHBOARD_LOGIN` (off by default): analyst/reviewer, pseudonyms, logged reveal | Decided Mon 16 (server side); on once the login page exists |
 | D5 | Severity and risk scoring weights | The table on the architecture page | Agree |
 | D6 | Policy resolution | Most specific scope wins field by field; `null` = inherit; one global version counter | Agree |
@@ -84,6 +85,5 @@ Search the schemas for `OPEN` to find them.
 - `source_code` detection (stretch).
 - `approved_alternative` in policies: keep or drop.
 - `reviewed_by` is free text until there is a login (D4).
-- Register auth (D3).
 - Scanning file contents on upload: v1 reports name and size only (`upload.scanned: false`).
 - Prompt injection detection (bonus in the brief): no event type yet. Add `prompt_injection` to `event_type` if someone builds it.
