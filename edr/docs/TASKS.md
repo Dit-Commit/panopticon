@@ -323,6 +323,18 @@ class Ledger:
 
 **Added Mon 16 (E95, E90 (4)):** the implementer also (1) adds the shared detector factory `default_detectors(config_dir)` and wires it into `run`/`replay`, (2) calls `forget` on taint and canary in the pipeline's prune and merge paths. New `test_pipeline.py` row (approved by Marios Mon 16): `test_prune_forgets_taint_state`: a tree with a taint flow is pruned, a new tree reuses its PID with a new start time and repeats the read and connect → one flow (nothing left over).
 
+**Round 2 (Mon 16, after the Claude Opus review of de89bad; E105, E96). Test rows PROPOSED, awaiting Marios's approval.**
+Code (implementer): (1) `FusionConfig.weights: Mapping[str, float]` from a `[weights]` table in `fusion.toml` (`canary = 4`, with source); the ledger stores `weights.get(detector, finding.bits)`, so evidence and total use the fusion weight. (2) `Ledger.merge(lower, higher)`: moves `lower`'s items to `higher` and, if `lower` had fired, marks `higher` as fired; `forget` stays for prunes. The pipeline's merge path calls `merge(lower, tree.root_of(lower))` instead of `forget(lower)` (E96: state follows the process). (3) Remove the config-dir fallback for `fusion.toml` / `agent_loop.toml` (config.py: fail loudly). (4) `sensitive.toml` `dedupe_s = 2400` with source E105. (5) Docstring: "10 bits multiplies the odds by about 1000" (a likelihood ratio, not odds); taint/canary bits are "configured scores in bit units (judgement)", only agent_loop's come from a model; summing assumes independent evidence; decay is a forgetting rule; `agent_detected.bits` is the total while `detector`/`detail` are the strongest item's. Label `MAX_AGE_HALF_LIVES` as judgement. (6) Files: as before + `config/sensitive.toml`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_canary_alone_does_not_detect` (new, fusion) | one `canary` finding of 20 bits, `weights.canary = 4` | none; `total` = 4 |
+| `test_taint_plus_canary_detects` (changed, fusion) | `taint` 8 bits, then `canary` (20-bit finding, weight 4) 60 s later, same root | one `agent_detected`; total = 8·2^(−0.1) + 4 ≈ 11.46; evidence = taint (decayed) first, then canary 4 |
+| `test_merge_moves_ledger_evidence` (new, fusion) | lower root: `taint` 8 bits; `merge(lower, higher)`; higher: `taint` 8 bits (another label) | one `agent_detected` for `higher` |
+| `test_merge_does_not_redetect` (new, fusion) | lower root fired; `merge(lower, higher)`; higher: `agent_loop` 11.6 bits | no second `agent_detected` |
+| `test_canary_open_not_passed_to_taint` (T20, changed setup only) | as before, plus `fusion.toml` copied into `tmp_path` | unchanged assertions: only `canary_touch`, then nothing |
+| `test_pipeline_repeated_taint_label_no_agent_detected` (new, pipeline) | default config; enrolled root reads the same sensitive file and connects at t and at t + 600 s | one `taint_flow`, no `agent_detected` |
+
 ## T25: compose services for the EDR (glue; advisor approves the test list, E76)
 
 **Why.** Judges run `git clone` + `docker compose up --build`. E88: the default stack shows the EDR working with **no extra privileges**; Tracee is opt-in behind `--profile ebpf` with the 4 capabilities S1 measured (`docs/S1-FINDINGS.md`, experiment B). Live run Mon 16 (advisor, base VM): Tracee → `run --source tracee` following a regular file → server gave `taint_flow` and `canary_touch`; that is the ebpf profile's path.
