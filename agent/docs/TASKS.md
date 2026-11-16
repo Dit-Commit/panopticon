@@ -36,7 +36,8 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T19 | MCP project folders + final `mcp_server` event (A83, A84) | test list waiting for approval (Mon 16 Nov) | T16 | | |
 | T20 | Tray icon + scan-failed message (A82) | test list waiting for approval (Mon 16 Nov) | | | |
 | T21 | Redacted images `extract/image_redact.py` (A85) | test list waiting for approval (Mon 16 Nov) | | | |
-| T22 | Wave B: wire T17–T21 into proxy, `:8897`, `__main__` (mitmproxy thread, `--code-dir`, `--send-mcp-events`) | card after T15 merges | T15, T17–T21 | | |
+| T22a | Tier 2 + redacted images in proxy and `:8897`; T9/T21 leftovers | test list waiting for approval (Mon 16 Nov) | T17, T18 | | |
+| T22b | Tray on the main thread, Presidio load, `--code-dir`, `--send-mcp-events`; T15/T20 leftovers | test list waiting for approval (Mon 16 Nov) | T17, T18 | | |
 
 ---
 
@@ -1635,6 +1636,84 @@ def redact_image(data: bytes, words: list[Word], matches: list[Match]) -> bytes 
 | `test_ocr_words_parses_tsv` | fake `subprocess.run` returning a small TSV (header + 3 rows, one with conf -1) | 2 `Word`s with the right boxes |
 | `test_ocr_words_missing_tesseract` | `shutil.which` returns `None` | `None` |
 | `test_ocr_words_timeout` | `subprocess.run` raises `TimeoutExpired` | `None` |
+
+
+### T22a: tier 2 and redacted images in the proxy and `:8897`
+
+**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T22a-scan-wiring`, after T17 and T18 are merged.
+**Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/localscan.py`, `agent/panopticon_agent/extract/image_redact.py`, their tests.
+**Relies on:** A46, A62, A80, A85, A86, A87; T18 (`Tier2`), T21 (`ocr_words`, `redact_image`); leftovers from the T9, T21 reviews.
+
+**Interface (changes only):**
+```python
+# proxy_addon.py
+PanopticonAddon(..., tier2: Tier2 | None = None)
+    # after tier 1, when tier2 is ready and len(text) <= tier2.MAX_PROXY_TEXT: matches += tier2.scan(text)
+    # (then the usual A46 filter by policy categories, decide, redact, events)
+# localscan.py
+handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
+    # /scan: tier 1 + tier 2 (any length; Tier2 chunks); /scan-file: same on the file text, and for kind
+    # "image" with policy matches: {"redacted_image": base64 PNG or null} (A85)
+    # T9 review: a Content-Length longer than 4300 digits -> 400 (not a ValueError);
+    # the Origin is checked before the body is read (no body read for a refused origin)
+# image_redact.py (T21 review): transparent images composited onto white before painting;
+#   a bad word box (negative size, huge numbers) is skipped, not the whole image; conf "nan"/"inf" rows dropped
+```
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_proxy_tier2_adds_matches` | warn policy listing `person_name`; fake Tier2 returning a person over "John Smith" | `dlp_match` event counts `person_name`; notify called with it |
+| `test_proxy_tier2_skipped_for_big_text` | body over `MAX_PROXY_TEXT`; fake Tier2 that records calls | not called |
+| `test_proxy_tier2_category_not_in_policy_ignored` | policy without `person_name` | no event (A46) |
+| `test_scan_includes_tier2` | `/scan` with a fake Tier2 match on `phone`, policy lists `phone` | count and `[REDACTED:phone]` in `masked_text` |
+| `test_scan_file_image_returns_redacted_image` | `/scan-file` PNG; fake `file_text` (kind image, text with a card) and fake `redact_image_fn` returning PNG bytes | `redacted_image` is that PNG in base64 |
+| `test_scan_file_image_without_matches_has_null_image` | image, no matches | `redacted_image` is `null` |
+| `test_huge_content_length_is_400` | `Content-Length` of 5,000 digits | `BadRequest` (400) |
+| `test_refused_origin_reads_no_body` | other Origin, `Content-Length: 10` | 403; the stream was not read |
+| `test_transparent_image_background_white` | RGBA PNG with a transparent background | an unpainted pixel of the output is white, not black |
+| `test_bad_word_box_skipped` | one good word box over a match, one with negative width | output PNG returned; the good box is black |
+| `test_nan_confidence_row_dropped` | TSV with conf `nan` | that row is not a `Word` |
+
+### T22b: tray on the main thread, Presidio load, flags
+
+**Status:** test list waiting for approval (Mon 16 Nov). Branch `agent/T22b-main-wiring`, after T17 and T18 are merged.
+**Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/tray.py` (the start race only), their tests.
+**Relies on:** A55 (changed by A82), A80, A82, A83, A84; leftovers from the T15 and T20 reviews.
+
+**Interface (changes only):**
+```python
+# __main__.py
+# Config gains code_dirs (--code-dir, repeatable; default mcp_scan.default_code_dirs(home)) and
+# send_mcp_events (--send-mcp-events, default off, A84).
+# --extension-id with an empty value is refused at parse time (T15 review).
+# build_agent: Tier2() loaded once, passed to the addon and to serve_localscan (A80).
+# scanner_tick: mcp paths = config_paths(...) + project_config_paths(code_dirs); with send_mcp_events
+#   one mcp_event per change when registered (A42), else count-only logs as today.
+# main(): mitmproxy's loop runs in a "panopticon-proxy" thread; the main thread runs TrayIcon.run();
+#   TrayIcon(on_quit=stop everything, status=registered/waiting); if run() returns False -> wait on
+#   the proxy thread as before (headless). Quit, SIGINT and SIGTERM stop proxy, sync, scanner, PAC,
+#   local scan (A82). If serve_localscan fails at start, the PAC server is shut down too (T15 review).
+# tray.py (T20 review): icon.run(setup=...) marks the icon running, so a stop() during start is not lost.
+```
+
+**Test list (approve before writing):** no real tray, proxy or servers; fakes as in `test_main.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_code_dir_flag_repeatable` | `--code-dir /a --code-dir /b` | `code_dirs == (Path("/a"), Path("/b"))` |
+| `test_code_dirs_default` | no flag; home with `code/` | `code_dirs` from `default_code_dirs` |
+| `test_send_mcp_events_flag` | `--send-mcp-events` | `send_mcp_events is True`; default `False` |
+| `test_empty_extension_id_refused` | `--extension-id ""` | `SystemExit` (argparse error) |
+| `test_scanner_tick_sends_mcp_events_when_enabled` | registered; `send_mcp_events=True`; one MCP change | one `mcp_server` event, valid against the contract |
+| `test_scanner_tick_no_mcp_events_by_default` | `send_mcp_events=False` | no event; count logged |
+| `test_build_agent_loads_tier2_once` | `Tier2` monkeypatched to count | built once; the addon and the local scan API get the same object |
+| `test_main_runs_tray_on_main_thread` | fake TrayIcon whose `run()` records the thread and returns at once; fake proxy | `run()` called on the main thread; proxy ran in another thread |
+| `test_main_headless_when_tray_cannot_start` | fake TrayIcon `run()` returns `False` | `main()` waits for the proxy thread and returns normally |
+| `test_quit_stops_everything` | fake TrayIcon calls `on_quit` | proxy shutdown, sync and scanner stop events set, PAC and local scan servers shut down |
+| `test_localscan_start_failure_stops_pac` | `serve_localscan` raises `OSError` | PAC server `shutdown()` called; `main()` exits non-zero |
+| `test_tray_stop_during_start_not_lost` | fake pystray whose `stop()` is a no-op until `setup` ran; `stop()` from another thread right after `run()` starts | `run()` returns within 2 s |
 
 
 ---
