@@ -3,47 +3,24 @@
 Status: `blocked` (waiting for a decision or recording) → `ready` (test list approved) → `tests` → `code` → `review` → `done`.
 Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.md` (decided `E-n`, open `Q-n`).
 
-**Board rewritten Sun 15 night after the Fable review (E73–E80).** Approval of test lists follows E76: core = Marios, glue and tooling = advisor.
+**Board updated Mon 16 ~23:45 (advisor session 8).** Approval of test lists follows E76: core = Marios, glue and tooling = advisor. Done cards are in `TASKS-done.md`.
 
-| # | Task | Class | Day | Status |
-|---|---|---|---|---|
-| T1 v2, T2, T3 | identity, tree, ancestors/descendants/chain | core | — | **done** (on main) |
-| T4 | `prune` (E16 draft, E80) | core | Mon | **done** |
-| T5, T7, T8, T9, T10, T12, T17 | netmap, event builder, server client, enrollment, canaries, agent-sim, AI domains | — | — | **done** (on main) |
-| T6 | replay CLI | — | — | superseded by T20 |
-| T11a–c | recording runner, scenarios, fake AI endpoint | tooling | — | **done** |
-| T13 | host `/proc` poller | — | — | **roadmap** (E79); replaced by T30 levels |
-| T14 | agy real-agent scenarios | tooling | Mon | **done** |
-| T15 | realism report | tooling | Mon | fix round f9d29b2, Argon re-review; then E78 (σ_min) |
-| T16 | turn benchmark | — | — | **dropped** (E75) |
-| T18 | taint-lite | core | Mon | **done** |
-| T18b | taint follow-ups (Argon review of 995fb63, advisor scope E76): a read deduped while connected is still buffered and fires a spurious flow at a later connect; `**/.env` misses `/.env` at the root; `Flow.domain` should be the canonical AI domain (`eu.api.openai.com` → `api.openai.com`, like enroll.py); add `forget(root)` (clears `_last_flow_ns`, `_live_conns`, `_reads`); compile patterns in `load_sensitive_rules` instead of `object.__setattr__`. Canary vs taint on the same open: T20 round 2 skips taint for an event that produced a canary Touch | core | Mon | code 29bf438 (no questions); review (Claude Code after Tue 02:00, or advisor) → quiz → land; then T33 code |
-| T19 | runner follow-up for real agents: stop after 2 consecutive failures, fetch agy turns files | tooling | Sun night | **done** |
-| **T20** | `Pipeline` (no I/O) + `detectors/base.py` + `replay` command | glue | Mon | **done** |
-| **T21** | event sources: Tracee stream, replay with rebase, `reorder`, `drop_pids` | glue | Mon | **done** |
-| **T22** | settings, main loop (`runner.py`), `run` command | glue | Tue | **done** |
-| T23 | `stats.py` (robust z, CUSUM) + `detectors/agent_loop.py` | core | Mon | **done** (1d0f7ca) |
-| T24 | fusion ledger, `agent_detected`, `local_model` | core | Wed | tests 776273d (2 questions for Marios); code after T18b and T33 land (pipeline.py order T18b → T33 → T24 → T26) |
-| T25 | Dockerfile, compose services, demo config overlay (E74); default stack unprivileged, Tracee behind `profiles: [ebpf]` (E88) | glue | Wed | card after S1 |
-| T26 | evaluation harness (`tools/evaluate.py`) | core (method) | Mon | tests committed; code after T23 + T33 (E90) |
-| **T27** | scenarios: real-network benign + hard negatives + Mon-night batch (E77) | tooling | Mon | **done** |
-| T28 | long agy tasks (3–5 min) | tooling | Mon | after T14 lands; one `tasks.toml` change |
-| T29 | `Enrollment.roots()` / `forget(key)`; one config-directory function; pipeline forgets pruned keys in enrollment | glue | Sun night | **done** |
-| T30 | degraded sources: strace on agent-sim (E79 level 2), `/proc` of agent-sim (level 3), `--source auto` | glue | Wed | card after S1 |
-| **T31** | runner: optional `net` per `[[run]]` in a batch overrides the scenario header (Marios: real network for the night batch) | tooling | Sun night | **done** |
-| **T32** | `vm.sh clone`: thin copies of the dev VM to run batches in parallel (Marios, Mon 00:15) | tooling | Mon night | **done** |
-| **T33** | per-process DNS attribution in netmap; enrollment and taint pass the connecting process (E89, B17) | core | Mon | tests committed; step 0 done (E89 holds: 0 agent cases); code after T18b lands |
-| T35 | agent-sim canary scenario opens a real `canaries.toml` canary; canaries planted once outside recordings | tooling | Mon | tests |
-| T36 | more varied hard negatives: AI-using processes that spawn many kinds of children | tooling | Mon/Tue | tests |
-| T37 | agent-sim bursts commands like real agents (calibrated on agy recordings) | tooling | Mon | tests |
-| T38 | lineage detector (Fable design, Mon 16) | core | Tue–Wed | tests (list approved by Marios Mon 16) |
-| T41 | `/proc` vs Tracee side by side: dump the `/proc` source's events during a Tracee recording; `tools/compare_sources.py` reports what degraded mode sees (T30 acceptance) | tooling | Tue | card next |
-| T42 | canary lifecycle: manifest, `sentinel_edr canaries plant\|list\|remove`, sensor alarms only on planted decoys, `meta.json` labels (E112) | glue | Tue | card below; after T39a |
-| T39a | freeze responder `response.py` (pure, injected signal/proc functions) + `response.toml` (E106) | core | Tue | ready (list approved Mon 16) |
-| T39b | wire the freeze: pipeline responder hook, `action_taken`, taint `connector_key`, runner policy mode + thaw, `thaw` CLI, demo overlay (E106) | core | Tue | ready; after T24, T30 land |
-| T40 | local LLMs: Ollama blob paths + loopback `local_ai` ports (E107) | core | Tue/Wed | ready; after T39 |
-| S1 | VM spike (Docker OK, Mon 16): Tracee + agent-sim under compose; FIFO vs file; `/proc` of agent-sim via `pid: "service:…"` without caps; Tracee's minimal `cap_add` set instead of `privileged` (E88) | advisor + Marios | Mon eve | running in throwaway clone `s1-spike` (Hydrogen-medium, `vm-agent-loop.sh`) |
-| H1 | Marios's hand recording (browser, git clone, C build, idle) | Marios | Mon/Tue | **done** Mon 16: `h1-browse` (15 min: Firefox incl. Google's Gemini answers, gcc build, shell) + `h2-browse` (10 min: apt/dpkg, failed CMake/ninja build, nano, top); replay on main: 0 enrolled, 0 payloads, tree health clean. Not covered: git clone, idle |
+| # | Task | Class | Status (Mon 16 night) |
+|---|---|---|---|
+| T1–T5, T7–T12, T14, T17–T24, T27, T29–T33, T35–T37, T39a, T40 | tree, enrollment, canaries, taint, agent loop, fusion, `/proc` source, freeze responder, local LLMs, scenarios, tooling | — | **done** (on main) |
+| T6, T13, T16 | replay CLI, host `/proc` poller, turn benchmark | — | superseded / roadmap / dropped |
+| **T25** | Dockerfile, compose services, demo overlay (E74, E88) | glue | code + review fixes on `edr/T25-compose` (cfb0d96). Next: rebase on main, full suite, land, VM acceptance. **Blocked on E97:** root `include:` line not on origin yet (checked 23:45) |
+| **T26** | evaluation harness | core (method) | fix-round tests 86f0499 (checked); **`t26-impl` running** (Hydrogen); then Sonnet re-review |
+| **T38** | lineage detector | core | fix round de5da2c; review: changes needed (small) + E122 (τ/min_edges on tune). Next: fix-round rows for Marios. Wiring rows on card (after landing) |
+| T42 | canary manifest, `canaries plant\|list\|remove` (E112) | glue | impl cba1bfc; review: changes needed (sensor never reads the manifest). Next: fix-round rows (advisor) |
+| T40b | wire the live GGUF magic check | core | rows to draft for Marios |
+| T39b | wire the freeze (E106) | core | ready (T24, T30 landed); first to cut |
+| T41 | `/proc` vs Tracee side by side (T30 acceptance) | tooling | card next |
+| T43 | EDR sends `enroll_code` from an env var when set (D3) | glue | card next (small) |
+| T15 | realism report | tooling | fix round f9d29b2; re-review pending (Argon out of quota) |
+| T28 | long agy tasks | tooling | not started; superseded by Q-70 Claude Code batch if (B) |
+| S1 | VM spike | advisor | **done** (`docs/S1-FINDINGS.md`) |
+| H1 | hand recordings | Marios | **done** (`h1-browse`, `h2-browse`) |
 
 ---
 
