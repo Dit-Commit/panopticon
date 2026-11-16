@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Fresh-clone check (server/TODO.md P4): clone the repo into a temporary folder, start the whole
+# stack with no .env and no build cache, and check what a judge would see.
+#
+#   scripts/fresh-clone-check.sh [repo-url-or-path] [--branch main] [--keep]
+#
+# Needs: git, curl, python3, and docker compose or podman compose. Ports 3000, 5432 and 8080 must
+# be free (stop any running Panopticon stack first). By default the stack and its volume are
+# removed at the end; --keep leaves them running for a look in the browser.
+set -euo pipefail
+
+REPO="${1:-https://github.com/Dit-Commit/panopticon.git}"
+BRANCH=main
+KEEP=0
+shift || true
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) BRANCH="$2"; shift 2 ;;
+    --keep) KEEP=1; shift ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+done
+
+if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose)
+elif podman compose version >/dev/null 2>&1; then COMPOSE=(podman compose)
+else echo "need docker compose or podman compose" >&2; exit 2; fi
+for tool in git curl python3; do
+  command -v "$tool" >/dev/null || { echo "need $tool" >&2; exit 2; }
+done
+
+WORK="$(mktemp -d)"
+PROJECT="panopticon-fresh"
+PASS=0; FAIL=0
+ok()   { echo "PASS  $*"; PASS=$((PASS + 1)); }
+bad()  { echo "FAIL  $*"; FAIL=$((FAIL + 1)); }
+json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+
+cleanup() {
+  if [ "$KEEP" = 0 ]; then
+    (cd "$WORK/repo" 2>/dev/null && "${COMPOSE[@]}" -p "$PROJECT" down -v >/dev/null 2>&1) || true
+    rm -rf "$WORK"
+  else
+    echo "Kept: $WORK/repo (stop with: cd $WORK/repo && ${COMPOSE[*]} -p $PROJECT down -v)"
+  fi
+}
+trap cleanup EXIT
+
+echo "== clone $REPO ($BRANCH) into $WORK"
+git clone --quiet --depth 1 --branch "$BRANCH" "$REPO" "$WORK/repo"
+cd "$WORK/repo"
+[ ! -e .env ] && ok "no .env in a fresh clone (the demo must work from .env.example alone)"
+
+echo "== build and start (no cache)"
+"${COMPOSE[@]}" -p "$PROJECT" build --no-cache >/dev/null
+"${COMPOSE[@]}" -p "$PROJECT" up -d >/dev/null
+
+echo "== wait for http://localhost:3000/api/health"
+for _ in $(seq 1 90); do
+  curl -sf localhost:3000/api/health >/dev/null 2>&1 && break
+  sleep 2
+done
+H="$(curl -s localhost:3000/api/health || true)"
+[ "$(echo "$H" | json "d['status'] + '/' + d['db']" 2>/dev/null)" = "ok/ok" ] \
+  && ok "health through nginx: $H" || { bad "health: '$H'"; "${COMPOSE[@]}" -p "$PROJECT" logs --tail 40; exit 1; }
+
+echo "== dashboard"
+[ "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)" = 200 ] && ok "dashboard / is served" || bad "dashboard /"
+[ "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/alerts)" = 200 ] && ok "client route /alerts is served (SPA fallback)" || bad "/alerts"
+S="$(curl -s localhost:3000/api/session)"
+echo "$S" | grep -q '"login_required":false' && ok "dashboard login off by default" || bad "session: $S"
+
+echo "== demo seed"
+N="$(curl -s localhost:3000/api/employees | json 'len(d)')"
+[ "$N" = 50 ] && ok "50 seeded employees" || bad "employees: $N"
+T="$(curl -s localhost:3000/api/ai-tools | json 'sum(1 for t in d if t["in_catalog"])')"
+[ "$T" -ge 100 ] && ok "AI tool catalog: $T tools" || bad "catalog: $T"
+[ "$(curl -s localhost:3000/api/overview | json 'd["open_alerts"] > 0')" = True ] && ok "seeded alerts are open" || bad "no open alerts"
+
+echo "== a sensor's round trip (register → heartbeat → policy → events)"
+REG="$(curl -s -X POST localhost:3000/api/agents/register -H 'Content-Type: application/json' \
+  -d @contract/examples/register-request.agent.json)"
+AID="$(echo "$REG" | json 'd["agent_id"]')"; TOK="$(echo "$REG" | json 'd["token"]')"
+[ -n "$TOK" ] && ok "register: agent $AID" || bad "register: $REG"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "localhost:3000/api/agents/$AID/heartbeat" \
+  -H "Authorization: Bearer $TOK" -d @contract/examples/heartbeat-request.json)" = 200 ] && ok "heartbeat" || bad "heartbeat"
+DOMAINS="$(curl -s "localhost:3000/api/agents/$AID/policy" -H "Authorization: Bearer $TOK" | json 'len(d["ai_tool_domains"])')"
+[ "$DOMAINS" -ge 100 ] && ok "policy pull: $DOMAINS tools in ai_tool_domains" || bad "policy: $DOMAINS"
+BATCH="$(python3 - "$AID" <<'EOF'
+import datetime, json, sys, uuid
+b = json.load(open("contract/examples/events-batch-request.json"))
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+for e in b:
+    e.update(event_id=str(uuid.uuid4()), agent_id=sys.argv[1], occurred_at=now)
+print(json.dumps(b))
+EOF
+)"
+R="$(curl -s -X POST localhost:3000/api/events -H "Authorization: Bearer $TOK" -d "$BATCH")"
+[ "$(echo "$R" | json 'd["accepted"]')" = 5 ] && ok "contract batch: 5 accepted" || bad "events: $R"
+SEV="$(curl -s "localhost:3000/api/events?q=FIN-LAPTOP-07&limit=10" | json '",".join(sorted(e["severity"] for e in d["items"]))')"
+[ "$SEV" = "high,high,high,high,medium" ] && ok "scored as the contract expects ($SEV)" || bad "severities: $SEV"
+curl -s localhost:3000/api/export/events.csv | head -c 3 | od -An -tx1 | grep -q 'ef bb bf' && ok "CSV export (UTF-8 BOM)" || bad "CSV"
+
+echo "== nothing leaks in the logs"
+if "${COMPOSE[@]}" -p "$PROJECT" logs server 2>&1 | grep -qE "$TOK|GR16 0110|4111 ?1111"; then
+  bad "server log contains a token or a test value"
+else
+  ok "server log has no token or test values"
+fi
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]
