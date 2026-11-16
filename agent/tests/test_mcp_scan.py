@@ -48,7 +48,7 @@ STDIO_CONFIG = {
 
 def test_claude_desktop_stdio_server():
     result = parse_config("Claude Desktop", STDIO_CONFIG)
-    assert result == [McpServer("Claude Desktop", "fs", "stdio", "npx")]
+    assert result == [McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=None, has_secret=True)]
 
 
 def test_args_and_env_never_kept():
@@ -164,13 +164,13 @@ def test_mcp_event_shape():
     assert event["redacted_snippet"] is None
     assert event["content_hash"] is None
     assert event["policy_version"] == 1
-    assert set(event["mcp"].keys()) == {"client", "name", "transport", "target"}
-    assert event["mcp"] == {
-        "client": "Claude Desktop",
-        "name": "fs",
-        "transport": "stdio",
-        "target": "npx",
-    }
+    assert set(event["mcp"].keys()) <= {"client", "name", "transport", "target", "allowed", "has_secret"}
+    assert event["mcp"]["client"] == "Claude Desktop"
+    assert event["mcp"]["name"] == "fs"
+    assert event["mcp"]["transport"] == "stdio"
+    assert event["mcp"]["target"] == "npx"
+    assert event["mcp"]["has_secret"] is False
+    assert "allowed" not in event["mcp"]
 
 
 def test_command_with_arguments_has_empty_target():

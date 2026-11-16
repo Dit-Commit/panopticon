@@ -567,7 +567,9 @@ def test_scanner_tick_survives_errors(tmp_path: Path, caplog: pytest.LogCaptureF
         )
 
     assert len(mcp_watch.calls) == 1
-    assert mcp_watch.calls[0] == [McpServer("Claude Desktop", "fs", "stdio", "npx")]
+    assert mcp_watch.calls[0] == [
+        McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=False, has_secret=False)
+    ]
     assert any("RuntimeError" in r.getMessage() for r in caplog.records)
     assert all("SECRET" not in r.getMessage() for r in caplog.records)
 
@@ -636,9 +638,9 @@ def test_code_dirs_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_send_mcp_events_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A84 / T22b: --send-mcp-events defaults to False and is True when passed.
+    # A98 / T24 (was A84 / T22b): sending MCP events defaults to True and --send-mcp-events is True.
     _isolate_home(tmp_path, monkeypatch)
-    assert parse_args([]).send_mcp_events is False
+    assert parse_args([]).send_mcp_events is True
     assert parse_args(["--send-mcp-events"]).send_mcp_events is True
 
 
