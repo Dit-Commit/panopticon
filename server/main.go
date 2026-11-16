@@ -11,6 +11,7 @@ import (
 	_ "time/tzdata" // Europe/Athens for "today" and chart buckets, without relying on the image
 
 	"github.com/Dit-Commit/panopticon/server/internal/api"
+	"github.com/Dit-Commit/panopticon/server/internal/auth"
 	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
 	"github.com/Dit-Commit/panopticon/server/internal/db"
 	"github.com/Dit-Commit/panopticon/server/internal/jobs"
@@ -80,6 +81,26 @@ func main() {
 		a.Webhook = &webhook.Sender{URL: u, Secret: os.Getenv("ALERT_WEBHOOK_SECRET"), HashKey: hk}
 		log.Print("alert webhook: on") // never log the URL: it is often the secret
 	}
+	// Dashboard login (D4): off unless DASHBOARD_LOGIN=on, so the dashboard keeps working until
+	// its login page exists.
+	switch os.Getenv("DASHBOARD_LOGIN") {
+	case "", "off":
+	case "on":
+		users, err := auth.ParseUsers(os.Getenv("DASHBOARD_USERS"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		a.Auth = auth.New(users)
+		log.Printf("dashboard login: on (%d users), employees shown as pseudonyms", len(users))
+	default:
+		log.Fatal("DASHBOARD_LOGIN must be on or off")
+	}
+	// Silent sensors, every minute; their alerts go to the webhook like ingest's.
+	go jobs.EveryMinute(ctx, pool, func(alerts []webhook.Alert) {
+		if a.Webhook != nil {
+			a.Webhook.Send(alerts)
+		}
+	})
 
 	log.Printf("listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, a.Routes()))

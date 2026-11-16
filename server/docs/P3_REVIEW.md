@@ -234,3 +234,139 @@ the alert id plus an HTTP status or an error type. Startup logs only `alert webh
   `cp .env.example .env` and edit.
 - **D4:** confirm or replace the `emp-xxxx` pseudonym (section 4).
 - **README (P4):** `.env` setup, the open-alerts-are-kept retention rule, and the webhook format.
+
+---
+
+# Part 2 (Mon 16 Nov, evening): branch `server/p3-tools-and-catalog`
+
+Every item went **contract first** (schema + example + `validate.py`, a row in `contract/README.md`),
+then the server, with tests. Contract JSON that is hand-formatted was edited as text, so each diff
+shows only the change.
+
+| Item | Contract | Server | Migration | Tests |
+|---|---|---|---|---|
+| Computed tool rating | `49abafd` | `70cd077` | 004 | `TestRateTool`, `TestAIToolsListAndUpdate`, `TestCatalogRatingsMatchAttributes` |
+| 104-tool catalog | none | `fcd0665` | 005 | `TestCatalogDomainsDontOverlap` |
+| `account` | `a44c69c` | `8f13b32` | 006 | `TestAccountToolPoints`, `TestAccountScoringFilterAndBreakdown` |
+| Shadow AI | `95d726a` | `86ad4de` | none | `TestAIToolsListShadowAI` |
+| Silent sensors | `dba6949` | `9cc3c6a` | 007 | `TestSilentSensors` |
+| Login, pseudonyms, reveal (D4) | `614d57b` | (this commit) | none | `tests/auth_test.go` |
+
+## 5. Tool rating computed from attributes
+
+**Decision.** `ai_tools` gets `trains_on_data`, `data_region` (`eea`/`us`/`cn`/`other`) and
+`retention_days`. `scoring.RateTool`: trains on your data +15, outside the EEA +10, retention
+over 30 days +5; 0 = low, 5–15 = medium, 20+ = high. `rating_reasons` lists each attribute that
+added points. **`risk_rating` is no longer settable**: the PATCH takes the attributes.
+
+- **Unknown counts as the risky answer** (null → the points). The doc only says this for
+  retention; we applied it to all three, like an unknown tool scoring as high risk.
+- Sanctioning doesn't change the rating; it makes the tool's points 0, as before.
+- The stored `risk_rating` column is recomputed on every PATCH (ingest scores with it), and the
+  API recomputes it on every read, so the rating and its reasons can't disagree.
+- The 7 original tools got attribute values that **reproduce the ratings agreed on Sun 15**, so
+  no score changed. They are first-pass assumptions; review them on the AI tools page.
+
+**Breaking for the dashboard:** the AI tools page's rating dropdown sends `risk_rating`, which
+now gets a 400. Steve: replace it with the three attribute fields and show `rating_reasons`.
+
+## 6. Catalog of 104 tools
+
+**Decision.** Migration 005 adds 97 tools: chat assistants, developer APIs (`api.openai.com`,
+`api.anthropic.com`, …), coding, writing, research, meetings, slides, media, audio.
+
+- **Only AI-specific hostnames.** Every domain goes into each sensor's `ai_tool_domains`, so the
+  agent's proxy watches it. Tools whose AI sits inside a general app (Notion, Canva, Grammarly,
+  Replit) are left out, so the proxy never intercepts the whole app. They show up as shadow AI
+  when a sensor names them.
+- **Attributes unreviewed:** `trains_on_data` and `retention_days` are NULL. `data_region` is set
+  only for clear cases (`cn` for Chinese vendors, `eea` for EU vendors). So every new tool rates
+  **high**: the same 30 tool points an unknown tool already scored, so no event score changes.
+- Only Microsoft Copilot is sanctioned.
+- A generator checked, and `TestCatalogDomainsDontOverlap` keeps checking, that no domain repeats
+  or nests inside another tool's. It caught `api.perplexity.ai` under `perplexity.ai`.
+
+**Agent team:** `ai_tool_domains` grows from 9 to about 110 hostnames.
+
+## 7. `account` on events
+
+**Decision.** An optional `account` (`corporate`/`personal`/`anonymous`/`unknown`, or null) on
+events. Scoring per the doc replaces the tool's points: corporate 0, personal max(tool, 20),
+anonymous 30; unknown or absent keeps the tool's points. `?account=` filters events, CSV and the
+breakdown, and `by=account` breaks down by it (events without an account are left out).
+
+- Example: an IBAN pasted into sanctioned Copilot scores 35 (medium), but 55 (high, so it
+  alerts) from a personal account.
+- **Not done:** the policy's `accounts` block (`require_corporate`, `company_email_domains`, …):
+  that's sensor behaviour for the agent and extension teams.
+
+## 8. Shadow AI in the inventory
+
+**Decision.** `GET /api/ai-tools` also lists tools that sensors reported but that match no catalog
+tool **by name or by domain** (the same rule scoring uses), with `in_catalog: false`, the domains
+seen, all attributes unknown (so high), and usage counts. They can't be PATCHed (404).
+
+**Follow-up if wanted:** `POST /api/ai-tools` to add a shadow tool to the catalog (not in the contract).
+
+## 9. Silent sensors
+
+**Decision.** Every minute (`jobs.EveryMinute`):
+- an **extension** quiet for 10 min while the **same employee's** desktop agent heartbeated in the
+  last 5 min, or
+- an **EDR sensor** quiet for 10 min while the desktop agent **on the same host** is online
+
+gets one server-side `sensor_silent` event (base 50 → a high alert, posted to the webhook too).
+The event's `agent_id` and `source` are the silent sensor's.
+
+- **One event per silence:** `agents.silent_since` is set when it's reported and cleared by the
+  sensor's next heartbeat or events. A long silence doesn't create an event a minute.
+- An idle extension on a laptop whose agent is also offline isn't reported (the laptop is
+  probably off).
+- Sensors can't send `sensor_silent` (rejected at ingest). Dashboard filters accept it.
+- The demo seed has only desktop agents, so the seed never triggers it.
+
+## 10. Dashboard login, pseudonyms and reveal (D4)
+
+**Decision.** The architecture doc's proposal, behind **`DASHBOARD_LOGIN` (off by default)** so
+today's dashboard keeps working until it has a login page.
+
+- Users in `.env`: `DASHBOARD_USERS='name:role:bcrypt-hash,…'` (single quotes: compose expands `$`).
+  `go run ./cmd/hashpw` makes a hash. `.env.example` has two **public demo accounts**
+  (`analyst`/`analyst-demo`, `reviewer`/`reviewer-demo`). Change them for anything real.
+  **New dependency: `golang.org/x/crypto`** (bcrypt).
+- `POST /api/login` → `panopticon_session` cookie: HttpOnly, SameSite=Strict, Path `/api`, 12 h,
+  Secure only over HTTPS (the demo is plain HTTP). `POST /api/logout`. `GET /api/session` says
+  whether login is on and who is signed in. The dashboard should call it first.
+- Every dashboard route needs the cookie (401). Health, login and the sensor API don't.
+- **Pseudonyms everywhere, for both roles:** stored events (`employee_name`), alerts, endpoints,
+  employees (`name` = `emp-xxxx`, `email`/`os_username` null), employee detail, CSV, breakdown by
+  employee. **Name search is off** while pseudonyms are on (events `q` no longer matches names;
+  employees `q` matches the pseudonym only), because a name search would tell who is who.
+- `POST /api/employees/{id}/reveal`: reviewers only (403 for analysts). Each reveal is logged as
+  `reveal: reviewer "<user>" revealed employee <id> (<pseudonym>)`, never with the name.
+- With login on, `reviewed_by` on alerts is the signed-in user; the body can't claim someone else.
+
+**Security details reviewers should check.**
+- Sessions are random 32-byte tokens kept **in memory**: a restart signs everyone out. The session
+  secret is **not** derived from `HASH_KEY`, because every sensor receives `HASH_KEY` at register
+  and could then forge sessions.
+- Wrong password and unknown user give the same 401 and take the same time (bcrypt against a
+  dummy hash).
+- 5 failed attempts per username, then one per 12 s (429). Unknown usernames are counted too, so
+  a 429 doesn't reveal which usernames exist. The map is pruned so random usernames can't grow it
+  without bound.
+- Not covered: hostnames (`FIN-LAPTOP-07`) and masked snippets can still hint at who someone is.
+
+**Needs Steve:** a login page, 401 handling, and a Reveal button for reviewers. Until then keep
+`DASHBOARD_LOGIN=off`.
+
+## How part 2 was checked
+
+- **104 tests**, all passing, also with `-race`.
+- Mutation checks, each failing its test: shadow AI without the domain rule; silent sensors
+  without the "already reported" check; stored events without pseudonyms; event search still
+  matching names.
+- Live container with `DASHBOARD_LOGIN=on` (temporary `.env`, removed after): 401 without a
+  cookie; the demo reviewer signs in through nginx on :3000 (so the bcrypt hashes survive
+  compose); employees show as `emp-xxxx` with null email; reveal returns the name and writes the
+  audit line. With login off again, the dashboard page sweep is clean.

@@ -154,6 +154,10 @@
             "target": { "description": "stdio: the command's file name (\"npx\"); empty when the command holds arguments. http/sse: the URL host only.", "type": "string", "maxLength": 253 }
           }
         },
+        "account": {
+          "description": "Optional. Leave it out (or null) when the sensor doesn't check accounts. Scoring: corporate replaces the tool's risk with 0, personal with max(tool risk, 20), anonymous with 30; unknown or absent keeps the tool's risk.",
+          "oneOf": [{ "$ref": "common.schema.json#/$defs/account" }, { "type": "null" }]
+        },
         "local_ai": {
           "description": "Only for event_type local_ai_exposed.",
           "type": "object",

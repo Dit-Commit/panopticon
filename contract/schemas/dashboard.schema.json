@@ -389,7 +389,7 @@
       }
     },
     "breakdown": {
-      "description": "GET /api/analytics/breakdown?by=ai_tool|department|dlp_category|employee|action_taken. Sorted by count, highest first.",
+      "description": "GET /api/analytics/breakdown?by=ai_tool|department|dlp_category|employee|action_taken|account. Sorted by count, highest first.",
       "type": "object",
       "required": [
         "by",
@@ -404,7 +404,8 @@
             "department",
             "dlp_category",
             "employee",
-            "action_taken"
+            "action_taken",
+            "account"
           ]
         },
         "from": {
@@ -460,14 +461,21 @@
           "type": "string"
         },
         "email": {
-          "type": "string",
-          "format": "email"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "null when pseudonymized."
         },
         "department": {
           "type": "string"
         },
         "os_username": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "null when pseudonymized."
         },
         "risk_score": {
           "type": "integer",
@@ -488,7 +496,8 @@
             }
           ]
         }
-      }
+      },
+      "description": "With dashboard login on (DASHBOARD_LOGIN=on, decision D4), name is the employee's pseudonym (emp- + 4 hex of an HMAC of the id), and email and os_username are null; POST /api/employees/{id}/reveal gives a reviewer the real values."
     },
     "employee_detail": {
       "allOf": [
@@ -635,7 +644,7 @@
       }
     },
     "ai_tool": {
-      "description": "One row of the AI tool inventory. GET /api/ai-tools.",
+      "description": "One row of the AI tool inventory. GET /api/ai-tools. risk_rating is computed by the server from trains_on_data, data_region and retention_days (rating_reasons says why): trains on your data +15, data stored outside the EEA +10, retention over 30 days +5. A null attribute is unknown and counts as the risky answer. 0 points is low, 5-15 medium, 20 or more high. A sanctioned tool still shows its rating, but adds no tool risk to an event's score. Tools seen in events but not in the catalog (shadow AI) are listed too, with in_catalog false: they have no attributes yet, so they rate high, like the 30 tool points their events already score. They can't be PATCHed until someone adds them to the catalog.",
       "type": "object",
       "required": [
         "name",
@@ -644,7 +653,12 @@
         "sanctioned",
         "first_seen",
         "events_30d",
-        "users_30d"
+        "users_30d",
+        "trains_on_data",
+        "data_region",
+        "retention_days",
+        "rating_reasons",
+        "in_catalog"
       ],
       "properties": {
         "name": {
@@ -679,18 +693,52 @@
         "users_30d": {
           "type": "integer",
           "minimum": 0
+        },
+        "trains_on_data": {
+          "description": "Does the vendor train on what users send (default settings of the plan employees use)? null = unknown.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "data_region": {
+          "description": "Where the vendor stores prompts. eea counts as inside the EEA; null = unknown.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/data_region"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retention_days": {
+          "description": "How long the vendor keeps prompts, in days. null = unknown.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "rating_reasons": {
+          "description": "Why the tool got its rating: one item per attribute that added points. Empty for a low (0-point) tool.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rating_reason"
+          }
+        },
+        "in_catalog": {
+          "description": "false: a tool a sensor reported that matches no catalog tool by name or domain (shadow AI). domains are the ones seen in its events.",
+          "type": "boolean"
         }
       }
     },
     "ai_tool_update_request": {
-      "description": "PATCH /api/ai-tools/{name}. Changing either field bumps the policy version so sensors re-pull.",
+      "description": "PATCH /api/ai-tools/{name}. Any change bumps the policy version so sensors re-pull. risk_rating is not settable: the server computes it from the three attributes (send null to mark one unknown).",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
-        "risk_rating": {
-          "$ref": "common.schema.json#/$defs/risk_rating"
-        },
         "sanctioned": {
           "type": "boolean"
         },
@@ -700,6 +748,30 @@
           "items": {
             "$ref": "common.schema.json#/$defs/domain"
           }
+        },
+        "trains_on_data": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "data_region": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/data_region"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retention_days": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 36500
         }
       }
     },
@@ -744,6 +816,117 @@
           ]
         },
         "version": {
+          "type": "string"
+        }
+      }
+    },
+    "data_region": {
+      "enum": [
+        "eea",
+        "us",
+        "cn",
+        "other"
+      ]
+    },
+    "rating_reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "points"
+      ],
+      "properties": {
+        "reason": {
+          "enum": [
+            "trains_on_data",
+            "trains_on_data_unknown",
+            "outside_eea",
+            "region_unknown",
+            "retention_over_30_days",
+            "retention_unknown"
+          ]
+        },
+        "points": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "login_request": {
+      "description": "POST /api/login. Users and bcrypt password hashes come from the server's .env (DASHBOARD_USERS).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "username",
+        "password"
+      ],
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "password": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    "session": {
+      "description": "GET /api/session and POST /api/login. login_required false: the server runs without dashboard login (demo default) and username/role are null. Otherwise the signed-in user.",
+      "type": "object",
+      "required": [
+        "login_required",
+        "username",
+        "role"
+      ],
+      "properties": {
+        "login_required": {
+          "type": "boolean"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "oneOf": [
+            {
+              "enum": [
+                "analyst",
+                "reviewer"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "analyst: sees pseudonyms. reviewer: also may reveal an employee (logged)."
+        }
+      }
+    },
+    "employee_reveal": {
+      "description": "POST /api/employees/{id}/reveal (reviewers only). Every reveal is written to the server log with who and when.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "email",
+        "os_username"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "os_username": {
           "type": "string"
         }
       }

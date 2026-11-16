@@ -9,6 +9,7 @@ import (
 
 	"github.com/Dit-Commit/panopticon/server/internal/contract"
 	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
+	"github.com/Dit-Commit/panopticon/server/internal/privacy"
 )
 
 // analyticsRange reads from/to for the charts: from defaults to 7 days ago, to to now.
@@ -149,11 +150,12 @@ var breakdownSQL = map[string]struct{ key, label, join, notNull string }{
 	"department":   {"emp.department", "emp.department", "", "emp.department IS NOT NULL"},
 	"employee":     {"e.employee_id::text", "emp.name", "", "e.employee_id IS NOT NULL"},
 	"action_taken": {"e.action_taken", "e.action_taken", "", "TRUE"},
+	"account":      {"e.account", "e.account", "", "e.account IS NOT NULL"},
 	// one row per (event, category): count(DISTINCT) counts events, not matches
 	"dlp_category": {"m->>'category'", "m->>'category'", " CROSS JOIN LATERAL jsonb_array_elements(e.dlp_matches) m", "TRUE"},
 }
 
-// Breakdown is GET /api/analytics/breakdown?by=&from=&to=&event_type=&sanctioned=&severity=&limit=.
+// Breakdown is GET /api/analytics/breakdown?by=&from=&to=&event_type=&sanctioned=&severity=&account=&limit=.
 // The brief's question "which teams sent client data to unapproved AI tools this week?" is
 // ?by=department&event_type=dlp_match&sanctioned=false&from=<Monday 00:00 Athens>.
 func (a *API) Breakdown(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +163,7 @@ func (a *API) Breakdown(w http.ResponseWriter, r *http.Request) {
 	by := q.Get("by")
 	dim, ok := breakdownSQL[by]
 	if !ok {
-		writeError(w, http.StatusBadRequest, "by must be ai_tool, department, dlp_category, employee or action_taken")
+		writeError(w, http.StatusBadRequest, "by must be ai_tool, department, dlp_category, employee, action_taken or account")
 		return
 	}
 	from, to, err := analyticsRange(r, time.Now())
@@ -176,7 +178,7 @@ func (a *API) Breakdown(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reuse the event filter for event_type, sanctioned and severity; from/to come from above.
 	sub := map[string][]string{}
-	for _, k := range []string{"event_type", "sanctioned", "severity"} {
+	for _, k := range []string{"event_type", "sanctioned", "severity", "account"} {
 		if v := q.Get(k); v != "" {
 			sub[k] = []string{v}
 		}
@@ -206,6 +208,9 @@ func (a *API) Breakdown(w http.ResponseWriter, r *http.Request) {
 			log.Printf("breakdown: scan: %v", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
+		}
+		if by == "employee" && a.pseudonymous(r.Context()) {
+			it.Label = privacy.Pseudonym(a.HashKey, it.Key)
 		}
 		resp.Items = append(resp.Items, it)
 	}

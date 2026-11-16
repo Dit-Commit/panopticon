@@ -34,6 +34,7 @@ type Event struct {
 	ProcessChain    []string       `json:"process_chain"`
 	Evidence        []EvidenceItem `json:"evidence"`
 	LocalAI         *LocalAI       `json:"local_ai"`
+	Account         *string        `json:"account"` // optional; nil = not reported
 
 	Occurred time.Time `json:"-"` // parsed OccurredAt, set by ParseEvent
 }
@@ -73,13 +74,14 @@ var (
 	actions       = set("logged", "warned", "redacted", "blocked")
 	dlpCategories = set("iban", "credit_card", "afm", "amka", "api_key", "email", "source_code")
 	detectors     = set("agent_loop", "lineage", "taint", "canary", "model_load")
+	accounts      = set("corporate", "personal", "anonymous", "unknown")
 )
 
 // MaxFuture: an occurred_at further ahead than this is a broken clock (architecture doc, ingest).
 const MaxFuture = 24 * time.Hour
 
 // Keys the schema lets be null. Every other key, when present, must not be null.
-var nullable = set("ai_tool", "domain", "process", "redacted_snippet", "content_hash")
+var nullable = set("ai_tool", "domain", "process", "redacted_snippet", "content_hash", "account")
 
 func set(items ...string) map[string]bool {
 	m := make(map[string]bool, len(items))
@@ -135,6 +137,8 @@ func ParseEvent(raw json.RawMessage, now time.Time) (*Event, error) {
 		return nil, errors.New("action_taken is missing or unknown")
 	case e.PolicyVersion == nil || *e.PolicyVersion < 1:
 		return nil, errors.New("policy_version must be an integer >= 1")
+	case e.Account != nil && !accounts[*e.Account]:
+		return nil, errors.New("account must be corporate, personal, anonymous or unknown")
 	}
 	t, err := ParseTimestamp(*e.OccurredAt)
 	if err != nil {

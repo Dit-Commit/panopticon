@@ -67,7 +67,7 @@ var (
 		"process", "action_taken", "dlp_matches", "redacted_snippet", "content_hash", "policy_version", "seq",
 		"received_at", "severity", "risk_score", "source", "employee_id", "employee_name", "department",
 		"hostname", "sanctioned", "alert_id"}
-	storedEventOptional = map[string]bool{"upload": true, "process_chain": true, "evidence": true, "local_ai": true}
+	storedEventOptional = map[string]bool{"upload": true, "process_chain": true, "evidence": true, "local_ai": true, "account": true}
 )
 
 func checkStoredEvent(t *testing.T, ev map[string]any) {
@@ -653,6 +653,11 @@ func TestAIToolsListAndUpdate(t *testing.T) {
 		FirstSeen  *string  `json:"first_seen"`
 		Events30d  int      `json:"events_30d"`
 		Users30d   int      `json:"users_30d"`
+		Region     *string  `json:"data_region"`
+		Reasons    []struct {
+			Reason string `json:"reason"`
+			Points int    `json:"points"`
+		} `json:"rating_reasons"`
 	}
 	var tools []tool
 	e.get("/api/ai-tools", &tools)
@@ -665,13 +670,28 @@ func TestAIToolsListAndUpdate(t *testing.T) {
 		t.Fatalf("tools %+v", tools)
 	}
 
+	// Copilot: no training, EEA, 30 days → low with no reasons
+	if c := byName["Microsoft Copilot"]; c.RiskRating != "low" || len(c.Reasons) != 0 {
+		t.Fatalf("Copilot %+v", c)
+	}
+
+	// Moving Copilot's data to the US and marking retention unknown: 10 + 5 = 15 → medium
 	before := e.heartbeatVersion()
 	var updated tool
-	if code := e.do("PATCH", "/api/ai-tools/Microsoft%20Copilot", "", `{"sanctioned":false,"risk_rating":"medium"}`, &updated); code != http.StatusOK {
+	if code := e.do("PATCH", "/api/ai-tools/Microsoft%20Copilot", "", `{"sanctioned":false,"data_region":"us","retention_days":null}`, &updated); code != http.StatusOK {
 		t.Fatalf("patch: %d", code)
 	}
-	if updated.Sanctioned || updated.RiskRating != "medium" {
+	if updated.Sanctioned || updated.RiskRating != "medium" || len(updated.Reasons) != 2 ||
+		updated.Reasons[0].Reason != "outside_eea" || updated.Reasons[1].Reason != "retention_unknown" {
 		t.Fatalf("updated %+v", updated)
+	}
+	// ingest scores with the stored rating, so it must follow too
+	if r := e.scalar(`SELECT risk_rating FROM ai_tools WHERE name = 'Microsoft Copilot'`); r != "medium" {
+		t.Fatalf("stored risk_rating %v, want medium", r)
+	}
+	// the rating isn't settable any more
+	if code := e.do("PATCH", "/api/ai-tools/ChatGPT", "", `{"risk_rating":"low"}`, nil); code != http.StatusBadRequest {
+		t.Errorf("risk_rating in the body: %d, want 400", code)
 	}
 	if after := e.heartbeatVersion(); after <= before {
 		t.Fatalf("tool change didn't raise the policy version (%d → %d)", before, after)
@@ -783,5 +803,142 @@ func TestBreakdown(t *testing.T) {
 		if code := e.do("GET", "/api/analytics/breakdown?"+bad, "", nil, nil); code != http.StatusBadRequest {
 			t.Errorf("?%s: %d, want 400", bad, code)
 		}
+	}
+}
+
+// account changes the tool's points, and can be filtered and broken down by.
+func TestAccountScoringFilterAndBreakdown(t *testing.T) {
+	e := newDashEnv(t) // the contract batch: its ChatGPT event says account "personal"
+	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	ev := func(id, account string) map[string]any {
+		m := map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
+			"event_type": "dlp_match", "ai_tool": "Microsoft Copilot", "domain": "copilot.microsoft.com",
+			"action_taken": "logged", "policy_version": 1,
+			"dlp_matches":      []map[string]any{{"category": "iban", "count": 1}},
+			"redacted_snippet": "GR16 **** **** **** 2300 695",
+			"content_hash":     "hmac:" + strings.Repeat("ab", 32)}
+		if account != "" {
+			m["account"] = account
+		}
+		return m
+	}
+	// IBAN into sanctioned Copilot: 0 + 0 (sanctioned) + 35 = 35 medium; from a personal account the
+	// tool counts at least 20 → 55 high (alert); anonymous 30 → 65.
+	batch := []map[string]any{
+		ev("a0000000-0000-4000-8000-000000000001", ""),
+		ev("a0000000-0000-4000-8000-000000000002", "corporate"),
+		ev("a0000000-0000-4000-8000-000000000003", "personal"),
+		ev("a0000000-0000-4000-8000-000000000004", "anonymous"),
+		ev("a0000000-0000-4000-8000-000000000005", "unknown"),
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, batch, &resp); resp.Accepted != 5 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+	for id, want := range map[string]int{"…01": 35, "…02": 35, "…03": 55, "…04": 65, "…05": 35} {
+		full := "a0000000-0000-4000-8000-0000000000" + id[len(id)-2:]
+		if got := e.scalar(`SELECT risk_score FROM events WHERE event_id = $1`, full); got != int16(want) {
+			t.Errorf("%s: risk %v, want %d", full, got, want)
+		}
+	}
+	if acc := e.scalar(`SELECT coalesce(account, 'NULL') FROM events WHERE event_id = 'a0000000-0000-4000-8000-000000000001'`); acc != "NULL" {
+		t.Errorf("no account sent → stored %v, want NULL", acc)
+	}
+
+	var page pageOfEvents
+	e.get("/api/events?account=personal", &page)
+	if len(page.Items) != 2 { // the contract's ChatGPT event + …03
+		t.Fatalf("?account=personal: %d events, want 2", len(page.Items))
+	}
+	for _, it := range page.Items {
+		if it["account"] != "personal" {
+			t.Errorf("filtered event has account %v", it["account"])
+		}
+	}
+	if code := e.do("GET", "/api/events?account=work", "", nil, nil); code != http.StatusBadRequest {
+		t.Errorf("bad account filter: %d, want 400", code)
+	}
+
+	var br struct {
+		Items []struct {
+			Key   string `json:"key"`
+			Count int    `json:"count"`
+		} `json:"items"`
+	}
+	e.get("/api/analytics/breakdown?by=account", &br)
+	got := map[string]int{}
+	for _, it := range br.Items {
+		got[it.Key] = it.Count
+	}
+	if got["personal"] != 2 || got["corporate"] != 1 || got["anonymous"] != 1 || got["unknown"] != 1 || len(got) != 4 {
+		t.Errorf("by=account %v (events without an account are left out)", got)
+	}
+	e.get("/api/analytics/breakdown?by=ai_tool&account=anonymous", &br)
+	if len(br.Items) != 1 || br.Items[0].Key != "Microsoft Copilot" || br.Items[0].Count != 1 {
+		t.Errorf("breakdown filtered by account: %+v", br.Items)
+	}
+}
+
+// Tools a sensor reports that match no catalog tool (by name or domain) show up as shadow AI.
+func TestAIToolsListShadowAI(t *testing.T) {
+	e := newDashEnv(t)
+	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	access := func(id, tool, domain string) map[string]any {
+		return map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
+			"event_type": "ai_access", "ai_tool": tool, "domain": domain, "action_taken": "logged", "policy_version": 1}
+	}
+	batch := []map[string]any{
+		access("b0000000-0000-4000-8000-000000000001", "Notion AI", "notion.so"),
+		access("b0000000-0000-4000-8000-000000000002", "Notion AI", "www.notion.so"),
+		// a different name, but a catalog domain: that's ChatGPT, not shadow AI
+		access("b0000000-0000-4000-8000-000000000003", "ChatGPT Team", "chatgpt.com"),
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, batch, &resp); resp.Accepted != 3 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+
+	code, body := request(t, e.srv, "GET", "/api/ai-tools", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list: %d", code)
+	}
+	var rows []map[string]any
+	json.Unmarshal(body, &rows)
+	var shadow []map[string]any
+	inCatalog := 0
+	for _, r := range rows {
+		if r["in_catalog"] == false {
+			shadow = append(shadow, r)
+		} else if r["in_catalog"] == true {
+			inCatalog++
+		}
+	}
+	var catalogSize int64
+	e.pool.QueryRow(context.Background(), `SELECT count(*) FROM ai_tools`).Scan(&catalogSize)
+	if int64(inCatalog) != catalogSize {
+		t.Errorf("%d catalog rows, want %d", inCatalog, catalogSize)
+	}
+	if len(shadow) != 1 || shadow[0]["name"] != "Notion AI" || shadow[0]["risk_rating"] != "high" ||
+		shadow[0]["events_30d"] != float64(2) || shadow[0]["sanctioned"] != false {
+		t.Fatalf("shadow rows %v (the contract batch's tools are all in the catalog by name or domain)", shadow)
+	}
+	if d := shadow[0]["domains"].([]any); len(d) != 2 {
+		t.Errorf("shadow domains %v, want both seen", d)
+	}
+	raw, _ := json.Marshal(shadow[0])
+	sameKeysItem(t, "shadow tool", raw, "ai-tools.json")
+	if code := e.do("PATCH", "/api/ai-tools/Notion%20AI", "", `{"sanctioned":true}`, nil); code != http.StatusNotFound {
+		t.Errorf("PATCH a shadow tool: %d, want 404 (not in the catalog)", code)
+	}
+}
+
+// sameKeysItem: an object has exactly the keys of the first item of a contract example list.
+func sameKeysItem(t *testing.T, what string, body []byte, example string) {
+	t.Helper()
+	var list []json.RawMessage
+	json.Unmarshal([]byte(contractExample(t, example)), &list)
+	got, want := keysOf(t, body), keysOf(t, list[0])
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("%s keys %v, contract %v", what, got, want)
 	}
 }

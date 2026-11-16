@@ -98,7 +98,7 @@ func (a *API) IngestEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// Touch: the sensor is alive, and the employee's risk may have changed.
-		if _, err := tx.Exec(ctx, `UPDATE agents SET last_seen = now() WHERE id = $1`, s.ID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE agents SET last_seen = now(), silent_since = NULL WHERE id = $1`, s.ID); err != nil {
 			return err
 		}
 		if resp.Accepted > 0 && s.EmployeeID != nil {
@@ -146,7 +146,8 @@ func insertEvent(ctx context.Context, tx pgx.Tx, e *contract.Event, employeeID *
 	for _, m := range e.DLPMatches {
 		cats = append(cats, m.Category)
 	}
-	risk, severity := scoring.Score(*e.EventType, scoring.ToolPoints(scoring.Lookup(tools, e.AITool, e.Domain)), cats)
+	toolPoints := scoring.AccountToolPoints(deref(e.Account), scoring.ToolPoints(scoring.Lookup(tools, e.AITool, e.Domain)))
+	risk, severity := scoring.Score(*e.EventType, toolPoints, cats)
 
 	matches := e.DLPMatches
 	if matches == nil {
@@ -175,13 +176,13 @@ func insertEvent(ctx context.Context, tx pgx.Tx, e *contract.Event, employeeID *
 	err = tx.QueryRow(ctx, `
 		INSERT INTO events (event_id, agent_id, employee_id, occurred_at, event_type, ai_tool, domain,
 		                    process, action_taken, dlp_matches, redacted_snippet, content_hash,
-		                    policy_version, upload, local_ai, process_chain, evidence, severity, risk_score)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+		                    policy_version, upload, local_ai, process_chain, evidence, severity, risk_score, account)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 		ON CONFLICT (event_id) DO NOTHING
 		RETURNING event_id::text`,
 		*e.EventID, *e.AgentID, employeeID, e.Occurred, *e.EventType, e.AITool, e.Domain,
 		e.Process, *e.ActionTaken, json.RawMessage(dlpJSON), e.RedactedSnippet, e.ContentHash,
-		*e.PolicyVersion, upload, localAI, e.ProcessChain, evidence, severity, risk,
+		*e.PolicyVersion, upload, localAI, e.ProcessChain, evidence, severity, risk, e.Account,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil, nil // already stored: the sensor resent it

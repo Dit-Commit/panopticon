@@ -124,6 +124,7 @@ func (a *API) endpoints(ctx context.Context, employeeID string) ([]endpoint, err
 			&e.EmployeeID, &e.EmployeeName, &lastSeen, &status, &e.Detail, &e.PolicyVersion); err != nil {
 			return nil, err
 		}
+		e.EmployeeName = a.pseudoName(ctx, e.EmployeeID, e.EmployeeName)
 		e.Status = dashboard.EndpointStatus(lastSeen, status, now)
 		if lastSeen != nil {
 			s := formatTime(*lastSeen)

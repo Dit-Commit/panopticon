@@ -21,6 +21,7 @@ var base = map[string]int{
 	"taint_flow":       40,
 	"canary_touch":     60,
 	"local_model":      10,
+	"sensor_silent":    50, // server-generated (jobs.SilentSensors): always a high alert
 }
 
 // dataWeight per DLP category. afm and amka are the doc's national_id (40), which the
@@ -64,6 +65,22 @@ func ToolPoints(t Tool) int {
 		return 20
 	default: // "high", and anything unexpected scores as high rather than low
 		return 30
+	}
+}
+
+// AccountToolPoints applies the account kind to the tool's points (architecture doc, "Company
+// accounts"): corporate 0, personal max(tool, 20), anonymous 30. unknown or not reported (""):
+// the tool's own points.
+func AccountToolPoints(account string, toolPoints int) int {
+	switch account {
+	case "corporate":
+		return 0
+	case "personal":
+		return max(toolPoints, 20)
+	case "anonymous":
+		return 30
+	default:
+		return toolPoints
 	}
 }
 
@@ -148,4 +165,58 @@ func Lookup(tools []CatalogTool, name, domain *string) Tool {
 		}
 	}
 	return Tool{Named: true}
+}
+
+// ---------------------------------------------------------------- tool rating
+
+// ToolAttrs are a catalog tool's data facts (ai_tools columns). nil = unknown.
+type ToolAttrs struct {
+	TrainsOnData  *bool
+	DataRegion    *string // eea | us | cn | other
+	RetentionDays *int
+}
+
+// RatingReason is one attribute that added points (contract dashboard.schema.json#/$defs/rating_reason).
+type RatingReason struct {
+	Reason string `json:"reason"`
+	Points int    `json:"points"`
+}
+
+// RateTool computes a tool's risk rating from its attributes (architecture doc, "tool ratings"):
+// trains on your data +15, stored outside the EEA +10, retention over 30 days +5. Unknown counts
+// as the risky answer (decided Mon 16 Nov, like an unknown tool scoring as high risk).
+// 0 points = low, 5-15 = medium, 20+ = high. Sanctioning doesn't change the rating; it makes
+// ToolPoints 0.
+func RateTool(a ToolAttrs) (string, []RatingReason) {
+	reasons := []RatingReason{}
+	switch {
+	case a.TrainsOnData == nil:
+		reasons = append(reasons, RatingReason{"trains_on_data_unknown", 15})
+	case *a.TrainsOnData:
+		reasons = append(reasons, RatingReason{"trains_on_data", 15})
+	}
+	switch {
+	case a.DataRegion == nil:
+		reasons = append(reasons, RatingReason{"region_unknown", 10})
+	case *a.DataRegion != "eea":
+		reasons = append(reasons, RatingReason{"outside_eea", 10})
+	}
+	switch {
+	case a.RetentionDays == nil:
+		reasons = append(reasons, RatingReason{"retention_unknown", 5})
+	case *a.RetentionDays > 30:
+		reasons = append(reasons, RatingReason{"retention_over_30_days", 5})
+	}
+	points := 0
+	for _, r := range reasons {
+		points += r.Points
+	}
+	switch {
+	case points == 0:
+		return "low", reasons
+	case points < 20:
+		return "medium", reasons
+	default:
+		return "high", reasons
+	}
 }

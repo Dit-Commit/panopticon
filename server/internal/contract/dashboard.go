@@ -13,15 +13,17 @@ var (
 	policyModes = set("monitor", "warn", "redact", "block")
 	failModes   = set("open", "closed")
 	alertStates = set("new", "reviewed", "dismissed")
-	riskRatings = set("low", "medium", "high")
 )
 
-func IsEventType(s string) bool   { return eventTypes[s] }
+// IsEventType: every stored event type, for dashboard filters. Includes the server-only
+// sensor_silent, which ParseEvent rejects from sensors.
+func IsEventType(s string) bool   { return eventTypes[s] || s == "sensor_silent" }
 func IsAction(s string) bool      { return actions[s] }
 func IsDLPCategory(s string) bool { return dlpCategories[s] }
 func IsSeverity(s string) bool    { return severities[s] }
 func IsSensorKind(s string) bool  { return sensorKinds[s] }
 func IsUUID(s string) bool        { return uuidRe.MatchString(s) }
+func IsAccount(s string) bool     { return accounts[s] }
 func IsDomain(s string) bool      { return len(s) <= 253 && domainRe.MatchString(s) }
 
 // Opt is a field that may be absent, null or set. Policy updates need all three:
@@ -182,18 +184,26 @@ func (r AlertUpdateRequest) Validate() error {
 // ---------------------------------------------------------------- AI tools
 
 // AIToolUpdateRequest is PATCH /api/ai-tools/{name} (dashboard.schema.json#/$defs/ai_tool_update_request).
+// The three attributes take null for "unknown"; risk_rating isn't settable (the server computes it).
 type AIToolUpdateRequest struct {
-	RiskRating *string   `json:"risk_rating"`
-	Sanctioned *bool     `json:"sanctioned"`
-	Domains    *[]string `json:"domains"`
+	Sanctioned    *bool       `json:"sanctioned"`
+	Domains       *[]string   `json:"domains"`
+	TrainsOnData  Opt[bool]   `json:"trains_on_data"`
+	DataRegion    Opt[string] `json:"data_region"`
+	RetentionDays Opt[int]    `json:"retention_days"`
 }
 
+var dataRegions = set("eea", "us", "cn", "other")
+
 func (r AIToolUpdateRequest) Validate() error {
-	if r.RiskRating == nil && r.Sanctioned == nil && r.Domains == nil {
-		return errors.New("send at least one of risk_rating, sanctioned, domains")
+	if r.Sanctioned == nil && r.Domains == nil && !r.TrainsOnData.Set && !r.DataRegion.Set && !r.RetentionDays.Set {
+		return errors.New("send at least one of sanctioned, domains, trains_on_data, data_region, retention_days")
 	}
-	if r.RiskRating != nil && !riskRatings[*r.RiskRating] {
-		return errors.New("risk_rating must be low, medium or high")
+	if r.DataRegion.Value != nil && !dataRegions[*r.DataRegion.Value] {
+		return errors.New("data_region must be eea, us, cn, other or null")
+	}
+	if v := r.RetentionDays.Value; v != nil && (*v < 0 || *v > 36500) {
+		return errors.New("retention_days must be 0 to 36500, or null")
 	}
 	if r.Domains != nil {
 		if len(*r.Domains) == 0 {
@@ -204,6 +214,24 @@ func (r AIToolUpdateRequest) Validate() error {
 				return errors.New("domains must be lowercase hostnames")
 			}
 		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- login (D4)
+
+// LoginRequest is POST /api/login (dashboard.schema.json#/$defs/login_request).
+type LoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (r LoginRequest) Validate() error {
+	if r.Username == "" || r.Password == "" {
+		return errors.New("username and password are required")
+	}
+	if utf8.RuneCountInString(r.Username) > 64 || utf8.RuneCountInString(r.Password) > 200 {
+		return errors.New("username or password too long")
 	}
 	return nil
 }
