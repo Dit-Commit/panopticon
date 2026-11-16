@@ -22,10 +22,19 @@ services:
       HASH_KEY: 9670911603250151debb67a2bb0ff78800c0ec2e831b4881e56cca199ea03c33
       SEED_DEMO: "true"
     ports:
-      - "8080:8080"
+      - "8080:8080"   # dev only (go run / curl); clients use :3000. Not published in the final compose
     depends_on:
       db:
         condition: service_healthy
+
+  # The one public address (D11): the React app, plus /api/ forwarded to server:8080.
+  # Agents, extensions and the dashboard all use http://<host>:3000.
+  dashboard:
+    build: ./dashboard
+    ports:
+      - "3000:3000"
+    depends_on:
+      - server
 
 volumes:
   pgdata:
