@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Blocked by Panopticon</title>
+  <style>
+    :root { --bg: #f5f5f3; --surface: #fcfcfb; --ink: #1a1a19; --ink-2: #4a4a46; --line: rgba(11,11,11,.12); --accent: #4f46e5; --bad: #d03b3b; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #121211; --surface: #1a1a19; --ink: #f2f2ef; --ink-2: #c3c2b7; --line: rgba(255,255,255,.12); --accent: #8b85f5; } }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+    main { max-width: 520px; margin: 24px 16px; background: var(--surface); border: 1px solid var(--line); border-left: 6px solid var(--bad); border-radius: 12px; padding: 24px; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { margin: 8px 0; color: var(--ink-2); }
+    a.btn { display: inline-block; margin-top: 12px; padding: 9px 14px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; }
+    small { display: block; margin-top: 16px; color: var(--ink-2); opacity: .8; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>⊘ <span id="tool">This AI tool</span> is blocked by your company's policy</h1>
+    <p id="message">Company data must not go into this tool.</p>
+    <p id="alt" hidden>Approved alternative: <a class="btn" id="altlink" href="#">Open <span id="altname"></span></a></p>
+    <small>Panopticon · policy version <span id="version">—</span> · questions? ask your security team.</small>
+  </main>
+  <script src="blocked.js"></script>
+</body>
+</html>

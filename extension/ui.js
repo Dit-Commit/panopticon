@@ -1,0 +1,110 @@
+// ui.js — the banner the employee sees on warn, redact and block.
+//
+// Drawn inside a closed Shadow DOM, so the AI site's own CSS can't restyle or hide it and
+// the site's scripts can't read it. Same severity colours as the dashboard
+// (dashboard/src/index.css): block #d03b3b, warn #fab219, redact/info #4f46e5.
+//
+// Plain script: defines the global PanopticonUI for content.js.
+
+const PanopticonUI = (() => {
+  let host = null;
+  let root = null;
+  let hideTimer = null;
+
+  const CSS = `
+    :host { all: initial; }
+    .banner {
+      position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+      z-index: 2147483647; width: min(640px, calc(100vw - 32px));
+      box-sizing: border-box; padding: 12px 14px 12px 16px;
+      border-radius: 12px; border: 1px solid rgba(0,0,0,.12); border-left: 6px solid var(--c);
+      background: #fcfcfb; color: #1a1a19; box-shadow: 0 8px 28px rgba(0,0,0,.18);
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+      display: flex; gap: 12px; align-items: flex-start;
+    }
+    @media (prefers-color-scheme: dark) {
+      .banner { background: #1a1a19; color: #f2f2ef; border-color: rgba(255,255,255,.14); }
+      .btn { background: #232321; color: #f2f2ef; border-color: rgba(255,255,255,.18); }
+    }
+    .banner[hidden] { display: none; }
+    .icon { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--c);
+      color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 13px; }
+    .icon.warn { color: #0b0b0b; }
+    .body { flex: 1; min-width: 0; }
+    .title { font-weight: 600; margin: 0 0 2px; }
+    .text { margin: 0; opacity: .85; white-space: pre-wrap; word-break: break-word; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .btn { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+      border: 1px solid rgba(0,0,0,.15); background: #f0efeb; color: inherit; }
+    .btn.primary { background: var(--c); color: #fff; border-color: transparent; }
+    .btn.primary.warn { color: #0b0b0b; }
+    .btn:focus-visible { outline: 2px solid var(--c); outline-offset: 2px; }
+    .close { flex: none; border: 0; background: transparent; cursor: pointer; font-size: 18px; line-height: 1;
+      color: inherit; opacity: .6; padding: 0 2px; }
+    .close:hover { opacity: 1; }
+    .brand { font-size: 11px; opacity: .55; margin-top: 6px; }
+  `;
+
+  const COLOR = { block: '#d03b3b', warn: '#fab219', redact: '#4f46e5', info: '#4f46e5' };
+  const GLYPH = { block: '⊘', warn: '!', redact: '✱', info: 'i' };
+
+  function ensure() {
+    if (host && host.isConnected) return;
+    host = document.createElement('div');
+    host.id = 'panopticon-banner';
+    root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>${CSS}</style>
+      <div class="banner" role="alertdialog" aria-live="assertive" aria-labelledby="t" aria-describedby="d" hidden>
+        <div class="icon" aria-hidden="true"></div>
+        <div class="body"><p class="title" id="t"></p><p class="text" id="d"></p><div class="actions"></div>
+          <div class="brand">Panopticon · your company's AI data policy</div></div>
+        <button class="close" type="button" aria-label="Dismiss">×</button>
+      </div>`;
+    root.querySelector('.close').addEventListener('click', hide);
+    (document.body || document.documentElement).appendChild(host);
+  }
+
+  /**
+   * show({ kind: 'block'|'warn'|'redact'|'info', title, text, actions: [{ label, primary, onClick }], sticky })
+   * Non-sticky banners hide after 15 s. Escape hides too.
+   */
+  function show({ kind = 'info', title, text = '', actions = [], sticky = false }) {
+    ensure();
+    const el = root.querySelector('.banner');
+    el.style.setProperty('--c', COLOR[kind] || COLOR.info);
+    const icon = root.querySelector('.icon');
+    icon.textContent = GLYPH[kind] || GLYPH.info;
+    icon.className = `icon ${kind === 'warn' ? 'warn' : ''}`;
+    root.querySelector('#t').textContent = title;
+    root.querySelector('#d').textContent = text;
+    const box = root.querySelector('.actions');
+    box.replaceChildren();
+    for (const a of actions) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `btn ${a.primary ? 'primary' : ''} ${kind === 'warn' ? 'warn' : ''}`;
+      b.textContent = a.label;
+      b.addEventListener('click', () => {
+        hide();
+        a.onClick && a.onClick();
+      });
+      box.appendChild(b);
+    }
+    el.hidden = false;
+    clearTimeout(hideTimer);
+    if (!sticky) hideTimer = setTimeout(hide, 15_000);
+    const first = box.querySelector('button');
+    if (first) first.focus();
+  }
+
+  function hide() {
+    clearTimeout(hideTimer);
+    if (root) root.querySelector('.banner').hidden = true;
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && root && !root.querySelector('.banner').hidden) hide();
+  }, true);
+
+  return { show, hide };
+})();
