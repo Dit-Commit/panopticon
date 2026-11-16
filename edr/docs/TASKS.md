@@ -567,6 +567,8 @@ class Freezer:
 | `test_thaw_all_continues_and_clears` | state file with 3 entries, one PID reused | `SIGCONT` to the 2 that match; file emptied |
 | `test_config_values_have_sources` | `response.toml` | every value has a `source`; `freeze` defaults to `false` |
 
+**Amendment (Mon 16 evening, E113). Awaiting Marios's approval.** `test_start_time_checked_before_signal`: the reused PID's start time differs by more than `start_match_tolerance_ms` (e.g. 5 s). New row `test_start_time_match_tolerates_clock_conversion`: `/proc` start 400 ms off the ProcKey's → same process, signalled. `response.toml` gains `start_match_tolerance_ms` (value 1000, source E113).
+
 ## T39b: wire the freeze into the sensor (core; test list approved by Marios Mon 16; after T24 and T30 land)
 
 **Files:** `edr/sentinel_edr/pipeline.py` (optional `responder` hook), `edr/sentinel_edr/report.py` (`action_taken` parameter, default `logged`), `edr/sentinel_edr/detectors/taint.py` (`Flow.connector_key: ProcKey`), `edr/sentinel_edr/runner.py` (fetch the policy once after register; keep `mode`; thaw when it leaves `block`; thaw on clean shutdown), `edr/sentinel_edr/__main__.py` (`thaw` command; build the `Freezer`), `edr/demo/config/response.toml` (`freeze = true`, E74 overlay), `edr/README.md` (what freeze does and can't do; how to recover), tests in `test_pipeline.py`, `test_runner.py`, `test_main.py` (or the existing CLI test file).
