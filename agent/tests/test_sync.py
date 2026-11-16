@@ -787,3 +787,64 @@ def test_policy_interval_applies_from_first_pull(tmp_path: Path):
     clock.t = 60.0
     sync.tick()
     assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 2
+
+
+# --- T24: allowed_mcp_servers policy validation (A95) ---
+
+
+def test_policy_with_bad_allowed_list_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    # A95 / T24: allowed_mcp_servers must be null, missing, or a list of strings; "x" and [1] are refused.
+    for i, bad_value in enumerate(["x", [1]]):
+        case_dir = tmp_path / f"bad_{i}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        bad_policy = dict(POLICY_EFFECTIVE, policy_version=5, allowed_mcp_servers=bad_value)
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, bad_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            sync.tick()
+
+        assert sync.policy == POLICY_EFFECTIVE, f"accepted bad allowed_mcp_servers={bad_value!r}"
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings, f"missing warning for allowed_mcp_servers={bad_value!r}"
+
+    good_variants: list[tuple[str, Any]] = [
+        ("null", None),
+        ("missing", ...),
+        ("list", ["a"]),
+    ]
+    for label, value in good_variants:
+        case_dir = tmp_path / f"good_{label}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        good_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+        if value is ...:
+            good_policy.pop("allowed_mcp_servers", None)
+        else:
+            good_policy["allowed_mcp_servers"] = value
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, good_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        sync.tick()
+
+        assert sync.policy == good_policy, f"rejected valid allowed_mcp_servers ({label})"
