@@ -14,7 +14,9 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - T30 fix round: impl ba17134 (Hydrogen); advisor fixed 2 stale tests dafe6ac (E32a, E114 (2)); procsource+runner 39/39. Next: Claude re-review (after 01:59), T41 (/proc vs Tracee), CLI test row (E114 (4)).
 - T39a: fix round done (tests 24779a7, fix ebf5965, 14/14, advisor re-checked): **ready to land** after Marios's quiz (answers in JUDGE-QA.md "freeze responder").
 - T38 fix round: 6/9 rows c35c721; last 3 by t38-ftests2 after E116 (interfaces), running. Then t38-impl.
-- T40: worktree `panopticon-T40`, branch `edr/T40-local-llm`; tests by t40-tests (Gemini), running. T39b after T24 (done) + T30 land.
+- T40: tests c1b327b + advisor test fixes 94796bd; code e31ca63 (E117 scope/names); test_enroll + test_agent_sim 76/76 incl. real Ollama recordings. **Needs Claude review** (after 01:59), then VM acceptance (card).
+- T38 fix round: all 9 rows (c35c721 + 4a3a716); t38-impl running. Review needs Claude.
+- Recordings: removed duplicate bad `ollama-run-1..3` from `edr/recordings/` (identical copies stay in `_discarded/`); a VM sync may bring them back: check. T39b after T24 (done) + T30 land.
 - T38 fix round: rows approved, **tests not started** (Fable stopped for quota): start after 21:00 on Claude. Then fit on the hardneg batch. Gate Wed 12:00.
 - T26 evaluation: code 88c02f4 on top of T24 branch, **Claude review stopped by quota**: restart after 21:00 (prompt in .advisor/prompts/T26-review-prompt.txt).
 - T25: overlay test fixed cfb0d96; needs full suite + VM `docker compose up` acceptance (after T30).
