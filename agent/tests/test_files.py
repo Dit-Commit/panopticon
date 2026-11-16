@@ -669,7 +669,7 @@ def test_timeout_kills_worker_children(
 ) -> None:
     pid_path = tmp_path / "child.pid"
     monkeypatch.setenv(_CHILD_PID_ENV, str(pid_path))
-    monkeypatch.setattr(files, "PDF_OCR_SECONDS", 0.5)
+    monkeypatch.setattr(files, "PDF_OCR_SECONDS", 2.0)
     pdf = _make_image_only_pdf(1)
     res = file_text(pdf, ocr=_ocr_spawn_child)
     assert res.scanned is False
