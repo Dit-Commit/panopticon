@@ -317,13 +317,13 @@ class Ledger:
 
 **Quiz for Marios before merge:** why decay at all; why one alarm suffices (and what that says about the "fusion" claim); why `local_model` isn't agent evidence; what lineage would add.
 
-**Added Mon 16 (E95, E90 (4)):** the implementer also (1) adds the shared detector factory `default_detectors(config_dir)` and wires it into `run`/`replay`, (2) calls `forget` on taint and canary in the pipeline's prune and merge paths. Proposed new `test_pipeline.py` row (needs Marios's approval): `test_prune_forgets_taint_state`: a tree with a taint flow is pruned, a new tree reuses its PID with a new start time and repeats the read and connect → one flow (nothing left over).
+**Added Mon 16 (E95, E90 (4)):** the implementer also (1) adds the shared detector factory `default_detectors(config_dir)` and wires it into `run`/`replay`, (2) calls `forget` on taint and canary in the pipeline's prune and merge paths. New `test_pipeline.py` row (approved by Marios Mon 16): `test_prune_forgets_taint_state`: a tree with a taint flow is pruned, a new tree reuses its PID with a new start time and repeats the read and connect → one flow (nothing left over).
 
 ## T25: compose services for the EDR (glue; advisor approves the test list, E76)
 
 **Why.** Judges run `git clone` + `docker compose up --build`. E88: the default stack shows the EDR working with **no extra privileges**; Tracee is opt-in behind `--profile ebpf` with the 4 capabilities S1 measured (`docs/S1-FINDINGS.md`, experiment B). Live run Mon 16 (advisor, base VM): Tracee → `run --source tracee` following a regular file → server gave `taint_flow` and `canary_touch`; that is the ebpf profile's path.
 
-**Files:** `edr/Dockerfile` (python:3.11-slim, stdlib only, non-root uid 1000), `edr/compose.yaml` (services `edr`, `agent-sim`, `mock-ai`, `tracee`), `edr/demo/config/` (E74 overlay: `ai_domains.toml` adds `mock-ai`; canaries planted in agent-sim's home), `edr/demo/agent-sim/Dockerfile` + `loop.sh` (runs the agent-sim scenarios in a loop, uid 1000), `edr/demo/replay/` (small labelled sample from `eval/edr/`), `edr/README.md` (capability table), `edr/tests/test_compose.py`. Root `docker-compose.yaml`: **one `include:` line, owned by a teammate (Q-59)**.
+**Files:** `edr/Dockerfile` (python:3.11-slim, stdlib only, non-root uid 1000), `edr/compose.yaml` (services `edr`, `agent-sim`, `mock-ai`, `tracee`), `edr/demo/config/` (E74 overlay: `ai_domains.toml` adds `mock-ai`; canaries planted in agent-sim's home), `edr/demo/agent-sim/Dockerfile` + `loop.sh` (runs the agent-sim scenarios in a loop, uid 1000), `edr/demo/replay/` (small labelled sample from `eval/edr/`), `edr/README.md` (capability table), `edr/tests/test_compose.py`. Root `docker-compose.yaml`: **one `include:` line, owned by a teammate (E97)**.
 
 **Shape (from S1, verified):**
 - `edr`: `pid: "service:agent-sim"`, no `cap_add`, **same uid as agent-sim** (S1 A: otherwise `fd/`, `exe`, `environ` give EACCES), `SENTINEL_EDR_CONFIG=/app/demo/config`, `--server-url http://server:8080`, `--source auto` (T30; until T30 lands: `replay` of the labelled sample, looped).
@@ -343,7 +343,7 @@ class Ledger:
 
 **Acceptance (advisor, in the VM, snapshot first):** fresh clone → `docker compose up --build` → EDR events in `GET /api/events` within 3 min; then `--profile ebpf` → `taint_flow` from agent-sim.
 
-**Open:** Q-59 (root include), Q-60 (YAML parser for tests), Q-61 (mock-ai: TLS or plain HTTP).
+**Decided:** E97 (root include, pending the teammate), E98 (`pyyaml` test extra), E99 (mock-ai plain HTTP on 443).
 
 ## T30: degraded source: `/proc` polling of agent-sim, `--source auto` (glue; advisor approves the test list, E76)
 
@@ -351,7 +351,7 @@ class Ledger:
 
 **Files:** `edr/sentinel_edr/procsource.py` (new), `edr/sentinel_edr/sources.py` (`auto`), `edr/sentinel_edr/settings.py` (`proc`, `auto` in `ALLOWED_SOURCES`), `edr/tests/test_procsource.py` (new; fake `/proc` tree in `tmp_path`).
 
-**Interface:** `proc_source(proc_root: Path, *, min_gap_s, max_gap_s, clock, sleep) -> Source` yielding `events.py` types built from **snapshot diffs**: new `(pid, starttime)` → `Fork` (parent from `stat` ppid at first sight) + `Exec`; changed `cmdline`/`exe` for the same key → `Exec`; vanished key → `Exit`; new fd pointing at a file → `FileOpen`; new socket inode in `net/tcp{,6}` owned by a process fd, state SYN_SENT or ESTABLISHED → `Connect`. No `Dns` (not visible in `/proc`; Q-62). Process key = (pid, starttime from `stat` field 22) as everywhere else.
+**Interface:** `proc_source(proc_root: Path, *, min_gap_s, max_gap_s, clock, sleep) -> Source` yielding `events.py` types built from **snapshot diffs**: new `(pid, starttime)` → `Fork` (parent from `stat` ppid at first sight) + `Exec`; changed `cmdline`/`exe` for the same key → `Exec`; vanished key → `Exit`; new fd pointing at a file → `FileOpen`; new socket inode in `net/tcp{,6}` owned by a process fd, state SYN_SENT or ESTABLISHED → `Connect`. No `Dns` (not visible in `/proc`; E100). Process key = (pid, starttime from `stat` field 22) as everywhere else.
 **Gaps:** exponential back-off between polls while nothing changes, reset to `min_gap_s` on any change; ceiling `max_gap_s`, no floor beyond `min_gap_s` (CLAUDE.local "Fallback").
 **Known blind spots (say so in the README):** opens and connects shorter than the gap are missed; parent of a process that exits before the first poll is unknown.
 
@@ -366,5 +366,5 @@ class Ledger:
 | `test_gap_grows_when_idle_and_resets_on_change` | three idle polls, then a change | sleeps grow ×2 up to `max_gap_s`, back to `min_gap_s` after the change |
 | `test_auto_prefers_tracee_then_proc_then_replay` | tracee file present / absent with `/proc` readable / neither | picks `tracee`, `proc`, `replay` |
 
-**Open:** Q-62 (how a degraded run enrolls without DNS), Q-63 (canaries in degraded mode).
+**Decided:** E100 (enrollment without DNS: sensor-resolved AI domains + env key names), E101 (canaries via `inotify`). Tests for those two: add rows `test_seeded_ai_domain_enrolls_on_connect`, `test_env_key_name_enrolls` (names only, value never stored), `test_inotify_canary_open_gives_canary_event` (advisor-approved, E76).
 
