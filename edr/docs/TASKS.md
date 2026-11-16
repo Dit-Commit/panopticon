@@ -567,7 +567,7 @@ class Freezer:
 | `test_thaw_all_continues_and_clears` | state file with 3 entries, one PID reused | `SIGCONT` to the 2 that match; file emptied |
 | `test_config_values_have_sources` | `response.toml` | every value has a `source`; `freeze` defaults to `false` |
 
-**Amendment (Mon 16 evening, E113). Awaiting Marios's approval.** `test_start_time_checked_before_signal`: the reused PID's start time differs by more than `start_match_tolerance_ms` (e.g. 5 s). New row `test_start_time_match_tolerates_clock_conversion`: `/proc` start 400 ms off the ProcKey's → same process, signalled. `response.toml` gains `start_match_tolerance_ms` (value 1000, source E113).
+**Amendment (Mon 16 evening, E113). Approved by Marios Mon 16.** `test_start_time_checked_before_signal`: the reused PID's start time differs by more than `start_match_tolerance_ms` (e.g. 5 s). New row `test_start_time_match_tolerates_clock_conversion`: `/proc` start 400 ms off the ProcKey's → same process, signalled. `response.toml` gains `start_match_tolerance_ms` (value 1000, source E113).
 
 ## T39b: wire the freeze into the sensor (core; test list approved by Marios Mon 16; after T24 and T30 land)
 
