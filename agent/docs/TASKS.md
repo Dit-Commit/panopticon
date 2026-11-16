@@ -1177,7 +1177,7 @@ def local_ai_event(*, agent_id: str, policy_version: int, exposure: "Exposure",
 | `test_unknown_port_ignored` | `"0.0.0.0"`, 5000, `"ollama"` | `[]` |
 | `test_watch_reports_once` | same listener in two calls | first call one exposure, second `[]` |
 | `test_watch_reports_again_after_gone` | present, absent, present | reported in calls 1 and 3 |
-| `test_list_listeners_access_denied` | `psutil.net_connections` monkeypatched to raise `AccessDenied` | `[]` |
+| `test_list_listeners_access_denied` | `psutil.net_connections` monkeypatched to raise `AccessDenied`, and `psutil.process_iter` to yield only processes that raise `AccessDenied` (corrected in the fix round: with the per-process fallback, stubbing only `net_connections` reads the real machine) | `[]` |
 | `test_local_ai_event_validates` | an Exposure | validates against `agent-event.schema.json`; `local_ai == {"port": 11434, "bind_address": "0.0.0.0", "server": "Ollama"}` |
 | `test_local_ai_event_has_no_identity` | identity with `--api-key=sk-test` | the string `sk-test` is nowhere in the event |
 
