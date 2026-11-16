@@ -129,6 +129,8 @@ paths:
             application/json:
               schema: { $ref: './schemas/register-response.schema.json' }
         '400': { $ref: '#/components/responses/Error' }
+        '401': { description: 'ENROLL_CODE is set and enroll_code is missing or wrong', content: { application/json: { schema: { $ref: './schemas/common.schema.json#/$defs/error' } } } }
+        '429': { $ref: '#/components/responses/Error' }
 
   /api/agents/{agent_id}/heartbeat:
     post:

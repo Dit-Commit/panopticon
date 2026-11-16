@@ -347,6 +347,7 @@ func TestParseMCPServerEvent(t *testing.T) {
 		"name too long":    {func(e map[string]any) { e["mcp"].(map[string]any)["name"] = strings.Repeat("n", 129) }, "mcp.name"},
 		"no target":        {func(e map[string]any) { delete(e["mcp"].(map[string]any), "target") }, "mcp.target"},
 		"empty target ok":  {func(e map[string]any) { e["mcp"].(map[string]any)["target"] = "" }, ""},
+		"secret flag":      {func(e map[string]any) { e["mcp"].(map[string]any)["secret_in_config"] = true }, ""},
 		"args not allowed": {func(e map[string]any) { e["mcp"].(map[string]any)["args"] = []string{"--token", "x"} }, "unknown field"},
 		"env not allowed":  {func(e map[string]any) { e["mcp"].(map[string]any)["env"] = map[string]string{"K": "v"} }, "unknown field"},
 	} {

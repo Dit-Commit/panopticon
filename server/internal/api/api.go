@@ -23,6 +23,16 @@ type API struct {
 	Limit   *ratelimit.Limiter // per-agent cap on POST /api/events; nil = no limit
 	Webhook *webhook.Sender    // new high/critical alerts go here; nil = ALERT_WEBHOOK_URL unset
 	Auth    *auth.Auth         // dashboard login (D4); nil = DASHBOARD_LOGIN off
+
+	// enrollCode (D3): when set, register needs it. Set through SetEnrollCode.
+	enrollCode     string
+	enrollFailures *ratelimit.Attempts
+}
+
+// SetEnrollCode turns on the enrollment check (D3) with code ("" = off).
+func (a *API) SetEnrollCode(code string) {
+	a.enrollCode = code
+	a.enrollFailures = ratelimit.NewAttempts()
 }
 
 // maxBody caps sensor request bodies. 50 events with 160-character snippets fit easily.

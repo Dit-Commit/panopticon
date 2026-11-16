@@ -64,6 +64,8 @@ type MCP struct {
 	Name      *string `json:"name"`
 	Transport *string `json:"transport"`
 	Target    *string `json:"target"`
+	// optional: true when the agent found an api_key in the server's config entry (+20)
+	SecretInConfig *bool `json:"secret_in_config"`
 }
 
 type LocalAI struct {

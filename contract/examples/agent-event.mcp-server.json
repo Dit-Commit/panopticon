@@ -15,6 +15,7 @@
     "client": "Claude Desktop",
     "name": "filesystem",
     "transport": "stdio",
-    "target": "npx"
+    "target": "npx",
+    "secret_in_config": false
   }
 }

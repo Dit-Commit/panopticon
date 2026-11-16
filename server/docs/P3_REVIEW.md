@@ -406,3 +406,38 @@ the number of employees and devices that have it and first/last seen. Most wides
 
 **Needs Steve:** an "MCP servers" page or section, and `person_name`/`phone` in the Policies page's
 "Data to protect".
+
+---
+
+# D3 and the MCP scoring rules (branch `server/d3-and-mcp-rules`)
+
+## 14. D3: enrollment code
+
+- `ENROLL_CODE` in `.env` (8–128 characters; empty = off, the demo default). When set, register
+  needs `enroll_code` in the body (contract, optional field); missing or wrong → 401.
+- Compared in constant time, on SHA-256 digests so the lengths don't leak. Never logged.
+- Wrong codes are limited **per client IP** (nginx's `X-Real-IP`; the server's own port is
+  published on localhost only): 5 at once, then one every 12 s, then 429. The limiter is the one
+  dashboard login uses, now shared as `ratelimit.Attempts`.
+- It guards **new** registrations only. Sensors that already have a token keep working.
+
+## 15. MCP scoring, now as the architecture doc says
+
+**Correction:** section 11 said the doc scores `mcp_server` without the client's tool risk. It
+doesn't: the doc says base 10 + the client's tool risk + 20 (not allowed) + 20 (secret in config).
+That is what the server does now.
+
+- `allowed_mcp_servers` is a policy field (default, department, employee; null = inherit). The
+  default starts empty, so every server scores +20 until someone allows it. An entry matches the
+  server's config name (`filesystem`) or its `target` (URL host or command). The doc proposes
+  package names, but the contract's `mcp` object has none.
+- `PUT /api/policies/{id}` may leave `allowed_mcp_servers` out (it keeps its value), so the
+  dashboard's existing Policies page keeps saving. The default policy can't set it to null.
+- `secret_in_config` (optional on `mcp`): +20. The agent sets it when tier 1 finds an api_key in
+  the server's config entry.
+- So that the client's risk is real rather than "unknown = 30", migration 008 adds the AI clients
+  the agent scans: **Claude Desktop** and **Claude Code** (Claude's attributes: medium) and
+  **VS Code** (unreviewed: high). Cursor and Windsurf were already there.
+- **Side effect:** "Claude Code" events are now rated as Claude Code (medium, 20) instead of by
+  domain as "Anthropic API" (high, 30). The contract's taint example scores 60 instead of 70
+  (still high).

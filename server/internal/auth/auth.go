@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
 	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/time/rate"
 )
 
 // Roles. Both see pseudonyms; only a reviewer may reveal an employee.
@@ -94,34 +94,25 @@ type Auth struct {
 	users map[string]User
 
 	mu       sync.Mutex
-	sessions map[string]Session       // token → session
-	failures map[string]*rate.Limiter // username → failed-attempt budget
+	sessions map[string]Session  // token → session
+	failures *ratelimit.Attempts // per username
 }
 
 func New(users map[string]User) *Auth {
-	return &Auth{users: users, sessions: map[string]Session{}, failures: map[string]*rate.Limiter{}}
+	return &Auth{users: users, sessions: map[string]Session{}, failures: ratelimit.NewAttempts()}
 }
 
 // dummyHash is checked for unknown usernames, so they take as long as a wrong password and
 // can't be told apart by timing.
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("panopticon-no-such-user"), bcrypt.DefaultCost)
 
-// Login checks the password and starts a session. 5 failed attempts per username are allowed
-// at once, then one more every 12 s.
+// Login checks the password and starts a session. Failed attempts are limited per username
+// (ratelimit.Attempts: 5 at once, then one every 12 s).
 func (a *Auth) Login(username, password string, now time.Time) (string, Session, error) {
-	a.mu.Lock()
-	if len(a.failures) > maxTracked {
-		a.pruneFailures(now)
-	}
-	lim, ok := a.failures[username]
-	if !ok {
-		lim = rate.NewLimiter(rate.Every(12*time.Second), 5)
-		a.failures[username] = lim
-	}
-	if lim.TokensAt(now) < 1 {
-		a.mu.Unlock()
+	if !a.failures.Allowed(username, now) {
 		return "", Session{}, ErrTooMany
 	}
+	a.mu.Lock()
 	u, known := a.users[username]
 	a.mu.Unlock()
 
@@ -130,9 +121,7 @@ func (a *Auth) Login(username, password string, now time.Time) (string, Session,
 		hash = u.hash
 	}
 	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil || !known {
-		a.mu.Lock()
-		lim.AllowN(now, 1) // spend one attempt
-		a.mu.Unlock()
+		a.failures.Fail(username, now)
 		return "", Session{}, ErrBadLogin
 	}
 
@@ -144,9 +133,9 @@ func (a *Auth) Login(username, password string, now time.Time) (string, Session,
 	s := Session{User: u, Expires: now.Add(SessionTTL)}
 	a.mu.Lock()
 	a.sessions[token] = s
-	delete(a.failures, username) // a success resets the budget
 	a.sweep(now)
 	a.mu.Unlock()
+	a.failures.Reset(username) // a success resets the budget
 	return token, s, nil
 }
 
@@ -170,19 +159,6 @@ func (a *Auth) Logout(token string) {
 	a.mu.Lock()
 	delete(a.sessions, token)
 	a.mu.Unlock()
-}
-
-// maxTracked bounds the failed-attempt map: every username tried gets an entry (known or not,
-// so a 429 doesn't tell which usernames exist), and fully recovered entries are dropped.
-const maxTracked = 10_000
-
-// pruneFailures drops usernames whose attempt budget is full again. Called with mu held.
-func (a *Auth) pruneFailures(now time.Time) {
-	for name, lim := range a.failures {
-		if lim.TokensAt(now) >= float64(lim.Burst()) {
-			delete(a.failures, name)
-		}
-	}
 }
 
 // sweep drops expired sessions. Called with mu held.

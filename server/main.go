@@ -81,6 +81,15 @@ func main() {
 		a.Webhook = &webhook.Sender{URL: u, Secret: os.Getenv("ALERT_WEBHOOK_SECRET"), HashKey: hk}
 		log.Print("alert webhook: on") // never log the URL: it is often the secret
 	}
+	// Enrollment code (D3): when set, sensors must send it to register.
+	if code := os.Getenv("ENROLL_CODE"); code != "" {
+		if len(code) < 8 || len(code) > 128 {
+			log.Fatal("ENROLL_CODE must be 8-128 characters")
+		}
+		a.SetEnrollCode(code)
+		log.Print("enrollment code: on") // never log the code
+	}
+
 	// Dashboard login (D4): off unless DASHBOARD_LOGIN=on, so the dashboard keeps working until
 	// its login page exists.
 	switch os.Getenv("DASHBOARD_LOGIN") {

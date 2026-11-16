@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
+	"github.com/Dit-Commit/panopticon/server/internal/scoring"
 )
 
 var t0 = time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
@@ -110,5 +111,51 @@ func TestRateLimitConfigFromEnv(t *testing.T) {
 		if _, err := ratelimit.FromEnv(env(m)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestAttempts(t *testing.T) {
+	a := ratelimit.NewAttempts()
+	for i := range 5 {
+		if !a.Allowed("k", t0) {
+			t.Fatalf("attempt %d refused", i+1)
+		}
+		a.Fail("k", t0)
+	}
+	if a.Allowed("k", t0) {
+		t.Fatal("6th attempt allowed")
+	}
+	if !a.Allowed("other", t0) {
+		t.Error("another key is limited too")
+	}
+	if !a.Allowed("k", t0.Add(12*time.Second)) {
+		t.Error("12 s later still refused")
+	}
+	a.Reset("k")
+	if !a.Allowed("k", t0) {
+		t.Error("refused after Reset")
+	}
+}
+
+func TestMCPPoints(t *testing.T) {
+	allowed := []string{"filesystem", "mcp.notion.com"}
+	for _, c := range []struct {
+		name, target string
+		secret       bool
+		want         int
+	}{
+		{"filesystem", "npx", false, 0},
+		{"notion", "mcp.notion.com", false, 0},
+		{"postgres", "npx", false, 20},
+		{"postgres", "npx", true, 40},
+		{"filesystem", "npx", true, 20},
+		{"x", "", false, 20}, // an empty target never matches
+	} {
+		if got := scoring.MCPPoints(allowed, c.name, c.target, c.secret); got != c.want {
+			t.Errorf("MCPPoints(%s, %s, %v) = %d, want %d", c.name, c.target, c.secret, got, c.want)
+		}
+	}
+	if got := scoring.MCPPoints(nil, "filesystem", "npx", false); got != 20 {
+		t.Errorf("empty allow list: %d, want 20", got)
 	}
 }

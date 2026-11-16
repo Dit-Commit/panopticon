@@ -100,3 +100,22 @@ func TestPolicyEffectiveHasTheContractKeys(t *testing.T) {
 	raw, _ := json.Marshal(policy.Resolve(defaultRecord(), nil, nil, testCatalog))
 	sameKeys(t, "effective policy", raw, "policy-effective.json")
 }
+
+func TestPolicyAllowedMCPServersInheritAndOverride(t *testing.T) {
+	def := defaultRecord()
+	def.AllowedMCPServers = []string{"filesystem"}
+	if e := policy.Resolve(def, nil, nil, testCatalog); len(e.AllowedMCPServers) != 1 {
+		t.Errorf("default only: %v", e.AllowedMCPServers)
+	}
+	dept := &policy.Record{Version: 5} // nil list = inherit
+	if e := policy.Resolve(def, dept, nil, testCatalog); len(e.AllowedMCPServers) != 1 {
+		t.Errorf("department inherits: %v", e.AllowedMCPServers)
+	}
+	emp := &policy.Record{Version: 6, AllowedMCPServers: []string{}} // empty list = override with none
+	if e := policy.Resolve(def, dept, emp, testCatalog); e.AllowedMCPServers == nil || len(e.AllowedMCPServers) != 0 {
+		t.Errorf("employee override to none: %v", e.AllowedMCPServers)
+	}
+	if e := policy.Resolve(defaultRecord(), nil, nil, testCatalog); e.AllowedMCPServers == nil {
+		t.Error("never null in the effective policy")
+	}
+}

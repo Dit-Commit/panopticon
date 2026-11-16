@@ -33,7 +33,7 @@ func (a *API) SensorPolicy(w http.ResponseWriter, r *http.Request) {
 func (a *API) effectivePolicy(ctx context.Context, employeeID *string) (policy.Effective, error) {
 	rows, err := a.DB.Query(ctx, `
 		SELECT p.scope, p.version, p.mode, p.fail_mode, p.allowed_ai_tools, p.blocked_ai_tools,
-		       p.dlp_categories, p.coach_message, p.approved_alternative
+		       p.dlp_categories, p.coach_message, p.approved_alternative, p.allowed_mcp_servers
 		FROM policies p
 		WHERE p.scope = 'default'
 		   OR (p.scope = 'department' AND p.scope_id = (SELECT department FROM employees WHERE id = $1::uuid))
@@ -50,7 +50,8 @@ func (a *API) effectivePolicy(ctx context.Context, employeeID *string) (policy.E
 		var scope string
 		var rec policy.Record
 		if err := rows.Scan(&scope, &rec.Version, &rec.Mode, &rec.FailMode, &rec.AllowedAITools,
-			&rec.BlockedAITools, &rec.DLPCategories, &rec.CoachMessage, &rec.ApprovedAlternative); err != nil {
+			&rec.BlockedAITools, &rec.DLPCategories, &rec.CoachMessage, &rec.ApprovedAlternative,
+			&rec.AllowedMCPServers); err != nil {
 			return policy.Effective{}, err
 		}
 		switch scope {

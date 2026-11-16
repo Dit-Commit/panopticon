@@ -279,7 +279,8 @@ func TestGetEvent(t *testing.T) {
 	}
 	// the EDR event keeps its chain and evidence; the others don't carry them
 	e.get("/api/events/3f9a2c71-5b8e-4d0a-9c6f-1e2d3b4a5c6d", &ev)
-	if ev["process_chain"] == nil || ev["evidence"] == nil || ev["sanctioned"] != nil {
+	// Claude Code is in the catalog since migration 008 (rated, not sanctioned)
+	if ev["process_chain"] == nil || ev["evidence"] == nil || ev["sanctioned"] != false {
 		t.Fatalf("EDR event: %v", ev)
 	}
 }
@@ -353,8 +354,8 @@ func TestOverview(t *testing.T) {
 		t.Fatalf("top tools %+v", o.TopAITools)
 	}
 	for _, tool := range o.TopAITools {
-		if tool.AITool == "Claude Code" && tool.Sanctioned != nil {
-			t.Error("a tool outside the catalog must have sanctioned: null")
+		if tool.AITool == "Claude Code" && (tool.Sanctioned == nil || *tool.Sanctioned) {
+			t.Error("Claude Code is a catalog tool (008), not sanctioned: want sanctioned false")
 		}
 	}
 }
@@ -607,7 +608,7 @@ func TestEmployeesDepartmentsAndDetail(t *testing.T) {
 		LastEventAt *string `json:"last_event_at"`
 	}
 	e.get("/api/employees", &emps)
-	if len(emps) != 2 || emps[0].Name != "Test Person" || emps[0].RiskScore != 50 || emps[0].DeviceCount != 1 ||
+	if len(emps) != 2 || emps[0].Name != "Test Person" || emps[0].RiskScore != 47 || emps[0].DeviceCount != 1 ||
 		emps[0].LastEventAt == nil || emps[1].LastEventAt != nil {
 		t.Fatalf("employees %+v", emps)
 	}
@@ -970,9 +971,9 @@ func TestMCPServerEventsAndInventory(t *testing.T) {
 		t.Fatalf("ingest from the second device: %+v", resp)
 	}
 
-	// scored on its own: the client ("Claude Desktop", not in the catalog) adds no tool points
-	if r := e.scalar(`SELECT risk_score FROM events WHERE event_id = 'c0000000-0000-4000-8000-000000000001'`); r != int16(10) {
-		t.Errorf("mcp_server risk %v, want 10", r)
+	// 10 base + 20 (Claude Desktop, medium) + 20 (not in the default policy's empty allow list)
+	if r := e.scalar(`SELECT risk_score FROM events WHERE event_id = 'c0000000-0000-4000-8000-000000000001'`); r != int16(50) {
+		t.Errorf("mcp_server risk %v, want 50", r)
 	}
 	var page pageOfEvents
 	e.get("/api/events?event_type=mcp_server", &page)
@@ -1011,5 +1012,78 @@ func TestMCPServerEventsAndInventory(t *testing.T) {
 	}
 	if code := e.do("GET", "/api/mcp-servers?employee_id=nope", "", nil, nil); code != http.StatusBadRequest {
 		t.Errorf("bad employee_id: %d", code)
+	}
+}
+
+// MCP scoring (architecture doc): base 10 + the client's tool risk + 20 when not in the policy's
+// allowed_mcp_servers (by config name or target) + 20 when a secret is in its config.
+func TestMCPScoringAllowListAndSecret(t *testing.T) {
+	e := newDashEnv(t)
+	var policies []map[string]any
+	e.get("/api/policies", &policies)
+	def := policies[0]
+	if def["scope"] != "default" || len(def["allowed_mcp_servers"].([]any)) != 0 {
+		t.Fatalf("default policy %v: want an empty allow list", def)
+	}
+
+	// allow two servers on the default policy
+	put := map[string]any{"expected_version": def["version"]}
+	for _, k := range []string{"mode", "fail_mode", "allowed_ai_tools", "blocked_ai_tools", "dlp_categories", "coach_message"} {
+		put[k] = def[k]
+	}
+	put["allowed_mcp_servers"] = []string{"filesystem", "mcp.notion.com"}
+	var rec map[string]any
+	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, &rec); code != http.StatusOK {
+		t.Fatalf("PUT: %d", code)
+	}
+	var eff map[string]any
+	e.do("GET", "/api/agents/"+e.agent.AgentID+"/policy", e.agent.Token, nil, &eff)
+	if l, _ := eff["allowed_mcp_servers"].([]any); len(l) != 2 {
+		t.Fatalf("sensors don't get the allow list: %v", eff["allowed_mcp_servers"])
+	}
+
+	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	mk := func(id, client, name, transport, target string, secret bool) map[string]any {
+		m := map[string]any{"client": client, "name": name, "transport": transport, "target": target}
+		if secret {
+			m["secret_in_config"] = true
+		}
+		return map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
+			"event_type": "mcp_server", "ai_tool": client, "action_taken": "logged", "policy_version": 1, "mcp": m}
+	}
+	var resp eventsResp
+	if e.do("POST", "/api/events", e.agent.Token, []map[string]any{
+		mk("d0000000-0000-4000-8000-000000000001", "Claude Desktop", "filesystem", "stdio", "npx", false),
+		mk("d0000000-0000-4000-8000-000000000002", "Claude Desktop", "notion", "http", "mcp.notion.com", false),
+		mk("d0000000-0000-4000-8000-000000000003", "Claude Desktop", "postgres", "stdio", "npx", true),
+		mk("d0000000-0000-4000-8000-000000000004", "Cursor", "github", "http", "api.githubcopilot.com", false),
+		mk("d0000000-0000-4000-8000-000000000005", "Claude Desktop", "filesystem", "stdio", "npx", true),
+	}, &resp); resp.Accepted != 5 {
+		t.Fatalf("ingest: %+v", resp)
+	}
+	for id, want := range map[string]int{
+		"1": 30, // 10 + 20 (Claude Desktop, medium) + 0 (allowed by name)
+		"2": 30, // allowed by target (URL host)
+		"3": 70, // + 20 not allowed + 20 secret: an alert
+		"4": 60, // Cursor is unreviewed (high, 30) + 20 not allowed
+		"5": 50, // allowed, but a secret in its config
+	} {
+		if got := e.scalar(`SELECT risk_score FROM events WHERE event_id = $1`, "d0000000-0000-4000-8000-00000000000"+id); got != int16(want) {
+			t.Errorf("event %s: risk %v, want %d", id, got, want)
+		}
+	}
+
+	// a PUT without the field keeps the list; the default can't inherit it
+	delete(put, "allowed_mcp_servers")
+	put["expected_version"] = rec["version"]
+	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, &rec); code != http.StatusOK {
+		t.Fatalf("PUT without allowed_mcp_servers: %d", code)
+	}
+	if l, _ := rec["allowed_mcp_servers"].([]any); len(l) != 2 {
+		t.Errorf("PUT without the field changed it: %v", rec["allowed_mcp_servers"])
+	}
+	put["expected_version"], put["allowed_mcp_servers"] = rec["version"], nil
+	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, nil); code != http.StatusBadRequest {
+		t.Errorf("default allow list null: %d, want 400", code)
 	}
 }
