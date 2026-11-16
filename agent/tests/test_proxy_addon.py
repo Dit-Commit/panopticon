@@ -1504,4 +1504,23 @@ def test_tier2_error_mid_iteration_ignored(tmp_path: Path):
     assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
 
 
+# --- T27: no file read at import; dev_addon entry (A109) --------------------
+
+
+def test_proxy_addon_reads_no_file_at_import():
+    # A109 / T27: proxy_addon has no module-level addons list, so importing it reads no policy file.
+    assert not hasattr(proxy_addon, "addons")
+
+
+def test_dev_addon_has_one_addon_with_the_example_policy():
+    # A41 / A109 / T27: dev_addon.addons has one PanopticonAddon whose fallback policy is the contract example.
+    import panopticon_agent.dev_addon as dev_addon
+
+    assert isinstance(dev_addon.addons, list)
+    assert len(dev_addon.addons) == 1
+    addon = dev_addon.addons[0]
+    assert isinstance(addon, PanopticonAddon)
+    assert addon._fallback_policy == BASE_POLICY
+
+
 

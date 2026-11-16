@@ -2,31 +2,32 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md`, and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`**: open it only to look something up.
 
-## State (Mon 16 Nov 2026, ~19:10, advisor session 6)
+## State (Mon 16 Nov 2026, ~23:20, advisor session 8)
 
-**Pushed** `origin/main` at ef45e92 (T24 landed, origin merged, suite green). **On `main`, not pushed:** T37 `b46ecfa`, docs E112-E115, batch `sim-tue.toml`.
+**Pushed:** `origin/main` = 41366cc. Nothing unpushed on `main`. Old session notes: `HANDOFF-history.md` ("Session 6-7 state").
 
-**Decided today (session 6):** E105 (canary fusion weight 4, taint dedupe 2400), E106 (freeze), E107 (local LLMs), E108-E110 (T30 seeding, T38 other/merge), E111 + E114 (T30 details, advisor), E112 (canary manifest), E113 (freeze start-time tolerance), E115 (`Event.uid: int | None`). Backlog B20 (review E105 after the hackathon), B21 (ledger merge threshold).
+**Landed on main:** T24, T30, T36, T37, T39a, T40. Decisions up to E122; Q-70 open. Quizzes deferred until after Fri 20 (Q&A goes in JUDGE-QA.md; still ask before landing).
 
-**Tasks:**
-- T24 **landed + pushed**; Marios's quiz (5 questions, answers in JUDGE-QA.md "Fusion") still pending.
-- T37 **landed** (not pushed). T36 fix round committed (cc97c15 + fix), **re-review not done**; recorded anyway.
-- T30 fix round: impl ba17134 (Hydrogen); advisor fixed 2 stale tests dafe6ac (E32a, E114 (2)); procsource+runner 39/39. Next: Claude re-review (after 01:59), T41 (/proc vs Tracee), CLI test row (E114 (4)).
-- T39a: impl a37602b, 12/12; advisor review `.advisor/logs/review-T39a.md`: changes needed (thaw CLI vs in-memory idempotency; thaw_all drops failed SIGCONTs). T39b after T24 (done) + T30 land.
-- T38 fix round: rows approved, **tests not started** (Fable stopped for quota): start after 21:00 on Claude. Then fit on the hardneg batch. Gate Wed 12:00.
-- T26 evaluation: code 88c02f4 on top of T24 branch, **Claude review stopped by quota**: restart after 21:00 (prompt in .advisor/prompts/T26-review-prompt.txt).
-- T25: overlay test fixed cfb0d96; needs full suite + VM `docker compose up` acceptance (after T30).
-- Queued: T42 (canary manifest, after T39a), T40 (local LLMs, after T39), T41.
+**In flight:**
+- **T26** (evaluation, core): fix-round tests 86f0499 (Gemini, 3 rows, 5 cases fail correctly, checked). **`t26-impl` (Hydrogen) running** in `panopticon-T26`. Next: Sonnet re-review, then land.
 
-**Measured tonight (VM clones, no LLM agents):** agent-sim sim-tue (24 runs, T37 bursts, canaries planted): taint/mcp/canary 18/18 detected, agent-loop alarms 15/24, coding 2/6 (honest gap; don't tune agent-sim, E46). Hardneg-tue (30 runs, T36): 0 false alarms; local-server gives `local_model` as designed. Real Ollama: `ollama-run-b1..b3` (blob opens by `llama-server`, client connect 127.0.0.1:11434); today's sensor enrolls nothing: T40 acceptance data. Ollama blobs confirmed: `/usr/share/ollama/.ollama/models/blobs/sha256-*`, only the big one starts with GGUF. Bad first attempt moved to `edr/recordings/_discarded/` (`tracee.sh record NAME SECONDS` blocks!). Hardneg batch had **no canaries** (T36 branch predates T35).
+**Next, in order:**
+1. **T38** (lineage, core): fix-round rows to draft for Marios (E122 + review in `panopticon-T38/edr/docs/REVIEW-latest.md`). Then wiring rows (on card). Gate Wed 12:00.
+2. **T42** (canary manifest, glue): impl cba1bfc reviewed, changes needed (sensor never reads the manifest). Advisor drafts and approves fix-round rows.
+3. **T40b** (live GGUF magic not wired, core): rows to draft for Marios.
+4. **T25**: full suite, then VM `docker compose up` acceptance. First verify E97 `include:` line is on origin.
+5. Small card: EDR sends `enroll_code` from an env var when set (D3).
+6. After 01:59 (Claude week reset): Claude Code batch for Q-70. T41 (/proc vs Tracee), T39b. Copilot CLI probes when Marios has access.
 
-**Quota:** Argon 0% until Sun 22. Hydrogen ~30% week (Sat 21): implementers only. Claude: 5-hour window resets 21:00, week resets Tue 01:59. **Fable draws from the general Claude pool** (not free) and is only available until 23:59 Mon. Plan: from 21:00/02:00 Claude implements + reviews, Hydrogen reviews Claude's code.
+**Waiting on the team (Marios):** E97 `include:` line (teammate confirmed Mon 16 20:40); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
 
-**Waiting on the team (Marios):** E97 `include:` line: teammate confirmed Mon 16 20:40, they add it to the root compose (verify on origin before T25 acceptance); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
+**Measured (Mon 16 night, VM clones):** sim-tue 24 runs: taint/mcp/canary 18/18, agent-loop 15/24, coding 2/6 (honest gap, E46). Hardneg-tue 30 runs: 0 false alarms. Details in history.
+
+**Lineage is significant (advisor sweep, Mon 16 ~23:50; `.advisor/reviews/lineage-sweep-mon16.txt`).** Session 7's "weight 0" used τ≈6 and min_edges 3 (2/37). With **min_edges 2, τ 5**: agy 3/5, agent-sim coding 9/16, mcp 12/16, non-agent trees **0/39** → 24/37 vs 0/39, Wilson weight 2.44 bits (T38 `wilson_weight`; agy alone 3/5 vs 0/39: 1.36 bits); τ 3 catches more (agy 4/5) but 5/39 false. Optimistic: τ chosen by looking at the same runs, preview model on the old split, unlanded code. E122 does it properly (tune split, ≤ 12 grid points incl. min_edges 2). **Lineage stays in v1; T38 fix round is the top core item.** Same sweep shows `tune_weight` raising on a dir with no positives (E122 fix).
 
 ## Quota (check, don't guess)
-- `timeout 60 agy -p "/usage"`: Gemini (51% week left Mon 12:00), Argon (37%), agy's Claude pool (0% until Sun 22).
-- `timeout 60 claude -p "/usage"`: Claude Code (85% of the week used Mon 18:00; resets Tue 01:59 Athens).
+- `timeout 60 agy -p "/usage"`: Gemini Hydrogen 24% week left (Mon 23:10, resets Sat 21), Argon 1%, agy Claude pool 0% until Sun 22.
+- `timeout 60 claude -p "/usage"`: Claude Code week resets Tue 01:59 Athens; Fable only until 23:59 Mon.
 
 ## Standing rules (also in memory and CLAUDE.local.md)
 - Advisor may run `dev/vm/vm.sh`; snapshot before any VM change; sub-agents never run vm.sh, ssh, sudo or docker.

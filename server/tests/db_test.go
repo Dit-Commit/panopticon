@@ -93,8 +93,15 @@ func TestDemoSeedLoadsOnceAndMatchesSchema(t *testing.T) {
 		SELECT count(*) FROM events e LEFT JOIN alerts a USING (event_id)
 		WHERE (e.severity IN ('high', 'critical')) <> (a.id IS NOT NULL)`).Scan(&badAlerts)
 	pool.QueryRow(ctx, `SELECT count(*) FROM events WHERE event_type = 'upload' AND upload IS NULL`).Scan(&uploadsWithoutObject)
-	if employees != 50 || agents != 50 {
-		t.Fatalf("employees=%d agents=%d, want 50 each (second seed run must be a no-op)", employees, agents)
+	// 50 fake employees with a laptop each, plus "Demo Workstation" for the demo services (no laptop
+	// until agent-headless registers)
+	if employees != 51 || agents != 50 {
+		t.Fatalf("employees=%d agents=%d, want 51 and 50 (second seed run must be a no-op)", employees, agents)
+	}
+	var online, offline int
+	pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE demo_status = 'online'), count(*) FILTER (WHERE demo_status = 'offline') FROM agents`).Scan(&online, &offline)
+	if online != 45 || offline != 5 {
+		t.Fatalf("demo_status online=%d offline=%d, want 45 and 5", online, offline)
 	}
 	if alerts == 0 || badAlerts != 0 {
 		t.Fatalf("alerts=%d, events whose alert doesn't match severity=%d", alerts, badAlerts)

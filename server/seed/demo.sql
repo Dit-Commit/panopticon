@@ -13,6 +13,11 @@
 --   * random() is seeded, so every fresh database produces the same data.
 -- Loaded by the server at startup only when SEED_DEMO=true, after the migrations.
 -- Runs once: skipped if netemployee1 already exists.
+-- Live status is simulated: the laptops' agents.demo_status is 'online' (the server's
+-- jobs.DemoKeepalive refreshes last_seen every 30 s while SEED_DEMO=true) or 'offline' (every 10th,
+-- left alone). Their detail says so on the Endpoints page. Real sensors never get a demo_status.
+-- Also one real-agent target for the demo services (agent T25): employee "Demo Workstation"
+-- (os_user "demo", department Demo) with a block policy for the six tier-1 categories (A105).
 
 DO $$
 DECLARE
@@ -55,7 +60,8 @@ BEGIN
         RETURNING id INTO emp;
 
         INSERT INTO agents (kind, employee_id, hostname, os, os_version, agent_version, os_user,
-                            token_hash, status, last_seen, registered_at, policy_version)
+                            token_hash, status, last_seen, registered_at, policy_version,
+                            demo_status, detail)
         VALUES ('agent', emp,
                 'NET-' || upper(left(os_name, 3)) || '-' || lpad(i::TEXT, 3, '0'),
                 os_name,
@@ -69,7 +75,9 @@ BEGIN
                 now() - interval '15 days',
                 -- the sensor already pulled the policy (no overrides in the seed: the default's
                 -- version), so the Endpoints page shows a version instead of "—"
-                (SELECT version FROM policies WHERE scope = 'default'))
+                (SELECT version FROM policies WHERE scope = 'default'),
+                CASE WHEN i % 10 = 0 THEN 'offline' ELSE 'online' END,
+                CASE WHEN i % 10 = 0 THEN 'demo seed: offline on purpose' ELSE 'demo seed: status simulated' END)
         RETURNING id INTO ag;
 
         -- normal, safe use: 3 to 12 visits to sanctioned Copilot over 14 days
@@ -148,6 +156,18 @@ BEGIN
         GROUP BY employee_id
     ) r
     WHERE e.id = r.employee_id;
+
+    -- The demo services' agent (agent T25): the agent-headless container registers with
+    -- os_user "demo" (set USER=demo on it) and lands here. A105: traffic-gen counts a prompt as
+    -- caught only on a 403, so this one employee gets mode block for all six tier-1 categories.
+    -- Everyone else keeps the default policy.
+    INSERT INTO employees (name, email, department, os_username)
+    VALUES ('Demo Workstation', 'demo@demo.panopticon', 'Demo', 'demo')
+    RETURNING id INTO emp;
+    INSERT INTO policies (scope, scope_id, mode, dlp_categories, coach_message)
+    VALUES ('employee', emp::text, 'block',
+            ARRAY['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email'],
+            'Demo policy: sensitive data to AI tools is blocked on this workstation.');
 END $$;
 
 --ειπα στο claude να μας δωσει syn data δεν ηξερα οτι μπορεις να κανεις και τετοια στην sql.
