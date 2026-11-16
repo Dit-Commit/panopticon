@@ -9,6 +9,8 @@ notification command is ever executed.
 
 import json
 import logging
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -514,3 +516,63 @@ def test_rate_limit_keys_on_reason() -> None:
     notifier("Claude", "blocked", [], reason="unscanned")
 
     assert len(calls) == 2
+
+
+# --- T22b: tray start race (T20 review) ---
+
+
+def test_tray_stop_during_start_not_lost() -> None:
+    # T20 review / T22b: stop() called while icon.run() is starting (before setup ran) is not lost.
+    from panopticon_agent.tray import TrayIcon
+
+    run_started = threading.Event()
+    stop_called = threading.Event()
+    stopped_after_setup = threading.Event()
+
+    class _RaceIcon(_FakeIcon):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self._setup_ran = False
+
+        def run(self, setup=None) -> None:
+            self.run_called = True
+            run_started.set()
+            stop_called.wait(timeout=1.0)
+            self._setup_ran = True
+            if setup is not None:
+                setup(self)
+            stopped_after_setup.wait(timeout=2.5)
+
+        def stop(self) -> None:
+            if not self._setup_ran:
+                return
+            self.stopped = True
+            stopped_after_setup.set()
+
+    class _RacePystray(_FakePystray):
+        def Icon(self, name: str, icon=None, title: str | None = None, menu=None, **kwargs):
+            created = _RaceIcon(name, icon=icon, title=title, menu=menu, **kwargs)
+            self.icons.append(created)
+            return created
+
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: _RacePystray(),
+    )
+
+    def stopper() -> None:
+        if run_started.wait(timeout=1.0):
+            tray.stop()
+            stop_called.set()
+
+    t = threading.Thread(target=stopper, daemon=True)
+    t.start()
+    t0 = time.monotonic()
+    result = tray.run()
+    elapsed = time.monotonic() - t0
+    t.join(timeout=1.0)
+
+    assert result is True
+    assert stopped_after_setup.is_set()
+    assert elapsed < 2.0

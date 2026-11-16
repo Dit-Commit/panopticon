@@ -9,6 +9,7 @@ and a fake wait for the sync loop. No test starts mitmproxy, the PAC server, a
 socket or a long-running thread.
 """
 
+import inspect
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ import platform
 import stat
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -34,6 +36,8 @@ from panopticon_agent.__main__ import (
     parse_args,
     run_sync_loop,
 )
+from panopticon_agent import local_ai, mcp_scan
+from panopticon_agent.dlp import tier2 as tier2_mod
 from panopticon_agent.local_ai import Listener, LocalAIWatch
 from panopticon_agent.mcp_scan import McpServer, McpWatch
 from panopticon_agent.pac import pac_for, serve_pac  # noqa: F401
@@ -566,4 +570,369 @@ def test_scanner_tick_survives_errors(tmp_path: Path, caplog: pytest.LogCaptureF
     assert mcp_watch.calls[0] == [McpServer("Claude Desktop", "fs", "stdio", "npx")]
     assert any("RuntimeError" in r.getMessage() for r in caplog.records)
     assert all("SECRET" not in r.getMessage() for r in caplog.records)
+
+
+# --- T22b: tray on the main thread, Presidio load, flags (A80, A82-A84, A92) ---
+
+
+class _FakeHeadlessTray:
+    """Headless fake TrayIcon (A92): run() returns False at once; stop() is a no-op."""
+
+    def __init__(self, *, on_quit=None, status=None, **kwargs) -> None:
+        self.on_quit = on_quit
+        self.status = status
+
+    def run(self) -> bool:
+        return False
+
+    def stop(self) -> None:
+        pass
+
+    def record(self, tool: str, action: str, categories: list[str]) -> None:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _headless_tray_for_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every main() call in this file a headless fake tray unless overridden (A92)."""
+    import panopticon_agent.tray as tray_mod
+
+    monkeypatch.setattr(tray_mod, "TrayIcon", _FakeHeadlessTray)
+    monkeypatch.setattr(main_mod, "TrayIcon", _FakeHeadlessTray, raising=False)
+    if "make_tray" in inspect.signature(main_mod.main).parameters:
+        orig_main = main_mod.main
+
+        def wrapped_main(*args, **kwargs):
+            kwargs.setdefault("make_tray", _FakeHeadlessTray)
+            return orig_main(*args, **kwargs)
+
+        monkeypatch.setattr(main_mod, "main", wrapped_main)
+        monkeypatch.setattr(sys.modules[__name__], "main", wrapped_main)
+
+
+def _isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point Path.home() at an empty folder under tmp_path and stub OS scanners."""
+    fake_home = tmp_path / "home"
+    fake_home.mkdir(exist_ok=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(local_ai, "list_listeners", lambda: [])
+    return fake_home
+
+
+def test_code_dir_flag_repeatable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A83 / T22b: --code-dir is repeatable and collected as a tuple of Paths.
+    _isolate_home(tmp_path, monkeypatch)
+    cfg = parse_args(["--code-dir", "/a", "--code-dir", "/b"])
+    assert cfg.code_dirs == (Path("/a"), Path("/b"))
+
+
+def test_code_dirs_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A83 / T22b: without --code-dir, code_dirs comes from mcp_scan.default_code_dirs(home).
+    fake_home = _isolate_home(tmp_path, monkeypatch)
+    (fake_home / "code").mkdir()
+    cfg = parse_args([])
+    assert cfg.code_dirs == tuple(mcp_scan.default_code_dirs(fake_home))
+    assert cfg.code_dirs == (fake_home / "code",)
+
+
+def test_send_mcp_events_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A84 / T22b: --send-mcp-events defaults to False and is True when passed.
+    _isolate_home(tmp_path, monkeypatch)
+    assert parse_args([]).send_mcp_events is False
+    assert parse_args(["--send-mcp-events"]).send_mcp_events is True
+
+
+def test_empty_extension_id_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T15 review / T22b: --extension-id with an empty value is refused at parse time.
+    _isolate_home(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        parse_args(["--extension-id", ""])
+
+
+def test_scanner_tick_sends_mcp_events_when_enabled(tmp_path: Path) -> None:
+    # A42 / A84 / T22b: registered + send_mcp_events=True queues one valid mcp_server event per change.
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(json.dumps({"mcpServers": {"fs": {"command": "npx"}}}))
+    sync = _FakeSyncState(agent_id=AGENT_ID, policy=dict(POLICY))
+    outbox = _FakeOutbox()
+
+    main_mod.scanner_tick(
+        sync=sync,
+        outbox=outbox,
+        local_watch=LocalAIWatch(),
+        mcp_watch=McpWatch(),
+        list_listeners=lambda: [],
+        mcp_paths=[("Claude Desktop", cfg)],
+        send_mcp_events=True,
+    )
+
+    assert len(outbox.events) == 1
+    event = outbox.events[0]
+    assert [e.message for e in EVENT_VALIDATOR.iter_errors(event)] == []
+    assert event["event_type"] == "mcp_server"
+    assert event["agent_id"] == AGENT_ID
+    assert event["policy_version"] == POLICY["policy_version"]
+    assert event["mcp"] == {
+        "client": "Claude Desktop",
+        "name": "fs",
+        "transport": "stdio",
+        "target": "npx",
+    }
+
+
+def test_scanner_tick_no_mcp_events_by_default(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A84 / T22b: send_mcp_events=False queues no event and logs counts only.
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(json.dumps({"mcpServers": {"fs": {"command": "npx"}}}))
+    sync = _FakeSyncState(agent_id=AGENT_ID, policy=dict(POLICY))
+    outbox = _FakeOutbox()
+
+    with caplog.at_level(logging.INFO):
+        main_mod.scanner_tick(
+            sync=sync,
+            outbox=outbox,
+            local_watch=LocalAIWatch(),
+            mcp_watch=McpWatch(),
+            list_listeners=lambda: [],
+            mcp_paths=[("Claude Desktop", cfg)],
+            send_mcp_events=False,
+        )
+
+    assert outbox.events == []
+    messages = "\n".join(r.getMessage() for r in caplog.records)
+    assert "1" in messages
+    assert "fs" not in messages
+
+
+def test_build_agent_loads_tier2_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A80 / A92 / T22b: Tier2() is built once and the same instance goes to PanopticonAddon and serve_localscan.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    created_tier2: list[object] = []
+
+    class _FakeTier2:
+        ready = True
+
+        def __init__(self) -> None:
+            created_tier2.append(self)
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    addon_tier2s: list[object] = []
+    localscan_tier2s: list[object] = []
+
+    def fake_addon(**kwargs):
+        addon_tier2s.append(kwargs.get("tier2"))
+        return object()
+
+    def fake_serve_localscan(**kwargs):
+        localscan_tier2s.append(kwargs.get("tier2"))
+        return _FakePacServer()
+
+    monkeypatch.setattr(main_mod, "PanopticonAddon", fake_addon)
+    monkeypatch.setattr(main_mod, "serve_localscan", fake_serve_localscan)
+
+    rc = main(
+        [
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+            "--extension-id",
+            "abcdefghijklmnopabcdefghijklmnop",
+        ],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=lambda _agent: None,
+    )
+
+    assert rc == 0
+    assert len(created_tier2) == 1
+    assert len(addon_tier2s) == 1
+    assert len(localscan_tier2s) == 1
+    assert addon_tier2s[0] is created_tier2[0]
+    assert localscan_tier2s[0] is created_tier2[0]
+
+
+def test_main_runs_tray_on_main_thread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A82 / A92 / T22b: TrayIcon.run() runs on the main thread; proxy runs in another thread.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    main_thread = threading.current_thread()
+    tray_threads: list[threading.Thread] = []
+    proxy_threads: list[threading.Thread] = []
+
+    class _FakeTray:
+        def __init__(self, *, on_quit, status) -> None:
+            self._on_quit = on_quit
+            self._status = status
+
+        def run(self) -> bool:
+            tray_threads.append(threading.current_thread())
+            return True
+
+        def stop(self) -> None:
+            pass
+
+    def fake_run_proxy(_agent: Agent) -> None:
+        proxy_threads.append(threading.current_thread())
+
+    rc = main(
+        ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=fake_run_proxy,
+        make_tray=_FakeTray,
+    )
+
+    assert rc == 0
+    assert tray_threads == [main_thread]
+    assert len(proxy_threads) == 1
+    assert proxy_threads[0] is not main_thread
+
+
+def test_main_headless_when_tray_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A82 / A92 / T22b: when TrayIcon.run() returns False, main() waits for the proxy thread and returns 0.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    tray_returned = threading.Event()
+    proxy_finished = threading.Event()
+
+    class _UnavailableTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            tray_returned.set()
+            return False
+
+        def stop(self) -> None:
+            pass
+
+    def fake_run_proxy(_agent: Agent) -> None:
+        tray_returned.wait(timeout=2.0)
+        time.sleep(0.05)
+        proxy_finished.set()
+
+    rc = main(
+        ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=fake_run_proxy,
+        make_tray=_UnavailableTray,
+    )
+
+    assert rc == 0
+    assert proxy_finished.is_set()
+
+
+def test_quit_stops_everything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A82 / A92 / T22b: Quit stops proxy, sets sync and scanner stop events, and shuts down PAC and localscan.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    pac_server = _FakePacServer()
+    localscan_server = _FakePacServer()
+    monkeypatch.setattr(main_mod, "serve_localscan", lambda **_kwargs: localscan_server)
+
+    sync_stops: list[threading.Event] = []
+    scanner_stops: list[threading.Event] = []
+    orig_sync_loop = main_mod.run_sync_loop
+    orig_scanner_loop = main_mod.run_scanner_loop
+
+    def spy_sync_loop(sync, stop, **kwargs):
+        sync_stops.append(stop)
+        return orig_sync_loop(sync, stop, **kwargs)
+
+    def spy_scanner_loop(tick, stop, **kwargs):
+        scanner_stops.append(stop)
+        return orig_scanner_loop(tick, stop, **kwargs)
+
+    monkeypatch.setattr(main_mod, "run_sync_loop", spy_sync_loop)
+    monkeypatch.setattr(main_mod, "run_scanner_loop", spy_scanner_loop)
+
+    proxy_ready = threading.Event()
+    proxy_stopped = threading.Event()
+    proxy_stop_calls = 0
+
+    def fake_run_proxy(agent: Agent) -> None:
+        def record_stop() -> None:
+            nonlocal proxy_stop_calls
+            proxy_stop_calls += 1
+            proxy_stopped.set()
+
+        agent.stop_proxy = record_stop
+        proxy_ready.set()
+        proxy_stopped.wait(timeout=2.0)
+
+    class _FakeQuitTray:
+        def __init__(self, *, on_quit, status) -> None:
+            self._on_quit = on_quit
+
+        def run(self) -> bool:
+            assert proxy_ready.wait(timeout=2.0)
+            self._on_quit()
+            return True
+
+        def stop(self) -> None:
+            pass
+
+    rc = main(
+        [
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+            "--extension-id",
+            "abcdefghijklmnopabcdefghijklmnop",
+        ],
+        serve_pac=lambda _get_policy: pac_server,
+        run_proxy=fake_run_proxy,
+        make_tray=_FakeQuitTray,
+    )
+
+    assert rc == 0
+    assert proxy_stop_calls >= 1
+    assert proxy_stopped.is_set()
+    assert len(sync_stops) == 1 and sync_stops[0].is_set()
+    assert len(scanner_stops) == 1 and scanner_stops[0].is_set()
+    assert pac_server.shutdown_called is True
+    assert localscan_server.shutdown_called is True
+
+
+def test_localscan_start_failure_stops_pac(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T15 review / T22b: if serve_localscan raises OSError, PAC server is shut down and main() exits non-zero.
+    _isolate_home(tmp_path, monkeypatch)
+    pac_server = _FakePacServer()
+
+    def failing_localscan(**_kwargs):
+        raise OSError("address already in use")
+
+    monkeypatch.setattr(main_mod, "serve_localscan", failing_localscan)
+
+    try:
+        rc = main(
+            [
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--fallback-policy",
+                str(EXAMPLE_POLICY_PATH),
+                "--extension-id",
+                "abcdefghijklmnopabcdefghijklmnop",
+            ],
+            serve_pac=lambda _get_policy: pac_server,
+            run_proxy=lambda _agent: None,
+        )
+    except SystemExit as exc:
+        rc = 0 if exc.code is None else exc.code
+
+    assert rc != 0
+    assert pac_server.shutdown_called is True
 
