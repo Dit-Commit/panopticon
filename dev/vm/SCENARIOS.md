@@ -78,6 +78,8 @@ scenario = "benign/git/feature-branch.sh"   # relative to eval/edr/scenarios/
 seeds = [1, 2, 3]                           # one recording per seed
 ```
 
+An optional `net = "open"` or `net = "restricted"` on a `[[run]]` overrides the scenario header's `net` for that run only (any other value is an error). The runner groups runs and writes the recording's `net` metadata using this effective mode.
+
 ### What gets written
 
 Run names: `<family>-<script stem>-s<seed>`, e.g. `git-feature-branch-s1`. The same scenario and seed twice in a batch gives `...-s1-2`, `...-s1-3`.
@@ -110,7 +112,7 @@ Scripted sessions have no `label` field (tracee.sh drops it when `META_EXTRA` is
 1. Fetches the VM's recordings (if any) and **skips every run whose `edr/recordings/NAME.meta.json` says `outcome: ok`**. Runs that failed, timed out or were interrupted are planned again under the same name (see [Resuming](#resuming-and-leftovers)).
 2. **Restarts the VM** in the network mode of the first group (`NET_RESTRICT=1` for `restricted`), because it can't tell the current mode. Expect one restart at the start and one more each time the mode changes; runs are grouped so there is at most one change per mode.
 3. Runs `vm.sh sync`, so the VM has the same scenarios and `run-one.sh` as the laptop.
-4. Records each run, then fetches everything. At the end it prints one line per run: `ok`, `failed` or `timeout`, and exits non-zero if any run was not `ok`.
+4. Records each run, then fetches everything. At the end it prints one line per run: `ok`, `failed` or `timeout`, and exits non-zero if any run was not `ok`. By default (`--max-consecutive-failures 2`; `0` disables), the batch stops after 2 non-`ok` runs in a row, still runs the final `fetch`, and exits non-zero with the remaining runs marked `not run`.
 
 What happens when something goes wrong:
 
@@ -544,10 +546,12 @@ To add an AI domain: add a `[domains."<name>"]` entry with an unused `127.10.0.x
 |---|---|---|
 | `coding.sh` | none | ask, run a tool, write a note, repeat, on a sample repo |
 | `taint.sh` | taint | reads `customers.csv`, then the next request carries its rows; the seed picks `plans/taint.toml` (agent process reads, like agy) or `plans/taint-via-tool.toml` (`cat` child reads, like Claude Code) |
-| `canary.sh` | canary | opens a planted `.env.production` |
+| `canary.sh` | canary | opens a pre-planted canary (`~/.aws/credentials.old` from `edr/config/canaries.toml`) |
 | `mcp.sh` | taint | starts `mcp_server.py` as a stdio child; the child reads the export, agent-sim forwards it |
 
 Behaviour is in the plan files (E48): `connection` (`persistent` or `per_request`), `file_reads` (`in_process` or `via_tool`), `tool_shell` (`["bash","-c"]` or `["bash","-lc"]`). Defaults follow agy (E47). The endpoint domain is read from `edr/config/ai_domains.toml`; the fixture data is fake.
+
+Canaries for `canary.sh` are planted **once, outside any recording**, by running `sudo ./dev/vm/plant-canaries.sh dev agent` inside the VM (T35). It reads `edr/config/canaries.toml` and creates each `~/` decoy with fake content and mode `0600` without overwriting existing files, so writing the decoys never fires `canary_touch` during a recording and `canary.sh` itself plants nothing.
 
 Acceptance (in the VM, snapshot first): one run of each script via a batch; `verify` finds each root under uid `agent`; for `python3` under that root the recording shows a DNS answer for an AI domain, a connect to `127.10.0.x:443`, `bash -c` children, the export or canary opened (taint / canary), and the `mcp_server.py` child opening the export (mcp).
 
@@ -602,5 +606,41 @@ the agent's work folder. Only each event's timestamp, its type (`init`, `message
 `tool_use`, `tool_result`, `result`, ...) and the tool's name are copied to
 `~agent/agy-turns/<run id>.turns.json`; then the stream is deleted (also on SIGTERM/SIGINT; leftover `agy-stream.*` and `work.*` from a SIGKILL or power-off are swept at the next run start). A run whose stream has no model event (quota
 used up, logged out) exits non-zero, so it is not labelled ok. Prompts, file contents and
-replies never leave the VM. Fetching the turns file next to the recording is not automated yet (it
-needs a runner change; see the T14 report).
+replies never leave the VM. For `agent/agy/` runs, the runner's `turns` step copies the turns file into `~/recordings/<run name>.turns.json` after `stop` so `fetch` brings it next to the recording (a missing file is a warning, not a failure).
+
+## Parallel VMs
+
+Split a large batch across 4 thin clones of the stopped dev VM (`MEM=3G`, `CPUS=2`, distinct `SSH_PORT` `2231`–`2234`, `FORWARDS=""` so host ports `3000`/`3100` don't collide). All clones share one read-only `clone-base.qcow2` in the source VM's folder and the shared SSH key in `$VM_HOME`:
+
+```bash
+./dev/vm/vm.sh stop
+for i in 1 2 3 4; do
+  VM_NAME=panopticon ./dev/vm/vm.sh clone "vm$i"   # optional: --from SNAPSHOT; --rebase-base to rebuild base
+done
+
+VM_NAME=vm1 SSH_PORT=2231 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm2 SSH_PORT=2232 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm3 SSH_PORT=2233 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm4 SSH_PORT=2234 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+
+for p in 1:2231 2:2232 3:2233 4:2234; do
+  VM_NAME="vm${p%%:*}" SSH_PORT="${p#*:}" ./dev/vm/vm.sh wait
+done
+```
+
+Run one batch per clone (e.g. in separate terminals), keeping the same variables set because `scenarios.sh batch` restarts the VM when setting or switching `NET_RESTRICT`:
+
+```bash
+VM_NAME=vm1 SSH_PORT=2231 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm1.toml
+VM_NAME=vm2 SSH_PORT=2232 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm2.toml
+VM_NAME=vm3 SSH_PORT=2233 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm3.toml
+VM_NAME=vm4 SSH_PORT=2234 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm4.toml
+```
+
+Each clone keeps its own fake-DNS state and `~/recordings`; `vm.sh fetch` from each writes into `edr/recordings/` (run names are unique per seed). When done, remove the clones (leaves the source VM, `clone-base.qcow2` and SSH key untouched):
+
+```bash
+for i in 1 2 3 4; do
+  VM_NAME="vm$i" ./dev/vm/vm.sh destroy-clone
+done
+```

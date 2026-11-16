@@ -13,6 +13,7 @@ from sentinel_edr.events import ProcKey
 from tests.factories import exec_
 from tools.scenarios import (
     ScenarioMeta,
+    Step,
     execute,
     find_scenario_root,
     load_batch,
@@ -64,10 +65,24 @@ def _write_scenario(root: Path, rel_path: str, **header_kwargs) -> Path:
     return path
 
 
-def _write_batch(path: Path, entries: list[tuple[str, list[int]]]) -> Path:
-    blocks = [f'[[run]]\nscenario = "{scenario}"\nseeds = {seeds!r}\n' for scenario, seeds in entries]
+def _write_batch(
+    path: Path,
+    entries: list[tuple[str, list[int]] | tuple[str, list[int], str]],
+) -> Path:
+    blocks = []
+    for entry in entries:
+        scenario, seeds = entry[0], entry[1]
+        lines = ["[[run]]", f'scenario = "{scenario}"', f"seeds = {seeds!r}"]
+        if len(entry) == 3:
+            lines.append(f'net = "{entry[2]}"')
+        blocks.append("\n".join(lines) + "\n")
     path.write_text("\n".join(blocks), encoding="utf-8")
     return path
+
+
+def _step_meta(step: Step) -> dict:
+    arg = next(a for a in step.cmd if a.startswith("META_EXTRA="))
+    return json.loads(arg.split("=", 1)[1])
 
 
 def _seq_id(prefix: str = "run"):
@@ -290,3 +305,249 @@ def test_find_scenario_root_by_run_id():
         argv=["bash", "run-one.sh", "--run-id", run_id, "--user", "dev"],
     )
     assert find_scenario_root([other, target], run_id, uid=1000) == ProcKey(200, 20)
+
+
+def test_run_net_override_groups_by_effective_mode(tmp_path):
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(tmp_path, rel, family="git", net="restricted")
+    batch = _write_batch(
+        tmp_path / "batch.toml",
+        [
+            (rel, [1]),
+            (rel, [2], "open"),
+        ],
+    )
+    steps = plan(load_batch(batch), tmp_path, recorded=set(), new_id=_seq_id())
+
+    net_indices = [i for i, s in enumerate(steps) if s.kind == "net"]
+    assert len(net_indices) == 1
+    split = net_indices[0]
+    assert steps[split].cmd[-1] == "open"
+
+    before = [(s.run_name, _step_meta(s)["net"]) for s in steps[:split] if s.kind == "record"]
+    after = [(s.run_name, _step_meta(s)["net"]) for s in steps[split + 1 :] if s.kind == "record"]
+    assert before == [("git-feature-branch-s1", "restricted")]
+    assert after == [("git-feature-branch-s2", "open")]
+
+
+def test_run_net_override_in_metadata(tmp_path):
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(tmp_path, rel, family="git", net="restricted")
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1], "open")])
+    steps = plan(load_batch(batch), tmp_path, recorded=set(), new_id=_seq_id())
+
+    record_steps = [s for s in steps if s.kind == "record"]
+    assert len(record_steps) == 1
+    assert _step_meta(record_steps[0])["net"] == "open"
+
+
+def test_run_without_net_uses_header(tmp_path):
+    _write_scenario(tmp_path, "benign/git/restr.sh", family="git", net="restricted")
+    _write_scenario(tmp_path, "benign/git/open.sh", family="git", net="open")
+    batch = _write_batch(
+        tmp_path / "batch.toml",
+        [
+            ("benign/git/restr.sh", [1]),
+            ("benign/git/open.sh", [2]),
+        ],
+    )
+    steps = plan(load_batch(batch), tmp_path, recorded=set(), new_id=_seq_id())
+
+    by_name = {s.run_name: _step_meta(s)["net"] for s in steps if s.kind == "record"}
+    assert by_name == {
+        "git-restr-s1": "restricted",
+        "git-open-s2": "open",
+    }
+
+
+def test_run_net_invalid_value(tmp_path):
+    rel = "benign/git/feature-branch.sh"
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1], "wifi")])
+    with pytest.raises(ValueError) as exc_info:
+        load_batch(batch)
+    msg = str(exc_info.value)
+    assert rel in msg
+    assert "wifi" in msg
+
+
+def test_night_open_batches_parse():
+    batches_root = SCHEMA_PATH.parents[1] / "batches"
+    scenarios_root = SCHEMA_PATH.parent
+    for name in ("night-open-1.toml", "night-open-2.toml"):
+        batch_path = batches_root / name
+        assert batch_path.is_file(), f"missing {batch_path}"
+        runs = load_batch(batch_path)
+        assert runs, f"{name} has no runs"
+        steps = plan(runs, scenarios_root, recorded=set(), new_id=_seq_id())
+        record_nets = [_step_meta(s)["net"] for s in steps if s.kind == "record"]
+        assert record_nets and set(record_nets) == {"open"}, (
+            f"{name}: expected all runs open, got {set(record_nets)}"
+        )
+        assert not [s for s in steps if s.kind == "net"], f"{name}: unexpected network restart step"
+
+
+import subprocess  # noqa: E402
+import tools.scenarios as scenarios  # noqa: E402
+
+
+def _patch_batch(monkeypatch, tmp_path: Path, fake_sh) -> Path:
+    scenarios_root = tmp_path / "scenarios"
+    scenarios_root.mkdir(exist_ok=True)
+    monkeypatch.setattr(scenarios, "SCENARIOS_ROOT", scenarios_root)
+    monkeypatch.setattr(scenarios, "RECORDINGS_DIR", tmp_path / "recordings")
+    monkeypatch.setattr(
+        scenarios,
+        "_vm_ssh",
+        lambda remote, **kw: subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(scenarios, "runner_commit", lambda: "testcommit")
+    monkeypatch.setattr(scenarios, "_sh", fake_sh)
+    return scenarios_root
+
+
+def test_stops_after_two_consecutive_failures(tmp_path, monkeypatch, capsys):
+    run_cmds: list[list[str]] = []
+    record_names: list[str] = []
+
+    def fake_sh(cmd: list[str]) -> int:
+        joined = " ".join(cmd)
+        if "tracee.sh" in joined and "record" in cmd:
+            record_names.append(cmd[-1])
+        if "run-one.sh" in joined:
+            run_cmds.append(cmd)
+            return 1
+        return 0
+
+    root = _patch_batch(monkeypatch, tmp_path, fake_sh)
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(root, rel, family="git")
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1, 2, 3, 4, 5])])
+
+    rc = scenarios.main(["batch", str(batch)])
+
+    assert rc != 0
+    assert len(run_cmds) == 2
+    assert record_names == ["git-feature-branch-s1", "git-feature-branch-s2"]
+    out = capsys.readouterr().out
+    assert "Summary:" in out
+    summary = out.split("Summary:", 1)[1]
+    assert "not run (stopped after 2 failures)" in summary
+    for name in ("git-feature-branch-s3", "git-feature-branch-s4", "git-feature-branch-s5"):
+        assert name in summary
+
+
+def test_failure_then_ok_resets_count(tmp_path, monkeypatch, capsys):
+    run_cmds: list[list[str]] = []
+    outcomes = [1, 0, 1, 0]
+
+    def fake_sh(cmd: list[str]) -> int:
+        if "run-one.sh" in " ".join(cmd):
+            idx = len(run_cmds)
+            run_cmds.append(cmd)
+            return outcomes[idx]
+        return 0
+
+    root = _patch_batch(monkeypatch, tmp_path, fake_sh)
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(root, rel, family="git")
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1, 2, 3, 4])])
+
+    rc = scenarios.main(["batch", str(batch), "--max-consecutive-failures", "2"])
+
+    assert rc != 0
+    assert len(run_cmds) == 4
+    out = capsys.readouterr().out
+    summary = out.split("Summary:", 1)[1]
+    assert "not run" not in summary
+    for seed in (1, 2, 3, 4):
+        assert f"git-feature-branch-s{seed}" in summary
+
+
+def test_max_failures_zero_never_stops(tmp_path, monkeypatch, capsys):
+    run_cmds: list[list[str]] = []
+
+    def fake_sh(cmd: list[str]) -> int:
+        if "run-one.sh" in " ".join(cmd):
+            run_cmds.append(cmd)
+            return 1
+        return 0
+
+    root = _patch_batch(monkeypatch, tmp_path, fake_sh)
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(root, rel, family="git")
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1, 2, 3, 4])])
+
+    rc = scenarios.main(["batch", str(batch), "--max-consecutive-failures", "0"])
+
+    assert rc != 0
+    assert len(run_cmds) == 4
+    out = capsys.readouterr().out
+    summary = out.split("Summary:", 1)[1]
+    assert "not run" not in summary
+
+
+def test_turns_step_only_for_agy_runs(tmp_path):
+    agy_rel = "agent/agy/add-feature.sh"
+    benign_rel = "benign/git/feature-branch.sh"
+    _write_scenario(
+        tmp_path,
+        agy_rel,
+        cls="agent",
+        family="agy",
+        user="agent",
+        net="open",
+        ai_agent="agy",
+    )
+    _write_scenario(tmp_path, benign_rel, family="git", net="open")
+    batch = _write_batch(tmp_path / "batch.toml", [(agy_rel, [1]), (benign_rel, [1])])
+
+    steps = plan(load_batch(batch), tmp_path, recorded=set(), new_id=_seq_id())
+
+    turns_steps = [s for s in steps if s.kind == "turns"]
+    assert len(turns_steps) == 1
+    turns = turns_steps[0]
+    assert turns.run_name == "agy-add-feature-s1"
+    agy_stop_idx = next(
+        i for i, s in enumerate(steps) if s.kind == "stop" and s.run_name == "agy-add-feature-s1"
+    )
+    assert steps.index(turns) == agy_stop_idx + 1
+    cmd_str = " ".join(turns.cmd)
+    assert "run-1" in cmd_str
+    assert "agy-add-feature-s1" in cmd_str
+
+
+def test_missing_turns_file_is_warning(tmp_path, monkeypatch, capsys):
+    turns_cmds: list[list[str]] = []
+
+    def fake_sh(cmd: list[str]) -> int:
+        if "turns.json" in " ".join(cmd):
+            turns_cmds.append(cmd)
+            return 1
+        return 0
+
+    root = _patch_batch(monkeypatch, tmp_path, fake_sh)
+    agy_rel = "agent/agy/add-feature.sh"
+    _write_scenario(
+        root,
+        agy_rel,
+        cls="agent",
+        family="agy",
+        user="agent",
+        net="open",
+        ai_agent="agy",
+    )
+    batch = _write_batch(tmp_path / "batch.toml", [(agy_rel, [1])])
+
+    rc = scenarios.main(["batch", str(batch)])
+
+    assert len(turns_cmds) == 1
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Summary:" in out
+    summary = out.split("Summary:", 1)[1]
+    assert any(
+        "agy-add-feature-s1" in line and "ok" in line and "failed" not in line
+        for line in summary.splitlines()
+    )
+    assert "warning" in summary.lower()
+
