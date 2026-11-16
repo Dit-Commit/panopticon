@@ -209,6 +209,7 @@ func TestParseEvent(t *testing.T) {
 		{"uppercase UUID", baseEvent, func(e map[string]any) { e["event_id"] = strings.ToUpper(e["event_id"].(string)) }, "event_id"},
 		{"bad agent_id", baseEvent, func(e map[string]any) { e["agent_id"] = "agent-1" }, "agent_id"},
 		{"unknown event_type", baseEvent, func(e map[string]any) { e["event_type"] = "mcp_server" }, "event_type"},
+		{"sensors can't send sensor_silent", baseEvent, func(e map[string]any) { e["event_type"] = "sensor_silent" }, "event_type"},
 		{"unknown action", baseEvent, func(e map[string]any) { e["action_taken"] = "ignored" }, "action_taken"},
 		{"old category national_id", baseEvent, func(e map[string]any) {
 			e["dlp_matches"] = []any{map[string]any{"category": "national_id", "count": 1}}

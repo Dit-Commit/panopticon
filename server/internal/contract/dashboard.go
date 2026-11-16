@@ -15,7 +15,9 @@ var (
 	alertStates = set("new", "reviewed", "dismissed")
 )
 
-func IsEventType(s string) bool   { return eventTypes[s] }
+// IsEventType: every stored event type, for dashboard filters. Includes the server-only
+// sensor_silent, which ParseEvent rejects from sensors.
+func IsEventType(s string) bool   { return eventTypes[s] || s == "sensor_silent" }
 func IsAction(s string) bool      { return actions[s] }
 func IsDLPCategory(s string) bool { return dlpCategories[s] }
 func IsSeverity(s string) bool    { return severities[s] }

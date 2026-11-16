@@ -159,8 +159,11 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       already built from the catalog (P1) → `TestRateTool`, `TestAIToolsListAndUpdate`, `TestCatalogRatingsMatchAttributes`
 - [ ] Tell the team: new `contract/` webhook schema (outbound only, no client changes); compose now reads
       `.env.example` / `.env`; sensors may get 429 + `Retry-After` on `/api/events` (the agent's outbox already retries)
-- [ ] Open decisions to settle with the team first: D3 enroll code, D4 dashboard login + pseudonyms,
-      silent-sensor events (`sensor_silent` is not in the contract yet), tool attributes / computed rating
+- [x] Silent sensors (contract first; migration 007): every minute, an extension quiet 10 min while the
+      employee's agent heartbeats, or an EDR sensor quiet while its host's agent is up → one server-side
+      `sensor_silent` event (base 50, high alert, webhook) per silence (`agents.silent_since`, cleared on
+      heartbeat/ingest); sensors can't send it → `TestSilentSensors`, `TestParseEvent`
+- [ ] Open decisions to settle with the team first: D3 enroll code
 
 ## P4 · Ship (Thu 19)
 

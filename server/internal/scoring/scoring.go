@@ -21,6 +21,7 @@ var base = map[string]int{
 	"taint_flow":       40,
 	"canary_touch":     60,
 	"local_model":      10,
+	"sensor_silent":    50, // server-generated (jobs.SilentSensors): always a high alert
 }
 
 // dataWeight per DLP category. afm and amka are the doc's national_id (40), which the

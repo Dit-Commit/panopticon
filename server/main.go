@@ -80,6 +80,12 @@ func main() {
 		a.Webhook = &webhook.Sender{URL: u, Secret: os.Getenv("ALERT_WEBHOOK_SECRET"), HashKey: hk}
 		log.Print("alert webhook: on") // never log the URL: it is often the secret
 	}
+	// Silent sensors, every minute; their alerts go to the webhook like ingest's.
+	go jobs.EveryMinute(ctx, pool, func(alerts []webhook.Alert) {
+		if a.Webhook != nil {
+			a.Webhook.Send(alerts)
+		}
+	})
 
 	log.Printf("listening on :%s", port)
 	log.Fatal(http.ListenAndServe(":"+port, a.Routes()))

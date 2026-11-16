@@ -98,7 +98,7 @@ func (a *API) IngestEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// Touch: the sensor is alive, and the employee's risk may have changed.
-		if _, err := tx.Exec(ctx, `UPDATE agents SET last_seen = now() WHERE id = $1`, s.ID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE agents SET last_seen = now(), silent_since = NULL WHERE id = $1`, s.ID); err != nil {
 			return err
 		}
 		if resp.Accepted > 0 && s.EmployeeID != nil {

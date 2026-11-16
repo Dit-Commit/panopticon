@@ -5,6 +5,7 @@ package tests
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -155,5 +156,84 @@ func TestRunNightlyOnSeedData(t *testing.T) {
 	jobs.RunNightly(context.Background(), e.pool, time.Now())
 	if n := e.scalar(`SELECT count(*) FROM events`); n != int64(5) {
 		t.Errorf("%v events after the nightly run, want the 5 fresh ones", n)
+	}
+}
+
+// One sensor_silent event (high alert) per silence, for an extension or EDR sensor that went
+// quiet while the laptop's agent is online; cleared when the sensor reports again.
+func TestSilentSensors(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	agent := e.registerAgent() // FIN-LAPTOP-07, Test Person
+	ext := e.register(`{"kind":"extension","hostname":"browser-1","os":"windows","os_version":"","agent_version":"0.1.0","os_user":"test@example.com","browser":"chrome"}`)
+	edr := e.register(`{"kind":"edr","hostname":"FIN-LAPTOP-07","os":"linux","os_version":"x","agent_version":"0.1.0","os_user":"mpapadopoulou"}`)
+	lone := e.register(`{"kind":"edr","hostname":"OTHER-HOST","os":"linux","os_version":"x","agent_version":"0.1.0","os_user":"someone"}`)
+	now := time.Now().UTC()
+	seen := func(id string, ago time.Duration) {
+		if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $2 WHERE id = $1`, id, now.Add(-ago)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen(agent.AgentID, time.Minute)   // agent online
+	seen(ext.AgentID, 11*time.Minute)  // extension quiet > 10 min → silent
+	seen(edr.AgentID, 11*time.Minute)  // EDR on the agent's host quiet → silent
+	seen(lone.AgentID, 30*time.Minute) // EDR on a host with no agent online → not reported
+
+	alerts, err := jobs.SilentSensors(ctx, e.pool, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 2 {
+		t.Fatalf("%d alerts, want 2 (extension + EDR)", len(alerts))
+	}
+	for _, a := range alerts {
+		if a.EventType != "sensor_silent" || a.RiskScore != 50 || a.Severity != "high" {
+			t.Errorf("alert %+v, want sensor_silent 50 high", a)
+		}
+	}
+	var n int
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM events e JOIN alerts a USING (event_id)
+		WHERE e.event_type = 'sensor_silent' AND e.agent_id IN ($1, $2)`, ext.AgentID, edr.AgentID).Scan(&n)
+	if n != 2 {
+		t.Errorf("%d sensor_silent events with alerts for the two sensors, want 2", n)
+	}
+	if r := e.scalar(`SELECT risk_score FROM employees WHERE id = $1`, e.employeeID); r == int16(0) {
+		t.Error("employee risk didn't follow the new high events")
+	}
+
+	// a minute later: still silent, already reported → nothing new
+	if again, _ := jobs.SilentSensors(ctx, e.pool, now.Add(time.Minute)); len(again) != 0 {
+		t.Errorf("second run: %d alerts, want 0 (one event per silence)", len(again))
+	}
+
+	// the extension heartbeats (clears the mark), then goes quiet again → a new event
+	hb := contractExample(t, "heartbeat-request.json")
+	if code := e.do("POST", "/api/agents/"+ext.AgentID+"/heartbeat", ext.Token, hb, nil); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d", code)
+	}
+	if s := e.scalar(`SELECT silent_since IS NULL FROM agents WHERE id = $1`, ext.AgentID); s != true {
+		t.Fatal("heartbeat didn't clear silent_since")
+	}
+	later := now.Add(20 * time.Minute)
+	if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $2 WHERE id = $1`, agent.AgentID, later.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if third, _ := jobs.SilentSensors(ctx, e.pool, later); len(third) != 1 {
+		t.Errorf("after speaking and going quiet again: %d alerts, want 1", len(third))
+	}
+
+	// agent offline → an idle extension isn't reported (the laptop is probably off)
+	if _, err := e.pool.Exec(ctx, `UPDATE agents SET last_seen = $1, silent_since = NULL WHERE kind IN ('agent', 'extension')`, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if off, _ := jobs.SilentSensors(ctx, e.pool, now); len(off) != 0 {
+		t.Errorf("laptop offline: %d alerts, want 0", len(off))
+	}
+
+	// the dashboard can filter for them
+	var page pageOfEvents
+	e.get("/api/events?event_type=sensor_silent", &page)
+	if len(page.Items) != 3 {
+		t.Errorf("?event_type=sensor_silent: %d, want 3", len(page.Items))
 	}
 }
