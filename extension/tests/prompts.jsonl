@@ -1,0 +1,20 @@
+{"name": "iban grouped", "text": "Please pay the invoice to IBAN GR16 0110 1250 0000 0001 2300 695 before Friday.", "expect": [{"category": "iban", "count": 1}]}
+{"name": "iban compact lowercase", "text": "send to gr1601101250000000012300695 today", "expect": [{"category": "iban", "count": 1}]}
+{"name": "iban wrong check digits", "text": "GR17 0110 1250 0000 0001 2300 695", "expect": []}
+{"name": "card grouped", "text": "Charge card 4111 1111 1111 1111, exp 09/28.", "expect": [{"category": "credit_card", "count": 1}]}
+{"name": "card dashes", "text": "4111-1111-1111-1111", "expect": [{"category": "credit_card", "count": 1}]}
+{"name": "card luhn fails", "text": "card 4111 1111 1111 1112", "expect": []}
+{"name": "order number is not a card", "text": "order 1234567890123 shipped", "expect": []}
+{"name": "afm", "text": "Ο πελάτης έχει ΑΦΜ 123456783.", "expect": [{"category": "afm", "count": 1}]}
+{"name": "afm bad check digit", "text": "ΑΦΜ 123456784", "expect": []}
+{"name": "afm all zeros", "text": "ΑΦΜ 000000000", "expect": []}
+{"name": "amka", "text": "ΑΜΚΑ 15038500003 για την αίτηση", "expect": [{"category": "amka", "count": 1}]}
+{"name": "amka impossible date", "text": "ΑΜΚΑ 32138500003", "expect": []}
+{"name": "afm and amka together", "text": "Ο πελάτης έχει ΑΦΜ 123456783 και ΑΜΚΑ 15038500003.", "expect": [{"category": "afm", "count": 1}, {"category": "amka", "count": 1}]}
+{"name": "openai key", "text": "export OPENAI_API_KEY=sk-proj-Tq8vX2mN4pL7rK9sW3eY6uB1cD5fG0hJ", "expect": [{"category": "api_key", "count": 1}]}
+{"name": "aws key", "text": "aws_access_key_id = AKIAIOSFODNN7EXAMPLE", "expect": [{"category": "api_key", "count": 1}]}
+{"name": "word ending in sk- is not a key", "text": "the desk-top-settings-are-fine", "expect": []}
+{"name": "email", "text": "cc maria.papadopoulou@example.com please", "expect": [{"category": "email", "count": 1}]}
+{"name": "two emails", "text": "to a@example.com and b@example.org", "expect": [{"category": "email", "count": 2}]}
+{"name": "clean", "text": "Write a polite reminder email about tomorrow's team meeting at 10:30.", "expect": []}
+{"name": "phone-like number is nothing", "text": "call +30 210 1234567 or 6941234567", "expect": []}
