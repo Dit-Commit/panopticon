@@ -53,6 +53,7 @@ contract/
 | `mcp_server` event type and `mcp` object; `person_name` and `phone` in `dlp_category` | The agent lists MCP servers from AI clients' config files (architecture doc, "MCP servers") and finds names and phone numbers with Presidio (tier 2). Server: store `mcp` and show MCP servers; accept the two categories (agent A64, A80, A84) |
 | `ai_tool`: `trains_on_data`, `data_region`, `retention_days`, `rating_reasons`; `risk_rating` computed, no longer in the PATCH body | Tool risk from facts instead of a hand-picked label (architecture doc, "tool ratings"). **Dashboard:** the AI tools page edits the three attributes instead of the rating, and can show `rating_reasons`. |
 | `account` on events (`corporate`/`personal`/`anonymous`/`unknown`, optional); `?account=` filter; `by=account` breakdown | Which kind of account a tool was used with (architecture doc, "Company accounts"). Scoring replaces the tool risk: 0 / max(tool, 20) / 30. **Sensors:** send it when you know it, leave it out otherwise. Only the kind, never the address. |
+| `in_catalog` on `ai_tool`; GET /api/ai-tools also lists tools seen in events but not in the catalog | Shadow AI is what the brief is about: the inventory shows it. **Dashboard:** mark `in_catalog: false` rows (no PATCH for them). |
 
 ## Decisions to agree today
 

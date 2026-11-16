@@ -636,7 +636,7 @@
       }
     },
     "ai_tool": {
-      "description": "One row of the AI tool inventory. GET /api/ai-tools. risk_rating is computed by the server from trains_on_data, data_region and retention_days (rating_reasons says why): trains on your data +15, data stored outside the EEA +10, retention over 30 days +5. A null attribute is unknown and counts as the risky answer. 0 points is low, 5-15 medium, 20 or more high. A sanctioned tool still shows its rating, but adds no tool risk to an event's score.",
+      "description": "One row of the AI tool inventory. GET /api/ai-tools. risk_rating is computed by the server from trains_on_data, data_region and retention_days (rating_reasons says why): trains on your data +15, data stored outside the EEA +10, retention over 30 days +5. A null attribute is unknown and counts as the risky answer. 0 points is low, 5-15 medium, 20 or more high. A sanctioned tool still shows its rating, but adds no tool risk to an event's score. Tools seen in events but not in the catalog (shadow AI) are listed too, with in_catalog false: they have no attributes yet, so they rate high, like the 30 tool points their events already score. They can't be PATCHed until someone adds them to the catalog.",
       "type": "object",
       "required": [
         "name",
@@ -649,7 +649,8 @@
         "trains_on_data",
         "data_region",
         "retention_days",
-        "rating_reasons"
+        "rating_reasons",
+        "in_catalog"
       ],
       "properties": {
         "name": {
@@ -717,6 +718,10 @@
           "items": {
             "$ref": "#/$defs/rating_reason"
           }
+        },
+        "in_catalog": {
+          "description": "false: a tool a sensor reported that matches no catalog tool by name or domain (shadow AI). domains are the ones seen in its events.",
+          "type": "boolean"
         }
       }
     },
