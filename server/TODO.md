@@ -12,8 +12,8 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 
 - **Server: everything planned through P4's docs is done and on `main`** (P0–P3, MCP, D3, D4 behind a
   flag, demo keepalive, README server section, fresh-clone script). Every path in `contract/openapi.yaml` exists.
-- **Tests:** 114 in `server/tests/`, all passing, also with `-race`. `scripts/fresh-clone-check.sh`: 15/15
-  under podman (needs a re-run: the demo services and the 51st employee changed since).
+- **Tests:** 114 in `server/tests/`, all passing, also with `-race`. `scripts/fresh-clone-check.sh`: 18/18
+  under podman on a fresh clone, demo services included.
 - **Full demo stack verified under podman:** `demo-linux-01` (agent T25) registers as Demo Workstation, its
   proxy blocks card/IBAN/API-key prompts to Mock AI (traffic-gen: 5 tp, 6 tn, 0 fp/fn after 11 prompts),
   events and alerts reach the dashboard; 45 seeded laptops shown online, labelled as simulated.
@@ -226,6 +226,7 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 
 - [x] `scripts/fresh-clone-check.sh`: clone, build with no cache and no `.env`, 15 checks (health, dashboard,
       seed, sensor round trip, scoring, CSV, no secrets in logs). 15/15 under podman on Mon 16
-- [ ] Re-run `scripts/fresh-clone-check.sh` locally (demo services and the 51st employee landed since 15/15)
+- [x] Re-run `scripts/fresh-clone-check.sh` locally: now also checks the demo services (`demo-linux-01` online as
+      Demo Workstation, traffic-gen's prompts blocked). 18/18 under podman on Mon 16, fresh clone of `main`
 - [ ] Run it on a clean Linux VM with Docker (Thu)
 - [x] Server section of the README: run, settings, endpoints, scoring table, privacy and retention, jobs
