@@ -142,6 +142,18 @@
           "maxItems": 8,
           "items": { "$ref": "common.schema.json#/$defs/evidence_item" }
         },
+        "mcp": {
+          "description": "Only for event_type mcp_server. Never args, env, headers, URL path or query.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["client", "name", "transport", "target"],
+          "properties": {
+            "client": { "type": "string", "minLength": 1, "maxLength": 64, "examples": ["Claude Desktop", "Claude Code", "Cursor", "VS Code", "Windsurf"] },
+            "name": { "description": "The server's key in the config file.", "type": "string", "minLength": 1, "maxLength": 128 },
+            "transport": { "enum": ["stdio", "http", "sse"] },
+            "target": { "description": "stdio: the command's file name (\"npx\"); empty when the command holds arguments. http/sse: the URL host only.", "type": "string", "maxLength": 253 }
+          }
+        },
         "local_ai": {
           "description": "Only for event_type local_ai_exposed.",
           "type": "object",
@@ -174,6 +186,10 @@
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "event_type": { "const": "mcp_server" } } },
+          "then": { "required": ["mcp"] }
+        },
         {
           "if": {
             "properties": {
