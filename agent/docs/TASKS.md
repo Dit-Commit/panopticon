@@ -39,8 +39,8 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T22a | Tier 2 + redacted images in proxy and `:8897` (A91, A93) | review: changes needed; fix round (A93); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
 | T23 | Follow-up: tier 2 inside JSON bodies (false name, missed name, redact → block), tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card needed; smoke run done by the advisor Mon 16 Nov (findings under the T23 heading); Evgenii's `install` run still to do | | | |
-| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | card drafted; decisions and test list wait for Evgenii | contract review by Dimitris | | |
-| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | card drafted; decisions and test list wait for Evgenii | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
+| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98; after T25 | contract review by Dimitris | | |
+| T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; branch `agent/T25-demo-services`; tests | "Mock AI" in the server catalog (Dimitris); a machine with Docker or podman | | |
 
 ---
 
@@ -1752,11 +1752,11 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 
 ### T24: MCP allow-list and secret flag (the server's two +20s)
 
-**Status:** card drafted by the advisor, Mon 16 Nov, after Dimitris's note (`docs/SERVER_CHANGES_2026-11-16.md`, "Still open for MCP scoring"). **Decisions and test list wait for Evgenii.** Two parts: the contract change (advisor drafts, Dimitris reviews, as T16), then the agent.
+**Status:** card drafted by the advisor, Mon 16 Nov, after Dimitris's note (`docs/SERVER_CHANGES_2026-11-16.md`, "Still open for MCP scoring"). **Approved by Evgenii, Mon 16 Nov (A94–A98).** Two parts: the contract change (advisor drafts, Dimitris reviews, as T16), then the agent.
 **Files:** contract: `contract/schemas/policy.schema.json`, `contract/schemas/agent-event.schema.json`, `contract/examples/policy-effective.json`, `contract/examples/agent-event.mcp-server.json`, `contract/README.md`. Agent: `agent/panopticon_agent/mcp_scan.py`, `agent/panopticon_agent/sync.py` (`_valid_policy`), `agent/panopticon_agent/__main__.py` (pass the list to the scan; flag default), their tests.
 **Relies on:** A64, A73 (four fields only, nothing from `args`/`env` kept), A84, A88; architecture doc, "MCP servers" and the scoring table (base 10, +20 not allowed, +20 secret in config).
 
-**Decisions to confirm (they become A94–A98):**
+**Decisions (A94–A98, in table order):**
 
 | # | Question | Proposal |
 |---|---|---|
@@ -1810,13 +1810,13 @@ def mcp_event(...) -> dict            # "mcp" gains "has_secret" always, "allowe
 
 ### T25: demo services in Compose (`mock-ai`, `agent-headless`, `traffic-gen`)
 
-**Status:** card drafted by the advisor, Mon 16 Nov, after Dimitris's question ("Will agent-headless and traffic-gen be in compose by Wednesday?"). **Decisions and test list wait for Evgenii.** Due Wed 18 Nov (build plan).
-**Files:** `demo/mock-ai/` (new), `demo/traffic-gen/` (new), `agent/Dockerfile` (new), `docker-compose.yaml` (three services, two volumes), `agent/panopticon_agent/__main__.py` (one flag), tests in `agent/tests/` and `demo/*/tests/`.
+**Status:** card drafted by the advisor, Mon 16 Nov, after Dimitris's question ("Will agent-headless and traffic-gen be in compose by Wednesday?"). **Approved by Evgenii, Mon 16 Nov (A99–A103).** Branch `agent/T25-demo-services`. Due Wed 18 Nov (build plan).
+**Files:** `demo/mock-ai/` (new), `demo/traffic-gen/` (new), `agent/Dockerfile` (new), `docker-compose.yaml` (three services, two volumes), `agent/panopticon_agent/__main__.py` (one flag), tests all in `agent/tests/` (`test_main.py`, new `test_demo_mock_ai.py`, `test_demo_traffic_gen.py`, `test_demo_compose.py`; the demo modules are loaded by file path), so one pytest run covers them.
 **Relies on:** A2 (loopback ports), A41, A82 (no display → headless already); architecture doc, "Docker Compose" and interface rows 13–14.
 
 **What it gives:** after `docker compose up`, one real agent (`demo-linux-01`) registers, heartbeats and sends events made by the real proxy and DLP code, so the dashboard's live feed moves. It keeps **one** sensor online. The seeded laptops still go offline after about 90 s: nothing in this card holds their tokens. That part is Dimitris's (for example the seed job refreshing `last_seen`); to be said to him.
 
-**Decisions to confirm (they become A99–A103):**
+**Decisions (A99–A103, in table order):**
 
 | # | Question | Proposal |
 |---|---|---|
