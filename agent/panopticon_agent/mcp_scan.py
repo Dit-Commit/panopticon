@@ -7,6 +7,8 @@ What it does:
 - scan() reads the files, skipping any that are missing or broken.
 - McpWatch.changes() keeps only servers that are new or changed since the last scan,
   so the caller sends one event per change, not one per server every 5 minutes.
+- default_code_dirs() and project_config_paths() find the per-project config files
+  (.mcp.json, .cursor/mcp.json, .vscode/mcp.json) under the user's code folders (A83).
 - mcp_event() builds the event for one server.
 
 Why it is built this way:
@@ -22,17 +24,24 @@ Why it is built this way:
   have a global "fs" and a project "fs" with different targets, and with the old key
   they overwrote each other and showed up as "changed" on every scan.
 - Pure functions around one thin I/O layer (scan), like pac.py and policy.py.
-- The event shape is the **A64 proposal**, not yet in contract/. It is not validated
-  against agent-event.schema.json, and nothing sends it until the contract change and
-  the server accept it (A64).
-
-Project folders (.mcp.json, .cursor/mcp.json, .vscode/mcp.json) are not searched here;
-that is in the backlog (T11c card).
+- The event shape is the contract draft on branch contract/mcp-and-pii (A84):
+  event_type "mcp_server" plus an "mcp" object. Tests validate it against
+  agent-event.schema.json. It is sent only with --send-mcp-events (wired in T22) until
+  the server accepts it (A84).
+- The project-folder walk is bounded on purpose (A83): a few known code folders, depth
+  3, junk and hidden folders skipped, at most 2,000 folders in total, so a scan every
+  few minutes stays cheap even in a home folder full of repositories. It never follows
+  a symlink, so a link cannot pull the walk outside those folders or into a loop.
+  It only looks at folder names and checks whether three file names exist; file
+  content is read later by scan(), which keeps only the four McpServer fields.
 """
 
 import json
 import logging
+import os
 import re
+import stat
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -49,6 +58,19 @@ log = logging.getLogger(__name__)
 # spec names stdio and Streamable HTTP, with SSE as the older HTTP transport; the
 # exact "type" strings clients write are unverified.
 TRANSPORTS = ("stdio", "http", "sse")
+
+# Project folders (A83, closes B48). All values below are Evgenii's decision A83.
+# Folders under home that usually hold code. Only those that exist are walked.
+DEFAULT_CODE_DIRS = ("code", "workspace", "projects", "src", "dev", "Developer")
+# (path relative to a project folder, client). Claude Code reads .mcp.json at the
+# project root, Cursor .cursor/mcp.json, VS Code .vscode/mcp.json: from A83 and the
+# architecture doc; unverified against real installs.
+PROJECT_FILES = ((".mcp.json", "Claude Code"),
+                 (".cursor/mcp.json", "Cursor"),
+                 (".vscode/mcp.json", "VS Code"))
+MAX_DEPTH = 3         # a root is depth 0; folders deeper than 3 are not walked (A83)
+MAX_FOLDERS = 2000    # folders listed per call, counted across all roots (A83)
+SKIP = {".git", "node_modules", ".venv"}  # never walked; nor is any name starting with "." (A83)
 
 
 @dataclass(frozen=True)
@@ -241,6 +263,85 @@ def scan(paths: list[tuple[str, Path]]) -> list[McpServer]:
     return sorted(found, key=lambda s: (s.client, s.name, s.transport, s.target))
 
 
+def default_code_dirs(home: Path) -> list[Path]:
+    """The folders of DEFAULT_CODE_DIRS that exist under home, in that order (A83).
+
+    home is passed in so tests never touch the real home folder.
+    """
+    return [home / name for name in DEFAULT_CODE_DIRS if (home / name).is_dir()]
+
+
+def _is_real_file(folder: Path, relative: str) -> bool:
+    """True if folder/relative is a regular file and no part of it is a symlink.
+
+    os.lstat does not follow symlinks (Python docs), so a linked ".cursor" folder or
+    a linked ".mcp.json" is not counted: the walk never follows a link (A83, card).
+    Any OSError (missing, no permission) means "not there".
+    """
+    path = folder
+    parts = relative.split("/")
+    try:
+        for part in parts[:-1]:
+            path = path / part
+            if not stat.S_ISDIR(os.lstat(path).st_mode):
+                return False
+        return stat.S_ISREG(os.lstat(path / parts[-1]).st_mode)
+    except OSError:
+        return False
+
+
+def project_config_paths(roots: list[Path]) -> list[tuple[str, Path]]:
+    """(client, file) for every PROJECT_FILES entry found under the roots (A83).
+
+    Breadth first over all roots together, so when the cap is hit the shallow
+    folders of every root have been seen first. Each root is depth 0; folders down
+    to MAX_DEPTH are listed. SKIP and hidden folders are never entered, symlinks are
+    never followed (os.scandir entries checked with follow_symlinks=False), and at
+    most MAX_FOLDERS folders are listed in total. A folder that can't be listed is
+    skipped. The root itself is used as given.
+
+    Results are in walk order. Nothing is logged except counts: folder names can
+    hold a person's or a client's name.
+    """
+    found: list[tuple[str, Path]] = []
+    queue: deque[tuple[Path, int]] = deque((root, 0) for root in roots)
+    visited = 0
+
+    while queue:
+        if visited >= MAX_FOLDERS:
+            log.debug("MCP project walk stopped at %d folders", MAX_FOLDERS)
+            break
+        folder, depth = queue.popleft()
+
+        visited += 1  # counted before listing, so a folder we can't read still counts
+        try:
+            # os.scandir looked up on the module (not imported by name) so tests can count calls
+            with os.scandir(folder) as it:
+                entries = sorted(it, key=lambda e: e.name)  # same order every run
+        except OSError as exc:
+            log.debug("MCP project folder skipped: %s", type(exc).__name__)
+            continue
+
+        for relative, client in PROJECT_FILES:
+            if _is_real_file(folder, relative):
+                found.append((client, folder / relative))
+
+        if depth >= MAX_DEPTH:
+            continue
+        for entry in entries:
+            if entry.name in SKIP or entry.name.startswith("."):
+                continue
+            try:
+                # follow_symlinks=False: a symlink to a folder is not a folder here
+                is_folder = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_folder:
+                queue.append((Path(entry.path), depth + 1))
+
+    return found
+
+
 class McpWatch:
     """Remembers the last scan, to report only what is new or changed."""
 
@@ -267,9 +368,10 @@ def mcp_event(*, agent_id: str, policy_version: int, server: McpServer,
               event_id: str | None = None, occurred_at: datetime | None = None) -> dict:
     """The event for one MCP server.
 
-    PROPOSED shape (A64), not yet in contract/schemas: event_type "mcp_server" and an
-    "mcp" object. Not validated against the contract and not sent until the contract
-    change lands. The other fields follow ai_access_event in events.py.
+    Shape from the contract draft on branch contract/mcp-and-pii (A84): event_type
+    "mcp_server" and an "mcp" object with exactly client, name, transport and target.
+    Validated against agent-event.schema.json in the tests. The other fields follow
+    ai_access_event in events.py. Sent only with --send-mcp-events (A84, wired in T22).
     """
     return {
         "event_id": _event_id(event_id),
