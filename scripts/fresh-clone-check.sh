@@ -100,7 +100,10 @@ R="$(curl -s -X POST localhost:3000/api/events -H "Authorization: Bearer $TOK" -
 [ "$(echo "$R" | json 'd["accepted"]')" = 5 ] && ok "contract batch: 5 accepted" || bad "events: $R"
 SEV="$(curl -s "localhost:3000/api/events?q=FIN-LAPTOP-07&limit=10" | json '",".join(sorted(e["severity"] for e in d["items"]))')"
 [ "$SEV" = "high,high,high,high,medium" ] && ok "scored as the contract expects ($SEV)" || bad "severities: $SEV"
-curl -s localhost:3000/api/export/events.csv | head -c 3 | od -An -tx1 | grep -q 'ef bb bf' && ok "CSV export (UTF-8 BOM)" || bad "CSV"
+# download first: with pipefail, "curl | head" fails when head closes the pipe early
+curl -s localhost:3000/api/export/events.csv -o "$WORK/events.csv"
+[ "$(od -An -tx1 -N3 "$WORK/events.csv" | tr -d ' ')" = efbbbf ] && [ "$(wc -l < "$WORK/events.csv")" -gt 100 ] \
+  && ok "CSV export ($(wc -l < "$WORK/events.csv") lines, UTF-8 BOM)" || bad "CSV"
 
 echo "== nothing leaks in the logs"
 if "${COMPOSE[@]}" -p "$PROJECT" logs server 2>&1 | grep -qE "$TOK|GR16 0110|4111 ?1111"; then
