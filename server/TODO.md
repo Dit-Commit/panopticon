@@ -89,7 +89,7 @@ Mon 16 (P2):
   (CSV/formula injection: snippets are text the employee typed).
 - Creating an override needs the department to have employees, or the employee to exist (400 otherwise).
 
-Mon 16 (P3, agreed with the team lead):
+Mon 16 (P3, agreed with the team lead; details and rejected options in `server/docs/P3_REVIEW.md`):
 - Rate limit counts both requests (60/min, burst 20) and events (1,500/min, burst 1,000) per agent; a
   refused batch takes nothing from either bucket. In memory: a restart resets it.
 - `.env.example` holds a public demo `HASH_KEY` so a fresh clone works without `.env`; `.env` overrides it.
