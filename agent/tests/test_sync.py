@@ -817,3 +817,39 @@ def test_enroll_code_never_logged(tmp_path: Path, caplog):
     with caplog.at_level("DEBUG"):
         sync.tick()
     assert "demo-enroll-code" not in caplog.text
+
+
+def test_empty_enroll_code_counts_as_unset(tmp_path: Path):
+    # A108: empty enroll_code="" counts as unset, omits "enroll_code", and validates against the register schema.
+    _, transport, clock, outbox, state_path = make_sync(tmp_path)
+    sync = Sync(
+        server_url=SERVER_URL_DEFAULT,
+        state_path=state_path,
+        outbox=outbox,
+        transport=transport,
+        now=clock,
+        identity=REGISTER_REQUEST,
+        enroll_code="",
+    )
+    sync.tick()
+    reg = next(c for c in transport.calls if c.url.endswith("/api/agents/register"))
+    assert "enroll_code" not in reg.body
+    assert [e.message for e in REGISTER_REQ_VALIDATOR.iter_errors(reg.body)] == []
+
+
+def test_enroll_code_not_in_state_file(tmp_path: Path):
+    # A108: when register succeeds with an enrollment code, state.json does not contain that code.
+    _, transport, clock, outbox, state_path = make_sync(tmp_path)
+    sync = Sync(
+        server_url=SERVER_URL_DEFAULT,
+        state_path=state_path,
+        outbox=outbox,
+        transport=transport,
+        now=clock,
+        identity=REGISTER_REQUEST,
+        enroll_code="demo-enroll-code",
+    )
+    sync.tick()
+    assert sync.agent_id == AGENT_ID
+    assert state_path.exists()
+    assert "demo-enroll-code" not in state_path.read_text(encoding="utf-8")
