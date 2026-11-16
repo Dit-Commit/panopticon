@@ -327,12 +327,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await set({ server_url: String(msg.server_url || DEFAULT_SERVER).replace(/\/$/, ''), employee_email: String(msg.email || '').trim(), token: null, next_register_at: 0 });
         await register();
         return sendResponse(await get(['status', 'status_detail', 'agent_id']));
-      case 'unenroll':
+      case 'unenroll': {
+        const { debug, hostname } = await get(['debug', 'hostname']);
         await chrome.storage.local.clear();
-        await set({ server_url: DEFAULT_SERVER });
+        await set({ server_url: DEFAULT_SERVER, debug: !!debug, hostname }); // keep the device name: re-enrolling keeps the same sensor
         await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: (await chrome.declarativeNetRequest.getDynamicRules()).map((r) => r.id) });
         await badge('not_enrolled');
         return sendResponse({ ok: true });
+      }
       case 'tick':
         await tick();
         return sendResponse({ ok: true });

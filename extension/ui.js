@@ -48,18 +48,37 @@ const PanopticonUI = (() => {
   const COLOR = { block: '#d03b3b', warn: '#fab219', redact: '#4f46e5', info: '#4f46e5' };
   const GLYPH = { block: '⊘', warn: '!', redact: '✱', info: 'i' };
 
+  /** el('div', { class: 'x', id: 'y' }, child, 'text', ...) — no innerHTML, so Trusted Types sites accept it. */
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    for (const c of children) node.append(c);
+    return node;
+  }
+
   function ensure() {
     if (host && host.isConnected) return;
-    host = document.createElement('div');
-    host.id = 'panopticon-banner';
+    host = el('div', { id: 'panopticon-banner' });
     root = host.attachShadow({ mode: 'closed' });
-    root.innerHTML = `<style>${CSS}</style>
-      <div class="banner" role="alertdialog" aria-live="assertive" aria-labelledby="t" aria-describedby="d" hidden>
-        <div class="icon" aria-hidden="true"></div>
-        <div class="body"><p class="title" id="t"></p><p class="text" id="d"></p><div class="actions"></div>
-          <div class="brand">Panopticon · your company's AI data policy</div></div>
-        <button class="close" type="button" aria-label="Dismiss">×</button>
-      </div>`;
+    // A constructed stylesheet isn't subject to the site's CSP style-src (an injected
+    // <style> can be). Fallback for very old browsers only.
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(CSS);
+      root.adoptedStyleSheets = [sheet];
+    } catch {
+      root.append(el('style', {}, CSS));
+    }
+    const banner = el('div', { class: 'banner', role: 'alertdialog', 'aria-live': 'assertive', 'aria-labelledby': 't', 'aria-describedby': 'd' },
+      el('div', { class: 'icon', 'aria-hidden': 'true' }),
+      el('div', { class: 'body' },
+        el('p', { class: 'title', id: 't' }),
+        el('p', { class: 'text', id: 'd' }),
+        el('div', { class: 'actions' }),
+        el('div', { class: 'brand' }, 'Panopticon · your company’s AI data policy')),
+      el('button', { class: 'close', type: 'button', 'aria-label': 'Dismiss' }, '×'));
+    banner.hidden = true;
+    root.append(banner);
     root.querySelector('.close').addEventListener('click', hide);
     (document.body || document.documentElement).appendChild(host);
   }

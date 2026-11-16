@@ -105,3 +105,33 @@ test('sites: host → site and policy → tool name', () => {
   assert.equal(toolFromPolicy(policy, 'chatgpt.com'), 'ChatGPT');
   assert.equal(toolFromPolicy(policy, 'localhost:3100'), null);
 });
+
+// ---------------------------------------------------------------- request bodies (hook.js path)
+
+const { bodyText, maskBody } = require('../events.js');
+const { looksLikeSend } = require('../sites.js');
+
+test('JSON bodies (ChatGPT, Claude) are scanned as written and masked in place', () => {
+  const body = JSON.stringify({ messages: [{ content: { parts: ['Στείλε στο GR16 0110 1250 0000 0001 2300 695'] } }] });
+  assert.equal(bodyText(body, 'application/json'), body);
+  assert.deepEqual(countByCategory(scan(bodyText(body, 'application/json'))), [{ category: 'iban', count: 1 }]);
+  const masked = maskBody(body, 'application/json');
+  assert.doesNotThrow(() => JSON.parse(masked)); // still valid JSON: only letters/digits change
+  assert.ok(masked.includes('GR16 **** ') && !masked.includes('0110 1250'));
+});
+
+test('form bodies (Gemini) are decoded before scanning and re-encoded after masking', () => {
+  const prompt = '[["Ο ΑΦΜ μου είναι 123456783"]]';
+  const body = new URLSearchParams({ 'f.req': prompt, at: 'token123' }).toString();
+  assert.ok(body.includes('%')); // really encoded
+  assert.deepEqual(countByCategory(scan(bodyText(body, 'application/x-www-form-urlencoded;charset=UTF-8'))), [{ category: 'afm', count: 1 }]);
+  assert.deepEqual(countByCategory(scan(bodyText(body, ''))), [{ category: 'afm', count: 1 }]); // detected without a content type too
+  const masked = new URLSearchParams(maskBody(body, 'application/x-www-form-urlencoded'));
+  assert.equal(masked.get('f.req'), '[["Ο ΑΦΜ μου είναι *******83"]]');
+  assert.equal(masked.get('at'), 'token123'); // other fields untouched
+});
+
+test('generic send-button labels', () => {
+  for (const yes of ['Send message', 'send-button', 'Submit', 'Αποστολή', 'Ask']) assert.equal(looksLikeSend(yes), true, yes);
+  for (const no of ['Sender settings', 'Attach file', 'New chat', 'Voice mode']) assert.equal(looksLikeSend(no), false, no);
+});

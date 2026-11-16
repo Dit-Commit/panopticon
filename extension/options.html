@@ -63,6 +63,16 @@
       </dl>
     </div>
 
+    <h2>Troubleshooting</h2>
+    <div class="card">
+      <label style="display:flex;gap:8px;align-items:center;margin:0;color:inherit;font-size:14px">
+        <input type="checkbox" id="debug" style="width:auto" /> Debug log in the AI site's console
+      </label>
+      <p class="notice" style="margin:8px 0 0">On an AI site, press F12 → Console. Lines start with <code>[Panopticon]</code>:
+        which site and composer were found, what each send or paste contained (categories and lengths only, never the text),
+        and what was decided. Reload the AI site's tab after turning this on.</p>
+    </div>
+
     <h2>Test it</h2>
     <div class="card notice">
       Open the test chat at <code>http://localhost:3100</code> (<code>node dev/test-chat/serve.mjs</code> in the repo), press an

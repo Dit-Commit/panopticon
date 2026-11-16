@@ -59,10 +59,7 @@ monitor let it through (the send check decides). A tool in `blocked_ai_tools` ne
 far: a network rule redirects the tab to `blocked.html`. Opening an AI site sends one
 `ai_access` event per tab.
 
-**The backstop.** `hook.js` runs in the page's own world and wraps `fetch` and `XMLHttpRequest`.
-Text that skipped the composer (voice input, "edit message", regenerate) is checked there before
-the request leaves: block → a 403 without touching the network; redact → the masked body;
-warn → the request is held while the banner offers *Send anyway* / *Cancel*.
+**The backstop.** `hook.js` runs in the page's own world and wraps `fetch`, `XMLHttpRequest` and `WebSocket.send`. Every POST/PUT/PATCH and every WebSocket text message to the **site's own origin** is checked before it leaves (every supported AI site sends prompts to its own origin, so no per-site URL list is needed). Form-encoded bodies (Gemini) are decoded before scanning and re-encoded after masking. This catches text that skipped the composer (voice input, "edit message", regenerate) and composers the content script didn't recognise: block → a 403 without touching the network; redact → the masked body; warn → the request is held while the banner offers *Send anyway* / *Cancel* (ignored for 2 minutes → not sent).
 
 **Talking to the server.** `sw.js` does exactly what the desktop agent's `sync.py` does, with
 the same four calls, so the server treats both alike (`kind: "extension"`, `os_user` = the work
@@ -90,12 +87,12 @@ agent's (`agent/panopticon_agent/events.py`), so repeats match across sensors.
 | `manifest.json` | MV3. The fixed `key` gives the same extension id on every machine (`gjbpdfbnbnopdpabinalmnokgomgdpoi`), so the agent's local scan API can trust it. |
 | `sw.js` | Service worker: register, heartbeat, policy, event queue, network rules, badge |
 | `content.js` | The decision point: paste, send, hook relay, banner, event building |
-| `sites.js` | Host → tool name, composer and send selectors, API URL patterns. **One line per fix.** |
+| `sites.js` | Host → tool name, composer and send-button hints, generic send labels. **One line per fix.** |
 | `dlp.js` | Tier-1 detectors + checksums, ported line by line from `agent/panopticon_agent/dlp/` |
 | `events.js` | Mask, snippet, HMAC, event bodies (port of `events.py`) |
 | `policy.js` | `decide()` (port of `policy.py`) and the listed/unlisted split |
 | `ui.js` | The banner, in a closed Shadow DOM |
-| `hook.js` | MAIN-world fetch/XHR wrapper (the backstop) |
+| `hook.js` | MAIN-world fetch / XHR / WebSocket wrapper for the site's own origin (the backstop) |
 | `options.html/js` | Enrollment and status |
 | `blocked.html/js` | Shown for a blocked tool; names the approved alternative |
 | `tests/` | `node --test tests/` — validators, the shared prompt set, masking, hash, policy rules |
@@ -114,12 +111,9 @@ step; a detector change that breaks one side fails a test instead of the demo.
 
 - **Verified:** the test chat (`dev/test-chat/`), detection and masking (tests), the server calls
   (same contract the agent and `check-api` use).
-- **Unverified (marked in the code):** the composer, send-button and API URL selectors for
-  ChatGPT, Claude, Gemini and Copilot. They need a logged-in session to test and may need a
-  one-line fix each in `sites.js` / `hook.js`.
+- **Unverified on the live sites:** ChatGPT, Claude, Gemini, Copilot, Perplexity, DeepSeek, Mistral. The extension doesn't depend on exact selectors (it finds the composer from where you type, the send button from generic "send"/"submit" labels, and the hook checks every request to the site), but each site needs one real test. Turn on **Debug log** on the options page and read the `[Panopticon]` lines in the site's console; a selector fix is one line in `sites.js`.
 - **Not in this version:** file uploads (an `upload` event and the agent's local scan API on
-  `127.0.0.1:8897`), WebSocket bodies, FormData bodies in `hook.js`, the optional "why do you need
-  this?" box.
+  `127.0.0.1:8897`), FormData / binary bodies in `hook.js`, the optional "why do you need this?" box.
 
 ## Deploying it in a company (how IT would push it)
 

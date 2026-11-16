@@ -97,6 +97,37 @@ async function dlpMatchEvent({ tool, domain, action, text, matches, alsoMask = [
   };
 }
 
+// ---------------------------------------------------------------- request bodies (hook.js)
+
+// dlp.js's scan(): a global in the browser, required in Node tests.
+const scanText = (t) => (typeof scan === 'function' ? scan : require('./dlp.js').scan)(t);
+
+/** Form-encoded ("a=1&b=%CE%91"): Gemini sends prompts this way. Everything else is scanned as written (JSON, text). */
+const isFormBody = (contentType, body) =>
+  /x-www-form-urlencoded/i.test(contentType || '') || (!contentType && /^[\w.%-]+=[^&]*(&[\w.%-]+=[^&]*)*$/.test(body) && /%[0-9A-F]{2}/i.test(body));
+
+/**
+ * The text to scan in a request body. Form bodies are decoded first, so "GR16%200110…" is
+ * seen as "GR16 0110…". JSON stays as is: digits and Greek letters survive JSON escaping.
+ */
+function bodyText(body, contentType) {
+  if (!isFormBody(contentType, body)) return body;
+  try {
+    return [...new URLSearchParams(body).values()].join('\n');
+  } catch {
+    return body;
+  }
+}
+
+/** The same body with every match masked, in the body's own encoding (form values are masked one by one, then re-encoded). */
+function maskBody(body, contentType) {
+  if (!isFormBody(contentType, body)) return maskText(body, scanText(body));
+  const params = new URLSearchParams(body);
+  const out = new URLSearchParams();
+  for (const [k, v] of params) out.append(k, maskText(v, scanText(v)));
+  return out.toString();
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { countByCategory, maskText, redactedSnippet, contentHash, nowIso, baseEvent, dlpMatchEvent, VISIBLE_ENDS };
+  module.exports = { countByCategory, maskText, redactedSnippet, contentHash, nowIso, baseEvent, dlpMatchEvent, bodyText, maskBody, VISIBLE_ENDS };
 }

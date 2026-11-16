@@ -58,5 +58,10 @@ $('unenroll').addEventListener('click', async () => {
   refresh();
 });
 
+chrome.storage.local.get('debug', ({ debug }) => {
+  $('debug').checked = !!debug;
+});
+$('debug').addEventListener('change', (e) => chrome.storage.local.set({ debug: e.target.checked }));
+
 refresh();
 setInterval(refresh, 2000);
