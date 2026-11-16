@@ -54,6 +54,7 @@ contract/
 | `ai_tool`: `trains_on_data`, `data_region`, `retention_days`, `rating_reasons`; `risk_rating` computed, no longer in the PATCH body | Tool risk from facts instead of a hand-picked label (architecture doc, "tool ratings"). **Dashboard:** the AI tools page edits the three attributes instead of the rating, and can show `rating_reasons`. |
 | `account` on events (`corporate`/`personal`/`anonymous`/`unknown`, optional); `?account=` filter; `by=account` breakdown | Which kind of account a tool was used with (architecture doc, "Company accounts"). Scoring replaces the tool risk: 0 / max(tool, 20) / 30. **Sensors:** send it when you know it, leave it out otherwise. Only the kind, never the address. |
 | `in_catalog` on `ai_tool`; GET /api/ai-tools also lists tools seen in events but not in the catalog | Shadow AI is what the brief is about: the inventory shows it. **Dashboard:** mark `in_catalog: false` rows (no PATCH for them). |
+| `sensor_silent` in `event_type` (server-generated; sensors must not send it) | A disabled extension or a stopped EDR sensor on a laptop that is still online (architecture doc, "silent sensors"). Base score 50: always a high alert. The event's `agent_id` and `source` are the silent sensor's. |
 
 ## Decisions to agree today
 
