@@ -21,7 +21,9 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 
 **Waiting on the team (Marios):** E97 `include:` line (teammate confirmed Mon 16 20:40); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
 
-**Measured (Mon 16 night, VM clones):** sim-tue 24 runs: taint/mcp/canary 18/18, agent-loop 15/24, coding 2/6 (honest gap, E46). Hardneg-tue 30 runs: 0 false alarms. Lineage preview: weight 0 (agent trees 2/37). Details in history.
+**Measured (Mon 16 night, VM clones):** sim-tue 24 runs: taint/mcp/canary 18/18, agent-loop 15/24, coding 2/6 (honest gap, E46). Hardneg-tue 30 runs: 0 false alarms. Details in history.
+
+**Lineage is significant (advisor sweep, Mon 16 ~23:50; `.advisor/reviews/lineage-sweep-mon16.txt`).** Session 7's "weight 0" used τ≈6 and min_edges 3 (2/37). With **min_edges 2, τ 5**: agy 3/5, agent-sim coding 9/16, mcp 12/16, non-agent trees **0/39** → 24/37 vs 0/39, Wilson weight 2.44 bits (T38 `wilson_weight`; agy alone 3/5 vs 0/39: 1.36 bits); τ 3 catches more (agy 4/5) but 5/39 false. Optimistic: τ chosen by looking at the same runs, preview model on the old split, unlanded code. E122 does it properly (tune split, ≤ 12 grid points incl. min_edges 2). **Lineage stays in v1; T38 fix round is the top core item.** Same sweep shows `tune_weight` raising on a dir with no positives (E122 fix).
 
 ## Quota (check, don't guess)
 - `timeout 60 agy -p "/usage"`: Gemini Hydrogen 24% week left (Mon 23:10, resets Sat 21), Argon 1%, agy Claude pool 0% until Sun 22.
