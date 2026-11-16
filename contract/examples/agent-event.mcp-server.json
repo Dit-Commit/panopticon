@@ -16,6 +16,7 @@
     "name": "filesystem",
     "transport": "stdio",
     "target": "npx",
-    "secret_in_config": false
+    "allowed": true,
+    "has_secret": false
   }
 }

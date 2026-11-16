@@ -74,9 +74,11 @@ risk = min(100, base(event_type) + tool points + heaviest data weight + 5 × eac
   high (shadow AI). A tool's rating comes from its data facts: trains on your data +15, stored
   outside the EEA +10, keeps prompts over 30 days +5 (unknown counts as yes); 0 is low, 5–15
   medium, 20+ high.
-- **MCP servers:** base 10 + the AI client's tool points + 20 when the server isn't in the
-  policy's `allowed_mcp_servers` (matched by its config name or its URL host / command) + 20 when
-  its config holds a secret. Example: an unlisted server in Claude Desktop (medium) = 50, an alert.
+- **MCP servers:** base 10 + the AI client's tool points + 20 when the agent reports the server
+  isn't in the policy's `allowed_mcp_servers` (`mcp.allowed: false`; the agent compares names,
+  URL hosts and package names, which never leave the laptop) + 20 when its config holds a secret
+  (`mcp.has_secret: true`). No list in the policy: no "not allowed" points. Example: an unlisted
+  server in Claude Desktop (medium) = 50, an alert.
 - **Account**, when a sensor reports it, replaces the tool points: company account 0, personal
   account at least 20, not signed in 30.
 - **Name bonus:** +10 once when a person's name comes with an AFM, AMKA, IBAN or card number.

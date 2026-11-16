@@ -138,24 +138,21 @@ func TestAttempts(t *testing.T) {
 }
 
 func TestMCPPoints(t *testing.T) {
-	allowed := []string{"filesystem", "mcp.notion.com"}
+	yes, no := true, false
 	for _, c := range []struct {
-		name, target string
-		secret       bool
-		want         int
+		name               string
+		allowed, hasSecret *bool
+		want               int
 	}{
-		{"filesystem", "npx", false, 0},
-		{"notion", "mcp.notion.com", false, 0},
-		{"postgres", "npx", false, 20},
-		{"postgres", "npx", true, 40},
-		{"filesystem", "npx", true, 20},
-		{"x", "", false, 20}, // an empty target never matches
+		{"no flags (old agents, or no list)", nil, nil, 0},
+		{"allowed, no secret", &yes, &no, 0},
+		{"not allowed", &no, nil, 20},
+		{"secret", nil, &yes, 20},
+		{"not allowed + secret", &no, &yes, 40},
+		{"allowed + secret", &yes, &yes, 20},
 	} {
-		if got := scoring.MCPPoints(allowed, c.name, c.target, c.secret); got != c.want {
-			t.Errorf("MCPPoints(%s, %s, %v) = %d, want %d", c.name, c.target, c.secret, got, c.want)
+		if got := scoring.MCPPoints(c.allowed, c.hasSecret); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
-	}
-	if got := scoring.MCPPoints(nil, "filesystem", "npx", false); got != 20 {
-		t.Errorf("empty allow list: %d, want 20", got)
 	}
 }

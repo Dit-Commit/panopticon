@@ -971,9 +971,9 @@ func TestMCPServerEventsAndInventory(t *testing.T) {
 		t.Fatalf("ingest from the second device: %+v", resp)
 	}
 
-	// 10 base + 20 (Claude Desktop, medium) + 20 (not in the default policy's empty allow list)
-	if r := e.scalar(`SELECT risk_score FROM events WHERE event_id = 'c0000000-0000-4000-8000-000000000001'`); r != int16(50) {
-		t.Errorf("mcp_server risk %v, want 50", r)
+	// 10 base + 20 (Claude Desktop, medium); no allowed/has_secret flags → nothing more
+	if r := e.scalar(`SELECT risk_score FROM events WHERE event_id = 'c0000000-0000-4000-8000-000000000001'`); r != int16(30) {
+		t.Errorf("mcp_server risk %v, want 30", r)
 	}
 	var page pageOfEvents
 	e.get("/api/events?event_type=mcp_server", &page)
@@ -1015,65 +1015,69 @@ func TestMCPServerEventsAndInventory(t *testing.T) {
 	}
 }
 
-// MCP scoring (architecture doc): base 10 + the client's tool risk + 20 when not in the policy's
-// allowed_mcp_servers (by config name or target) + 20 when a secret is in its config.
+// MCP scoring (architecture doc, agent T24): base 10 + the client's tool risk + 20 when the agent
+// says allowed false + 20 when it says has_secret true. The list travels in the policy.
 func TestMCPScoringAllowListAndSecret(t *testing.T) {
 	e := newDashEnv(t)
 	var policies []map[string]any
 	e.get("/api/policies", &policies)
 	def := policies[0]
-	if def["scope"] != "default" || len(def["allowed_mcp_servers"].([]any)) != 0 {
-		t.Fatalf("default policy %v: want an empty allow list", def)
+	if def["scope"] != "default" || def["allowed_mcp_servers"] != nil {
+		t.Fatalf("default policy %v: want no list (null)", def)
+	}
+	var eff map[string]any
+	e.do("GET", "/api/agents/"+e.agent.AgentID+"/policy", e.agent.Token, nil, &eff)
+	if v, ok := eff["allowed_mcp_servers"]; !ok || v != nil {
+		t.Fatalf("effective policy without a list: %v (want null)", v)
 	}
 
-	// allow two servers on the default policy
+	// set a list on the default policy; sensors get it
 	put := map[string]any{"expected_version": def["version"]}
 	for _, k := range []string{"mode", "fail_mode", "allowed_ai_tools", "blocked_ai_tools", "dlp_categories", "coach_message"} {
 		put[k] = def[k]
 	}
-	put["allowed_mcp_servers"] = []string{"filesystem", "mcp.notion.com"}
+	put["allowed_mcp_servers"] = []string{"@modelcontextprotocol/server-filesystem", "mcp.notion.com"}
 	var rec map[string]any
 	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, &rec); code != http.StatusOK {
 		t.Fatalf("PUT: %d", code)
 	}
-	var eff map[string]any
 	e.do("GET", "/api/agents/"+e.agent.AgentID+"/policy", e.agent.Token, nil, &eff)
 	if l, _ := eff["allowed_mcp_servers"].([]any); len(l) != 2 {
 		t.Fatalf("sensors don't get the allow list: %v", eff["allowed_mcp_servers"])
 	}
 
 	now := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	mk := func(id, client, name, transport, target string, secret bool) map[string]any {
-		m := map[string]any{"client": client, "name": name, "transport": transport, "target": target}
-		if secret {
-			m["secret_in_config"] = true
+	mk := func(id, client string, flags map[string]any) map[string]any {
+		m := map[string]any{"client": client, "name": "srv", "transport": "stdio", "target": "npx"}
+		for k, v := range flags {
+			m[k] = v
 		}
 		return map[string]any{"event_id": id, "agent_id": e.agent.AgentID, "occurred_at": now,
 			"event_type": "mcp_server", "ai_tool": client, "action_taken": "logged", "policy_version": 1, "mcp": m}
 	}
 	var resp eventsResp
 	if e.do("POST", "/api/events", e.agent.Token, []map[string]any{
-		mk("d0000000-0000-4000-8000-000000000001", "Claude Desktop", "filesystem", "stdio", "npx", false),
-		mk("d0000000-0000-4000-8000-000000000002", "Claude Desktop", "notion", "http", "mcp.notion.com", false),
-		mk("d0000000-0000-4000-8000-000000000003", "Claude Desktop", "postgres", "stdio", "npx", true),
-		mk("d0000000-0000-4000-8000-000000000004", "Cursor", "github", "http", "api.githubcopilot.com", false),
-		mk("d0000000-0000-4000-8000-000000000005", "Claude Desktop", "filesystem", "stdio", "npx", true),
+		mk("d0000000-0000-4000-8000-000000000001", "Claude Desktop", map[string]any{"allowed": true, "has_secret": false}),
+		mk("d0000000-0000-4000-8000-000000000002", "Claude Desktop", map[string]any{"allowed": false, "has_secret": false}),
+		mk("d0000000-0000-4000-8000-000000000003", "Claude Desktop", map[string]any{"allowed": false, "has_secret": true}),
+		mk("d0000000-0000-4000-8000-000000000004", "Cursor", map[string]any{"allowed": false}),
+		mk("d0000000-0000-4000-8000-000000000005", "Claude Desktop", map[string]any{"has_secret": true}),
 	}, &resp); resp.Accepted != 5 {
 		t.Fatalf("ingest: %+v", resp)
 	}
 	for id, want := range map[string]int{
-		"1": 30, // 10 + 20 (Claude Desktop, medium) + 0 (allowed by name)
-		"2": 30, // allowed by target (URL host)
-		"3": 70, // + 20 not allowed + 20 secret: an alert
+		"1": 30, // 10 + 20 (Claude Desktop, medium)
+		"2": 50, // + 20 not allowed: an alert
+		"3": 70, // + 20 not allowed + 20 secret
 		"4": 60, // Cursor is unreviewed (high, 30) + 20 not allowed
-		"5": 50, // allowed, but a secret in its config
+		"5": 50, // no list (allowed left out), but a secret
 	} {
 		if got := e.scalar(`SELECT risk_score FROM events WHERE event_id = $1`, "d0000000-0000-4000-8000-00000000000"+id); got != int16(want) {
 			t.Errorf("event %s: risk %v, want %d", id, got, want)
 		}
 	}
 
-	// a PUT without the field keeps the list; the default can't inherit it
+	// a PUT without the field keeps the list (today's Policies page doesn't send it)
 	delete(put, "allowed_mcp_servers")
 	put["expected_version"] = rec["version"]
 	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, &rec); code != http.StatusOK {
@@ -1082,8 +1086,13 @@ func TestMCPScoringAllowListAndSecret(t *testing.T) {
 	if l, _ := rec["allowed_mcp_servers"].([]any); len(l) != 2 {
 		t.Errorf("PUT without the field changed it: %v", rec["allowed_mcp_servers"])
 	}
+	// null on the default = no list again; duplicates are refused
 	put["expected_version"], put["allowed_mcp_servers"] = rec["version"], nil
+	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, &rec); code != http.StatusOK || rec["allowed_mcp_servers"] != nil {
+		t.Errorf("default back to no list: %d %v", code, rec["allowed_mcp_servers"])
+	}
+	put["expected_version"], put["allowed_mcp_servers"] = rec["version"], []string{"a", "a"}
 	if code := e.do("PUT", "/api/policies/"+def["id"].(string), "", put, nil); code != http.StatusBadRequest {
-		t.Errorf("default allow list null: %d, want 400", code)
+		t.Errorf("duplicate entries: %d, want 400", code)
 	}
 }

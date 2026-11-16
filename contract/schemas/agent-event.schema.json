@@ -152,7 +152,8 @@
             "name": { "description": "The server's key in the config file.", "type": "string", "minLength": 1, "maxLength": 128 },
             "transport": { "enum": ["stdio", "http", "sse"] },
             "target": { "description": "stdio: the command's file name (\"npx\"); empty when the command holds arguments. http/sse: the URL host only.", "type": "string", "maxLength": 253 },
-            "secret_in_config": { "description": "Optional. true when tier 1 finds an api_key anywhere in the server's config entry. The value is never sent. Scores +20.", "type": "boolean" }
+            "allowed": { "description": "Optional. false: the server is not in the policy's allowed_mcp_servers (scoring +20). true: it is. Left out when the policy has no list. The sensor decides, because the package name it compares is in the arguments, which never leave the laptop.", "type": "boolean" },
+            "has_secret": { "description": "Optional. true: the server's config entry holds a secret (a known key format, a secret-named env variable or header with a literal value, or a password in the URL); scoring +20. Only this flag is sent, never the value or its name.", "type": "boolean" }
           }
         },
         "account": {
