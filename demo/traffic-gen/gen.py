@@ -23,6 +23,7 @@ Why it is built this way:
 - Prompt text is never logged: only its number in the file, the status and the
   outcome.
 """
+import http.client
 import json
 import logging
 import os
@@ -63,6 +64,8 @@ HTTP_TIMEOUT = 10.0
 # The status the agent answers a blocked request with (agent proxy_addon.py, refuse:
 # http.Response.make(403, ...)). Sure (source).
 BLOCKED_STATUS = 403
+# The status of a prompt that went through to mock-ai (server.py reply: 200). Sure (source).
+PASSED_STATUS = 200
 
 
 # --- pure part ---
@@ -82,14 +85,19 @@ def load_prompts(path: Path) -> list[dict]:
 
 
 def outcome(status: int, expect: list[str], mode: str) -> str:
-    """Was a prompt stopped when it should have been? "tp" | "fp" | "tn" | "fn".
+    """Was a prompt stopped when it should have been? "tp" | "fp" | "tn" | "fn" | "error".
 
-    Block mode: stopped means the proxy answered 403. A prompt with categories
-    should be stopped (tp if it was, fn if not); a clean one should pass (tn if
-    it did, fp if not). Other modes can't be judged from the status alone.
+    Block mode: stopped means the proxy answered 403, passed means mock-ai's 200.
+    A prompt with categories should be stopped (tp if it was, fn if not); a clean
+    one should pass (tn if it did, fp if not). Any other status (a 502 from the
+    proxy while mock-ai is down, a 404, a 500) says nothing about the agent's
+    decision, so it is "error" (T25 review). Other modes can't be judged from the
+    status alone.
     """
     if mode != "block":
         raise ValueError("only mode 'block' is supported")
+    if status not in (BLOCKED_STATUS, PASSED_STATUS):
+        return "error"
     stopped = status == BLOCKED_STATUS
     should_stop = len(expect) > 0
     if should_stop:
@@ -114,8 +122,9 @@ def run_once(prompts: list[dict], send: Callable[[str], int | None], mode: str) 
     """One pass: send every prompt in order, judge each answer, return metrics().
 
     send(text) returns the HTTP status, or None if no answer came (proxy down,
-    timeout): such a prompt is left out of the metrics and counted in "errors",
-    since it says nothing about the agent's decision.
+    timeout, broken response). Such a prompt, and one whose status outcome()
+    calls "error", is left out of the metrics and counted in "errors", since it
+    says nothing about the agent's decision.
     """
     outcomes: list[str] = []
     errors = 0
@@ -126,7 +135,10 @@ def run_once(prompts: list[dict], send: Callable[[str], int | None], mode: str) 
             logger.info("prompt %d: no answer", number)
             continue
         result = outcome(status, prompt["expect"], mode)
-        outcomes.append(result)
+        if result == "error":
+            errors += 1
+        else:
+            outcomes.append(result)
         logger.info("prompt %d: status %d -> %s", number, status, result)
     return {**metrics(outcomes), "errors": errors}
 
@@ -159,7 +171,11 @@ def send_through_proxy(opener: urllib.request.OpenerDirector, text: str) -> int 
             return response.status
     except urllib.error.HTTPError as exc:  # a 403 or 404 is an answer, not a failure
         return exc.code
-    except (urllib.error.URLError, OSError) as exc:
+    # http.client.HTTPException (BadStatusLine, IncompleteRead, ...) is not an
+    # OSError, and urllib wraps only OSError from sending the request in URLError,
+    # not errors from reading the answer (urllib/request.py do_open; T25 review,
+    # checked in the venv's Python source). Sure (source).
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         # Only the class: a message could carry the URL or other details.
         logger.warning("request failed (%s)", type(exc).__name__)
         return None

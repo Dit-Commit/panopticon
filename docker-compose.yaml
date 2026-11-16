@@ -76,8 +76,8 @@ services:
     restart: unless-stopped
     hostname: demo-linux-01
     # --upstream-ca: mitmproxy trusts mock-ai's certificate, verification stays on (A100).
-    # --data-dir: state.json and outbox.db inside the container, so a new container
-    # registers again as a new agent.
+    # --data-dir: state.json and outbox.db on the demo-agent-data volume (A106), so a
+    # recreated container keeps its agent id and stays one sensor, demo-linux-01.
     command: ["--server", "http://server:8080", "--upstream-ca", "/certs/mock-ai.pem",
               "--data-dir", "/data"]
     volumes:
@@ -85,6 +85,7 @@ services:
       # mitmproxy's confdir is ~/.mitmproxy (options.py CONF_DIR); the image runs as root,
       # so that is /root/.mitmproxy. Its CA lands in demo-mitm-ca for traffic-gen (A101).
       - demo-mitm-ca:/root/.mitmproxy
+      - demo-agent-data:/data             # state.json and outbox.db (A106)
     depends_on:
       - server
       - mock-ai
@@ -112,3 +113,4 @@ volumes:
   pgdata:
   demo-certs:      # mock-ai's certificate (T25, A101)
   demo-mitm-ca:    # agent-headless's ~/.mitmproxy: the mitmproxy CA (T25, A101)
+  demo-agent-data: # agent-headless's --data-dir: its agent id, token and outbox (T25, A106)

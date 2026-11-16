@@ -165,6 +165,18 @@ def _extension_id(value: str) -> str:
     return value
 
 
+def _upstream_ca(value: str) -> Path:
+    """argparse type for --upstream-ca: an empty path is refused (T25 review).
+
+    Path("") is Path("."), the current folder: mitmproxy would only fail on the
+    first upstream TLS connection, far from the mistake (an unset shell variable).
+    Checked: `Path("") == Path(".")` in Python 3.11+. Sure.
+    """
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return Path(value)
+
+
 def parse_args(argv: list[str]) -> Config:
     """Command-line flags (A53). No config file yet."""
     parser = argparse.ArgumentParser(prog="python -m panopticon_agent",
@@ -187,7 +199,7 @@ def parse_args(argv: list[str]) -> Config:
     parser.add_argument("--send-mcp-events", action="store_true",
                         help="send an event for each new or changed MCP server (A84); "
                              "off by default until the server accepts them")
-    parser.add_argument("--upstream-ca", type=Path, default=None, metavar="FILE",
+    parser.add_argument("--upstream-ca", type=_upstream_ca, default=None, metavar="FILE",
                         help="PEM file mitmproxy trusts for the AI server's certificate, "
                              "instead of the usual CA list. Demo only (T25, A100)")
     # Optional positional, so `python -m panopticon_agent [flags]` still means "run".
