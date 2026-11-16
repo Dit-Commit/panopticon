@@ -2,23 +2,21 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md`, and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`**: open it only to look something up.
 
-## State (Mon 16 Nov 2026, ~14:00, advisor session 5)
+## State (Mon 16 Nov 2026, ~16:45, advisor session 5)
 
-**On `main`, not pushed:** session 4 work + `78b5559` merge of `origin/main` (teammates' server P1/P2, dashboard; no conflicts) + `f206f71`, `8978180` docs (E94–E101, T25/T30 cards, `docs/S1-FINDINGS.md`). Known failure: `test_enroll.py::test_replay_night1_benign_not_enrolled` (T33 fixes it).
+**On `main`, not pushed:** T18b `53f0b3d`, T35 `b3aea0d`, T33 `206ef4d` landed today (messages in `.advisor/logs/msg-T*.txt`, Marios may amend); merge of `origin/main` `78b5559`; docs E94–E104, cards T25 T30 T35–T38, `CODEMAP.md`, `S1-FINDINGS.md`. **Full suite green: 462 passed.**
 
-**End-to-end verified Mon 16 (base VM, snapshot `pre-e2e-mon16`):** Tracee → `run --source tracee` following a regular file → teammates' server (`docker compose up --build` in the VM) → `taint_flow` ×2 (agent-sim taint/canary scenarios) and `canary_touch` (`cat ~/Documents/vpn-passwords.txt`), severity high, alerts created. ~600 ev/s, 0 late/dropped, 29 MB RSS. Recording `~/recordings/e2e-mon16.ndjson` (204 MB) left in the VM, not fetched. Findings: agent-sim's "canary" scenario plants `.env.production` (a taint source, not a `canaries.toml` canary) → evaluation labels; planting a canary by writing it fires `canary_touch`; root compose has a fixed dev `HASH_KEY` (teammate's file). VM stopped, stack down.
+**Verified today:** live end-to-end in the base VM (Tracee → sensor → teammates' server → alerts). S1: Tracee needs 4 caps. agent-sim batch (30 runs, clones sim-1/sim-2, kept stopped). Hand recordings `h1-browse` (`hand/h1-browse-c-build`), `h2-browse` (`hand/h2-apt-cmake-build`) labelled; 256 recordings. VM has GNOME desktop (snapshot `desktop-mon16`; `pre-desktop-mon16` = old setup, clone base built from it).
 
-**S1 done**, clone destroyed. Tracee: 4 caps `SYS_ADMIN, SYS_RESOURCE, NET_ADMIN, SYSLOG` + `--capabilities bypass=true`; edr and agent-sim same uid; Tracee writes a regular file on a shared volume.
+**Measured today (scripts in the session scratchpad, rewrite if needed):** benign enrolled trees with children: 40 (ide-helper, pytest-api, commit-message). Agent loop (T23 config): 6/7 real agents alarm, 0/30 agent-sim (too slow: T37), 0 benign. Note: before T24 the pipeline drops agent_loop findings; count the detector's own findings, and tick every second.
 
-**Agents (herdr w6):**
-- `t18b-impl` (Hydrogen): fix round E96 (forget follows the merge, dedupe moves; `re.fullmatch`). Tests `7570575` by `t18b-tests`. Then: check only taint.py changed, quiz Marios (forget prune vs merge, `**/` regex, canonical domain, dedupe window edge case), squash-land T18b's 4 files.
-- `t24-tests`: adding `test_prune_forgets_taint_state` (E95). **Caveat:** the leak may not be observable through public behaviour (new PID start time = new key); the agent is told to stop and propose an observable if the test passes.
-- `t25-tests`, `t30-tests` (Hydrogen high): worktrees `../panopticon-T25`, `../panopticon-T30` (branches `edr/T25-compose`, `edr/T30-procsource`).
-- `t18b-review` (Claude) done; review in `.advisor/reviews/T18b-review-29bf438.raw.txt`; tab can close.
+**Agents (herdr w6), all Gemini Hydrogen:** `t24-impl` (branch `edr/T24-fusion-v2` = main + tests; critical path), `t25-impl` (fix round from Claude review, `.advisor/reviews/T25-review-2213d9b.raw.txt`), `t30-impl`, `t36-impl`, `t37-impl` (step 0 on agy, then bursts), `t38-impl` (lineage; not wired, no fitted model yet). Done/idle tabs can close: t18b-*, t33-*, t35-*, t24-tests, t30-tests, t37-tests, t38-tests, fable-lineage, t25-review.
 
-**Waiting on others:** E97 needs the DB/Docker teammate's yes for one `include:` line in the root compose file.
+**Fable** (free until Tue 02:00) answered on lineage: `.advisor/reviews/fable-lineage.raw.txt`; design is on the T38 card. Gate: lineage green on replay by Wed 12:00, else weight 0.
 
-**Next, in order:** land T18b → T33 code → T24 code (incl. factory + forget wiring) → T26 code; T25/T30 code after their tests; replay all recordings for a false-alarm list; bloat audit (T34).
+**Next:** review + quiz + land each task as it finishes (Claude reviewers after Tue 02:00 to spare Gemini: 39% week left, resets Sat). After T36/T37 land: record hardneg-tue batch and agent-sim re-run on the clones (plant canaries first). Then fit lineage (`tools/fit_lineage.py`), T26 code (after T24), replay all for false alarms. T25 acceptance: `docker compose up --build` in the VM (Marios OK'd docker in the VM for this).
+
+**Waiting on the team (Marios):** E97 `include:` line in root compose; fixed `HASH_KEY` in root compose; Q-10 chat-site domains; Steve: dashboard display of taint_flow / canary_touch.
 
 ## Quota (check, don't guess)
 - `timeout 60 agy -p "/usage"`: Gemini (51% week left Mon 12:00), Argon (37%), agy's Claude pool (0% until Sun 22).
