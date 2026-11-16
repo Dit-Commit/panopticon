@@ -9,19 +9,63 @@
  * file doubles as a reference for the backend.
  */
 import { delay, http, HttpResponse } from 'msw';
-import type { AiToolUpdate, AlertList, AlertUpdate, Breakdown, EmployeeDetail, EventPage, Severity, StoredEvent, Timeseries } from '../api/schema';
+import type {
+  AiToolUpdate,
+  AlertList,
+  AlertUpdate,
+  Breakdown,
+  EffectivePolicy,
+  EmployeeDetail,
+  EventPage,
+  PolicyCreate,
+  PolicyRecord,
+  PolicyUpdate,
+  Severity,
+  StoredEvent,
+  Timeseries,
+} from '../api/schema';
 import { athensStartOfDay, athensStartOfHour, toIso } from '../lib/format';
+import { resolve } from '../lib/policy';
 import { aiToolsView, db, employeesView, generateLiveEvent, overviewView } from './db';
 import healthJson from './data/health.json';
 
 // ---------------------------------------------------------------- helpers
 
 function mockMode(): 'error' | 'empty' | null {
-  const m = new URLSearchParams(window.location.search).get('mock');
+  // globalThis, not window: the contract tests run these handlers in Node.
+  const m = new URLSearchParams(globalThis.location?.search ?? '').get('mock');
   return m === 'error' || m === 'empty' ? m : null;
 }
 
 const fail = () => HttpResponse.json({ error: 'Mock failure (remove ?mock=error from the URL)' }, { status: 500 });
+const badRequest = (msg: string) => HttpResponse.json({ error: msg }, { status: 400 });
+
+/** One global counter, like the server's policy_version_seq. */
+const nextPolicyVersion = () => Math.max(0, ...db.policies.map((p) => p.version)) + 1;
+
+/** The policy an employee's sensors get: their overrides resolved over the default. */
+function effectivePolicyFor(employeeId: string): EffectivePolicy {
+  const dept = db.employees.find((e) => e.id === employeeId)?.department;
+  const chain = [
+    db.policies.find((p) => p.scope === 'employee' && p.scope_id === employeeId),
+    db.policies.find((p) => p.scope === 'department' && p.scope_id === dept),
+    db.policies.find((p) => p.scope === 'default'),
+  ].filter((p): p is PolicyRecord => !!p);
+  const r = resolve(chain);
+  return {
+    ...db.effectivePolicy,
+    policy_version: Math.max(...chain.map((p) => p.version)),
+    mode: r.mode.value!,
+    fail_mode: r.fail_mode.value!,
+    allowed_ai_tools: r.allowed_ai_tools.value ?? [],
+    blocked_ai_tools: r.blocked_ai_tools.value ?? [],
+    dlp_categories: r.dlp_categories.value ?? [],
+    coach_message: r.coach_message.value ?? '',
+    approved_alternative: r.approved_alternative.value,
+    ai_tool_domains: Object.fromEntries(db.aiTools.map((t) => [t.name, t.domains])),
+  };
+}
+
 const notFound = (what: string) => HttpResponse.json({ error: `${what} not found` }, { status: 404 });
 
 const csv = (v: string | null) => (v ? v.split(',').filter(Boolean) : null);
@@ -92,7 +136,8 @@ function csvCell(v: unknown) {
 
 export const handlers = [
   http.all('/api/*', async () => {
-    await delay(150 + Math.random() * 250);
+    // Fake network latency in the browser, so loading states are visible; none in tests.
+    if (typeof document !== 'undefined') await delay(150 + Math.random() * 250);
     if (mockMode() === 'error') return fail();
     // fall through to the specific handler
   }),
@@ -267,7 +312,7 @@ export const handlers = [
       ...emp,
       agents: db.agents.filter((a) => a.employee_id === emp.id),
       recent_events: db.events.filter((e) => e.employee_id === emp.id).slice(0, 20),
-      effective_policy: db.effectivePolicy,
+      effective_policy: effectivePolicyFor(emp.id),
     } satisfies EmployeeDetail);
   }),
 
@@ -292,6 +337,81 @@ export const handlers = [
     }
     return HttpResponse.json(aiToolsView().find((t) => t.name === name));
   }),
+  // ------------------------------------------------------------ policies (same rules as the Go server)
+
   http.get('/api/policies', () => HttpResponse.json(db.policies)),
+
+  http.post('/api/policies', async ({ request }) => {
+    const body = (await request.json()) as PolicyCreate;
+    if (body.scope !== 'department' && body.scope !== 'employee')
+      return badRequest('scope must be department or employee (the default policy always exists)');
+    const name =
+      body.scope === 'department'
+        ? db.employees.some((e) => e.department === body.scope_id) && body.scope_id
+        : db.employees.find((e) => e.id === body.scope_id)?.name;
+    if (!name) return badRequest(`no ${body.scope} ${body.scope_id}`);
+    if (db.policies.some((p) => p.scope === body.scope && p.scope_id === body.scope_id))
+      return HttpResponse.json({ error: `an override for this ${body.scope} already exists; edit it instead` }, { status: 409 });
+    const rec: PolicyRecord = {
+      id: crypto.randomUUID(),
+      scope: body.scope,
+      scope_id: body.scope_id,
+      scope_name: name,
+      version: nextPolicyVersion(),
+      updated_at: toIso(Date.now()),
+      mode: body.mode ?? null,
+      fail_mode: body.fail_mode ?? null,
+      allowed_ai_tools: body.allowed_ai_tools ?? null,
+      blocked_ai_tools: body.blocked_ai_tools ?? null,
+      dlp_categories: body.dlp_categories ?? null,
+      coach_message: body.coach_message ?? null,
+      approved_alternative: body.approved_alternative ?? null,
+    };
+    // default first, then departments, then employees, by name (the server's order)
+    db.policies.push(rec);
+    const rank = { default: 0, department: 1, employee: 2 } as const;
+    db.policies.sort((a, b) => rank[a.scope] - rank[b.scope] || a.scope_name.localeCompare(b.scope_name));
+    return HttpResponse.json(rec, { status: 201 });
+  }),
+
+  http.put('/api/policies/:id', async ({ params, request }) => {
+    const rec = db.policies.find((p) => p.id === params.id);
+    if (!rec) return notFound('Policy');
+    const body = (await request.json()) as PolicyUpdate;
+    if (!body.expected_version) return badRequest('expected_version is required');
+    if (rec.scope === 'default') {
+      const missing = (['mode', 'fail_mode', 'allowed_ai_tools', 'blocked_ai_tools', 'dlp_categories', 'coach_message'] as const).find(
+        (f) => body[f] === null || body[f] === undefined,
+      );
+      if (missing) return badRequest(`the default policy can't inherit: ${missing} needs a value`);
+    }
+    if (rec.version !== body.expected_version)
+      return HttpResponse.json({ error: 'someone else changed this policy; reload it and try again' }, { status: 409 });
+    Object.assign(rec, {
+      mode: body.mode,
+      fail_mode: body.fail_mode,
+      allowed_ai_tools: body.allowed_ai_tools,
+      blocked_ai_tools: body.blocked_ai_tools,
+      dlp_categories: body.dlp_categories,
+      coach_message: body.coach_message,
+      ...(body.approved_alternative !== undefined ? { approved_alternative: body.approved_alternative } : {}),
+      version: nextPolicyVersion(),
+      updated_at: toIso(Date.now()),
+    });
+    return HttpResponse.json(rec);
+  }),
+
+  http.delete('/api/policies/:id', ({ params }) => {
+    const i = db.policies.findIndex((p) => p.id === params.id);
+    if (i < 0) return notFound('Policy');
+    if (db.policies[i].scope === 'default')
+      return HttpResponse.json({ error: "the default policy can't be deleted" }, { status: 409 });
+    db.policies.splice(i, 1);
+    // like the server: the default gets a new version so sensors re-pull
+    const def = db.policies.find((p) => p.scope === 'default');
+    if (def) def.version = nextPolicyVersion();
+    return new HttpResponse(null, { status: 204 });
+  }),
+
   http.get('/api/departments', () => HttpResponse.json(db.departments)),
 ];

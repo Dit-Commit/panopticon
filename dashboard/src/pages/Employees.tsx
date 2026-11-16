@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ScrollBox } from '../components/ScrollBox';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useDebounced, useDepartments, useEmployees } from '../api/hooks';
 import { Card, PageHeader } from '../components/Card';
@@ -75,7 +76,7 @@ export default function Employees() {
             <EmptyState title="No employees yet">Employees come from the seed data or the company directory.</EmptyState>
           )
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollBox label="Employees table">
             <table className="w-full min-w-[720px] text-left text-sm">
               <thead className="bg-surface-2 text-xs text-ink-3">
                 <tr>
@@ -109,7 +110,7 @@ export default function Employees() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollBox>
         )}
       </Card>
     </>

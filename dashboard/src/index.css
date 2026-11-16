@@ -18,7 +18,7 @@
   --border: rgba(11, 11, 11, 0.1);
   --ink: #1a1a19;
   --ink-2: #4a4a46;
-  --ink-3: #6e6d67;
+  --ink-3: #5e5d57; /* ≥ 4.5:1 on bg, surface-2 and accent-soft (axe color-contrast) */
   --accent: #4f46e5;
   --accent-soft: #e8e7fb;
   --grid: #e1e0d9;
