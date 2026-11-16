@@ -434,3 +434,83 @@ def test_tray_icon_image_is_drawn(monkeypatch: pytest.MonkeyPatch) -> None:
     img = fake.icons[-1].icon
     assert isinstance(img, Image.Image)
     assert img.size == (64, 64)
+
+
+# --- T20 fix round (A90) ---
+
+
+def test_tray_quit_twice_calls_on_quit_once() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    quit_calls = 0
+
+    def on_quit() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
+
+    def while_running(icon: _FakeIcon) -> None:
+        quit_item = next(item for item in icon.menu if item.text == "Quit")
+        quit_item(icon)
+        quit_item(icon)
+
+    fake = _FakePystray(on_run=while_running)
+    tray = TrayIcon(
+        on_quit=on_quit,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    assert quit_calls == 1
+
+
+def test_tray_stop_before_run_builds_no_icon() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    fake = _FakePystray()
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    tray.stop()
+
+    assert tray.run() is True
+    assert fake.icons == []
+
+
+def test_tray_icon_dropped_after_run() -> None:
+    from panopticon_agent.tray import TrayIcon
+
+    fake = _FakePystray()
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    icon = fake.icons[-1]
+    assert icon.update_menu_count == 0
+
+    tray.record("Claude", "blocked", ["credit_card"])
+
+    assert icon.update_menu_count == 0
+
+
+def test_unscanned_notice_has_no_coach_message() -> None:
+    _, body = message("Claude", "blocked", [], POLICY, reason="unscanned")
+    assert body == "Claude: the request could not be scanned."
+
+
+def test_rate_limit_keys_on_reason() -> None:
+    calls: list[list[str]] = []
+    t = 0.0
+    notifier = Notifier(system="Darwin", run=calls.append, now=lambda: t)
+
+    notifier("Claude", "blocked", [])
+    t = 5.0
+    notifier("Claude", "blocked", [], reason="unscanned")
+
+    assert len(calls) == 2
