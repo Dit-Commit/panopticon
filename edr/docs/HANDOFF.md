@@ -6,20 +6,22 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 
 **Pushed:** `origin/main` = 41366cc. Nothing unpushed on `main`. Old session notes: `HANDOFF-history.md` ("Session 6-7 state").
 
-**Landed on main:** T24, T30, T36, T37, T39a, T40. Decisions up to E124; Q-70 open. Quizzes deferred until after Fri 20 (Q&A goes in JUDGE-QA.md; still ask before landing).
+**Landed on main:** T24, T30, T36, T37, T39a, T40. Decisions up to E125; Q-70 open. Quizzes deferred until after Fri 20 (Q&A goes in JUDGE-QA.md; still ask before landing).
 
-**In flight (Tue 17 ~00:15):**
-- **T26** (core): `t26-impl` (Hydrogen) implementing after advisor fixed a stale agy test (3f339ed). Then Sonnet re-review, land.
-- **T25** fix round (E123, E124, `--source auto`): rebased 276fe26; **`t25-ftests` (Hydrogen) running**. Then implementer (another agent), VM `docker compose config` + acceptance.
-- **T42** fix round: rebased on main 28a889c; **`t42-ftests` (Hydrogen) running**. Then implementer.
-- **T38** fix round 2: rows on card, **waiting for Marios's approval**.
+**In flight (Tue 17 ~00:35):** all four fix rounds implemented (Hydrogen); **Claude reviews start by themselves at 02:01** (`.advisor/tools/start-0201.sh`, log `logs/start-0201.log`; prompts `prompts/T26-rereview`, `T38-review3`, `T25-review2`, `T42-review2`). Approve loops start with them.
+- **T26**: squashed onto main as `edr/T26-on-main` b14fa87 (original branch sat on old T24); full suite on main run by advisor (check). Fix 5bcb27e, advisor test fix 3f339ed.
+- **T38** fix round 2: 5eb3b2d (tests a4c64f8, advisor ff523bd). 1 full-suite failure (ollama-run-b*) expected to pass on main (branch predates T40): check after rebase.
+- **T25** fix round: a9c6fc1, 561/561 (advisor test fix 6f1ac4e). Known gap E125 → T44.
+- **T42** fix round: 3b76e7e (advisor helper fix 61a7f16), implementer full suite clean after the fix.
+- **T43** (`enroll_code`, Dimitris's proposal) on `edr/T43-enroll-code` 00d602e: ready to land on Marios's OK.
 
 **Next, in order:**
-1. T38 tests → impl once Marios approves rows.
-2. T25 VM: `docker compose config` with a local `include:` line (E123 unverified point), then acceptance.
-3. **T40b** (live GGUF magic, core): rows to draft for Marios.
-4. T43 `enroll_code` card (glue). T41 card. T39b (first to cut).
-5. After 01:59 (Claude week reset): Claude Code batch for Q-70; Copilot CLI probes when Marios has access.
+1. After reviews: land T26, T42, T25 (then T44: E125), T38 (+ wiring rows), T43, each on Marios's OK. Rebase each onto main first and run the full suite.
+2. T25 VM: `docker compose config` with a local `include:` line, then acceptance (after T44).
+3. **T40b rows waiting for Marios** (card in TASKS.md). Then tests/impl.
+4. T41 card. T39b (first to cut). Lineage real tune run (E122) once T26 + T38 land.
+5. Claude Code batch for Q-70 (after Marios decides Q-70); Copilot CLI probes when Marios has access.
+6. Marios: add the autoMode allow rule to `.claude/settings.local.json` (advisor may approve agent prompts and restart loops; the classifier blocks it otherwise).
 
 **Waiting on the team (Marios):** E97 `include:` line (teammate confirmed Mon 16 20:40; not on origin at 23:45; land T25 fix round first, E123); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
 
