@@ -2887,7 +2887,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T61: DLP cleanups (B65, B73, B74, B58)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; look-alike budget raised to T38's 250 ms per call (Evgenii, Wed 18 Nov); merged Wed 18 Nov. Leftovers B79.
 **Files:** `dlp/__init__.py`, `dlp/tier2.py`, tests.
 
 | Test | Given | Expected |
