@@ -1,0 +1,8 @@
+# Keep LF everywhere, even on Windows clones with core.autocrlf=true.
+# Shell scripts and files copied into Linux containers break with CRLF ("bash\r: not found").
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
+*.ico binary
+*.woff2 binary

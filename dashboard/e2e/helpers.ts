@@ -12,6 +12,7 @@ export const PAGES = [
   { path: '/endpoints', heading: 'Endpoints', name: 'endpoints' },
   { path: '/analytics', heading: 'Analytics', name: 'analytics' },
   { path: '/ai-tools', heading: 'AI tools', name: 'ai-tools' },
+  { path: '/mcp-servers', heading: 'MCP servers', name: 'mcp-servers' },
   { path: '/employees', heading: 'Employees', name: 'employees' },
 ] as const;
 

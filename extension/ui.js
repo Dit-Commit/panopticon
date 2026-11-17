@@ -10,6 +10,7 @@ const PanopticonUI = (() => {
   let host = null;
   let root = null;
   let hideTimer = null;
+  let dismissed = null; // called when the banner is closed without one of its buttons (×, Escape, replaced)
 
   const CSS = `
     :host { all: initial; }
@@ -84,11 +85,15 @@ const PanopticonUI = (() => {
   }
 
   /**
-   * show({ kind: 'block'|'warn'|'redact'|'info', title, text, actions: [{ label, primary, onClick }], sticky })
-   * Non-sticky banners hide after 15 s. Escape hides too.
+   * show({ kind: 'block'|'warn'|'redact'|'info', title, text, actions: [{ label, primary, onClick }], sticky, onDismiss })
+   * Non-sticky banners hide after 15 s. Escape hides too. onDismiss runs when the banner goes
+   * away without a button press (×, Escape, or another banner taking its place), so a held
+   * request or file is never left waiting.
    */
-  function show({ kind = 'info', title, text = '', actions = [], sticky = false }) {
+  function show({ kind = 'info', title, text = '', actions = [], sticky = false, onDismiss = null }) {
     ensure();
+    settle();
+    dismissed = onDismiss;
     const el = root.querySelector('.banner');
     el.style.setProperty('--c', COLOR[kind] || COLOR.info);
     const icon = root.querySelector('.icon');
@@ -104,6 +109,7 @@ const PanopticonUI = (() => {
       b.className = `btn ${a.primary ? 'primary' : ''} ${kind === 'warn' ? 'warn' : ''}`;
       b.textContent = a.label;
       b.addEventListener('click', () => {
+        dismissed = null; // a button decided; not a dismissal
         hide();
         a.onClick && a.onClick();
       });
@@ -116,9 +122,23 @@ const PanopticonUI = (() => {
     if (first) first.focus();
   }
 
+  /** Run (once) the dismiss callback of the banner that is going away. */
+  function settle() {
+    const cb = dismissed;
+    dismissed = null;
+    if (cb) {
+      try {
+        cb();
+      } catch {
+        /* never let a callback break the banner */
+      }
+    }
+  }
+
   function hide() {
     clearTimeout(hideTimer);
     if (root) root.querySelector('.banner').hidden = true;
+    settle();
   }
 
   window.addEventListener('keydown', (e) => {

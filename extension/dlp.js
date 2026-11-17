@@ -15,12 +15,29 @@
 
 // ---------------------------------------------------------------- validators
 
-/** Luhn checksum (cards, and the AMKA's last digit). */
+/**
+ * The value of one decimal digit of any script ("٤" → 4), like Python's int(). Unicode
+ * keeps each script's digits 0–9 in one contiguous run, so the value is the distance from
+ * the start of the run, mod 10 (runs of several sets, like the math digits, are 10 apart).
+ */
+function digitValue(ch) {
+  let cp = ch.codePointAt(0);
+  if (cp >= 48 && cp <= 57) return cp - 48;
+  let steps = 0;
+  while (steps < 60 && /^\p{Nd}$/u.test(String.fromCodePoint(cp - 1))) {
+    cp--;
+    steps++;
+  }
+  return steps % 10;
+}
+
+/** Luhn checksum (cards, and the AMKA's last digit). Digits of any script, as the agent's str.isdigit()/int(). */
 function luhnOk(digits) {
-  if (!/^[0-9]+$/.test(digits)) return false;
+  if (!/^\p{Nd}+$/u.test(digits)) return false;
+  const chars = [...digits];
   let total = 0;
-  for (let i = 0; i < digits.length; i++) {
-    let d = Number(digits[digits.length - 1 - i]); // from the right
+  for (let i = 0; i < chars.length; i++) {
+    let d = digitValue(chars[chars.length - 1 - i]); // from the right
     if (i % 2 === 1) {
       d *= 2;
       if (d > 9) d -= 9;
@@ -32,7 +49,8 @@ function luhnOk(digits) {
 
 /** 13–19 digits, starts with 2–6 (Mastercard, Amex, Visa, Discover), passes Luhn. */
 function cardOk(digits) {
-  return digits.length >= 13 && digits.length <= 19 && '23456'.includes(digits[0]) && luhnOk(digits);
+  const length = [...digits].length; // in characters, as Python's len()
+  return length >= 13 && length <= 19 && '23456'.includes(digits[0]) && luhnOk(digits);
 }
 
 // IBAN length by country code. Copied from the agent (validators.py), which took it from
@@ -82,14 +100,94 @@ function amkaOk(digits) {
   return realDate && luhnOk(digits);
 }
 
+// ---------------------------------------------------------------- what may sit inside a number
+//
+// T28, A114, narrowed by A117 (agent/docs/DECISIONS.md). Separators are allowed by wider
+// candidate patterns, never by scanning a cleaned-up copy, so start/end stay positions in
+// the text as typed and masking needs no change. `value` has the separators taken out.
+
+// Between the groups of an IBAN, ΑΦΜ or ΑΜΚΑ: space, no-break space, narrow no-break
+// space, tab, "-", en dash, ".". Never a line break: separate JSON fields are joined
+// with "\n", and two numbers from two fields must not become one.
+const SEPARATORS = '   \t-–.';
+// Zero-width space, non-joiner, joiner, BOM: allowed anywhere inside a number, dropped from the value.
+const ZERO_WIDTH = '​‌‍﻿';
+
+// The same sets as regex classes ("-" last, so it is literal).
+const SEP = '[ \\u00a0\\u202f\\t\\u2013.-]';
+const ZW = '[\\u200b\\u200c\\u200d\\ufeff]';
+// The gap between two characters of an IBAN: zero-width characters anywhere, at most two separators.
+const GAP = `${ZW}*(?:${SEP}${ZW}*){0,2}`;
+
+/** Full-width digits and Latin letters (U+FF10–19, FF21–3A, FF41–5A) to ASCII, one for one, so positions don't move. Not NFKC: it can change the length. */
+function toAscii(text) {
+  return text.replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
+/** The typed value with separators and zero-width characters taken out. */
+function withoutGaps(raw) {
+  let out = '';
+  for (const ch of raw) if (!SEPARATORS.includes(ch) && !ZERO_WIDTH.includes(ch)) out += ch;
+  return out;
+}
+
+// Boundaries: a zero-width character next to a digit still counts as part of the number,
+// so "123456783​000" is one longer number, not an ΑΦΜ (A117).
+
+/** The first character before `start` that is not zero-width ('' at the start). With `sep`, step over one `sep` too. */
+function charBefore(text, start, sep = '') {
+  let i = start - 1;
+  while (i >= 0 && ZERO_WIDTH.includes(text[i])) i--;
+  if (sep && i >= 0 && text[i] === sep) {
+    i--;
+    while (i >= 0 && ZERO_WIDTH.includes(text[i])) i--;
+  }
+  return i >= 0 ? charBeforeAt(text, i + 1) : ''; // the whole character (an emoji or a math digit is two UTF-16 units)
+}
+
+/** Like charBefore, looking right from `end` (one past the last character). */
+function charAfter(text, end, sep = '') {
+  let i = end;
+  while (i < text.length && ZERO_WIDTH.includes(text[i])) i++;
+  if (sep && i < text.length && text[i] === sep) {
+    i++;
+    while (i < text.length && ZERO_WIDTH.includes(text[i])) i++;
+  }
+  return i < text.length ? charAt(text, i) : '';
+}
+
+const isAsciiDigit = (ch) => ch !== undefined && ch.length === 1 && ch >= '0' && ch <= '9';
+const isAsciiAlnum = (ch) => ch !== undefined && /^[A-Za-z0-9]$/.test(ch);
+const isDecimal = (ch) => ch !== undefined && /^\p{Nd}$/u.test(ch); // Python's str.isdecimal(), what \d matches there
+
 // ---------------------------------------------------------------- detectors
 
-// A digit, then 12–18 more, each optionally preceded by a space or dash; not glued to other digits.
-const CARD_CANDIDATE = /(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)/g;
-// Start of an IBAN: 2 letters + 2 digits, not preceded by a letter or digit.
-const IBAN_START = /(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}/g;
-const AFM_CANDIDATE = /(?<![0-9])[0-9]{9}(?![0-9])/g;
-const AMKA_CANDIDATE = /(?<![0-9])[0-9]{11}(?![0-9])/g;
+// Card: 13–19 digits, zero-width characters anywhere, at most ONE separator between two
+// digits. Either "spaced" (space, U+00A0, U+202F, "-", en dash, mixed freely) or "dotted"
+// ("." only, every separator in the card). No tab and no ". ": those let a card run into
+// the number next to it ("1. <card>", "<card>. 123", TSV columns) (A117).
+// \p{Nd} is what the agent's \d matches (Python's \d is any script's decimal digit).
+const ND = '\\p{Nd}';
+const cardShape = (sepClass) => `${ND}(?:${ZW}*(?:${sepClass}${ZW}*)?${ND}){12,18}`;
+const CARD_CANDIDATE = new RegExp(
+  `(?<!${ND})(?:${cardShape('[ \\u00a0\\u202f\\u2013-]')}|${cardShape('\\.')})(?!${ZW}*${ND})`,
+  'gu',
+);
+
+// Start of an IBAN: 2 letters + 2 digits, a gap allowed between any two ("GR 16 …").
+const IBAN_START = new RegExp(`(?<![A-Za-z0-9])[A-Za-z]${GAP}[A-Za-z]${GAP}[0-9]${GAP}[0-9]`, 'g');
+
+// ΑΦΜ: 9 digits, or 3-3-3 with the SAME separator twice. ΑΜΚΑ: 11 digits, or 6-5.
+// Any other grouping is not a candidate (A114, A117).
+const digitsRe = (n) => `[0-9](?:${ZW}*[0-9]){${n - 1}}`;
+const FIRST_SEP = `${ZW}*(?<sep>${SEP})${ZW}*`;
+const SAME_SEP = `${ZW}*\\k<sep>${ZW}*`;
+const NO_DIGIT_AFTER = `(?!${ZW}*[0-9])`;
+const AFM_CANDIDATE = new RegExp(
+  `(?<![0-9])(?:${digitsRe(9)}|${digitsRe(3)}${FIRST_SEP}${digitsRe(3)}${SAME_SEP}${digitsRe(3)})${NO_DIGIT_AFTER}`,
+  'g',
+);
+const AMKA_CANDIDATE = new RegExp(`(?<![0-9])(?:${digitsRe(11)}|${digitsRe(6)}${FIRST_SEP}${digitsRe(5)})${NO_DIGIT_AFTER}`, 'g');
 
 const KEY_BEFORE = '(?<![A-Za-z0-9_-])';
 const KEY_AFTER = '(?![A-Za-z0-9_-])';
@@ -109,23 +207,40 @@ const EMAIL_CANDIDATE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?
 function cardMatches(text) {
   const found = [];
   for (const m of text.matchAll(CARD_CANDIDATE)) {
-    const digits = m[0].replace(/[ -]/g, '');
+    if (isDecimal(charBefore(text, m.index))) continue; // a digit before it through zero-width characters
+    const digits = withoutGaps(m[0]);
     if (cardOk(digits)) found.push({ category: 'credit_card', value: digits, start: m.index, end: m.index + m[0].length });
   }
   return found;
 }
 
-/** From `start` (2 letters + 2 digits), take targetLen letters/digits with at most one space or dash between neighbours. */
-function takeIbanCandidate(text, start, targetLen) {
-  const chars = [text.slice(start, start + 4).toUpperCase()];
-  let i = start + 4;
+/** Index after zero-width characters and at most two separators; null if a third separator follows. */
+function skipGap(text, i) {
+  let separators = 0;
+  while (i < text.length) {
+    if (ZERO_WIDTH.includes(text[i])) i++;
+    else if (SEPARATORS.includes(text[i])) {
+      if (++separators > 2) return null;
+      i++;
+    } else break;
+  }
+  return i;
+}
+
+/** From the IBAN start text[start:endOfStart], take letters/digits up to targetLen with a gap allowed before each. */
+function takeIbanCandidate(text, start, endOfStart, targetLen) {
+  const chars = [withoutGaps(text.slice(start, endOfStart)).toUpperCase()];
+  let i = endOfStart;
   for (let n = 0; n < targetLen - 4; n++) {
-    if (i < text.length && (text[i] === ' ' || text[i] === '-')) i++;
-    if (i >= text.length || !/[A-Za-z0-9]/.test(text[i])) return null;
+    const next = skipGap(text, i);
+    if (next === null) return null;
+    i = next;
+    if (i >= text.length || !isAsciiAlnum(text[i])) return null;
     chars.push(text[i].toUpperCase());
     i++;
   }
-  if (i < text.length && /[A-Za-z0-9]/.test(text[i])) return null; // must not continue
+  if (i < text.length && isAsciiAlnum(text[i])) return null; // must not continue
+  if (isAsciiDigit(charAfter(text, i))) return null; // nor through zero-width characters
   return { value: chars.join(''), end: i };
 }
 
@@ -137,9 +252,9 @@ function ibanMatches(text) {
     const m = IBAN_START.exec(text);
     if (!m) break;
     const start = m.index;
-    const targetLen = IBAN_LENGTHS[m[0].slice(0, 2).toUpperCase()];
-    if (targetLen) {
-      const c = takeIbanCandidate(text, start, targetLen);
+    const targetLen = IBAN_LENGTHS[withoutGaps(m[0]).slice(0, 2).toUpperCase()];
+    if (targetLen && !isAsciiDigit(charBefore(text, start))) {
+      const c = takeIbanCandidate(text, start, start + m[0].length, targetLen);
       if (c && ibanOk(c.value)) {
         found.push({ category: 'iban', value: c.value, start, end: c.end });
         pos = c.end;
@@ -151,10 +266,117 @@ function ibanMatches(text) {
   return found;
 }
 
-function digitMatches(text, candidate, ok, category) {
+// ---------------------------------------------------------------- ΑΦΜ and ΑΜΚΑ context words
+//
+// About 1 in 11 random 9-digit numbers passes the ΑΦΜ check, so a bare number is too weak
+// a signal: an ΑΦΜ or ΑΜΚΑ counts only with one of ITS OWN category's words within 40
+// characters before it or 20 after it, and not as part of a decimal number (T29, A115;
+// words extended in T32, A119).
+
+const CONTEXT_BEFORE = 40;
+const CONTEXT_AFTER = 20;
+
+// Python's \s (str.isspace()), so "tax\s+id" means exactly what it means in the agent.
+const PY_SPACE = '[\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
+// Words in folded form (lowercase, no accents, final ς as σ). Each dot optional.
+const AFM_WORDS_LIST = ['α\\.?φ\\.?μ\\.?', 'a\\.?f\\.?m\\.?', 'vat', 'tin', `tax(?:${PY_SPACE}+|-)id`, `tax${PY_SPACE}+number`, 'φορολογικ'];
+const AMKA_WORDS_LIST = [
+  'α\\.?μ\\.?κ\\.?α\\.?', 'a\\.?m\\.?k\\.?a\\.?', 'ssn', `social${PY_SPACE}+security`,
+  `κοινωνικησ${PY_SPACE}+ασφαλισησ`, `κοινωνικη${PY_SPACE}+ασφαλιση`,
+];
+// A letter of any script (Python's [^\W\d_]). A whole word has none right before or after
+// it, except the stem "φορολογικ", which takes any ending. A digit does end a word ("ΑΦΜ123456783").
+const LETTER = '[\\p{L}\\p{Nl}\\p{No}]';
+const wordPattern = (words) =>
+  new RegExp(words.map((w) => `(?<!${LETTER})(?:${w})${w === 'φορολογικ' ? '' : `(?!${LETTER})`}`).join('|'), 'gu');
+const AFM_WORDS = wordPattern(AFM_WORDS_LIST);
+const AMKA_WORDS = wordPattern(AMKA_WORDS_LIST);
+
+const isCombiningMark = (ch) => /^\p{Mn}$/u.test(ch);
+
+/**
+ * The text lowercase without accents, plus where each folded character came from.
+ * "ά" → "α" (NFD, keep the letter); a separate combining mark ("α" + U+0301) is left out
+ * so "άφμ" reads as "αφμ"; origin/ends map folded positions back to the text.
+ */
+function fold(text) {
+  let folded = '';
+  const origin = [];
+  const ends = [];
+  let i = 0;
+  for (const ch of text) {
+    const at = i;
+    i += ch.length;
+    if (isCombiningMark(ch)) continue;
+    const base = String.fromCodePoint(ch.normalize('NFD').codePointAt(0));
+    let lower = base.toLowerCase();
+    if ([...lower].length !== 1) lower = base; // "İ" lowercases to two characters
+    if (lower === 'ς') lower = 'σ';
+    for (let k = 0; k < lower.length; k++) {
+      origin.push(at);
+      ends.push(i);
+    }
+    folded += lower;
+  }
+  return { folded, origin, ends };
+}
+
+// The window is counted in characters (code points), as in Python, not in UTF-16 units:
+// an emoji is one character to the agent, so it must be one here too.
+const charBeforeAt = (text, i) => (i >= 2 && /[\udc00-\udfff]/.test(text[i - 1]) && /[\ud800-\udbff]/.test(text[i - 2]) ? text.slice(i - 2, i) : text.slice(i - 1, i));
+const charAt = (text, i) => String.fromCodePoint(text.codePointAt(i));
+function back(text, i, n) {
+  for (let k = 0; k < n && i > 0; k++) i -= charBeforeAt(text, i).length;
+  return i;
+}
+function forward(text, i, n) {
+  for (let k = 0; k < n && i < text.length; k++) i += charAt(text, i).length;
+  return i;
+}
+
+/** True if one of `words` lies wholly within 40 characters before `start` or 20 after `end`. Reads only that window. */
+function hasContextWord(text, start, end, words) {
+  const low = back(text, start, CONTEXT_BEFORE);
+  const high = forward(text, end, CONTEXT_AFTER);
+  // One extra character each side (and the combining marks before it) for the whole-word check.
+  let sliceStart = low;
+  while (sliceStart > 0 && isCombiningMark(charBeforeAt(text, sliceStart))) sliceStart -= charBeforeAt(text, sliceStart).length;
+  sliceStart = back(text, sliceStart, 1);
+  let sliceEnd = high;
+  while (sliceEnd < text.length && isCombiningMark(charAt(text, sliceEnd))) sliceEnd += charAt(text, sliceEnd).length;
+  sliceEnd = forward(text, sliceEnd, 1);
+  const { folded, origin, ends } = fold(text.slice(sliceStart, sliceEnd));
+  const first = low - sliceStart;
+  const last = high - sliceStart;
+  for (const w of folded.matchAll(words)) {
+    const wordStart = origin[w.index];
+    const wordEnd = ends[w.index + w[0].length - 1];
+    if (first <= wordStart && wordEnd <= last) return true;
+  }
+  return false;
+}
+
+/** A digit and "." or "," right before the number, or "." or "," and a digit right after: "37.123456783", "123456783,50". */
+function nextToDecimal(text, start, end) {
+  for (const mark of '.,') {
+    if (charBefore(text, start) === mark && isAsciiDigit(charBefore(text, start, mark))) return true;
+    if (charAfter(text, end) === mark && isAsciiDigit(charAfter(text, end, mark))) return true;
+  }
+  return false;
+}
+
+function digitMatches(text, candidate, ok, category, words) {
   const found = [];
   for (const m of text.matchAll(candidate)) {
-    if (ok(m[0])) found.push({ category, value: m[0], start: m.index, end: m.index + m[0].length });
+    const start = m.index;
+    const end = start + m[0].length;
+    if (isAsciiDigit(charBefore(text, start))) continue; // part of a longer number
+    // Grouped form: the same separator plus a digit must not continue it ("10.123.456.783", an IP).
+    const sep = m.groups && m.groups.sep;
+    if (sep !== undefined && (isAsciiDigit(charBefore(text, start, sep)) || isAsciiDigit(charAfter(text, end, sep)))) continue;
+    if (nextToDecimal(text, start, end)) continue;
+    const value = withoutGaps(m[0]);
+    if (ok(value) && hasContextWord(text, start, end, words)) found.push({ category, value, start, end });
   }
   return found;
 }
@@ -176,31 +398,30 @@ function emailMatches(text) {
 }
 
 /**
- * Drop a match only when it lies wholly inside a longer kept one (an AFM inside an IBAN).
- * Partial overlaps keep both; an api_key is never dropped. Result: text order, longer first. (A27)
+ * Drop a match only when it lies wholly inside a longer one (an ΑΦΜ inside an IBAN), or has
+ * the same span as one handed over before it. Partial overlaps keep both; an api_key is never
+ * dropped. One sort and one pass (A119): text order, longer first at the same start, and a
+ * match is inside an earlier one exactly when its end is at or before the largest end so far.
  */
 function dropOverlaps(matches) {
-  const bestFirst = [...matches].sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start);
+  const ordered = [...matches].sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start)); // stable
   const kept = [];
-  for (const m of bestFirst) {
-    if (m.category === 'api_key') {
-      kept.push(m);
-      continue;
-    }
-    const inside = kept.some((k) => k.start <= m.start && m.end <= k.end);
-    if (!inside) kept.push(m);
+  let largestEnd = -1;
+  for (const m of ordered) {
+    if (m.category === 'api_key' || m.end > largestEnd) kept.push(m);
+    largestEnd = Math.max(largestEnd, m.end);
   }
-  return kept.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  return kept;
 }
 
-/** Every tier-1 detector over the text, then dropOverlaps. */
+/** Full-width to ASCII (same length, so positions hold for the text as given), every tier-1 detector, then dropOverlaps. */
 function scan(text) {
-  const t = String(text || '');
+  const t = toAscii(String(text || ''));
   return dropOverlaps([
     ...cardMatches(t),
     ...ibanMatches(t),
-    ...digitMatches(t, AFM_CANDIDATE, afmOk, 'afm'),
-    ...digitMatches(t, AMKA_CANDIDATE, amkaOk, 'amka'),
+    ...digitMatches(t, AFM_CANDIDATE, afmOk, 'afm', AFM_WORDS),
+    ...digitMatches(t, AMKA_CANDIDATE, amkaOk, 'amka', AMKA_WORDS),
     ...apiKeyMatches(t),
     ...emailMatches(t),
   ]);

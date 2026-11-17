@@ -59,7 +59,33 @@ monitor let it through (the send check decides). A tool in `blocked_ai_tools` ne
 far: a network rule redirects the tab to `blocked.html`. Opening an AI site sends one
 `ai_access` event per tab.
 
-**The backstop.** `hook.js` runs in the page's own world and wraps `fetch`, `XMLHttpRequest` and `WebSocket.send`. Every POST/PUT/PATCH and every WebSocket text message to the **site's own origin** is checked before it leaves (every supported AI site sends prompts to its own origin, so no per-site URL list is needed). Form-encoded bodies (Gemini) are decoded before scanning and re-encoded after masking. This catches text that skipped the composer (voice input, "edit message", regenerate) and composers the content script didn't recognise: block → a 403 without touching the network; redact → the masked body; warn → the request is held while the banner offers *Send anyway* / *Cancel* (ignored for 2 minutes → not sent).
+**Files.** A file is checked when the employee attaches it — file picker, drag and drop, or
+pasting a file or screenshot — whatever host the site later uploads it to. The attach event is
+held (stopped before the site's own handlers), `files.js` reads the file, and the event is then
+replayed with the files that may pass, or dropped. `files.js` picks the reader from the file's
+first bytes, like the agent's `extract/files.py`: text/CSV/JSON/code, DOCX, XLSX, PPTX (unzipped
+in the browser) and PDF (the text layer, decoded through each font's ToUnicode map). The agent's
+limits apply: 10 MB per file, 50 MB unzipped, 2000 zip entries, 3 s per file, no XML DOCTYPE.
+
+| Decision | File | Event |
+|---|---|---|
+| `logged` | attached | `upload` / `logged` (every upload is reported) |
+| `warned` | held; banner *Attach anyway* / *Cancel* | `upload` / `warned` when attached anyway |
+| `redacted` | a text file is attached as a masked copy; a PDF or Office file can't be rewritten, so it is not attached | `upload` / `redacted` or `blocked` |
+| `blocked` | not attached; banner says why | `upload` / `blocked` |
+
+A file that can't be read — an image (the extension has no OCR), an encrypted or scanned PDF, an
+unknown format, over 10 MB — is "a scan that failed", so the policy's **fail mode** decides, as
+for the agent: *closed* (the seeded default) blocks it, *open* attaches it and reports
+`scanned: false`. To let images through in a demo, set "When a scan fails" to *Allow and report*
+on the dashboard's Policies page.
+
+The `upload` event carries the file's name, size and type, `scanned`, and for a file with
+protected data the same counts, masked snippet and keyed hash as `dlp_match` (the server scores
+it 15 + the data's weight + the tool's risk). Decisions are remembered by the file's SHA-256 for
+10 minutes, so the request hook doesn't check or report the same file twice.
+
+**The backstop.** `hook.js` runs in the page's own world and wraps `fetch`, `XMLHttpRequest` and `WebSocket.send`. Every POST/PUT/PATCH and every WebSocket text message to the **site's own origin** is checked before it leaves (every supported AI site sends prompts to its own origin, so no per-site URL list is needed). Form-encoded bodies (Gemini) are decoded before scanning and re-encoded after masking. JSON bodies are reduced to their string values before scanning (keys and numbers are skipped, so a telemetry float is never a card number) and masked inside those strings only. This catches text that skipped the composer (voice input, "edit message", regenerate) and composers the content script didn't recognise: block → a 403 without touching the network; redact → the masked body; warn → the request is held while the banner offers *Send anyway* / *Cancel* (closed or ignored for 2 minutes → not sent). FormData and binary bodies (Blob, File, ArrayBuffer) are checked too: text fields like a text body, files like an attachment. A File, or FormData holding one, is checked on **any** host (ChatGPT and Gemini upload attachments to storage hosts), everything else only on the site's own origin. Anonymous bytes that aren't text, a PDF or an Office file (protobuf, a chunk of an upload) pass untouched, so the site's own traffic never breaks. Streamed bodies and binary WebSocket messages aren't inspected.
 
 **Talking to the server.** `sw.js` does exactly what the desktop agent's `sync.py` does, with
 the same four calls, so the server treats both alike (`kind: "extension"`, `os_user` = the work
@@ -86,34 +112,67 @@ agent's (`agent/panopticon_agent/events.py`), so repeats match across sensors.
 |---|---|
 | `manifest.json` | MV3. The fixed `key` gives the same extension id on every machine (`gjbpdfbnbnopdpabinalmnokgomgdpoi`), so the agent's local scan API can trust it. |
 | `sw.js` | Service worker: register, heartbeat, policy, event queue, network rules, badge |
-| `content.js` | The decision point: paste, send, hook relay, banner, event building |
+| `content.js` | The decision point: paste, send, file attach (picker, drop, paste), hook relay, banner, event building |
+| `files.js` | Text out of attached files: text, DOCX/XLSX/PPTX, PDF (port of the agent's `extract/files.py`, no OCR) |
 | `sites.js` | Host → tool name, composer and send-button hints, generic send labels. **One line per fix.** |
 | `dlp.js` | Tier-1 detectors + checksums, ported line by line from `agent/panopticon_agent/dlp/` |
 | `events.js` | Mask, snippet, HMAC, event bodies (port of `events.py`) |
 | `policy.js` | `decide()` (port of `policy.py`) and the listed/unlisted split |
 | `ui.js` | The banner, in a closed Shadow DOM |
-| `hook.js` | MAIN-world fetch / XHR / WebSocket wrapper for the site's own origin (the backstop) |
+| `hook.js` | MAIN-world fetch / XHR / WebSocket wrapper (the backstop): text, FormData and binary bodies |
 | `options.html/js` | Enrollment and status |
 | `blocked.html/js` | Shown for a blocked tool; names the approved alternative |
-| `tests/` | `node --test tests/` — validators, the shared prompt set, masking, hash, policy rules |
+| `tests/` | `node --test tests/` — validators, the shared prompt set, agent parity, masking, hash, policy rules, file reading |
+| `tests/parity/` | Rebuilds `tests/agent-parity.json` from the agent's own `scan()` |
+| `tests/browser/` | The real extension in Chromium: file picker, drop, paste, the request hook, text prompts |
 
 ## Tests
 
 ```bash
-cd extension && node --test tests/
+cd extension && node --test tests/          # unit tests, no browser (Node 20+)
+node extension/tests/browser/uploads.mjs    # from the repo root; needs the dashboard's Playwright:
+                                            # cd dashboard && npm ci && npx playwright install chromium
 ```
+
+`tests/files.test.mjs` builds DOCX/XLSX/PPTX and PDFs in the test, and reads
+`tests/fixtures/chrome-print.pdf`, a real Chromium "print to PDF" (subset fonts, ToUnicode maps,
+kerning moves inside numbers). `tests/browser/uploads.mjs` loads the extension into Chromium,
+writes a policy into its storage (no server needed) and checks 18 cases on a page that takes
+files the way the AI sites do, reading the events back from the extension's queue.
 
 `tests/prompts.jsonl` is the shared detection set: one line per prompt with the expected
 categories. The agent team can run the same file through their `dlp/` so both sensors stay in
 step; a detector change that breaks one side fails a test instead of the demo.
 
+**Same answers as the agent.** `tests/agent-parity.json` holds about 3,200 texts with the matches
+the agent's own `scan()` returned for them (category, value, start, end): every text the agent's
+DLP tests use, plus seeded random texts mixing numbers, separators, zero-width and full-width
+characters and context words. `node --test` checks `dlp.js` gives exactly the same. When the agent
+team changes a DLP rule, rebuild the file and port the change until the test passes again:
+
+```bash
+bash extension/tests/parity/refresh.sh   # from the repo root; needs python3 + pytest and node (Linux, macOS, WSL)
+```
+
+Rules in force (agent T28, T29, T32; `agent/docs/DLP-CHANGES-FOR-EXTENSION.md`): full-width
+digits count as digits; cards, IBANs, ΑΦΜ and ΑΜΚΑ may contain the separators listed there and
+zero-width characters; **ΑΦΜ and ΑΜΚΑ count only with one of their own words nearby** ("ΑΦΜ",
+"VAT", "Tax ID", "ΑΜΚΑ", "SSN", …, within 40 characters before or 20 after), so a bare 9-digit number
+is not flagged.
+
 ## What is verified and what isn't
 
 - **Verified:** the test chat (`dev/test-chat/`), detection and masking (tests), the server calls
-  (same contract the agent and `check-api` use).
+  (same contract the agent and `check-api` use), file attach and upload paths in Chromium
+  (`tests/browser/`, a page built like the AI sites, not the live sites).
+- **File uploads on the live sites:** the replayed attach events are untrusted (`isTrusted: false`).
+  React, ProseMirror and common drop zones accept them, but a site that checks `isTrusted` would
+  ignore the replay: the file is then simply not attached (never sent unchecked). Test one upload
+  per site with **Debug log** on.
 - **Unverified on the live sites:** ChatGPT, Claude, Gemini, Copilot, Perplexity, DeepSeek, Mistral. The extension doesn't depend on exact selectors (it finds the composer from where you type, the send button from generic "send"/"submit" labels, and the hook checks every request to the site), but each site needs one real test. Turn on **Debug log** on the options page and read the `[Panopticon]` lines in the site's console; a selector fix is one line in `sites.js`.
-- **Not in this version:** file uploads (an `upload` event and the agent's local scan API on
-  `127.0.0.1:8897`), FormData / binary bodies in `hook.js`, the optional "why do you need this?" box.
+- **Not in this version:** text in images (OCR) and scanned PDFs, using the agent's local scan API
+  on `127.0.0.1:8897` when the agent is installed, streamed request bodies, binary WebSocket
+  messages, the optional "why do you need this?" box.
 
 ## Deploying it in a company (how IT would push it)
 

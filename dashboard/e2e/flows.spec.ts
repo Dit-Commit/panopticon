@@ -112,6 +112,40 @@ test('AI tools: sanction a tool', async ({ page }) => {
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
 });
 
+test('MCP servers: allow a flagged server, it moves onto the allow list', async ({ page }) => {
+  await open(page, '/mcp-servers?status=not_allowed', 'MCP servers');
+  const allow = page.getByRole('button', { name: /^Allow / }).first();
+  await expect(allow).toBeVisible();
+  const name = (await allow.textContent())!.replace(/^Allow\s*/, '').trim();
+  await allow.click();
+  await expect(page.getByRole('button', { name: `Allow ${name}`, exact: true })).toHaveCount(0);
+  // Mock data lives in the page, so stay in the app (no reload) to see the change.
+  await page.getByLabel('Allow list').selectOption('allowed');
+  await page.getByLabel('Search').fill(name);
+  await expect(page.getByRole('rowheader', { name: new RegExp(name) }).first()).toBeVisible();
+});
+
+test('logs: filter by account', async ({ page }) => {
+  await open(page, '/logs', 'Logs');
+  await page.getByLabel('Account').selectOption('personal');
+  await expect(page).toHaveURL(/account=personal/);
+  const rows = page.locator('tbody tr');
+  await expect(rows.first()).toBeVisible();
+  const accounts = await page.locator('tbody tr td:nth-child(6)').allInnerTexts();
+  expect(accounts.length).toBeGreaterThan(0);
+  expect(accounts.every((a) => a.includes('Personal'))).toBe(true);
+});
+
+test('policies: add an MCP server to the allow list and save', async ({ page }) => {
+  await open(page, '/policies', 'Policies');
+  await page.getByLabel('Add an MCP server').fill('Linear');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove linear' })).toBeVisible();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText(/Saved as version/)).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'What actually applies' }).getByText('linear')).toBeVisible();
+});
+
 test('employees: open one and see devices and policy', async ({ page }) => {
   await open(page, '/employees', 'Employees');
   const first = page.locator('tbody a').first();

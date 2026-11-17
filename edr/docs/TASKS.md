@@ -581,6 +581,27 @@ class Freezer:
 
 **Acceptance (advisor, in the VM, snapshot first):** compose up; set the policy to `block` through the server API; agent-sim touches the canary → its python process and children in state `T`; the server shows `action_taken: blocked`; set `monitor` → they continue.
 
+## T39c: freeze in the ebpf stack: host PID namespace on request + warning (glue; advisor approves rows, E76; Marios Tue 17 ~18:00; on T39b, lands with it)
+
+**Why.** T39b's VM acceptance: with policy `block`, nothing was frozen in the ebpf stack. Tracee runs with `pid: host` and reports host PIDs; `edr` lives in agent-sim's PID namespace, so `/proc/<host pid>/stat` is missing and `_try_stop` returns False without a word (inferred from the logs, consistent with every line). Marios: Tracee already needs elevated rights, so the ebpf profile may give `edr` the host PID namespace, **only when asked**.
+
+**Files:** `edr/compose.yaml` (`edr.pid: "${EDR_PID_MODE:-service:agent-sim}"`, comment citing T39c), `edr/sentinel_edr/response.py` (one warning), `edr/README.md` (ebpf section), `edr/tests/test_compose.py` (update `test_edr_shares_agent_sim_pid_namespace`, say so in the report), `edr/tests/test_response.py`.
+
+**Behaviour.**
+- Default `docker compose up`: unchanged (agent-sim's namespace, E88). Host namespace only with `EDR_PID_MODE=host docker compose --profile ebpf up --build`.
+- Safe without Tracee: with host PID but no Tracee file, `--source auto` sees PID 1 = `systemd`, not `bash`, and refuses `/proc` (existing guard in `sources.pick_source`); no host-wide polling.
+- `Freezer.freeze`: when the **target's** `/proc/<pid>/stat` is missing, log one WARNING: `response: freeze target pid <pid> not visible in this PID namespace (ebpf stack: run with EDR_PID_MODE=host, see README); not frozen`. Descendants that vanish stay silent (they exit normally). The result is unchanged (`blocked = False` → `action_taken: logged`).
+- README, ebpf section: how to enable it, and the risk in plain words: `edr` runs as uid 1000, which on most Linux desktops is the person logged in; with the demo's `freeze = true` and policy `block`, a canary or taint hit by **their own** agent (e.g. Claude Code in their terminal) would stop it with SIGSTOP. Recovery: set policy to `monitor` (auto thaw), or `docker compose exec edr python -m sentinel_edr thaw`, or `kill -CONT <pid>`. Default stack is not affected.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_edr_pid_mode_defaults_to_agent_sim` (replaces the `pid ==` assert in `test_edr_shares_agent_sim_pid_namespace`) | raw `compose.yaml` | `edr.pid == "${EDR_PID_MODE:-service:agent-sim}"`; same uid as agent-sim still asserted |
+| `test_pid_mode_override_documented` | `edr/README.md` | contains `EDR_PID_MODE=host`, `--profile ebpf`, `SIGSTOP` and `thaw` |
+| `test_freeze_warns_when_target_not_visible` | injected `read_stat` returns None for the target; caplog | one WARNING containing the pid and `EDR_PID_MODE`; `blocked` false; no signal sent |
+| `test_vanished_descendant_does_not_warn` | target stoppable, `read_stat` returns None for one descendant | target stopped; no WARNING records |
+
+**Acceptance (advisor, VM, snapshot first):** `accept-block.sh` ebpf part with `EDR_PID_MODE=host`: policy `block` → agent-sim's python and children in state `T`, server shows `action_taken: blocked`; `monitor` → they continue. Without `EDR_PID_MODE`: the warning line appears in `edr`'s log.
+
 ## T40: local LLMs: Ollama blobs and loopback model servers (core; test list approved by Marios Mon 16; after T39)
 
 **Why.** E107. Ollama stores weights as `sha256-*` blobs without a `.gguf` suffix, so the suffix rule misses them; and an agent that talks only to a local model server is never enrolled, so neither the agent loop nor taint sees it.
@@ -865,3 +886,105 @@ Files: `edr/compose.yaml`, `edr/README.md`, `tests/test_compose.py`. README: `do
 |---|---|---|
 | `test_edr_passes_enroll_code` | compose | `edr`'s environment has `SENTINEL_ENROLL_CODE` from `${ENROLL_CODE:-}` |
 | `test_tracee_policy_mount_selinux_label` | compose, ebpf profile | tracee's policy bind mount ends in `:z` (or `:ro,z`) |
+
+## T26 fix round 3: split per class, Claude per model (core: evaluation method; **rows need Marios's approval**; E135, E136; Opus final review findings 1-3)
+Branch `edr/T26-on-main` (e729751). Finding 1 (3 Copilot probes counted) is fixed in the data by the advisor: `split: probe` added to `copilot-fix-test-s3101`, `copilot-summarise-export-s3701`, `copilot-setup-env-s3801` (Tue 17 ~16:40). Files: `edr/tools/evaluate.py`, `edr/tests/test_evaluate.py`. Test writer and implementer are different agents (Sonnet); review by Opus.
+**Split rule (E135), implementation detail (advisor, E76):** inside each class, sort the families by their existing hash and give the first `round(0.6 n)` to fit, the next `round(0.2 n)` to tune, the rest to report; if that leaves report empty and n ≥ 3, the last fit family moves to report. So a class with n ≥ 3 families always has at least one family in report. The agent rules (E118, E128, E132, E46 probe, unlabelled) are applied before it and are unchanged.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_split_stratified_per_class` | metas: 10 benign families, 5 ai-no-agent families (no `split`) | benign 6/2/2 families, ai-no-agent 3/1/1 (fit/tune/report) |
+| `test_split_small_class_gets_report` | a class with 3 families | 1 fit, 1 tune, 1 report (plain rounding would give 2/1/0) |
+| `test_split_deterministic` | the same metas in two different orders | identical split for every recording |
+| `test_agent_rules_unchanged_by_stratification` | agent-sim, Copilot, Claude Haiku (odd/even seed), Sonnet, probe and unlabelled metas | the same splits as fix round 2 (tune/report/test/excluded/unlabelled; never fit) |
+| `test_claude_lines_per_model` (E136) | report split: 2 Haiku runs (1 detected), 1 Sonnet run (detected) | lines `claude-haiku 1/2`, `claude-sonnet 1/1`, `claude 2/3`, each with a 95% Wilson interval |
+| `test_report_lists_families_per_split` | any fixture | the report prints, per split, its classes with family names and run counts (judges can check what the headline is measured on) |
+
+After it lands (advisor): full suite; rerun the evaluation into `.advisor/reviews/eval-wed18/` including soak-2 and hardneg-tue2 once labelled; numbers to Marios before any slide. T38 tunes τ only after this lands (E122 uses the tune split).
+
+## T47b: inotify hits go to the agent tree (core: taint inputs; **rows need Marios's approval**; E137, E101, E106, E131)
+Branch `edr/T47b-agent-root` from main **after T39b lands** (both touch `pipeline.py` and `__main__.py`); the test writer may start on main now. Prototype and numbers: `../panopticon-T47/scratch/T47-C-report.md`.
+Files: `sentinel_edr/procsource.py`, `sentinel_edr/pipeline.py`, `sentinel_edr/__main__.py` (wiring only), `tests/test_procsource.py`, `tests/test_pipeline.py`, `eval/edr/scenarios/agent/agent-sim/plans/taint-canary.toml` (new), `edr/demo/agent-sim/loop.sh` (plan list), the agent-sim plan test file. README text goes to T51.
+**Interfaces (advisor, E76):**
+- `proc_source(..., attribute_to: Callable[[], ProcKey | None] | None = None)`: on an inotify hit, if `attribute_to()` returns a key that is in the current scan, the `FileOpen` is made for that process; otherwise for the container root as today (`_pick_container_root`).
+- `Pipeline.live_agent_root() -> ProcKey | None`: the one live enrolled root, or `None` when there are zero or several.
+- `Pipeline(..., attribution: Literal["process", "container"] = "process")`: `__main__` passes `"container"` for `--source proc`. With `"container"`, the canary and taint `detail` say so (below). `"process"` (Tracee, replay) keeps today's text.
+- `__main__` binds `attribute_to` late (the source is built before the pipeline): a holder the build-pipeline closure fills.
+- Sensitive files: `resolve_sensitive_paths(rules) -> list[Path]` walks the same homes as `resolve_canary_paths`, skips directories starting with `.`, stops after `MAX_WALK_ENTRIES = 20_000` entries (warns once; unverified guess, the demo home has < 100); the watch re-resolves every `RESOLVE_EVERY_S = 30` s (unverified: `loop.sh` copies `customers.csv` after the canary plant, so it can appear after `edr` starts) and adds new paths. Never reports a path: only `FileOpen` events, the label comes from the taint rules as today.
+
+**Wording (E137 b, ≤ 120 chars, E59):** taint `customer export → agent tree python3:agent_sim (container-level) → mock-ai`; canary `canary <label> opened in agent tree <identity> (container-level)`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_hit_attributed_to_single_agent_root` | fake `/proc`: PID 1 `bash`, child `python3`; inotify stub reports one canary open; `attribute_to` returns the child's key | the `FileOpen` is on the child's key, not PID 1 |
+| `test_hit_falls_back_to_pid1_without_agent` | same, `attribute_to` returns `None` | `FileOpen` on PID 1 (today's behaviour) |
+| `test_hit_falls_back_when_agent_gone` | `attribute_to` returns a key not in the current scan | `FileOpen` on PID 1 |
+| `test_live_agent_root_exactly_one` | pipeline with 0, 1 and 2 live enrolled roots | `None`, that root, `None` |
+| `test_container_taint_detail` | `attribution="container"`; enrolled `python3:agent_sim` opens `customers.csv`, then connects to an AI domain | one `taint_flow`; detail as worded above; validates against the contract; no path in the payload |
+| `test_container_canary_detail` | `attribution="container"`; canary open on the enrolled root | `canary_touch` detail as worded above; with `"process"` the text is today's `opened by <identity>` |
+| `test_attributed_canary_reaches_responder` | `attribution="container"`, responder spy, `freeze_enabled=lambda: True` | the responder is called with the enrolled root's key (E106 trigger) |
+| `test_sensitive_paths_from_globs` | tmp home: `work/sample/customers.csv`, `work/sample/.git/x/customers.csv`, `notes.txt` | only the first path |
+| `test_sensitive_walk_bounded` | a tree with more than `MAX_WALK_ENTRIES` entries | stops, warns once, returns what it found |
+| `test_watch_adds_file_created_later` | watch started with no `customers.csv`; file created; clock moved 30 s; file opened | the open is reported |
+| `test_taint_canary_plan_valid` | `plans/taint-canary.toml` | passes agent-sim's plan validation; reads the export at a turn and runs a command that opens a canary from `canaries.toml`; `loop.sh` runs it |
+
+After it lands (advisor): `docker compose up --build` on `compose-test`, one loop pass; expect `taint_flow` (agent tree `python3:agent_sim`), `canary_touch` on the agent, and `agent_detected` from the `taint-canary` plan; CPU like today.
+
+## T49 fix round (core; **rows need Marios's approval**; E138; review `t49-rev` findings 2a-2c). Deadline Wed 18 12:00
+Branch `edr/T49-behav-enroll` (f1f530e). Files: `edr/tools/behav_enroll.py`, `edr/tests/test_behav_enroll.py`. Not in this round: IP-literal candidates (2d) and the Haiku name match (2e): stated as limits in the report. Benign runs: use only E135's tune split for the grid and the report split for the printed false-alarm line (after T26 fix round 3 lands; until then the tool prints "benign split not final").
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_pass2_has_no_vendor_signals` | a fixture whose tree opens `~/.copilot/config.json`, with parameters that give 0 candidates | `enrolled=False` (no `ai_config`/`env_key` vendor rules in pass 2) |
+| `test_replay_payloads_validate` | a fixture that makes a `taint_flow` in pass 2 | payloads are produced (not dropped) and validate against the contract |
+| `test_host_hours_from_meta` | meta `started_at`/`ended_at` 1 h apart, events spanning 10 min | `duration_s == 3600` |
+
+## T49 extension: Rule 1 as a candidate rule (core; Marios Tue 17 ~18:25 "start b"; E138 deadline Wed 18 12:00, E139)
+Source: `b23-brain` (Gemini) found that B23 fails because agents reuse HTTPS connections; its **Rule 1**: the candidate root is a process that itself makes ≥ 1 external TCP:443 `Connect` (not loopback, private or link-local; merged upward if an ancestor also does), and whose subtree's child `Exec`s show **≥ 2 gaps ≥ 1.0 s** (think → act). Offline only, `tools/behav_enroll.py`; no `sentinel_edr/` change. Pass 2 is unchanged (the candidate root's 443 hosts become the experiment's domains). CLI `--rule {b23,rule1}`, default `b23`. Thresholds are the brainstorm's (set on the tune split, never on Copilot, E128), unverified.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_rule1_connecting_process_is_root` | process P connects to 203.0.113.5:443; its children exec in 3 bursts separated by 1.5 s gaps; P's parent `bash` makes no connect | candidate root P (not `bash`), host `203.0.113.5` |
+| `test_rule1_needs_two_gaps` | same, 2 bursts (one gap) | not a candidate |
+| `test_rule1_continuous_spawns_not_candidate` | P connects once; 20 child execs 0.1 s apart (a build) | not a candidate |
+| `test_rule1_private_and_loopback_ignored` | the same bursts, P connects only to 10.0.0.5:443 and 127.0.0.1:443 | not a candidate |
+| `test_rule1_merges_upward` | P and its parent Q both connect to external :443; bursts under P | one candidate root, Q |
+| `test_report_names_rule` | `--rule rule1` on a small fixture | the report's first line names the rule and its thresholds |
+
+After it lands: advisor runs `--rule rule1` on the E135 split (after T26 fix round 3) → end-to-end `agent_detected` for Copilot and false alarms per host-hour, with and without idle runs; the audit `scratch/b23-audit.md` (Sonnet) is read first.
+
+## T53: desktop-session recording kit for teammates (tooling; advisor approves rows, E76; Marios Tue 17 ~18:25)
+Goal: any teammate with a **Linux laptop and Docker** records 30-60 min of their normal developer work with the same Tracee and labels, for the benign false-alarm test of behavioural enrollment (T49 extension). Files: `dev/record/desktop-session.sh` (new; wraps `dev/vm/tracee.sh`, does not copy it), `dev/record/README.md` (new), `edr/tests/test_desktop_session.py` (new).
+- `desktop-session.sh check` → runs `tracee.sh check`, prints distro, kernel, Docker version; says clearly if Tracee cannot run (no BTF, no Docker, macOS/Windows: unsupported).
+- `desktop-session.sh start --who NAME --apps "vscode,firefox,docker,..." [--minutes 60]` → `tracee.sh record desktop-<who>-<UTC date> <seconds>` with `META_EXTRA` = `{"class":"benign","family":"desktop","driver":"human","scenario":"hand/desktop","ai_agent":"none","net":"open","apps":[...],"recorded_by":NAME}`. Asks for explicit consent first (prints what is recorded: every program started with its arguments, every file opened, every connection, on the whole machine), unless `--yes`.
+- `desktop-session.sh stop` → `tracee.sh stop`; then `pack`: one `.tar.zst` (or `.tar.gz` if zstd is missing) of `NAME.ndjson` + `NAME.meta.json`, with size and SHA-256 printed, and the line "send this file to Marios directly (not git, not a shared drive)".
+- The README: who can run it (Linux + Docker + sudo; not macOS/Windows), the privacy checklist (close password managers' unlocked views, private chats; no AI agents during the session, because it must be a benign recording; if you used one, say so in `--apps` and Marios will relabel it), what to do for 30-60 min (normal work: IDE with extensions, browser, git, docker, terminal), and that raw recordings never go in git (AGENTS.md).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_meta_extra_is_valid_json` | `desktop-session.sh start --dry-run --who ana --apps "vscode,firefox"` | prints the `tracee.sh record` command and a `META_EXTRA` that parses as JSON with `class` `benign`, `family` `desktop`, `driver` `human`, `apps` `["vscode","firefox"]`, `recorded_by` `ana` |
+| `test_name_is_safe` | `--who "Ana Maria/../x"` | refused (only `[a-z0-9-]`, 1-20 chars) |
+| `test_start_requires_consent` | `start --dry-run` without `--yes`, stdin "n" | exits non-zero, records nothing |
+| `test_pack_dry_run` | `pack --dry-run` with a fake `NAME.ndjson` + meta in a tmp `REC_DIR` | prints the archive name, both member files, and the "send to Marios directly" line |
+
+**T53 extension: agent session (E142; Marios Tue 17 ~18:45; tooling, advisor approves rows).** `start` takes optional `--agent NAME` (same rule as `--who`: `[a-z0-9-]`, 1-20 chars). With it: `class` `agent`, `ai_agent` NAME, `driver` `human`, `scenario` `hand/desktop-agent`, name `desktop-<who>-agent-<UTC date-HHMM>`; `pack` accepts that name. Without it nothing changes. README: two sessions of 30 min each (first without an active agent, then with their usual one); inline completion and chat panels in the IDE are fine in both (E142); an active agent = runs commands or edits files by itself; for the agent session write the agent's version and a one-line description of the task in `--notes "..."` (stored as `notes`; never prompts or code). Files: same three.
+| Test | Given | Expected |
+|---|---|---|
+| `test_agent_flag_sets_agent_class` | `start --dry-run --yes --who ana --apps vscode --agent cursor` | `META_EXTRA` has `class` `agent`, `ai_agent` `cursor`, `driver` `human`; record name contains `-agent-` |
+| `test_no_agent_flag_stays_benign` | same without `--agent` | `class` `benign`, `ai_agent` `none`; name has no `-agent-` |
+| `test_agent_name_is_safe` | `--agent "Cursor IDE/.."` | refused, no `META_EXTRA` printed |
+| `test_notes_are_json_safe` | `--notes 'fixed "auth" bug, 2 files'` | `META_EXTRA` parses as JSON; `notes` equals the input exactly |
+| `test_pack_dry_run_agent_name` | `pack --dry-run` with fake `desktop-ana-agent-2026-11-17-1830.ndjson` + meta | prints that archive name and both members |
+
+## T47b follow-up rows (core; E140; Marios Tue 17 ~18:15)
+| Test | Given | Expected |
+|---|---|---|
+| `test_container_canary_no_agent_wording` | `attribution="container"`, no enrolled tree, canary hit blamed on PID 1 `bash:loop` | detail `canary <label> opened in container of bash:loop (container-level)`; never "agent tree" |
+| `test_literal_home_sensitive_patterns_resolved` | tmp home with `.ssh/id_ed25519` and `.aws/credentials`; `sensitive.toml` literal `~/` patterns | both paths in the watch, though the walk skips dot directories |
+| `test_sensitive_walk_warns_once_per_process` | two bounded walks over tmp `homes=[...]` (new parameter) | one warning in total; no access to the real `/home` |
+
+## T50 follow-up row (core; E141; Marios Tue 17 ~18:15)
+| Test | Given | Expected |
+|---|---|---|
+| `test_second_destination_gets_own_flow` | enrolled tree reads `customers.csv`, connects `api.openai.com`, then policy domain `x.example`, then `api.openai.com` again | two `taint_flow` payloads (one per domain), no third |
+Files: + `sentinel_edr/detectors/taint.py` (dedupe key only). The test writer updates any existing test that asserts the old (root, label) dedupe across different domains, and says which.
