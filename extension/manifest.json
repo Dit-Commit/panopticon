@@ -1,0 +1,116 @@
+{
+  "manifest_version": 3,
+  "name": "Panopticon",
+  "version": "0.1.0",
+  "description": "Stops sensitive data before it reaches AI tools: masks, warns or blocks in the page, and reports only masked events to your company's Panopticon server.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArYJD6tU3AtUy8MSPg0tkpBfiYOhAYF56+t1m+0JBqZAqSu4sCHow4bxkNPFiSlDMSibSC5uZuqkDrPpa0ytyWVGpkHQ8Ck1PH7+at3GW30VdOHfc2LQPPoe9BZhaYMq4ALb0RrF/ik9RCTWkncynw951MOIIn7c8rpVPmvZo/zbn+uR7dih8iLBhvWA7dt/5yKFXNNKba9boidNCSh+mUIar5Q3b9pHxmi6QVbO88kX7YtEuiLuQYuqOMI7Xbrfxp8RWA+YVjL23/WuLCeL+T3gWD1o8g7nrE9rz02zvNGOo36PGfz+DVJn1TKiT09EKHZ+TEe7ylXwfX/CsMrwotQIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "storage",
+    "alarms",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://claude.ai/*",
+    "https://gemini.google.com/*",
+    "https://copilot.microsoft.com/*",
+    "https://chat.mistral.ai/*",
+    "https://chat.deepseek.com/*",
+    "https://perplexity.ai/*",
+    "https://www.perplexity.ai/*",
+    "http://localhost:3000/*",
+    "http://localhost:3100/*",
+    "http://127.0.0.1:3100/*",
+    "http://127.0.0.1:8897/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "sw.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*",
+        "https://chat.deepseek.com/*",
+        "https://chat.mistral.ai/*",
+        "http://localhost:3100/*",
+        "http://127.0.0.1:3100/*"
+      ],
+      "js": [
+        "sites.js",
+        "dlp.js",
+        "events.js",
+        "policy.js",
+        "ui.js",
+        "content.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*",
+        "https://chat.deepseek.com/*",
+        "https://chat.mistral.ai/*",
+        "http://localhost:3100/*",
+        "http://127.0.0.1:3100/*"
+      ],
+      "js": [
+        "hook.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    }
+  ],
+  "options_page": "options.html",
+  "action": {
+    "default_title": "Panopticon",
+    "default_icon": {
+      "16": "icons/16.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "blocked.html"
+      ],
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*",
+        "https://chat.deepseek.com/*",
+        "https://chat.mistral.ai/*",
+        "http://localhost:3100/*",
+        "http://127.0.0.1:3100/*"
+      ]
+    }
+  ]
+}

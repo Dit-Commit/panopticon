@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Panopticon · enrollment</title>
+  <style>
+    :root { --bg: #f5f5f3; --surface: #fcfcfb; --ink: #1a1a19; --ink-2: #4a4a46; --ink-3: #5e5d57; --line: rgba(11,11,11,.12); --accent: #4f46e5; --ok: #0ca30c; --warn: #fab219; --bad: #d03b3b; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #121211; --surface: #1a1a19; --ink: #f2f2ef; --ink-2: #c3c2b7; --ink-3: #9a998f; --line: rgba(255,255,255,.12); --accent: #8b85f5; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+    main { max-width: 560px; margin: 0 auto; padding: 28px 16px 40px; }
+    h1 { font-size: 20px; margin: 0 0 4px; display: flex; align-items: center; gap: 10px; }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); margin: 24px 0 8px; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+    label { display: block; font-size: 12px; color: var(--ink-3); margin: 12px 0 4px; }
+    input { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+    button { font: inherit; font-size: 13px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    dl { display: grid; grid-template-columns: 9rem 1fr; gap: 6px 10px; margin: 0; }
+    dt { color: var(--ink-3); } dd { margin: 0; word-break: break-all; }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; background: #8a8a84; }
+    .dot.ok { background: var(--ok); } .dot.degraded { background: var(--warn); } .dot.offline { background: #8a8a84; } .dot.not_enrolled { background: var(--bad); }
+    .msg { margin-top: 10px; font-size: 13px; }
+    .notice { font-size: 12px; color: var(--ink-2); }
+    code { font-size: 12px; background: rgba(127,127,127,.12); padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1><img src="icons/48.png" alt="" width="28" height="28" /> Panopticon</h1>
+    <p class="notice">This extension checks what you send to AI sites against your company's data policy and may mask, warn or block.
+      It reports only the kind of data found, a masked snippet and a hash, never the text itself.</p>
+
+    <h2>Enrollment</h2>
+    <div class="card">
+      <form id="form">
+        <label for="server">Server address</label>
+        <input id="server" type="url" placeholder="http://localhost:3000" required />
+        <label for="email">Your work email</label>
+        <input id="email" type="email" placeholder="name@company.gr" required autocomplete="email" />
+        <div class="row">
+          <button type="submit" class="primary" id="save">Save and enroll</button>
+          <button type="button" id="check">Check now</button>
+          <button type="button" id="unenroll">Unenroll</button>
+        </div>
+        <div class="msg" id="msg" role="status"></div>
+      </form>
+    </div>
+
+    <h2>Status</h2>
+    <div class="card">
+      <dl>
+        <dt>Connection</dt><dd><span class="dot" id="dot"></span><span id="status">…</span></dd>
+        <dt>Sensor id</dt><dd id="agent">—</dd>
+        <dt>Device name</dt><dd id="hostname">—</dd>
+        <dt>Employee</dt><dd id="employee">—</dd>
+        <dt>Policy</dt><dd id="policy">—</dd>
+        <dt>Last heartbeat</dt><dd id="heartbeat">—</dd>
+        <dt>Events waiting</dt><dd id="queue">—</dd>
+      </dl>
+    </div>
+
+    <h2>Troubleshooting</h2>
+    <div class="card">
+      <label style="display:flex;gap:8px;align-items:center;margin:0;color:inherit;font-size:14px">
+        <input type="checkbox" id="debug" style="width:auto" /> Debug log in the AI site's console
+      </label>
+      <p class="notice" style="margin:8px 0 0">On an AI site, press F12 → Console. Lines start with <code>[Panopticon]</code>:
+        which site and composer were found, what each send or paste contained (categories and lengths only, never the text),
+        and what was decided. Reload the AI site's tab after turning this on.</p>
+    </div>
+
+    <h2>Test it</h2>
+    <div class="card notice">
+      Open the test chat at <code>http://localhost:3100</code> (<code>node dev/test-chat/serve.mjs</code> in the repo), press an
+      "IBAN" sample button and Enter. The banner appears here and the event shows on the dashboard's live feed within 5 s.
+    </div>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

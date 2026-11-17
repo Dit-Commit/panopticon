@@ -917,7 +917,54 @@ export interface paths {
         trace?: never;
     };
 }
-export type webhooks = Record<string, never>;
+export interface webhooks {
+    alertCreated: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * New high or critical alert, POSTed to ALERT_WEBHOOK_URL
+         * @description Sent after the ingest transaction commits, only when ALERT_WEBHOOK_URL is set.
+         *     3 tries (1 s, then 4 s apart); any 2xx counts as delivered. Pseudonymized, no snippets.
+         *     With ALERT_WEBHOOK_SECRET set: X-Panopticon-Signature: sha256=<hex HMAC-SHA256 of the body>.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "X-Panopticon-Signature"?: string;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["alert-webhook.schema"];
+                };
+            };
+            responses: {
+                /** @description Delivered */
+                "2XX": {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+}
 export interface components {
     schemas: {
         /**
@@ -992,10 +1039,10 @@ export interface components {
         /** @description Display name from the ai_tools catalog, such as ChatGPT. Not an enum: sensors may report a tool the catalog doesn't have yet. */
         ai_tool_name: string;
         /**
-         * @description OPEN: source_code is a stretch goal. Add a category here first, then in the agent, the extension and the server.
+         * @description OPEN: source_code is a stretch goal. Add a category here first, then in the agent, the extension and the server. person_name and phone come from the agent's tier 2 (Presidio); sensors report them only when the policy lists them.
          * @enum {unknown}
          */
-        dlp_category: "iban" | "credit_card" | "afm" | "amka" | "api_key" | "email" | "source_code";
+        dlp_category: "iban" | "credit_card" | "afm" | "amka" | "api_key" | "email" | "source_code" | "person_name" | "phone";
         domain: string;
         effective: {
             policy_version: number;
@@ -1015,10 +1062,10 @@ export interface components {
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
         };
         /**
-         * @description ai_access: someone used an AI tool. dlp_match: sensitive data found. upload: a file was sent. local_ai_exposed: a local model server is reachable from the network. EDR only: agent_detected = a process tree behaves like an autonomous AI agent (fused evidence over a threshold); taint_flow = a process that read a sensitive file reached an AI endpoint; canary_touch = a planted fake secret was opened; local_model = a model file was loaded or the GPU used by an unknown process.
+         * @description ai_access: someone used an AI tool. dlp_match: sensitive data found. upload: a file was sent. local_ai_exposed: a local model server is reachable from the network. mcp_server: an MCP server found in an AI client's config file (desktop agent). EDR only: agent_detected = a process tree behaves like an autonomous AI agent (fused evidence over a threshold); taint_flow = a process that read a sensitive file reached an AI endpoint; canary_touch = a planted fake secret was opened; local_model = a model file was loaded or the GPU used by an unknown process.
          * @enum {unknown}
          */
-        event_type: "ai_access" | "dlp_match" | "upload" | "local_ai_exposed" | "agent_detected" | "taint_flow" | "canary_touch" | "local_model";
+        event_type: "ai_access" | "dlp_match" | "upload" | "local_ai_exposed" | "mcp_server" | "agent_detected" | "taint_flow" | "canary_touch" | "local_model";
         /** @enum {unknown} */
         action_taken: "logged" | "warned" | "redacted" | "blocked";
         /**
@@ -1068,13 +1115,23 @@ export interface components {
             process_chain?: string[];
             /** @description EDR only. Why the sensor sent this event, strongest first. The server still assigns severity; this is for analysts. */
             evidence?: components["schemas"]["evidence_item"][];
+            /** @description Only for event_type mcp_server. Never args, env, headers, URL path or query. */
+            mcp?: {
+                client: string;
+                /** @description The server's key in the config file. */
+                name: string;
+                /** @enum {unknown} */
+                transport: "stdio" | "http" | "sse";
+                /** @description stdio: the command's file name ("npx"); empty when the command holds arguments. http/sse: the URL host only. */
+                target: string;
+            };
             /** @description Only for event_type local_ai_exposed. */
             local_ai?: {
                 port: number;
                 bind_address: string;
                 server?: string;
             };
-        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         /** @enum {unknown} */
         severity: "low" | "medium" | "high" | "critical";
         /** @description An event as the server stored it: the sensor's fields plus what the server added. */
@@ -1291,6 +1348,27 @@ export interface components {
             /** @enum {unknown} */
             db: "ok" | "down";
             version?: string;
+        };
+        /**
+         * Alert webhook
+         * @description What the server POSTs to ALERT_WEBHOOK_URL for every new high or critical alert, after the ingest transaction commits (3 tries). For a SIEM or a chat channel: Slack and Teams incoming webhooks show the text field and ignore the rest. Pseudonymized: no name, email, hostname, OS user or snippet. If ALERT_WEBHOOK_SECRET is set, the header X-Panopticon-Signature: sha256=<hex HMAC-SHA256 of the raw body, keyed with the secret> lets the receiver check the sender.
+         */
+        "alert-webhook.schema": {
+            alert_id: components["schemas"]["uuid"];
+            event_id: components["schemas"]["uuid"];
+            /** @enum {unknown} */
+            severity: "high" | "critical";
+            risk_score: number;
+            event_type: components["schemas"]["event_type"];
+            action_taken: components["schemas"]["action_taken"];
+            ai_tool: components["schemas"]["ai_tool_name"] | null;
+            dlp_matches: components["schemas"]["dlp_match"][];
+            /** @description Pseudonym: 'emp-' + the first 4 hex characters of HMAC-SHA256(hash_key, employee_id). The same employee always gets the same pseudonym on one deployment. null when the sensor isn't linked to an employee. OPEN: D4 may reuse this scheme in the dashboard. */
+            employee: string | null;
+            department: string | null;
+            occurred_at: components["schemas"]["timestamp"];
+            /** @description One line for humans, built from the fields above only. */
+            text: string;
         };
     };
     responses: {

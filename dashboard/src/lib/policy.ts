@@ -20,7 +20,7 @@ export type PolicyField = (typeof POLICY_FIELDS)[number];
 /** The editable part of a policy record. */
 export type PolicyDraft = Pick<PolicyRecord, PolicyField>;
 
-export const DLP_CATEGORIES: DlpCategory[] = ['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email', 'source_code'];
+export const DLP_CATEGORIES: DlpCategory[] = ['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email', 'person_name', 'phone', 'source_code'];
 
 export function draftOf(p: PolicyRecord): PolicyDraft {
   return {
