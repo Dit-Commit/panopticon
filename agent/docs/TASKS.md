@@ -2842,7 +2842,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T59: the local scan API for local tools such as `clipctl`
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
 **Files:** `localscan.py`, `__main__.py`, `test_localscan.py`.
 
 | # | Question | Proposal |
@@ -2910,7 +2910,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T63: OS setup cleanups before the first real run (B41, B42, B43, B70)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `osconf/*`, `test_osconf.py`.
 
 | Test | Given | Expected |
@@ -2938,7 +2938,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T65: MCP scan cleanups (B52, B57, B60)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `mcp_scan.py`, `test_mcp_scan.py`.
 
 | Test | Given | Expected |
