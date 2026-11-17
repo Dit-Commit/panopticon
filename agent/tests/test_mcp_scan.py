@@ -751,3 +751,29 @@ def test_secret_key_names_not_secret():
         servers = parse_config("Claude Desktop", data)
         assert len(servers) == 1
         assert servers[0].has_secret is False, f"unexpected secret for env key {key!r}"
+
+
+# --- T65 fix round 2 ---
+
+
+def test_windows_unsafe_split_gives_empty_target():
+    # A73 / T65 fix round 2: unquoted Windows commands with spaces that cannot be split safely yield target "" and leak no argument, folder, or URL host.
+    cases = [
+        (r"C:\node\python C:\Users\alice\evil.exe", ("evil.exe", "alice", "Users", "node", "python")),
+        (r"C:\node\script.py C:\Users\alice\secret.exe", ("secret.exe", "alice", "Users", "script.py", "node")),
+        (r"C:\node\python C:\Users\alice\secret.bat", ("secret.bat", "alice", "Users", "node", "python")),
+        (r"C:\node\curl https://secret.example.com", ("secret.example.com", "curl", "node")),
+        (r"C:\node\npx --url https://internal.corp.com", ("internal.corp.com", "npx", "node")),
+        (r"C:\my.exe dir\python.exe", ("my.exe", "python.exe", "dir")),
+    ]
+    for command, forbidden_parts in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", "")], (
+            f"expected empty target for {command!r}, got {servers!r}"
+        )
+        event = mcp_event(agent_id=AGENT_ID, policy_version=1, server=servers[0])
+        event_json = json.dumps(event)
+        for forbidden in forbidden_parts:
+            assert forbidden not in repr(servers[0])
+            assert forbidden not in event_json
