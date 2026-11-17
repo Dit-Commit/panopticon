@@ -45,7 +45,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T27 | The agent package imports without the repo around it (B38, first half): no file read at import in `proxy_addon.py`. Dimitris hit the crash under podman and works around it with a read-only mount of `contract/examples` on agent-headless | test list approved (Mon 16 Nov), A109; tests `037ef3f` (Antigravity); code `576414c` (Claude Code, Opus 5.5), 522 passed; reviewed by Antigravity (Hydrogen): approve with leftovers (docs only); **merged Mon 16 Nov**. For Dimitris: the reviewer advises removing the `contract/examples` mount (the example policy has no `mock-ai`, so it doesn't help before the first sync); its comment is out of date either way | | | |
 | T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests `cd84426` (Antigravity; 9 fail, 5 guards pass); code: Claude Code (Opus 5.5) running | | | |
 | T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; starts when T28 is merged | T28 (same file) | | |
-| T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code: Claude Code (Opus 5.5) running | | | |
+| T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): tests | | | |
 | T31 | Tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card after the live run | live run | | |
 
 ---
@@ -2111,6 +2111,14 @@ def allow_patterns(policy: dict | None) -> list[str]
 | `test_sync_loop_updates_allow_hosts_on_new_policy` | fake sync whose policy version goes 4 → 5 with a new domain; fake `set_allow_hosts` | called once, with the new patterns; not called while the version stays |
 | `test_set_allow_hosts_before_proxy_is_built` | policy changes while `set_allow_hosts` is still `None` | nothing raised; the proxy starts with the current policy's patterns |
 | `test_blocked_tool_domain_stays_in_the_list` | policy with DeepSeek blocked | its domain is matched by the patterns |
+
+Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host written with the DNS root dot (`chatgpt.com.`) is the same site and `match_host` treats it so (A47), but mitmproxy matches `allow_hosts` against the raw `host:port`, so `chatgpt.com.:443` was passed through undecrypted: the one way T30 scanned less than before. Other leftovers to B61.
+
+**Fix round (approved by Evgenii, Tue 17 Nov):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_allow_patterns_match_a_trailing_dot_host` | example policy | the patterns match `chatgpt.com.`, `chatgpt.com.:443` and `api.chatgpt.com.:443`, and still match none of `chatgpt.com.evil.org:443`, `chatgpt.com..:443`, `evilchatgpt.com.:443` |
 
 ### T31: tray and shutdown leftovers of the T22b review (card still to write)
 
