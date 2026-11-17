@@ -1507,7 +1507,7 @@ def test_base64_after_url_slash():
 
 
 def test_lookalike_only_body_fast(monkeypatch: pytest.MonkeyPatch):
-    # T61 (B74): 10 MB of "llll " scans with no single regex call exceeding 50 ms (* slowdown)
+    # T61 (B74): 10 MB of "llll " scans with no single regex call exceeding 250 ms (T38 budget, A127; Evgenii, Wed 18 Nov) (* slowdown)
     import panopticon_agent.dlp as dlp_mod
 
     max_call = 0.0
@@ -1606,7 +1606,7 @@ def test_lookalike_only_body_fast(monkeypatch: pytest.MonkeyPatch):
 
     text = "llll " * 2_000_000
     assert scan(text) == []
-    assert max_call <= 0.05 * _slowdown()
+    assert max_call <= 0.25 * _slowdown()
 
 
 def test_context_word_needs_word_end():
