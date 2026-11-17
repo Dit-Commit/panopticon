@@ -2952,7 +2952,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T65: MCP scan cleanups (B52, B57, B60)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; three fix rounds (Windows target leak, secret names); fourth review approve with leftovers (B82); merged Wed 18 Nov (A134, A135).
 **Files:** `mcp_scan.py`, `test_mcp_scan.py`.
 
 | Test | Given | Expected |
