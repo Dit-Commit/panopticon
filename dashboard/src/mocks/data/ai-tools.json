@@ -8,9 +8,27 @@
     ],
     "risk_rating": "high",
     "sanctioned": false,
+    "trains_on_data": true,
+    "data_region": "us",
+    "retention_days": null,
+    "rating_reasons": [
+      {
+        "reason": "trains_on_data",
+        "points": 15
+      },
+      {
+        "reason": "outside_eea",
+        "points": 10
+      },
+      {
+        "reason": "retention_unknown",
+        "points": 5
+      }
+    ],
     "first_seen": "2026-11-02T10:00:00Z",
     "events_30d": 1290,
-    "users_30d": 17
+    "users_30d": 17,
+    "in_catalog": true
   },
   {
     "name": "Microsoft Copilot",
@@ -19,9 +37,14 @@
     ],
     "risk_rating": "low",
     "sanctioned": true,
+    "trains_on_data": false,
+    "data_region": "eea",
+    "retention_days": 30,
+    "rating_reasons": [],
     "first_seen": "2026-11-02T10:00:00Z",
     "events_30d": 902,
-    "users_30d": 19
+    "users_30d": 19,
+    "in_catalog": true
   },
   {
     "name": "Claude",
@@ -30,9 +53,19 @@
     ],
     "risk_rating": "medium",
     "sanctioned": false,
+    "trains_on_data": false,
+    "data_region": "us",
+    "retention_days": 30,
+    "rating_reasons": [
+      {
+        "reason": "outside_eea",
+        "points": 10
+      }
+    ],
     "first_seen": "2026-11-04T10:00:00Z",
     "events_30d": 388,
-    "users_30d": 6
+    "users_30d": 6,
+    "in_catalog": true
   },
   {
     "name": "Gemini",
@@ -41,9 +74,23 @@
     ],
     "risk_rating": "medium",
     "sanctioned": false,
+    "trains_on_data": false,
+    "data_region": "us",
+    "retention_days": null,
+    "rating_reasons": [
+      {
+        "reason": "outside_eea",
+        "points": 10
+      },
+      {
+        "reason": "retention_unknown",
+        "points": 5
+      }
+    ],
     "first_seen": "2026-11-07T10:00:00Z",
     "events_30d": 211,
-    "users_30d": 5
+    "users_30d": 5,
+    "in_catalog": true
   },
   {
     "name": "DeepSeek",
@@ -52,8 +99,55 @@
     ],
     "risk_rating": "high",
     "sanctioned": false,
+    "trains_on_data": true,
+    "data_region": "cn",
+    "retention_days": null,
+    "rating_reasons": [
+      {
+        "reason": "trains_on_data",
+        "points": 15
+      },
+      {
+        "reason": "outside_eea",
+        "points": 10
+      },
+      {
+        "reason": "retention_unknown",
+        "points": 5
+      }
+    ],
     "first_seen": "2026-11-13T10:00:00Z",
     "events_30d": 31,
-    "users_30d": 2
+    "users_30d": 2,
+    "in_catalog": true
+  },
+  {
+    "name": "Notion AI",
+    "domains": [
+      "notion.so"
+    ],
+    "risk_rating": "high",
+    "sanctioned": false,
+    "trains_on_data": null,
+    "data_region": null,
+    "retention_days": null,
+    "rating_reasons": [
+      {
+        "reason": "trains_on_data_unknown",
+        "points": 15
+      },
+      {
+        "reason": "region_unknown",
+        "points": 10
+      },
+      {
+        "reason": "retention_unknown",
+        "points": 5
+      }
+    ],
+    "first_seen": "2026-11-15T14:20:00Z",
+    "events_30d": 3,
+    "users_30d": 1,
+    "in_catalog": false
   }
 ]

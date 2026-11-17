@@ -111,13 +111,21 @@ test('sites: host → site and policy → tool name', () => {
 const { bodyText, maskBody } = require('../events.js');
 const { looksLikeSend } = require('../sites.js');
 
-test('JSON bodies (ChatGPT, Claude) are scanned as written and masked in place', () => {
-  const body = JSON.stringify({ messages: [{ content: { parts: ['Στείλε στο GR16 0110 1250 0000 0001 2300 695'] } }] });
-  assert.equal(bodyText(body, 'application/json'), body);
+test('JSON bodies (ChatGPT, Claude): only string values are scanned, masked in place', () => {
+  const body = '{"model":"gpt-x","id":12345678901234567890,"messages":[{"content":{"parts":["Στείλε στο GR16 0110 1250 0000 0001 2300 695"]}}]}';
+  assert.equal(bodyText(body, 'application/json'), 'gpt-x\nΣτείλε στο GR16 0110 1250 0000 0001 2300 695');
   assert.deepEqual(countByCategory(scan(bodyText(body, 'application/json'))), [{ category: 'iban', count: 1 }]);
   const masked = maskBody(body, 'application/json');
-  assert.doesNotThrow(() => JSON.parse(masked)); // still valid JSON: only letters/digits change
+  assert.doesNotThrow(() => JSON.parse(masked)); // still valid JSON
   assert.ok(masked.includes('GR16 **** ') && !masked.includes('0110 1250'));
+  assert.ok(masked.includes('"id":12345678901234567890')); // numbers untouched, byte for byte
+});
+
+test('telemetry numbers are not card numbers (ChatGPT web vitals)', () => {
+  // A float whose decimals are 16 digits that happen to pass Luhn.
+  const body = '{"events":[{"target":"composer_prompt"},{"values":[2.4123456789017587]},{"metric":"web.vitals.soft_navigation"}]}';
+  assert.deepEqual(scan(bodyText(body, 'application/json')), []);
+  assert.equal(maskBody(body, 'application/json'), body);
 });
 
 test('form bodies (Gemini) are decoded before scanning and re-encoded after masking', () => {

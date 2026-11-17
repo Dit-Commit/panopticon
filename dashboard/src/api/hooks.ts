@@ -13,6 +13,7 @@ import type {
   EmployeeDetail,
   Endpoint,
   EventPage,
+  McpServer,
   Overview,
   PolicyCreate,
   PolicyRecord,
@@ -36,6 +37,7 @@ export const keys = {
   employee: (id: string) => ['employees', 'one', id] as const,
   departments: ['departments'] as const,
   aiTools: ['ai-tools'] as const,
+  mcpServers: (p: Query) => ['mcp-servers', p] as const,
   policies: ['policies'] as const,
 };
 
@@ -229,8 +231,17 @@ export function useAiTools() {
   });
 }
 
+/** GET /api/mcp-servers: MCP servers in employees' AI clients, most widespread first. */
+export function useMcpServers(params: Query = {}) {
+  return useQuery({
+    queryKey: keys.mcpServers(params),
+    queryFn: () => api<McpServer[]>(`/mcp-servers${qs(params)}`),
+    staleTime: 60_000,
+  });
+}
+
 /**
- * PATCH /api/ai-tools/{name}: sanction a tool, change its risk rating or its domains.
+ * PATCH /api/ai-tools/{name}: sanction a tool, change its rating attributes or its domains.
  * The server bumps the policy version, so sensors re-pull within one heartbeat. Events,
  * analytics and the Overview read the tool's sanctioned flag, so they are refreshed too.
  */

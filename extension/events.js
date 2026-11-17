@@ -97,6 +97,27 @@ async function dlpMatchEvent({ tool, domain, action, text, matches, alsoMask = [
   };
 }
 
+/**
+ * upload event for one file the employee attached or the page sent. Every upload is reported
+ * (the server scores "a file was sent" on its own); when the file was read, the matches it
+ * holds count, are hashed and masked in the snippet the same way as dlp_match.
+ */
+async function uploadEvent({ tool, domain, action, file, scanned, text = '', matches = [], alsoMask = [], hashKey }) {
+  const upload = {
+    file_name: String(file.name || 'unnamed').slice(0, 255),
+    size_bytes: Math.max(0, Math.floor(file.size || 0)),
+    scanned: !!scanned,
+  };
+  if (file.type) upload.mime_type = String(file.type).slice(0, 127);
+  return {
+    ...baseEvent('upload', { tool, domain, action }),
+    upload,
+    dlp_matches: countByCategory(matches),
+    redacted_snippet: matches.length ? redactedSnippet(text, [...matches, ...alsoMask]) : null,
+    content_hash: matches.length && hashKey ? await contentHash(matches, hashKey) : null,
+  };
+}
+
 // ---------------------------------------------------------------- request bodies (hook.js)
 
 // dlp.js's scan(): a global in the browser, required in Node tests.
@@ -106,28 +127,91 @@ const scanText = (t) => (typeof scan === 'function' ? scan : require('./dlp.js')
 const isFormBody = (contentType, body) =>
   /x-www-form-urlencoded/i.test(contentType || '') || (!contentType && /^[\w.%-]+=[^&]*(&[\w.%-]+=[^&]*)*$/.test(body) && /%[0-9A-F]{2}/i.test(body));
 
+const MAX_JSON_DEPTH = 4; // JSON inside a JSON string (Gemini's f.req) is opened this many levels deep
+
+/** The parsed value if `s` is a JSON object or array, else undefined. */
+function parseJson(s) {
+  if (!/^\s*[[{]/.test(s)) return undefined;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Every string value inside parsed JSON, in order. Keys, numbers and booleans are left out:
+ * telemetry floats such as 2.1234567890127587 are not card numbers, and the snippet should
+ * show what the employee wrote, not the request's structure.
+ */
+function jsonStrings(value, out = [], depth = 0) {
+  if (typeof value === 'string') {
+    const inner = depth < MAX_JSON_DEPTH ? parseJson(value) : undefined;
+    if (inner === undefined) out.push(value);
+    else jsonStrings(inner, out, depth + 1);
+  } else if (Array.isArray(value)) {
+    for (const v of value) jsonStrings(v, out, depth);
+  } else if (value && typeof value === 'object') {
+    for (const v of Object.values(value)) jsonStrings(v, out, depth);
+  }
+  return out;
+}
+
 /**
  * The text to scan in a request body. Form bodies are decoded first, so "GR16%200110…" is
- * seen as "GR16 0110…". JSON stays as is: digits and Greek letters survive JSON escaping.
+ * seen as "GR16 0110…". JSON (the body, or a form value) is reduced to its string values.
+ * Anything else is scanned as written.
  */
 function bodyText(body, contentType) {
-  if (!isFormBody(contentType, body)) return body;
-  try {
-    return [...new URLSearchParams(body).values()].join('\n');
-  } catch {
-    return body;
+  let pieces = [body];
+  if (isFormBody(contentType, body)) {
+    try {
+      pieces = [...new URLSearchParams(body).values()];
+    } catch {
+      /* scan as written */
+    }
   }
+  return pieces
+    .flatMap((p) => {
+      const json = parseJson(p);
+      return json === undefined ? [p] : jsonStrings(json);
+    })
+    .join('\n');
+}
+
+// One JSON string literal, escapes included. Outside literals JSON has no quotes, so a
+// left-to-right scan over valid JSON finds exactly the literals.
+const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
+
+/** Mask inside each string literal of a JSON text; numbers, keys' layout and spacing stay byte for byte. */
+function maskJsonText(json, depth) {
+  return json.replace(JSON_STRING, (literal) => {
+    let s;
+    try {
+      s = JSON.parse(literal);
+    } catch {
+      return literal;
+    }
+    const masked = maskString(s, depth);
+    return masked === s ? literal : JSON.stringify(masked);
+  });
+}
+
+/** A plain string, or a string that is itself JSON. */
+function maskString(s, depth = 0) {
+  if (depth < MAX_JSON_DEPTH && parseJson(s) !== undefined) return maskJsonText(s, depth + 1);
+  return maskText(s, scanText(s));
 }
 
 /** The same body with every match masked, in the body's own encoding (form values are masked one by one, then re-encoded). */
 function maskBody(body, contentType) {
-  if (!isFormBody(contentType, body)) return maskText(body, scanText(body));
+  if (!isFormBody(contentType, body)) return maskString(body);
   const params = new URLSearchParams(body);
   const out = new URLSearchParams();
-  for (const [k, v] of params) out.append(k, maskText(v, scanText(v)));
+  for (const [k, v] of params) out.append(k, maskString(v));
   return out.toString();
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { countByCategory, maskText, redactedSnippet, contentHash, nowIso, baseEvent, dlpMatchEvent, bodyText, maskBody, VISIBLE_ENDS };
+  module.exports = { countByCategory, maskText, redactedSnippet, contentHash, nowIso, baseEvent, dlpMatchEvent, uploadEvent, bodyText, maskBody, VISIBLE_ENDS };
 }
