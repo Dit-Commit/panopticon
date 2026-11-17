@@ -65,8 +65,16 @@ Why it is built this way:
   undoes gzip/deflate/br/zstd itself in steps and stops past MAX_SCAN_BYTES, so a
   small compressed body can't expand to gigabytes in memory.
 
-Hooks used: client_connected, client_disconnected, http_connect, request, done.
-websocket_message (Q-3) and tls_failed_client (B2) are not used.
+- Desktop apps that pin their certificates (T45, B2) reject our CA, so the TLS
+  handshake with them fails and no request ever reaches the request hook.
+  tls_failed_client reports that use as an ai_access "logged" with the process
+  name, under the same once-per-tool-per-5-minutes cap as an allowed CONNECT (A43):
+  one timer per tool, shared by both hooks. Non-AI hosts are ignored. Only the
+  tool, the policy's domain and the process name are used, never anything else of
+  the handshake.
+
+Hooks used: client_connected, client_disconnected, http_connect, tls_failed_client,
+request, done. websocket_message (Q-3) is not used.
 
 This module reads no file when it is imported (A109): the installed agent has only
 the package, not contract/examples, so an import-time read crashed
@@ -576,7 +584,8 @@ class PanopticonAddon:
         self._fallback_policy = fallback_policy
         # notify(tool, action, categories): the tray notifier (T8, A61); None = no notices
         self._notify = notify
-        # tool -> when its last allowed-use ai_access event was due (A43, A49)
+        # tool -> when its last allowed-use ai_access event was due (A43, A49);
+        # shared by http_connect and tls_failed_client (T45)
         self._last_access: dict[str, float] = {}
         # process_for_port(client port) -> process name or None (proc.py, T11a);
         # None = no lookup at all (dev run, most tests): events say process null
@@ -634,6 +643,11 @@ class PanopticonAddon:
     def _access_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str,
                       action: str) -> None:
         """Queue an ai_access event (no DLP fields)."""
+        self._queue_access(policy, tool, domain, action, self._process_of(flow))
+
+    def _queue_access(self, policy: dict, tool: str, domain: str, action: str,
+                      process: str | None) -> None:
+        """Queue an ai_access event for a known process name (or None)."""
         creds = self._credentials("ai_access", tool)
         if creds is None or self._outbox is None:
             return
@@ -644,8 +658,24 @@ class PanopticonAddon:
             ai_tool=tool,
             domain=domain,
             action_taken=action,
-            process=self._process_of(flow),
+            process=process,
         ))
+
+    def _allowed_use(self, policy: dict, tool: str, domain: str, process: str | None,
+                     what: str) -> None:
+        """Report allowed use: an ai_access 'logged', at most once per AI_ACCESS_EVERY
+        per tool (A43). Shared by http_connect and tls_failed_client (T45), so a
+        CONNECT followed by a failed handshake of the same app gives one event.
+
+        The time is recorded when the event is due, even if it is skipped for not
+        being registered, so the A42 warning is capped the same way (A49).
+        """
+        now = self._now()
+        last = self._last_access.get(tool)
+        if last is None or now - last >= AI_ACCESS_EVERY:
+            self._last_access[tool] = now
+            logger.info("[%s] %s %s -> logged", tool, what, domain)
+            self._queue_access(policy, tool, domain, "logged", process)
 
     def _match_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str, action: str,
                      text: str, matches: list[Match], others: list[Match]) -> None:
@@ -733,6 +763,44 @@ class PanopticonAddon:
             logger.error("http_connect hook failed (%s)", type(exc).__name__)
             self._scan_failed(flow, "CONNECT", type(exc).__name__)
 
+    def tls_failed_client(self, data: Any) -> None:
+        """The TLS handshake with the client failed (T45, B2): report AI use, no content.
+
+        A desktop app that pins its certificate rejects our CA here, so none of its
+        requests reaches the request hook; this is the only place we see it.
+        mitmproxy calls this hook when the client side of a TLS layer fails its
+        handshake (proxy/layers/tls.py:400-403, TlsFailedClientHook(TlsData(conn,
+        context, ssl_conn)); venv source, mitmproxy 12.3.1, read, not run live).
+        data.context.server.address is (host, port) of the target (the CONNECT
+        target in regular proxy mode); data.conn.sni is the name the client sent in
+        its ClientHello, or None. As in find_tool (A50 (3)), the real target is tried
+        first, then the SNI; either one being an AI host is enough.
+
+        The process name comes from client_connected, keyed by data.conn.id (the same
+        client connection object). Never raises: an error is logged by class name
+        only. Nothing is refused here: the handshake already failed, so no content
+        passed.
+        """
+        try:
+            policy = self._policy()
+            if policy is None:
+                return
+            address = data.context.server.address
+            candidates = [address[0] if address else None, data.conn.sni]
+            found = None
+            for candidate in candidates:
+                if candidate:
+                    found = match_host(candidate, policy)
+                    if found:
+                        break
+            if found is None:
+                return  # not AI: leave it
+            tool, domain = found
+            process = self._processes.get(data.conn.id)
+            self._allowed_use(policy, tool, domain, process, "TLS handshake failed")
+        except Exception as exc:  # noqa: BLE001 - a hook never raises to mitmproxy (A50 (1))
+            logger.error("tls_failed_client hook failed (%s)", type(exc).__name__)
+
     async def request(self, flow: http.HTTPFlow) -> None:
         """Called for every decrypted request, before it is sent to the server.
 
@@ -815,14 +883,7 @@ class PanopticonAddon:
             return
 
         # Allowed use: report it, but not more often than AI_ACCESS_EVERY per tool.
-        # The time is recorded when the event is due, even if it is skipped for not
-        # being registered, so the A42 warning is capped the same way (A49).
-        now = self._now()
-        last = self._last_access.get(tool)
-        if last is None or now - last >= AI_ACCESS_EVERY:
-            self._last_access[tool] = now
-            logger.info("[%s] CONNECT %s -> logged", tool, domain)
-            self._access_event(flow, policy, tool, domain, "logged")
+        self._allowed_use(policy, tool, domain, self._process_of(flow), "CONNECT")
 
     def _request(self, flow: http.HTTPFlow) -> None:
         policy = self._policy()

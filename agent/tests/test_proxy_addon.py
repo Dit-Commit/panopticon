@@ -26,7 +26,10 @@ from pathlib import Path
 
 import brotli
 import pytest
+from mitmproxy.options import Options
+from mitmproxy.proxy.context import Context
 from mitmproxy.test import tflow, tutils
+from mitmproxy.tls import TlsData
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -2673,3 +2676,73 @@ def test_event_loop_keeps_ticking_during_scan(tmp_path: Path):
     # B74: scale the 250 ms event-loop budget by PANOPTICON_TEST_SLOWDOWN (default 1).
     slowdown = float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
     assert max(gaps) < 0.25 * slowdown
+
+
+# --- T45 ---
+
+
+def tls_failed_data(host: str, port: int = 443, *, peer_port: int = 50123) -> TlsData:
+    """Build mitmproxy TlsData for a failed client TLS handshake to host:port."""
+    client = tflow.tclient_conn()
+    client.peername = ("127.0.0.1", peer_port)
+    client.sni = host
+    ctx = Context(client, Options())
+    ctx.server.address = (host, port)
+    return TlsData(conn=client, context=ctx)
+
+
+def test_tls_failed_client_ai_host_logged(tmp_path: Path):
+    # B2 / A43: a failed client TLS handshake on an AI host queues one ai_access 'logged' event with the process name.
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy())
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "ChatGPT",
+    )
+
+    data = tls_failed_data("chatgpt.com")
+    addon.client_connected(data.conn)
+    addon.tls_failed_client(data)
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "ai_access"
+    assert ev["action_taken"] == "logged"
+    assert ev["ai_tool"] == "ChatGPT"
+    assert ev["domain"] == "chatgpt.com"
+    assert ev["process"] == "ChatGPT"
+
+
+def test_tls_failed_client_rate_limited(tmp_path: Path):
+    # A43: two failed client TLS handshakes for the same AI tool within 5 minutes emit only one ai_access event.
+    assert AI_ACCESS_EVERY == 300.0
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy())
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    addon.tls_failed_client(tls_failed_data("chatgpt.com", peer_port=50123))
+    clock.t = 100.0
+    addon.tls_failed_client(tls_failed_data("chatgpt.com", peer_port=50124))
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "logged"
+    assert events[0]["ai_tool"] == "ChatGPT"
+
+
+def test_tls_failed_client_other_host_ignored(tmp_path: Path):
+    # B2: a failed client TLS handshake on a non-AI host is ignored and queues no event.
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy())
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    addon.tls_failed_client(tls_failed_data("example.org"))
+
+    assert outbox.pending_count() == 0
