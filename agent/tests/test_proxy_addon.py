@@ -9,6 +9,7 @@ queued event against contract/schemas/agent-event.schema.json.
 All test values are published examples or made up.
 """
 import asyncio
+import bz2
 import copy
 import gzip
 import inspect
@@ -17,11 +18,13 @@ import logging
 import sys
 import threading
 import time
+import tracemalloc
 import zlib
 from collections.abc import Callable
 from pathlib import Path
 
 import brotli
+import pytest
 from mitmproxy.test import tflow, tutils
 
 if sys.version_info >= (3, 14):
@@ -44,6 +47,9 @@ from panopticon_agent.proxy_addon import (  # noqa: E402
     AI_ACCESS_EVERY,
     MAX_SCAN_BYTES,
     PanopticonAddon,
+    ScanFailed,
+    first_content_type,
+    read_body,
     tool_for_host,
 )
 
@@ -2250,6 +2256,179 @@ def test_redacted_json_keeps_its_bom(tmp_path: Path):
     assert b"[REDACTED:credit_card]" in flow.request.content
     assert b"4111" not in flow.request.content
     parsed = json.loads(flow.request.content.decode("utf-8-sig"))
+    assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card]"
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+# --- T33 fix round (A127) ---
+
+
+def _make_bomb(codec: str) -> bytes:
+    """Return a small compressed payload that expands past MAX_SCAN_BYTES under codec."""
+    payload = b"\x00" * (MAX_SCAN_BYTES + 1024 * 1024)
+    if codec == "gzip":
+        return gzip.compress(payload, compresslevel=9)
+    if codec in ("deflate", "zlib_codec"):
+        return zlib.compress(payload, level=9)
+    if codec == "br":
+        return brotli.compress(payload)
+    if codec == "zstd":
+        return zstd.compress(payload)
+    if codec == "bz2_codec":
+        return bz2.compress(payload)
+    raise AssertionError(f"unexpected codec: {codec}")
+
+
+@pytest.mark.parametrize(
+    "codec",
+    ("gzip", "deflate", "br", "zstd", "bz2_codec", "zlib_codec"),
+)
+def test_charset_naming_a_compression_is_scan_failed(codec: str):
+    # A127 / B32: a Content-Type charset naming a compression codec must fail immediately without decompressing.
+    bomb = _make_bomb(codec)
+    flow = request_flow(
+        "chatgpt.com",
+        body=bomb,
+        content_type=f"text/plain; charset={codec}",
+    )
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(ScanFailed):
+            read_body(flow.request, first_content_type(flow.request))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 2 * 1024 * 1024
+
+
+def test_charset_naming_a_bytes_codec_is_scan_failed():
+    # A127: bytes-to-bytes charsets like hex_codec and identity are not text encodings and must raise ScanFailed.
+    for charset in ("hex_codec", "identity"):
+        flow = request_flow(
+            "chatgpt.com",
+            body=b"68656c6c6f",
+            content_type=f"text/plain; charset={charset}",
+        )
+        with pytest.raises(ScanFailed):
+            read_body(flow.request, first_content_type(flow.request))
+
+
+def test_second_content_type_does_not_change_charset():
+    # A127 / A50 (6): only the first Content-Type header determines charset; a second header's charset=gzip is ignored.
+    bomb = _make_bomb("gzip")
+    flow = tflow.tflow(
+        req=tutils.treq(
+            method=b"POST",
+            host="chatgpt.com",
+            port=443,
+            path=b"/v1/chat",
+            headers=[
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"content-type", b"text/plain; charset=gzip"),
+            ],
+            content=bomb,
+        )
+    )
+
+    tracemalloc.start()
+    try:
+        try:
+            text = read_body(flow.request, first_content_type(flow.request))
+        except ScanFailed:
+            pass
+        else:
+            assert text == bomb.decode("utf-8")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 2 * 1024 * 1024
+
+
+def test_ordinary_charsets_still_read():
+    # A127: plain text bodies with ordinary charsets (or none, defaulting to latin-1) still decode accurately.
+    cases = (
+        ("text/plain; charset=utf-8", "utf-8", f"Καλημέρα € {CARD_RAW}"),
+        ("text/plain; charset=latin-1", "latin-1", f"café naïve £ {CARD_RAW}"),
+        ("text/plain; charset=iso-8859-7", "iso-8859-7", f"Καλημέρα Ελλάδα {CARD_RAW}"),
+        ("text/plain", "latin-1", f"café naïve £ {CARD_RAW}"),
+    )
+    for content_type, encoding, expected in cases:
+        flow = request_flow(
+            "chatgpt.com",
+            body=expected.encode(encoding),
+            content_type=content_type,
+        )
+        assert read_body(flow.request, first_content_type(flow.request)) == expected
+
+
+def test_empty_body_unknown_encoding_is_scan_failed():
+    # A127: an empty body with an unknown Content-Encoding must raise ScanFailed rather than returning "".
+    flow = request_flow(
+        "chatgpt.com",
+        body=b"",
+        content_type="text/plain",
+        extra_headers={"Content-Encoding": "x-made-up"},
+    )
+    with pytest.raises(ScanFailed):
+        read_body(flow.request, first_content_type(flow.request))
+
+
+def test_empty_body_known_or_no_encoding_is_empty():
+    # A127: an empty body with no Content-Encoding is ""; with gzip, current code also returns ""
+    # (decompress_capped short-circuits `if not raw: return b""` rather than raising ScanFailed).
+    flow_none = request_flow("chatgpt.com", body=b"", content_type="text/plain")
+    assert read_body(flow_none.request, first_content_type(flow_none.request)) == ""
+
+    flow_gzip = request_flow(
+        "chatgpt.com",
+        body=b"",
+        content_type="text/plain",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    assert read_body(flow_gzip.request, first_content_type(flow_gzip.request)) == ""
+
+
+def test_redact_keeps_bom_without_get_content(tmp_path: Path, monkeypatch):
+    # A127 / A121 / B36: redacting a gzip JSON body with a UTF-8 BOM preserves the BOM without calling get_content.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    payload = {"messages": [{"role": "user", "content": f"my card is {CARD_RAW}"}]}
+    raw_bytes = b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=gzip.compress(raw_bytes),
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+
+    get_content_called = False
+
+    def fail_get_content(*_args, **_kwargs):
+        nonlocal get_content_called
+        get_content_called = True
+        raise AssertionError("get_content must not be called")
+
+    monkeypatch.setattr(flow.request, "get_content", fail_get_content)
+    run_request(addon, flow)
+
+    assert not get_content_called
+    assert flow.response is None
+    assert flow.request.headers.get("content-encoding") == "gzip"
+    assert flow.request.raw_content is not None
+    decompressed = gzip.decompress(flow.request.raw_content)
+    assert decompressed.startswith(b"\xef\xbb\xbf")
+    assert b"[REDACTED:credit_card]" in decompressed
+    assert b"4111" not in decompressed
+    parsed = json.loads(decompressed.decode("utf-8-sig"))
     assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card]"
     events = drain_events(outbox, clock)
     assert len(events) == 1
