@@ -1001,6 +1001,26 @@ Today (T39b, E134) the runner fetches the policy once after register; if that fa
 | `test_no_refetch_after_policy_read` | first policy GET succeeds | heartbeats don't refetch unless the heartbeat reports a new policy version (today's behaviour) |
 | `test_retry_logs_once_per_failure_streak` | three failing heartbeats | one warning, not three |
 
+## T55: tune the agent-loop threshold h on the tune split (core; E146; task approved by Marios Tue 17 ~23:50; **test list: Marios approves**)
+Why: `config/agent_loop.toml` still has `h = 4` "judgement until T26 tunes it". The `b23b-brain` diagnosis: `agent_detected` today is exactly an agent-loop alarm; Copilot's burst-pause-burst rhythm peaks at S = 3.0 or 4.0 and the alarm needs S > 4. Branch `edr/T55-tune-h` from main. Files: new `edr/tools/tune_agent_loop.py`, new `edr/tests/test_tune_agent_loop.py`; `edr/config/agent_loop.toml` only through `--write-config` (the advisor commits the written value after Marios's OK). Nothing in `sentinel_edr/` changes.
+Interface:
+- `score_grid(results_by_h: Mapping[float, Sequence[RecordingResult]], *, is_positive: Callable[[RecordingResult], bool]) -> list[GridRow]`, pure. `GridRow(h, tp, pos, fp, neg, weight, fa_per_hour, fa_per_hour_no_idle)`. Only results whose `split == "tune"` count; a positive is an `agent` run passing `is_positive` and never Copilot (E128); a negative is a tune `benign` or `ai-no-agent` run; "alarmed" = `payloads_by_type.get("agent_detected", 0) > 0`; `weight = wilson_weight(tp, pos, fp, neg)`.
+- `pick(rows) -> GridRow`: max weight; tie -> higher h.
+- CLI `python -m tools.tune_agent_loop RECORDINGS --split-table PATH [--grid 2,3,4] [--positives real|all] [--write-config PATH]`: for each h, copy the config dir to a temp dir, set only `[h].value`, call `evaluate_directory(RECORDINGS, config_dir=tmp, split_table=table)`; print every row, one `chosen:` line, then at the chosen h one report-split line (agents detected with Wilson interval, false alarms per host-hour with and without idle) and one Copilot line. `--positives real` (default, see Q-a) = agy + Claude runs; `all` adds agent-sim. `--write-config` rewrites only `[h]` (value and `source = "fitted on tune split (E146): h=<h>, tp=<tp>/<pos>, fp=<fp>/<neg>, weight=<w> bits"`), everything else byte-identical.
+Decisions: E42, E118, E128, E135, E144 (frozen table `.advisor/reviews/eval-wed18/split-table.json`), E146, E91 (unchanged parts).
+| Test | Given | Expected |
+|---|---|---|
+| `test_score_grid_one_row_per_h` | synthetic results for h 2, 3, 4 | three rows with tp/pos, fp/neg and weight from `wilson_weight` |
+| `test_score_grid_counts_tune_split_only` | a report-split benign run alarmed at h = 2 | not counted in any row's fp/neg |
+| `test_score_grid_never_counts_copilot` | a tune-labelled Copilot agent run detected | not in pos or tp |
+| `test_score_grid_positives_filter` | agent-sim and Claude tune runs, `is_positive` = real only | pos counts only Claude |
+| `test_alarm_means_agent_detected_only` | a tune benign run with `taint_flow` but no `agent_detected` | not a false alarm here |
+| `test_pick_max_weight_tie_higher_h` | rows with weights 2.0 (h 2), 2.0 (h 3), 1.0 (h 4) | picks h = 3 |
+| `test_fa_per_hour_with_and_without_idle` | tune benign: 1 h idle with 0 alarms, 1 h active with 1 alarm | 0.5/h and 1.0/h |
+| `test_write_config_changes_only_h` | tmp copy of `config/agent_loop.toml`, write h = 3 | `[h].value == 3.0`, source says "fitted on tune split (E146)" with the counts; every other line unchanged |
+| `test_cli_uses_temp_config_and_split_table` | `evaluate_directory` monkeypatched to record its arguments | called once per h with a config dir that is not the real one and with the loaded table; the real `config/agent_loop.toml` is unchanged |
+Questions for Marios: **Q-a** positives: `real` (agy + Claude Haiku tune runs) or `all` (adds 32 agent-sim runs, our own scripted pacing)? Recommendation `real` (same as T49; agent-sim's rhythm is ours, so tuning to it fits our simulator). **Q-b** grid {2, 3, 4} (recommended: 3 points on ~15 positives; finer steps overfit) or {2, 2.5, 3, 3.5, 4}.
+
 ## T26b: evaluation-of-record glue: saved split table, false alarms without idle (tooling; E144, E76: advisor approves rows; Tue 17 ~22:20)
 Built on `edr/T26-land` (T26 r3 rebased). Files: `edr/tools/evaluate.py`, `edr/tests/test_evaluate.py`, new `eval/edr/README-split-table.md` (3 lines: what the table is, E144, never edit by hand). Why: (1) the advisor checked that `stratified_splits` cuts each class by rank (`round(0.6 n)`), so one new benign/ai-no-agent family shifts every family ranked after it between fit/tune/report; E144 freezes the table at the evaluation of record. (2) 30 idle runs (`scenario` `benign/shell/idle.sh`) add host-hours with ~no activity, which flatters false alarms per host-hour; the handoff wants both lines.
 Interface:
