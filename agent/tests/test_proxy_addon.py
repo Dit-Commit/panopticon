@@ -8,15 +8,26 @@ EventQueue in pytest's tmp_path, a controllable fake clock, and validates every
 queued event against contract/schemas/agent-event.schema.json.
 All test values are published examples or made up.
 """
+import asyncio
 import copy
 import gzip
+import inspect
 import json
 import logging
 import sys
+import threading
+import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
+import brotli
 from mitmproxy.test import tflow, tutils
+
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:  # pragma: no cover
+    from backports import zstd
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -1763,5 +1774,355 @@ def test_redact_tier1_path_unchanged(tmp_path: Path):
         {"category": "iban", "count": 1},
     ]
 
+
+# --- T33: one bad request can't stall or exhaust the proxy (A120) ------------
+
+
+def test_request_hook_is_a_coroutine(tmp_path: Path):
+    # A120 / T33: addon.request is a coroutine so mitmproxy awaits it without blocking the loop
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy()), outbox=outbox, now=clock)
+
+    assert inspect.iscoroutinefunction(addon.request)
+
+
+def test_scan_runs_off_the_event_loop_thread(tmp_path: Path, monkeypatch):
+    # A120 / T33: scan runs in a worker thread off the event loop and ends blocked/warned per policy
+    real_scan = proxy_addon.scan
+    scan_threads: list[int] = []
+
+    def recording_scan(text: str):
+        scan_threads.append(threading.get_ident())
+        return real_scan(text)
+
+    monkeypatch.setattr(proxy_addon, "scan", recording_scan)
+
+    for mode, expected_action, expected_status in (("block", "blocked", 403), ("warn", "warned", None)):
+        scan_threads.clear()
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"{mode}.db", now=clock)
+        addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode=mode)), outbox=outbox, now=clock)
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+            content_type="application/json",
+        )
+
+        loop_thread: int | None = None
+
+        async def run() -> None:
+            nonlocal loop_thread
+            loop_thread = threading.get_ident()
+            await addon.request(flow)
+
+        asyncio.run(run())
+
+        assert loop_thread is not None
+        assert scan_threads
+        assert all(tid != loop_thread for tid in scan_threads)
+        if expected_status is None:
+            assert flow.response is None
+        else:
+            assert flow.response is not None
+            assert flow.response.status_code == expected_status
+        events = drain_events(outbox, clock)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "dlp_match"
+        assert events[0]["action_taken"] == expected_action
+        assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_slow_scan_does_not_block_the_loop(tmp_path: Path, monkeypatch):
+    # A120 / T33: a 0.5 s scan on the worker thread leaves the event loop free for a 50 ms ticker
+    scan_started = threading.Event()
+    scan_finished = threading.Event()
+
+    def slow_scan(_text: str):
+        scan_started.set()
+        try:
+            time.sleep(0.5)
+            return []
+        finally:
+            scan_finished.set()
+
+    monkeypatch.setattr(proxy_addon, "scan", slow_scan)
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="warn")), outbox=outbox, now=clock)
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": "slow request"}),
+        content_type="application/json",
+    )
+
+    ticks = 0
+
+    async def run() -> None:
+        nonlocal ticks
+        scan_task = asyncio.create_task(addon.request(flow))
+
+        async def ticker() -> None:
+            nonlocal ticks
+            while not scan_task.done():
+                await asyncio.sleep(0.05)
+                if scan_started.is_set() and not scan_finished.is_set():
+                    ticks += 1
+
+        await asyncio.gather(scan_task, ticker())
+
+    asyncio.run(run())
+
+    assert ticks >= 5
+
+
+def test_scans_run_one_at_a_time(tmp_path: Path, monkeypatch):
+    # A120 / T33: concurrent AI requests queue on the single-worker executor and never scan together
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+    calls = 0
+
+    def slow_scan(_text: str):
+        nonlocal active, max_active, calls
+        with lock:
+            active += 1
+            calls += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.1)
+            return []
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(proxy_addon, "scan", slow_scan)
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="warn")), outbox=outbox, now=clock)
+    flow1 = request_flow("chatgpt.com", body=json.dumps({"prompt": "first"}), content_type="application/json")
+    flow2 = request_flow("chatgpt.com", body=json.dumps({"prompt": "second"}), content_type="application/json")
+
+    async def run() -> None:
+        await asyncio.gather(addon.request(flow1), addon.request(flow2))
+
+    asyncio.run(run())
+
+    assert calls == 2
+    assert max_active == 1
+
+
+def test_worker_exception_is_scan_failed(tmp_path: Path, monkeypatch):
+    # A120 / A50 (1) / T33: an exception raised in the worker becomes scan_failed under closed and open
+    def boom(_text: str):
+        raise RuntimeError("worker boom")
+
+    monkeypatch.setattr(proxy_addon, "scan", boom)
+
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    asyncio.run(addon_closed.request(flow_closed))
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    assert "could not be scanned" in flow_closed.response.text
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    asyncio.run(addon_open.request(flow_open))
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_gzip_bomb_is_scan_failed_quickly(tmp_path: Path):
+    # A120 / B32 / T33: a small gzip body expanding past 10 MB triggers ScanFailed quickly under closed and open.
+    # DEFLATE's max ratio is 1032:1, so ~11 KB is the smallest gzip stream that expands past 10 MB.
+    bomb = gzip.compress(b"\x00" * (MAX_SCAN_BYTES + 1024 * 1024), compresslevel=9)
+
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=bomb,
+        content_type="text/plain",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    t0 = time.monotonic()
+    asyncio.run(addon_closed.request(flow_closed))
+    assert time.monotonic() - t0 < 1.0
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    assert "could not be scanned" in flow_closed.response.text
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=bomb,
+        content_type="text/plain",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    t1 = time.monotonic()
+    asyncio.run(addon_open.request(flow_open))
+    assert time.monotonic() - t1 < 1.0
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_compressed_bodies_still_scanned(tmp_path: Path):
+    # A120 / T33: gzip, deflate, br and zstd bodies are decompressed and scanned for DLP matches
+    plain = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+    encoded_bodies = (
+        ("gzip", gzip.compress(plain)),
+        ("deflate", zlib.compress(plain)),
+        ("br", brotli.compress(plain)),
+        ("zstd", zstd.compress(plain)),
+    )
+
+    for encoding, compressed in encoded_bodies:
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"{encoding}.db", now=clock)
+        addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+        flow = request_flow(
+            "chatgpt.com",
+            body=compressed,
+            content_type="application/json",
+            extra_headers={"Content-Encoding": encoding},
+        )
+        asyncio.run(addon.request(flow))
+
+        assert flow.response is not None
+        assert flow.response.status_code == 403
+        events = drain_events(outbox, clock)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "dlp_match"
+        assert events[0]["action_taken"] == "blocked"
+        assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_unknown_encoding_is_scan_failed(tmp_path: Path):
+    # A120 / T33: an unknown Content-Encoding becomes ScanFailed and follows fail_mode
+    payload = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=payload,
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "x-made-up"},
+    )
+    asyncio.run(addon_closed.request(flow_closed))
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    assert "could not be scanned" in flow_closed.response.text
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=payload,
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "x-made-up"},
+    )
+    asyncio.run(addon_open.request(flow_open))
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_redacted_gzip_body_stays_gzip(tmp_path: Path):
+    # A120 / A62 / T33: redacting a gzip body keeps Content-Encoding: gzip and sends valid gzip upstream
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    plain = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=gzip.compress(plain),
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    asyncio.run(addon.request(flow))
+
+    assert flow.response is None
+    assert flow.request.headers.get("content-encoding") == "gzip"
+    assert flow.request.raw_content is not None
+    decompressed = gzip.decompress(flow.request.raw_content).decode("utf-8")
+    assert "4111" not in decompressed
+    assert "[REDACTED:credit_card]" in json.loads(decompressed)["prompt"]
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
 
 
