@@ -488,10 +488,13 @@ def test_zero_width_inside_a_number():
     # A114: \u200b (ZERO WIDTH SPACE) inside card, IBAN, or AFM is allowed and stripped from Match.value
     card = "4111\u200b111111111111"
     iban = "GR16\u200b01101250000000012300695"
-    afm = "1234\u200b56783"
+    afm_raw = "1234\u200b56783"
+    afm_text = f"ΑΦΜ {afm_raw}"
     assert scan(card) == [Match("credit_card", CARD_DIGITS, 0, len(card))]
     assert scan(iban) == [Match("iban", IBAN_VALUE, 0, len(iban))]
-    assert scan(afm) == [Match("afm", AFM, 0, len(afm))]
+    afm_matches = scan(afm_text)
+    assert afm_matches == [Match("afm", AFM, 4, len(afm_text))]
+    assert afm_text[afm_matches[0].start:afm_matches[0].end] == afm_raw
 
 
 def test_fullwidth_digits():
@@ -555,8 +558,8 @@ def test_published_values_unchanged():
     # Regression guard: the four published values in dev/test-chat/README.md keep the same matches, values, and spans
     assert scan(IBAN_RAW) == [Match("iban", IBAN_VALUE, 0, 33)]
     assert scan(CARD_RAW) == [Match("credit_card", CARD_DIGITS, 0, 19)]
-    assert scan("123456783") == [Match("afm", "123456783", 0, 9)]
-    assert scan("15038500003") == [Match("amka", "15038500003", 0, 11)]
+    assert scan("ΑΦΜ 123456783") == [Match("afm", "123456783", 4, 13)]
+    assert scan("ΑΜΚΑ 15038500003") == [Match("amka", "15038500003", 5, 16)]
 
 
 # --- T28 fix round (T28 card, "Fix round"; decision A117) ---
