@@ -1,0 +1,117 @@
+package scan
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// fakeAgent starts a server that checks the request like the agent would and
+// answers with status and body.
+func fakeAgent(t *testing.T, status int, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if ct := r.Header.Get("Content-Type"); ct != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", ct)
+		}
+		var req struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("request body is not {\"text\": ...}: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestScanReturnsMatches(t *testing.T) {
+	srv := fakeAgent(t, 200,
+		`{"matches":[{"category":"credit_card","count":2}],"masked_text":"pay ****"}`)
+
+	got, err := New(srv.URL).Scan(context.Background(), "pay 4111 1111 1111 1111")
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(got.Matches) != 1 || got.Matches[0] != (Match{"credit_card", 2}) {
+		t.Errorf("Matches = %+v", got.Matches)
+	}
+	if got.MaskedText != "pay ****" {
+		t.Errorf("MaskedText = %q", got.MaskedText)
+	}
+}
+
+func TestScanCleanText(t *testing.T) {
+	srv := fakeAgent(t, 200, `{"matches":[],"masked_text":"hello"}`)
+
+	got, err := New(srv.URL).Scan(context.Background(), "hello")
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(got.Matches) != 0 {
+		t.Errorf("Matches = %+v, want none", got.Matches)
+	}
+}
+
+func TestScanErrorStatuses(t *testing.T) {
+	for _, status := range []int{403, 503} {
+		srv := fakeAgent(t, status, `{"error":"x"}`)
+
+		_, err := New(srv.URL).Scan(context.Background(), "secret 4111111111111111")
+		if err == nil {
+			t.Errorf("status %d: want an error", status)
+			continue
+		}
+		if !strings.Contains(err.Error(), strconv.Itoa(status)) {
+			t.Errorf("status %d: error %q does not name the status", status, err)
+		}
+		if strings.Contains(err.Error(), "4111") {
+			t.Errorf("status %d: error leaks the text: %q", status, err)
+		}
+	}
+}
+
+func TestScanAgentNotRunning(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close() // nothing listens there now
+
+	if _, err := New(url).Scan(context.Background(), "hello"); err == nil {
+		t.Error("want an error when the agent is not running")
+	}
+}
+
+func TestScanTooLargeIsNotSent(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	t.Cleanup(srv.Close)
+
+	_, err := New(srv.URL).Scan(context.Background(), strings.Repeat("a", MaxTextBytes+1))
+	if !errors.Is(err, ErrTooLarge) {
+		t.Errorf("err = %v, want ErrTooLarge", err)
+	}
+	if called {
+		t.Error("a text over the limit was sent to the agent")
+	}
+}
+
+func TestScanErrorKeepsStatusCode(t *testing.T) {
+	srv := fakeAgent(t, 503, `{"error":"no policy yet"}`)
+
+	_, err := New(srv.URL).Scan(context.Background(), "hello")
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != 503 {
+		t.Errorf("err = %v, want *StatusError with Code 503", err)
+	}
+}

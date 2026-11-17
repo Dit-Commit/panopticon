@@ -225,3 +225,22 @@ def test_body_pieces_plain_text_is_one_piece():
     bad_json = '{"p": "4111 1111 1111 1111"'
     assert body_pieces("application/json", bad_json) == [bad_json]
 
+
+# --- T34: UTF-8 BOM in JSON bodies (B36, A121) -------------------------------
+
+
+def test_json_with_bom_is_parsed():
+    # T34 / B36: a JSON body starting with a UTF-8 BOM is still parsed into pieces and the card found once.
+    from panopticon_agent.extract.body import body_pieces
+
+    card = "4111 1111 1111 1111"
+    payload = {"messages": [{"role": "user", "content": f"my card is {card}"}]}
+    raw = (b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8")).decode("utf-8")
+
+    pieces = body_pieces("application/json", raw)
+    assert pieces == ["user", f"my card is {card}"]
+    matches = scan("\n".join(pieces))
+    assert len(matches) == 1
+    assert matches[0].category == "credit_card"
+    assert matches[0].value == "4111111111111111"
+

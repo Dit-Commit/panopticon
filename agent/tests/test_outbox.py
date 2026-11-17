@@ -475,3 +475,97 @@ def test_put_from_two_threads(tmp_path: Path):
 
     assert errors == []
     assert queue.pending_count() == 200
+
+
+# --- T36: event_id validation (B21) and B23 coverage ---
+
+
+def test_put_refuses_event_without_id(tmp_path: Path):
+    # A123 / B21: put() refuses events missing event_id or with event_id=None with ValueError and stores nothing
+    queue = EventQueue(tmp_path / "events.db", now=Clock(0.0))
+
+    missing_id = make_event()
+    del missing_id["event_id"]
+    with pytest.raises(ValueError):
+        queue.put(missing_id)
+    assert queue.pending_count() == 0
+
+    none_id = make_event()
+    none_id["event_id"] = None
+    with pytest.raises(ValueError):
+        queue.put(none_id)
+    assert queue.pending_count() == 0
+
+
+def test_new_event_sent_while_older_backed_off(tmp_path: Path):
+    # B23: when an older event is backed off (next_try=20), a newer due event is sent alone
+    clock = Clock(0.0)
+    queue = EventQueue(tmp_path / "events.db", now=clock)
+    event_a = make_event()
+    queue.put(event_a)
+
+    def fail(batch: list[dict]) -> dict:
+        raise ConnectionError()
+
+    clock.t = 5.0
+    queue.flush(fail)   # next_try = 10.0
+    clock.t = 10.0
+    queue.flush(fail)   # next_try = 20.0
+
+    clock.t = 11.0
+    event_b = make_event()
+    queue.put(event_b)
+
+    clock.t = 16.0
+    batches: list[list[dict]] = []
+    assert queue.flush(ok_sender(batches)) == 1
+    assert batches == [[event_b]]
+    assert queue.pending_count() == 1
+
+    clock.t = 20.0
+    assert queue.flush(ok_sender(batches)) == 1
+    assert batches == [[event_b], [event_a]]
+    assert queue.pending_count() == 0
+
+
+def test_flush_return_after_400(tmp_path: Path):
+    # B23 / A31: flush() returns the number of dropped events when send raises BatchRejected (400)
+    clock = Clock(0.0)
+    queue = EventQueue(tmp_path / "events.db", now=clock)
+    queue.put(make_event())
+    queue.put(make_event())
+
+    def reject_batch(batch: list[dict]) -> dict:
+        raise BatchRejected("400")
+
+    clock.t = 5.0
+    assert queue.flush(reject_batch) == 2
+    assert queue.pending_count() == 0
+
+
+def test_duplicate_put_at_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    # B23 / A30: putting an already-queued event_id when at QUEUE_CAP drops nothing and logs no warning
+    monkeypatch.setattr(outbox, "QUEUE_CAP", 3)
+
+    clock = Clock(0.0)
+    queue = EventQueue(tmp_path / "events.db", now=clock)
+    events = []
+    for i in range(3):
+        clock.t = float(i)
+        event = make_event()
+        queue.put(event)
+        events.append(event)
+
+    with caplog.at_level(logging.WARNING):
+        clock.t = 3.0
+        queue.put(events[0])
+
+    assert queue.pending_count() == 3
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+
+    clock.t = 100.0
+    batches: list[list[dict]] = []
+    assert queue.flush(ok_sender(batches)) == 3
+    assert batches == [events]

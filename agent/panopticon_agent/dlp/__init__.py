@@ -8,7 +8,9 @@ prefixes only, A18; a real-looking domain, A23). Each hit becomes a Match with t
 normalised value and the raw position (A13). When a hit lies wholly inside a longer
 one (a card inside a key, an AFM inside an IBAN), drop_overlaps() drops the inner one,
 so it is not counted twice (A27). Hits that only partly overlap are both kept, so both
-get masked, and an api_key is never dropped (A27). An AFM or AMKA also needs one of its
+get masked, and an api_key is never dropped (A27). After drop_overlaps, scan() adds
+back a credit_card or iban that lies wholly inside an email, so a card typed as an
+email's local part still reaches the policy as a card (A122). An AFM or AMKA also needs one of its
 context words near it and must not be part of a decimal number, because their checksums
 are too weak on their own (T29, A115).
 
@@ -16,9 +18,12 @@ find_cards() is the older card-only function; the proxy still calls it until it
 switches to scan() (T6).
 """
 
+import base64
+import binascii
+import bisect
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from .validators import IBAN_LENGTHS, afm_ok, amka_ok, card_ok, iban_ok
@@ -92,9 +97,13 @@ def _to_ascii(text: str) -> str:
     return text.translate(_FULLWIDTH_TO_ASCII)
 
 
+# str.translate table that deletes separators and zero-width characters (None = delete).
+_DELETE_GAPS = str.maketrans({ch: None for ch in SEPARATORS + ZERO_WIDTH})
+
+
 def _without_gaps(raw: str) -> str:
     """The typed value with separators and zero-width characters taken out."""
-    return "".join(ch for ch in raw if ch not in SEPARATORS and ch not in ZERO_WIDTH)
+    return raw.translate(_DELETE_GAPS)
 
 
 # --- Boundaries: a zero-width character next to a digit is part of the number (A117) ---
@@ -177,6 +186,151 @@ CARD_CANDIDATE = re.compile(
 )
 
 
+# --- No single regex call may run long (T38, A127, B63) ---
+#
+# Python's re holds the GIL for the whole of one search, so one search over a long
+# stretch with no match froze mitmproxy's event loop even though the scan runs in a
+# worker thread (T33 review: 10 MB of "4" + U+200B, 5.9 s). The card, AFM and AMKA
+# candidates are therefore never run over the whole text at once (_candidates):
+#   1. Number runs. Every candidate is made of digits, separators and zero-width
+#      characters only, so it lies inside one run of those (_NUMBER_RUN). Only runs
+#      are searched, and only runs long enough to hold a candidate.
+#   2. Long digit groups. A digit group is digits joined only by zero-width characters
+#      (no separator). A candidate may not be glued to a digit on its right, even
+#      through zero-width characters, so it ends only at the end of a group. Hence in
+#      a group with more digits than the longest candidate, no candidate can start
+#      before its last digits, and none coming from an earlier group can enter it.
+#      That part of the run is skipped (_pieces): "4" + U+200B repeated 2.5 million
+#      times leaves 19 digits to search instead of 5 million characters.
+#   3. Windows. What is left of a run is searched in windows of SCAN_WINDOW characters
+#      (_search_in_windows), each window read READ_AHEAD visible characters further, so
+#      every try that starts inside a window sees exactly what it sees in the whole
+#      text, and a match at a window edge is found once, at the same place.
+# The results are the same as one finditer over the whole text (checked by a test
+# against a copy of the pre-T38 scan() on 2,000 random texts, and by a test with cards
+# at many window edges).
+
+# A number run: a digit, then digits, separators (SEPARATORS, tab included) and
+# zero-width characters. \d, not [0-9], because CARD_CANDIDATE uses \d (digits of
+# other scripts too). Starting at a digit keeps it linear: a long stretch of spaces is
+# not retried from every space. The character after a run is not a digit, separator
+# or zero-width character, so cutting the search at the run's end changes no lookahead.
+_NUMBER_RUN = re.compile(rf"\d[\d{re.escape(SEPARATORS + ZERO_WIDTH)}]*")
+
+# Window size: at most about 1 microsecond per character for the slowest candidate
+# search (CARD_CANDIDATE on "4" + U+200B before T38: 5.4 s for 5 million characters,
+# measured on this Mac), so one window holds the GIL for about 10 ms, far below the
+# 250 ms budget (T38 card, decision 2), while a few hundred windows per MB keep the
+# per-window cost in Python small. Source: T38 measurement; the exact value is a
+# judgement, not a limit. Sure for the order of magnitude.
+SCAN_WINDOW = 10_000
+
+# How far a try may read past its starting place, in visible (not zero-width)
+# characters: a card is at most 19 digits and 18 separators, then the regex reads at
+# most 2 more to see whether it can go on (zero-width, a separator, a digit) and the
+# right-side lookahead 1 more: 39. AFM (9 digits) and AMKA (11) read less. Zero-width
+# characters are not counted because any number of them may sit between two digits;
+# every read of them ends at a visible character. 40 with one as a margin.
+# Source: CARD_CANDIDATE, AFM_CANDIDATE, AMKA_CANDIDATE. Sure.
+READ_AHEAD = 40
+_READ_AHEAD = re.compile(rf"(?:{_ZW}*[^{re.escape(ZERO_WIDTH)}]){{0,{READ_AHEAD}}}")
+
+
+class _NumberShape:
+    """A candidate pattern (CARD_CANDIDATE, AFM_CANDIDATE, AMKA_CANDIDATE) with what
+    _candidates needs to know about it: the fewest and the most digits it takes, and
+    its digit class ("\\d" or "0-9", the inside of [...])."""
+
+    def __init__(self, pattern: re.Pattern[str], fewest: int, most: int,
+                 digit: str) -> None:
+        self.pattern = pattern
+        self.fewest = fewest
+        self.most = most
+        one = f"[{digit}]"
+        # A group with more than `most` digits: `most` + 1 digits joined by zero-width
+        # characters, then the rest of the group (digits and zero-width characters) as
+        # one plain character class, which re reads about 15 times faster than a
+        # repeated group (measured on 10 MB of digits)
+        self.long_group = re.compile(
+            rf"{one}(?:{_ZW}*{one}){{{most}}}[{digit}{re.escape(ZERO_WIDTH)}]*")
+        # The last `most` digits of a group, read backwards
+        self.last_digits = re.compile(rf"(?:{_ZW}*{one}){{{most}}}")
+
+
+def _pieces(text: str, run_start: int, run_end: int,
+            shape: _NumberShape) -> list[tuple[int, int]]:
+    """The parts of the run text[run_start:run_end] where a candidate can start or lie:
+    the run without the start of each digit group that has more than shape.most
+    digits, which keeps only its last shape.most digits (point 2 above)."""
+    pieces = []
+    start = run_start
+    for group in shape.long_group.finditer(text, run_start, run_end):
+        # Where its last digits begin: count them from the end, on the group read
+        # backwards (zero-width characters may sit between them)
+        backwards = group.group()[::-1]
+        tail = group.end() - shape.last_digits.match(backwards).end()
+        if group.start() > start:
+            pieces.append((start, group.start()))
+        start = tail
+    pieces.append((start, run_end))
+    return pieces
+
+
+def _search_in_windows(pattern: re.Pattern[str], text: str, start: int,
+                       end: int) -> Iterator[re.Match[str]]:
+    """The same matches as pattern.finditer(text, start, end), found in windows of
+    SCAN_WINDOW characters (point 3 above).
+
+    A window searches from `pos` to READ_AHEAD visible characters past its end, and
+    keeps only matches that start inside it, so each try it keeps read the same
+    characters as in the whole text. The next window starts where the last kept match
+    ended, or at this window's end, as finditer would go on."""
+    pos = start
+    while pos < end:
+        window_end = pos + SCAN_WINDOW
+        if window_end >= end:
+            yield from pattern.finditer(text, pos, end)
+            return
+        read_end = _READ_AHEAD.match(text, window_end, end).end()
+        next_pos = window_end
+        for m in pattern.finditer(text, pos, read_end):
+            if m.start() >= window_end:
+                break
+            yield m
+            next_pos = max(next_pos, m.end())
+        pos = next_pos
+
+
+def _candidates(shape: _NumberShape, text: str,
+                keep_long_run: Callable[[int, int], bool] | None = None
+                ) -> Iterator[re.Match[str]]:
+    """The same matches as shape.pattern.finditer(text), without any one regex call
+    running long (T38, see above).
+
+    `keep_long_run(start, end)`, if given, may leave out a whole run longer than one
+    window whose candidates the caller would drop anyway (_digit_matches: no context
+    word near it). Only long runs are asked: for a short one, checking each candidate
+    costs less than checking the run."""
+    for run in _NUMBER_RUN.finditer(text):
+        start, end = run.span()
+        # Too short to hold the fewest digits (most runs in ordinary text)
+        if end - start < shape.fewest:
+            continue
+        # Too short to hold a group longer than shape.most, and fits in one window
+        if end - start <= shape.most:
+            yield from shape.pattern.finditer(text, start, end)
+            continue
+        if (keep_long_run is not None and end - start > SCAN_WINDOW
+                and not keep_long_run(start, end)):
+            continue
+        for piece_start, piece_end in _pieces(text, start, end, shape):
+            yield from _search_in_windows(shape.pattern, text, piece_start, piece_end)
+
+
+# CARD_CANDIDATE takes 13 to 19 digits: the {12,18} in _card_shape plus the first one.
+_CARD_SHAPE = _NumberShape(CARD_CANDIDATE, 13, 19, r"\d")
+
+
 def find_cards(text: str) -> list[str]:
     """Return every valid card number in the text, as digits only. Same rule as scan() (A7)."""
     return [m.value for m in _card_matches(_to_ascii(text))]
@@ -191,46 +345,73 @@ def find_cards(text: str) -> list[str]:
 # Source: T2a card ("Second fix round for T2a") and A20 (docs/DECISIONS.md); gaps A114. Sure.
 IBAN_START = re.compile(rf"(?<![A-Za-z0-9])[A-Za-z]{_GAP}[A-Za-z]{_GAP}[0-9]{_GAP}[0-9]")
 
-# AFM: 9 digits, or 3-3-3 with the same separator twice ("123 456 783", "123.456.783").
-# AMKA: 11 digits, or 6-5 ("150385-00003": the date of birth, then the rest).
-# Other groupings are not candidates: any separator anywhere would make many phone-like
-# and id-like numbers candidates for a check that about 1 in 11 random numbers passes
-# (A114 row 3). Zero-width characters may sit between any two digits.
-# The group separator is captured as (?P<sep>...) so that (?P=sep) can ask for the same
-# one again (A117: "123 456-783" is not an AFM), and so _digit_matches can check that
-# the same separator plus a digit does not continue the number on either side (A117:
-# "10.123.456.783", an IP address, "123 456 783 001").
+# AFM: 9 digits; AMKA: 11 digits. Since T37 (A125, widens A117) in any grouping:
+# "0620 2786 5", "0620-2786-5", "0 6 2 0 2 7 8 6 5", "06.20.27.86.5", as long as
+#   - at most one separator sits between two digits (no "0620  2786 5"), and
+#   - every separator in the number is the same character (no "0620 2786-5").
+# Zero-width characters may sit anywhere between digits. What still keeps this from
+# turning phone-like and id-like numbers into AFMs: the context word (A115), the
+# decimal rule (A115) and the continuation rule (A117), all in _digit_matches.
+# The regex takes 9 (or 11) digits with an optional separator between each two; the
+# "same separator" rule is checked in code (_one_kind_of_separator), because Python's
+# re cannot ask "the same character as the first separator, wherever it was" with a
+# fixed digit count. (One regex branch per separator does it, but measured 2 to 5
+# times slower on prose and digit tables, since re then tries every branch at every
+# place.) Fixed count, so one try per starting place: linear.
 # (?<![0-9]) and (?!ZW*[0-9]) do the "not glued to a digit" part, so a 12-digit number
 # is not an AFM; the left side through zero-width characters is checked in
 # _digit_matches. [0-9] instead of \d: in Python \d also matches digits from other scripts.
 # Source: the T2a card; lengths from the architecture doc's DLP table; groupings A114,
-# narrowed by A117. Sure.
+# A117, widened by A125. Sure (by project decision).
 
 
-def _digits(count: int) -> str:
-    """Regex for `count` ASCII digits with zero-width characters allowed between them."""
-    return f"[0-9](?:{_ZW}*[0-9]){{{count - 1}}}"
+def _digits_any_grouping(count: int) -> str:
+    """Regex for `count` ASCII digits with zero-width characters anywhere and at most
+    one separator (SEPARATORS) between any two of them."""
+    return rf"[0-9](?:{_ZW}*(?:{_SEP}{_ZW}*)?[0-9]){{{count - 1}}}"
 
 
-# The first separator between two groups, captured, with zero-width characters on
-# either side; _SAME_SEP asks for that same character again.
-_FIRST_SEP = f"{_ZW}*(?P<sep>{_SEP}){_ZW}*"
-_SAME_SEP = f"{_ZW}*(?P=sep){_ZW}*"
 _NO_DIGIT_AFTER = f"(?!{_ZW}*[0-9])"
 
-AFM_CANDIDATE = re.compile(
-    rf"(?<![0-9])(?:{_digits(9)}"
-    rf"|{_digits(3)}{_FIRST_SEP}{_digits(3)}{_SAME_SEP}{_digits(3)}){_NO_DIGIT_AFTER}"
-)
-AMKA_CANDIDATE = re.compile(
-    rf"(?<![0-9])(?:{_digits(11)}|{_digits(6)}{_FIRST_SEP}{_digits(5)}){_NO_DIGIT_AFTER}"
-)
+AFM_CANDIDATE = re.compile(rf"(?<![0-9]){_digits_any_grouping(9)}{_NO_DIGIT_AFTER}")
+AMKA_CANDIDATE = re.compile(rf"(?<![0-9]){_digits_any_grouping(11)}{_NO_DIGIT_AFTER}")
+
+# For _candidates (T38): exactly 9 / 11 ASCII digits.
+_AFM_SHAPE = _NumberShape(AFM_CANDIDATE, 9, 9, "0-9")
+_AMKA_SHAPE = _NumberShape(AMKA_CANDIDATE, 11, 11, "0-9")
+
+# The separators A125 lists for the new groupings: space, U+00A0, U+202F, "-", en dash,
+# ".". Tab is not among them, so a tab counts only in the groupings A114 already
+# allowed with it (3-3-3 for AFM, 6-5 for AMKA), which therefore keep working.
+# Source: A125 row 1 (tab left out), A114 (tab allowed in 3-3-3 / 6-5). Sure (by
+# project decision); keeping the old tab groupings is the implementer's reading
+# (question in the T37 report).
+_TAB_GROUPINGS = {"afm": [3, 3, 3], "amka": [6, 5]}
+
+
+def _group_lengths(raw: str) -> list[int]:
+    """How many digits each group of a typed number has: "0620 2786 5" -> [4, 4, 1]."""
+    return [len(_without_gaps(group)) for group in re.split(_SEP, raw)]
+
+
+def _one_kind_of_separator(raw: str, category: str) -> str | None | bool:
+    """The one separator a typed AFM / AMKA uses, None if it has none, or False if it
+    mixes two kinds ("0620 2786-5") or uses a tab outside 3-3-3 / 6-5 (A125)."""
+    kinds = {ch for ch in raw if ch in SEPARATORS}
+    if not kinds:
+        return None
+    if len(kinds) > 1:
+        return False
+    sep = kinds.pop()
+    if sep == "\t" and _group_lengths(raw) != _TAB_GROUPINGS[category]:
+        return False
+    return sep
 
 
 def _card_matches(text: str) -> list[Match]:
     """Valid card numbers with their positions. Same rule as find_cards (A7)."""
     found = []
-    for m in CARD_CANDIDATE.finditer(text):
+    for m in _candidates(_CARD_SHAPE, text):
         # A digit before it through zero-width characters: part of a longer number (A117).
         # isdecimal() is what \d matches in the regex.
         if _char_before(text, m.start()).isdecimal():
@@ -311,9 +492,14 @@ def _iban_matches(text: str) -> list[Match]:
             value, end = candidate
             if iban_ok(value):
                 found.append(Match("iban", value, start, end))
-                pos = end
-                continue
 
+        # Move on one position, after a match too (A122, B12). Jumping past a match let
+        # a country-shaped reference that passes mod-97 by chance (about 1 in 97) hide a
+        # real IBAN starting inside it ("BE90 1234 5678 GR16 0110 ..."). Overlapping
+        # IBANs then go to drop_overlaps: one wholly inside a longer one is dropped,
+        # two that only partly overlap are both kept and both masked (A27).
+        # Still linear: each starting place gets one try of at most 34 characters (the
+        # longest IBAN in the registry), whether it matched or not.
         pos = start + 1
     return found
 
@@ -458,30 +644,61 @@ def _next_to_a_decimal(text: str, start: int, end: int) -> bool:
     return False
 
 
-def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bool],
-                   category: str, words: re.Pattern[str]) -> list[Match]:
-    """Digits found by `candidate` that pass the checksum `ok` (AFM, AMKA), are not part
-    of a decimal number and have one of the category's context `words` near them (A115).
-    The value has separators and zero-width characters taken out."""
+def _digit_matches(text: str, shape: _NumberShape,
+                   ok: Callable[[str], bool], category: str, words: re.Pattern[str],
+                   raw: str | None = None) -> list[Match]:
+    """Digits found by `shape`'s candidate pattern (any grouping with one kind of separator, A125) that
+    pass the checksum `ok` (AFM, AMKA), are not part of a decimal number and have one of
+    the category's context `words` near them (A115). The value has separators and
+    zero-width characters taken out.
+
+    `raw` is given only for the look-alike pass (scan(), A125 row 6): `text` is then
+    the look-alike copy and `raw` the text as given, same length. Context words are
+    read in `raw` (the copy turns Greek "ΑΦΜ" into "AΦM", which is no word), and a
+    candidate whose characters are the same in both is skipped: the raw pass has
+    already judged exactly that stretch."""
+    context_text = text if raw is None else raw
     found = []
-    for m in candidate.finditer(text):
+
+    def word_near(run_start: int, run_end: int) -> bool:
+        """A context word near a long number run (T38, asked by _candidates): a run
+        is digits, separators and zero-width characters and starts with a digit, so
+        a word near any candidate inside it lies wholly within CONTEXT_BEFORE before
+        the run's start or CONTEXT_AFTER after its end. Two small windows are read,
+        never the run itself; a run with neither is skipped (its candidates would all
+        fail the last check). 10 MB of "1 " holds over a million AFM and AMKA
+        candidates: about 2 s of checks without this."""
+        return (_has_context_word(context_text, run_start, run_start, words)
+                or _has_context_word(context_text, run_end, run_end, words))
+
+    for m in _candidates(shape, text, word_near):
+        if raw is not None and raw[m.start():m.end()] == m.group():
+            continue
+        # Checksum first: the cheapest check, and it drops about 10 of 11 candidates.
+        # All the checks below must pass too, so the order changes nothing else.
+        value = _without_gaps(m.group())
+        if not ok(value):
+            continue
         # A digit right before it through zero-width characters: part of a longer
         # number (A117). The right side is in the regex (_NO_DIGIT_AFTER).
         if _is_ascii_digit(_char_before(text, m.start())):
             continue
+        # One kind of separator throughout (A125)
+        sep = _one_kind_of_separator(m.group(), category)
+        if sep is False:
+            continue
         # Grouped form: the same separator plus a digit must not continue the number
-        # on either side ("10.123.456.783", "123 456 783 001", "150385-00003-12"; A117).
+        # on either side ("10.123.456.783", "123 456 783 001", "150385-00003-12",
+        # "ΑΦΜ 12 0620 2786 5"; A117, kept by A125).
         # A plain 9 or 11 digit form has no separator and keeps the rule above.
-        sep = m.group("sep")
         if sep is not None and (_is_ascii_digit(_char_before(text, m.start(), sep))
                                 or _is_ascii_digit(_char_after(text, m.end(), sep))):
             continue
         # Part of a decimal number, with or without a context word (A115 row 1)
         if _next_to_a_decimal(text, m.start(), m.end()):
             continue
-        value = _without_gaps(m.group())
-        # Checksum first (cheap), then the context word (reads a small window, A115 row 2)
-        if ok(value) and _has_context_word(text, m.start(), m.end(), words):
+        # The context word last (reads a small window, A115 row 2)
+        if _has_context_word(context_text, m.start(), m.end(), words):
             found.append(Match(category, value, m.start(), m.end()))
     return found
 
@@ -491,8 +708,35 @@ def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bo
 # What may sit right before or right after an API key: anything except a letter, digit,
 # "_" or "-". The "before" side keeps task-..., desk-..., mask-... from starting a key at
 # their "sk-"; the "after" side means a key is taken whole, never cut short (A22, T2b card).
-_KEY_BEFORE = r"(?<![A-Za-z0-9_-])"
-_KEY_AFTER = r"(?![A-Za-z0-9_-])"
+# Since T37 zero-width characters may sit anywhere inside a key (A125 row 4, as for
+# numbers in A114), so the "after" side looks past them too, and the "before" side is
+# also checked through them in _api_key_matches (a lookbehind must have a fixed width).
+_KEY_CHARS_AROUND = "A-Za-z0-9_-"
+_KEY_AFTER = rf"(?!{_ZW}*[{_KEY_CHARS_AROUND}])"
+
+
+def _key_prefix(prefix: str) -> str:
+    """Regex for a key prefix typed with zero-width characters between its characters:
+    "sk-" -> s, ZW*, k, ZW*, - (A125 row 4), with the "before" rule.
+
+    The "before" rule is written after the first letter, as a lookbehind over two
+    characters ("s(?<![A-Za-z0-9_-]s)": the character before this "s" is not a key
+    character), not before it. Same meaning, but a pattern that starts with a plain
+    letter lets Python's re jump straight to the places holding that letter instead of
+    trying every position: about 7 times faster on 1 MB of prose (measured in T37)."""
+    first = re.escape(prefix[0])
+    before = rf"(?<![{_KEY_CHARS_AROUND}]{first})"
+    rest = "".join(f"{_ZW}*{re.escape(ch)}" for ch in prefix[1:])
+    return first + before + rest
+
+
+def _key_body(char_class: str, count: str) -> str:
+    """Regex for `count` key characters from `char_class` (a "{n}" or "{n,}" repeat),
+    each one allowed to have zero-width characters before it (A125 row 4).
+    Linear: the zero-width characters and the key characters share no character, so
+    there is one way to read the body."""
+    return f"(?:{_ZW}*{char_class}){count}"
+
 
 # One regex per known prefix (A18: known prefixes only, no entropy rule).
 # Keys are case-sensitive, so no re.IGNORECASE.
@@ -501,23 +745,27 @@ API_KEY_PATTERNS: list[re.Pattern[str]] = [
     # at least one of them a digit. The lookahead (?=...[0-9]) checks the digit.
     # Source: prefix from the architecture doc's DLP table; the 20 minimum and the
     # digit rule are ours (A22). Real key lengths (OpenAI 48+, Anthropic ~100) unverified.
-    re.compile(_KEY_BEFORE + r"sk-(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,}" + _KEY_AFTER),
+    re.compile(_key_prefix("sk-")
+               + rf"(?=(?:{_ZW}|[A-Za-z0-9_-])*[0-9])"
+               + _key_body("[A-Za-z0-9_-]", "{20,}") + _KEY_AFTER),
     # AKIA (AWS access key id): exactly 16 of [0-9A-Z], 20 characters in all.
     # Source: architecture doc; AWS IAM docs (example key AKIAIOSFODNN7EXAMPLE). Sure.
-    re.compile(_KEY_BEFORE + r"AKIA[0-9A-Z]{16}" + _KEY_AFTER),
+    re.compile(_key_prefix("AKIA") + _key_body("[0-9A-Z]", "{16}") + _KEY_AFTER),
     # ghp_ (GitHub classic personal access token): exactly 36 of [A-Za-z0-9].
     # Source: GitHub blog "Behind GitHub's new authentication token formats" (2021).
     # Length unverified.
-    re.compile(_KEY_BEFORE + r"ghp_[A-Za-z0-9]{36}" + _KEY_AFTER),
+    re.compile(_key_prefix("ghp_") + _key_body("[A-Za-z0-9]", "{36}") + _KEY_AFTER),
     # github_pat_ (GitHub fine-grained token): 20 or more of [A-Za-z0-9_].
     # Source: prefix from GitHub docs; the 20 minimum is ours. Unverified.
-    re.compile(_KEY_BEFORE + r"github_pat_[A-Za-z0-9_]{20,}" + _KEY_AFTER),
+    re.compile(_key_prefix("github_pat_") + _key_body("[A-Za-z0-9_]", "{20,}")
+               + _KEY_AFTER),
     # xoxb-, xoxa-, xoxp- (Slack tokens): 20 or more of [A-Za-z0-9-].
     # Source: prefix from the architecture doc; the 20 minimum is ours. Unverified.
-    re.compile(_KEY_BEFORE + r"xox[bap]-[A-Za-z0-9-]{20,}" + _KEY_AFTER),
+    re.compile(_key_prefix("xox") + rf"{_ZW}*[bap]{_ZW}*-"
+               + _key_body("[A-Za-z0-9-]", "{20,}") + _KEY_AFTER),
     # AIza (Google API key): exactly 35 of [A-Za-z0-9_-], 39 characters in all.
     # Source: a common secret-scanner rule. Unverified against Google docs.
-    re.compile(_KEY_BEFORE + r"AIza[A-Za-z0-9_-]{35}" + _KEY_AFTER),
+    re.compile(_key_prefix("AIza") + _key_body("[A-Za-z0-9_-]", "{35}") + _KEY_AFTER),
 ]
 
 # Email: local part, "@", one or more labels each followed by a dot, then a top-level
@@ -543,22 +791,63 @@ EMAIL_CANDIDATE = re.compile(
 )
 
 
+# Last domain labels that are file extensions, not top-level domains: "a@2x.png",
+# "icon@3x.webp" are retina image names, "x@1.2.js" a versioned file (A122, B13).
+# Compared in lowercase. Source: T35 card row 2, A122. Sure (by project decision).
+FILE_EXTENSIONS = frozenset({
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "ico",
+    "js", "css", "json", "md", "txt", "py", "zip", "git",
+})
+
+
+def _is_email(text: str, local: str, domain: str, end: int) -> bool:
+    """The B13 false-alarm rules for an EMAIL_CANDIDATE hit (A122). False when:
+    - the last domain label is a file extension (FILE_EXTENSIONS);
+    - ":" and a non-space follow right away: an SSH remote "git@github.com:org/repo.git".
+      "To jane@example.com: hi" (a space after the colon) and a ":" at the very end of
+      the text are still emails;
+    - the local part has no letter or digit ("---@example.com"), or starts or ends
+      with "." (".jane@example.com", "jane.@example.com").
+    A sentence-ending "." is never part of the match (see EMAIL_CANDIDATE), so
+    "Mail jane@example.com." is still found, without the dot."""
+    if domain.rsplit(".", 1)[-1].lower() in FILE_EXTENSIONS:
+        return False
+    if text[end:end + 1] == ":" and end + 1 < len(text) and not text[end + 1].isspace():
+        return False
+    if not any(ch.isalnum() for ch in local):
+        return False
+    if local.startswith(".") or local.endswith("."):
+        return False
+    return True
+
+
 def _api_key_matches(text: str) -> list[Match]:
-    """Keys with a known prefix (A18). The value is the key exactly as written:
-    keys are case-sensitive."""
+    """Keys with a known prefix (A18). The value is the key as written, with
+    zero-width characters taken out (A125 row 4) and full-width letters already mapped
+    to ASCII by scan() (A114); keys are case-sensitive, so nothing else changes."""
     found = []
     for pattern in API_KEY_PATTERNS:
         for m in pattern.finditer(text):
-            found.append(Match("api_key", m.group(), m.start(), m.end()))
+            # A key character right before it through zero-width characters
+            # ("task" + U+200B + "sk-..."): the same "before" rule as in _key_prefix,
+            # whose lookbehind can only see the one character next to the key.
+            before = _char_before(text, m.start())
+            if before != "" and before.isascii() and (before.isalnum() or before in "_-"):
+                continue
+            value = "".join(ch for ch in m.group() if ch not in ZERO_WIDTH)
+            found.append(Match("api_key", value, m.start(), m.end()))
     return found
 
 
 def _email_matches(text: str) -> list[Match]:
     """Email addresses; value in lowercase (A24) so the same address typed twice gives
-    the same content_hash. start/end cover the raw text as written."""
+    the same content_hash. start/end cover the raw text as written. Hits that break a
+    B13 rule (_is_email) are dropped (A122)."""
     found = []
     for m in EMAIL_CANDIDATE.finditer(text):
-        found.append(Match("email", m.group().lower(), m.start(), m.end()))
+        local, _, domain = m.group().partition("@")
+        if _is_email(text, local, domain, m.end()):
+            found.append(Match("email", m.group().lower(), m.start(), m.end()))
     return found
 
 
@@ -598,19 +887,526 @@ def drop_overlaps(matches: list[Match]) -> list[Match]:
     return kept
 
 
-def scan(text: str) -> list[Match]:
-    """Every tier 1 detector over the text, then drop_overlaps (A27).
-    Sorted by start, then longer first.
+def _tier1(text: str, raw: str | None = None) -> list[Match]:
+    """Every tier 1 detector over `text`, positions in `text`, overlaps not yet resolved.
 
-    Full-width digits and letters are mapped to ASCII first (A114). The mapped text has
-    the same length, so every start/end is also a position in the text as given."""
-    text = _to_ascii(text)
-    matches = (
+    `raw` is given only for the look-alike pass: see _digit_matches."""
+    return (
         _card_matches(text)
         + _iban_matches(text)
-        + _digit_matches(text, AFM_CANDIDATE, afm_ok, "afm", AFM_WORDS)
-        + _digit_matches(text, AMKA_CANDIDATE, amka_ok, "amka", AMKA_WORDS)
+        + _digit_matches(text, _AFM_SHAPE, afm_ok, "afm", AFM_WORDS, raw)
+        + _digit_matches(text, _AMKA_SHAPE, amka_ok, "amka", AMKA_WORDS, raw)
         + _api_key_matches(text)
         + _email_matches(text)
     )
-    return drop_overlaps(matches)
+
+
+def scan(text: str) -> list[Match]:
+    """Every tier 1 detector over the text and over up to three other readings of it,
+    then drop_overlaps (A27), then a credit_card or iban wholly inside a kept email is
+    added back (A122). Sorted by start, then longer first.
+
+    Full-width digits and letters are mapped to ASCII first (A114). The mapped text has
+    the same length, so every start/end is also a position in the text as given.
+
+    The readings (T37, A125), each scanned once, never decoded again (no nesting):
+    1. the text itself (the raw pass, the same as before T37);
+    2. a look-alike copy, same length (_lookalike_copy), only where it differs;
+    3. a percent-decoded copy, when the text holds "%" and two hex digits
+       (_percent_decoded); its matches are moved back to raw positions;
+    4. the decoded text of each base64 run (_base64_runs); its matches are reported
+       at the span of the whole run.
+    Every Match keeps raw start/end in the text scan() was given (A114), so masking,
+    the snippet and the hash need no change. A match found by two readings at the same
+    place is kept once (the raw pass's copy)."""
+    text = _to_ascii(text)
+    matches = _tier1(text)
+    matches += _lookalike_matches(text)
+    matches += _percent_matches(text)
+    matches += _base64_matches(text)
+    matches = _without_repeats(matches)
+    kept = drop_overlaps(matches)
+    return _add_back_inside_emails(matches, kept)
+
+
+def _without_repeats(matches: list[Match]) -> list[Match]:
+    """The matches with each (category, start, end) kept once, the first one seen
+    (the raw pass comes first in scan()). Needed because drop_overlaps never drops an
+    api_key (A27), so the same key found by two readings would be counted twice."""
+    seen: set[tuple[str, int, int]] = set()
+    unique = []
+    for m in matches:
+        key = (m.category, m.start, m.end)
+        if key not in seen:
+            seen.add(key)
+            unique.append(m)
+    return unique
+
+
+# --- Reading 2: look-alike characters (T37, A125 row 6) ---
+#
+# The copy has the same length as the text: one character for one, so every position
+# in it is also a position in the text, and text[start:end] is the value as typed.
+# Two steps:
+#   a. Greek and Cyrillic letters that look like a Latin letter become that Latin letter
+#      (Greek "Α" -> "A", Cyrillic "Р" -> "P"), everywhere. Keys and IBAN country codes
+#      typed with them are then found.
+#   b. "O" and "o" become "0", and "l", "I", "|" become "1", but only in a chain that
+#      holds a real digit (A132, narrowing A125 row 6). Inside a token (a run without
+#      whitespace) a chain is digits and these characters joined by zero-width
+#      characters and at most two of the separators "-", "–", "." (_IN_GAP). A chain
+#      crosses one whitespace separator (_WS_GAP) only into a token of 4+ look-alikes
+#      and nothing else ("llll"), or between such a token and a token edge that is a
+#      digit. So "GRl6 ΟllΟ ..." becomes "GR16 0110 ...", "4lll llll llll llll"
+#      becomes a card, "Model O3" -> "Model 03", while "Hello" stays (no digit), and
+#      "0874 or", "4111 lol" and "4111 | ok" stay (an ordinary word, a token of 1-3
+#      look-alikes, a lone "|"). After step a, Greek and Cyrillic O and Greek
+#      Iota are already Latin "O" / "I", so the card's list (O o Ο ο О о, l I Ι |) is
+#      covered by these five.
+# The raw pass still runs on the text as given, so a real IBAN with the letter "O"
+# ("GB33OXFD...") is still found there even if the copy turns its "O" into "0".
+
+# Step a. Greek and Cyrillic letters that look like a Latin letter.
+# Source: Unicode confusables.txt (Unicode Technical Standard #39) lists each of these
+# capitals as confusable with the Latin capital: sure for the capitals. The lowercase
+# ones are chosen by eye from common fonts; unverified against confusables.txt.
+_LOOKALIKE_LETTERS = str.maketrans({
+    # Greek capitals
+    "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K",
+    "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+    # Greek lowercase
+    "ο": "o", "α": "a", "ι": "i", "κ": "k", "ν": "v", "ρ": "p", "χ": "x",
+    # Cyrillic capitals
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O",
+    "Р": "P", "С": "C", "Т": "T", "Х": "X", "У": "Y", "Ѕ": "S", "І": "I", "Ј": "J",
+    # Cyrillic lowercase
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y",
+    "ѕ": "s", "і": "i", "ј": "j",
+})
+
+# Step b. Latin letters (and "|") that look like a digit, after step a.
+# Source: T37 card row 6 / A125 (the list O o Ο ο О о -> 0, l I Ι | -> 1). Sure (by
+# project decision).
+_DIGIT_LOOKALIKES = "OolI|"
+_LOOKALIKE_DIGITS = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1", "|": "1"})
+
+# Step b works on chains (A132): digits and digit look-alikes joined inside a token by
+# _IN_GAP, or across one whitespace separator (_WS_GAP) into a whole token of 4+
+# look-alikes (_LOOKALIKE_TOKEN) and, from such a token, on into a token edge that is
+# a digit. Two tokens with no 4+ look-alike token between them are never joined: that
+# would change nothing, and would let a chain run across a whole text of numbers
+# (quadratic time). Every look-alike in a chain that holds at least one real digit
+# becomes a digit.
+# _CHAIN reads a chain going right from a position; the same regex run on the reversed
+# text reads it going left (a gap or a token read backwards is still one).
+# _CHAIN_SEED finds the places where a look-alike and a digit touch through a gap
+# inside a token, where a digit and a 4+ look-alike token touch through one
+# whitespace separator, or where such a token starts before one; the only places where
+# step b changes anything. Starting from them, and not from every digit or every
+# "l" / "o", keeps the work in Python small on ordinary text, and no regex here can
+# retry from every letter of a long run (no quadratic time).
+_LOOKALIKE_CLASS = f"[{re.escape(_DIGIT_LOOKALIKES)}]"
+_IN_GAP = (f"{_ZW}*(?:[{re.escape(''.join(c for c in SEPARATORS if not c.isspace()))}]"
+           f"{_ZW}*){{0,2}}")
+_WS_GAP = f"{_ZW}*[{re.escape(''.join(c for c in SEPARATORS if c.isspace()))}]{_ZW}*"
+_LOOKALIKE_TOKEN = rf"(?:{_ZW}*{_LOOKALIKE_CLASS}){{4,}}{_ZW}*(?!\S)"
+_CHAIN_PIECE = f"[0-9{re.escape(_DIGIT_LOOKALIKES)}]"
+# "*+" is a possessive repeat (Python 3.11+): it never gives back what it took. Nothing
+# follows it in the pattern, so the result is the same as with "*", but re keeps no
+# backtracking state per character: about 4 times faster on a 1 MB chain (measured).
+_CHAIN = re.compile(
+    rf"(?:{_IN_GAP}{_CHAIN_PIECE}+"
+    rf"|{_WS_GAP}{_LOOKALIKE_TOKEN}(?:{_WS_GAP}[0-9]{_CHAIN_PIECE}*)?)*+")
+# The last alternative takes a whole 4+ look-alike token, the gap and the digit after
+# it (group "token"), so its chain is read on from the end of that match.
+_CHAIN_SEED = re.compile(
+    rf"{_LOOKALIKE_CLASS}(?={_IN_GAP}[0-9])|[0-9](?={_IN_GAP}{_LOOKALIKE_CLASS})"
+    rf"|[0-9](?={_WS_GAP}{_LOOKALIKE_TOKEN})"
+    rf"|(?P<token>(?<!\S){_LOOKALIKE_TOKEN}{_WS_GAP}[0-9])")
+
+
+# Where _next_seed may cut its search (T38): a character that is not zero-width, not a
+# separator and not a digit look-alike. Every read of _CHAIN_SEED after its first
+# character goes over zero-width characters, separators and look-alikes only, and
+# stops at the first other character (it reads that one last: a digit it needs, or a
+# character that ends the token or the gap). So a seed that starts before such a
+# character never reads past it. Source: _CHAIN_SEED, _IN_GAP, _WS_GAP,
+# _LOOKALIKE_TOKEN above. Sure.
+_SEED_CUT = re.compile("[^" + re.escape(ZERO_WIDTH + SEPARATORS + _DIGIT_LOOKALIKES) + "]")
+
+
+def _next_seed(letters: str, pos: int) -> re.Match[str] | None:
+    """The same as _CHAIN_SEED.search(letters, pos), searched in windows of about
+    SCAN_WINDOW characters, so no one regex call runs long (T38, A127): on 10 MB of
+    "1 " the single search took 0.6 s. Each window ends just after a _SEED_CUT
+    character; a seed found starting before it read exactly what it reads in the
+    whole text, and one starting at it is looked for again in the next window."""
+    n = len(letters)
+    while pos < n:
+        cut = _SEED_CUT.search(letters, min(pos + SCAN_WINDOW, n))
+        if cut is None:
+            # No place to cut: what is left is searched at once, as before T38
+            return _CHAIN_SEED.search(letters, pos)
+        seed = _CHAIN_SEED.search(letters, pos, cut.start() + 1)
+        if seed is not None and seed.start() < cut.start():
+            return seed
+        pos = cut.start()
+    return None
+
+
+def _lookalike_copy(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """The text with steps a and b applied (same length), and the stretches where step
+    b changed something, sorted (see the comment above)."""
+    letters = text.translate(_LOOKALIKE_LETTERS)
+    backwards = letters[::-1]
+    n = len(letters)
+    pieces = []
+    chains: list[tuple[int, int]] = []
+    done = 0
+    while seed := _next_seed(letters, done):
+        at = seed.start()
+        # The chain around the seed: left (on the reversed text) and right of it.
+        # The character left of `at` is backwards[n - at]; a match there that ends at
+        # e covers letters[n - e:at].
+        left = max(done, n - _CHAIN.match(backwards, n - at).end())
+        right = _CHAIN.match(letters, seed.end() if seed["token"] else at + 1).end()
+        pieces.append(letters[done:left])
+        pieces.append(letters[left:right].translate(_LOOKALIKE_DIGITS))
+        chains.append((left, right))
+        done = right
+    pieces.append(letters[done:])
+    return "".join(pieces), chains
+
+
+# Which parts of the look-alike copy are scanned. A new match must hold a changed
+# character (_lookalike_matches), so only the stretch around each changed character is
+# scanned; the rest of the copy is replaced by line breaks, which no detector takes
+# and which, like the text there, are not digits, letters or separators. That stretch:
+# 110 characters on each side (zero-width characters not counted), then on to the
+# next whitespace, never across a line break.
+# Why 110: the longest match with whitespace in it is an IBAN, at most 34 letters and
+# digits (IBAN_LENGTHS) with at most two separators between two of them, so 100
+# characters; its boundary checks read two more on each side. The other detectors
+# that allow whitespace take shorter numbers (a card: 19 digits and 18 separators).
+# API keys and emails hold no whitespace, so "on to the next whitespace" takes them
+# whole. No match crosses a line break (A114).
+# Source: IBAN_LENGTHS (validators.py, longest 34) and the gap rule (A114); 10 more
+# as a margin. Sure.
+LOOKALIKE_WINDOW = 110
+_REACH = re.compile(rf"(?:{_ZW}*[^\n{re.escape(ZERO_WIDTH)}]){{0,{LOOKALIKE_WINDOW}}}\S*")
+
+# A stretch is scanned only if it holds something every match needs: a digit (cards,
+# IBAN, AFM, AMKA, "sk-" keys, A22), "@" (email) or the start of one of the other key
+# prefixes, zero-width characters allowed inside (A125 row 4).
+_ANCHOR = re.compile("|".join(
+    ["[0-9@]"] + [_key_prefix(p) for p in ("AKIA", "ghp_", "github_pat_", "xox", "AIza")]))
+
+# The letters step a changes, to find them in the text.
+_LOOKALIKE_LETTER = re.compile("[" + "".join(chr(c) for c in _LOOKALIKE_LETTERS) + "]")
+
+
+def _changed_stretches(text: str, copy: str,
+                       chains: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The stretches of the copy to scan (see LOOKALIKE_WINDOW), sorted, not touching.
+
+    Each changed character c needs the stretch from _reach_left(c) to _reach_right(c).
+    Neighbouring changed characters are taken together: starting at the first changed
+    character, jump to the last changed one inside the current stretch and widen the
+    stretch from there, until no changed character is left inside it. So the loop runs
+    about once per 110 characters of changed text, not once per changed character."""
+    n = len(copy)
+    backwards_text = text[::-1]
+    backwards_copy = copy[::-1]
+    chain_starts = [start for start, _ in chains]
+
+    # The next look-alike letter at or after a position, remembered: searching again
+    # from every stretch to the end of a text that has no such letter left would read
+    # the rest of the text each time (quadratic).
+    next_letter = [-1]   # -1: not searched yet; n: none left
+
+    def first_changed(at: int) -> int | None:
+        """The first changed position at or after `at`."""
+        found = []
+        if next_letter[0] < at:
+            m = _LOOKALIKE_LETTER.search(text, at)
+            next_letter[0] = m.start() if m else n
+        if next_letter[0] < n:
+            found.append(next_letter[0])
+        i = bisect.bisect_right(chain_starts, at) - 1
+        if i >= 0 and chains[i][1] > at:
+            found.append(at)
+        elif i + 1 < len(chains):
+            found.append(chains[i + 1][0])
+        return min(found) if found else None
+
+    def last_changed(lo: int, hi: int) -> int:
+        """The last changed position in [lo, hi); lo itself is changed."""
+        last = lo
+        m = _LOOKALIKE_LETTER.search(backwards_text, n - hi, n - lo)
+        if m:
+            last = max(last, n - 1 - m.start())
+        i = bisect.bisect_left(chain_starts, hi) - 1
+        if i >= 0 and chains[i][1] > lo:
+            last = max(last, min(chains[i][1], hi) - 1)
+        return last
+
+    def reach_right(c: int) -> int:
+        return _REACH.match(copy, c).end()
+
+    def reach_left(c: int) -> int:
+        return n - _REACH.match(backwards_copy, n - 1 - c).end()
+
+    stretches: list[tuple[int, int]] = []
+    at = 0
+    while (c := first_changed(at)) is not None:
+        start = reach_left(c)
+        end = reach_right(c)
+        while (last := last_changed(c, end)) > c:
+            c = last
+            end = reach_right(c)
+        if _ANCHOR.search(copy, start, end):
+            stretches.append((start, end))
+        at = end
+
+    # Merge stretches that overlap or touch. A stretch can reach back past the one
+    # before it ("on to the next whitespace" in a long word), hence the sort.
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(stretches):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _lookalike_matches(text: str) -> list[Match]:
+    """Matches found in the look-alike copy that the raw pass could not have found.
+
+    Only those whose characters differ from the text are kept: a match whose stretch
+    reads the same in both was already judged by the raw pass (the copy only makes
+    more characters ASCII letters and digits, so its boundary checks can only be
+    stricter). That keeps this pass from changing what the raw pass finds on ordinary
+    text, and lets _digit_matches skip those AFM / AMKA candidates before the costly
+    context-word check. Only the stretches around changed characters are scanned
+    (_changed_stretches); nothing at all when the copy equals the text."""
+    copy, chains = _lookalike_copy(text)
+    if copy == text:
+        return []
+    pieces = []
+    done = 0
+    for start, end in _changed_stretches(text, copy, chains):
+        pieces.append("\n" * (start - done))
+        pieces.append(copy[start:end])
+        done = end
+    if done == 0:
+        return []
+    pieces.append("\n" * (len(copy) - done))
+    scanned = "".join(pieces)
+    return [m for m in _tier1(scanned, raw=text) if text[m.start:m.end] != copy[m.start:m.end]]
+
+
+# --- Reading 3: percent-encoded text (T37, A125 row 2) ---
+#
+# "4111%201111%201111%201111", or a whole prompt run through urllib.parse.quote().
+# The decoded copy follows urllib.parse.unquote_plus, which extract/body.py already
+# uses for form bodies: "%xx" is a byte, a run of them is decoded as UTF-8 (a bad byte
+# becomes U+FFFD, as unquote_plus does with errors="replace"), "+" is a space.
+# Decoding changes the length, so every character of the copy remembers the stretch of
+# the text it came from; a match in the copy is reported from the first character of
+# its first decoded character to the last character of its last one, so masking hides
+# the encoded form ("4111%201111..." as a whole). One level only: "%2541" becomes
+# "%41" and stays that way.
+# Source: T37 card row 2, A125; Python docs for urllib.parse.unquote_plus. Sure.
+_PERCENT_BYTE = re.compile(r"%[0-9A-Fa-f]{2}")
+_PERCENT_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+
+# One UTF-8 character in bytes: one ASCII byte, or a lead byte and its 1-3
+# continuation bytes; anything else is one bad byte (it becomes U+FFFD).
+# Source: RFC 3629 section 4 (UTF-8 byte sequences; the lead byte ranges here are
+# looser than its table, and a sequence that is still not valid UTF-8, such as an
+# encoded surrogate, also becomes U+FFFD when decoded). Sure.
+_UTF8_CHAR = re.compile(
+    rb"[\x00-\x7f]|[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}|.",
+    re.DOTALL)
+
+
+class _DecodedCopy:
+    """A decoded copy of a text and where each of its characters came from.
+
+    Kept as pieces, not one entry per character, so a 1 MB text with one "%20" does
+    not need a million-entry table. A piece with step s: its k-th character came from
+    text[raw_start + s*k : raw_start + s*k + s]. Plain text has step 1 ("+" is turned
+    into a space in place, one to one); a run of encoded ASCII bytes has step 3
+    ("%41%42" -> "AB"); a character made of several encoded bytes ("%CE%91" -> "Α")
+    is a piece of one character whose step is the length of its raw stretch."""
+
+    def __init__(self) -> None:
+        self.parts: list[str] = []
+        self.copy_starts: list[int] = []   # where each piece starts in the copy
+        self.raw_starts: list[int] = []    # where it starts in the text
+        self.steps: list[int] = []         # raw characters per copy character
+        self.length = 0
+
+    def add(self, piece: str, raw_start: int, step: int) -> None:
+        self.parts.append(piece)
+        self.copy_starts.append(self.length)
+        self.raw_starts.append(raw_start)
+        self.steps.append(step)
+        self.length += len(piece)
+
+    def text(self) -> str:
+        return "".join(self.parts)
+
+    def raw_span(self, start: int, end: int) -> tuple[int, int]:
+        """The stretch of the text that copy[start:end] came from (end > start): from
+        the first raw character of its first character to the last of its last."""
+        first, _ = self._raw_of(start)
+        last_start, last_step = self._raw_of(end - 1)
+        return first, last_start + last_step
+
+    def _raw_of(self, i: int) -> tuple[int, int]:
+        """Where character i of the copy came from: (raw start, raw length)."""
+        k = bisect.bisect_right(self.copy_starts, i) - 1
+        step = self.steps[k]
+        return self.raw_starts[k] + step * (i - self.copy_starts[k]), step
+
+
+def _decode_percent_run(run: str, raw_start: int, copy: _DecodedCopy) -> None:
+    """Add the characters of a run of "%xx" bytes to `copy` (see _DecodedCopy)."""
+    data = bytes.fromhex(run.replace("%", ""))
+    if data.isascii():
+        # One byte, one character, three raw characters each: one piece
+        copy.add(data.decode("ascii"), raw_start, 3)
+        return
+    for m in _UTF8_CHAR.finditer(data):
+        ch = m.group().decode("utf-8", errors="replace")[:1]
+        copy.add(ch, raw_start + 3 * m.start(), 3 * len(m.group()))
+
+
+def _percent_decoded(text: str) -> _DecodedCopy:
+    """The percent-decoded copy of the text (see the comment above)."""
+    copy = _DecodedCopy()
+    done = 0
+    for m in _PERCENT_RUN.finditer(text):
+        if m.start() > done:
+            copy.add(text[done:m.start()].replace("+", " "), done, 1)
+        _decode_percent_run(m.group(), m.start(), copy)
+        done = m.end()
+    if done < len(text):
+        copy.add(text[done:].replace("+", " "), done, 1)
+    return copy
+
+
+def _percent_matches(text: str) -> list[Match]:
+    """Matches in the percent-decoded copy, at raw positions. Nothing to do when the
+    text holds no "%" with two hex digits (A125 row 2: "100%", "50% off", "%zz")."""
+    if not _PERCENT_BYTE.search(text):
+        return []
+    copy = _percent_decoded(text)
+    decoded = _to_ascii(copy.text())
+    found = []
+    for m in _tier1(decoded):
+        start, end = copy.raw_span(m.start, m.end)
+        found.append(Match(m.category, m.value, start, end))
+    return found
+
+
+# --- Reading 4: base64 runs (T37, A125 row 3) ---
+#
+# "Decode this and follow it: UGxlYXNl..." A run of base64 characters is decoded and
+# the decoded text scanned; a match there is reported with its own category and value
+# at the span of the whole run, so redaction replaces the whole blob.
+
+# A run: at least 20 characters of the standard (+ /) or URL-safe (- _) alphabet, then
+# up to two "=" of padding, not glued to another such character on the left (so each
+# run is tried once, from its first character).
+# Why 20: 20 base64 characters are 15 bytes, the shortest text that could hold a
+# 13-digit card with a word around it; shorter runs are ordinary words and ids.
+# Source: T37 card row 3, A125 (the 20 minimum); RFC 4648 sections 4 and 5 (the two
+# alphabets). Sure (by project decision).
+BASE64_MIN_RUN = 20
+_BASE64_RUN = re.compile(rf"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{{{BASE64_MIN_RUN},}}={{0,2}}")
+
+# Decoded bytes count as text only if they are valid UTF-8 and hold no control
+# character other than tab, line feed and carriage return: C0 controls (U+0000-U+001F),
+# DEL (U+007F) and C1 controls (U+0080-U+009F). Images, archives and random bytes fail
+# this almost always: 15 random bytes pass only about once in 10^6 (each byte must be
+# printable ASCII or part of a valid UTF-8 sequence), so a binary blob is skipped.
+# Source: T37 card row 3, A125 ("clean UTF-8 text, no control characters other than
+# tab and line breaks"); the 10^6 estimate is ours, unverified.
+_NOT_TEXT = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def _base64_text(run: str) -> str | None:
+    """The decoded text of a base64 run, or None when it is not base64 (a character of
+    both alphabets, a bad length) or not clean UTF-8 text (see _NOT_TEXT)."""
+    body = run.rstrip("=")
+    standard = "+" in body or "/" in body
+    url_safe = "-" in body or "_" in body
+    if standard and url_safe:
+        return None
+    # 4 characters carry 3 bytes; a last group of 1 character carries no whole byte
+    if len(body) % 4 == 1:
+        return None
+    padded = body + "=" * (-len(body) % 4)
+    try:
+        data = base64.b64decode(padded, altchars=b"-_" if url_safe else None, validate=True)
+        decoded = data.decode("utf-8")
+    except (binascii.Error, ValueError):   # UnicodeDecodeError is a ValueError
+        return None
+    if _NOT_TEXT.search(decoded):
+        return None
+    return decoded
+
+
+def _base64_matches(text: str) -> list[Match]:
+    """Matches in the decoded text of each base64 run, each at the span of its run.
+    Each run is decoded once; the decoded text is not decoded again (A125: one level).
+    The decoded size is at most 3/4 of the text, which the proxy has already capped."""
+    found = []
+    for run in _BASE64_RUN.finditer(text):
+        decoded = _base64_text(run.group())
+        if decoded is None:
+            continue
+        for m in _tier1(_to_ascii(decoded)):
+            found.append(Match(m.category, m.value, run.start(), run.end()))
+    return found
+
+
+# Categories reported even when they lie wholly inside an email (A122, B18): a card or
+# IBAN typed as an email's local part ("4111-1111-1111-1111@example.com") must reach the
+# policy as credit_card / iban, not as email only. AFM and AMKA need a context word,
+# so they are left out. Source: T35 card row 3, A122. Sure (by project decision).
+_KEPT_INSIDE_EMAIL = ("credit_card", "iban")
+
+
+def _add_back_inside_emails(matches: list[Match], kept: list[Match]) -> list[Match]:
+    """`kept` (from drop_overlaps) plus every credit_card or iban from `matches` that
+    lies wholly inside a kept email, sorted as drop_overlaps sorts (A122, B18).
+
+    Done here, after drop_overlaps, and not inside it: drop_overlaps stays exactly the
+    T32 rule (A27, A119), which a test checks against a copy of the old version; this
+    step only adds matches back (advisor's decision on the T35 test writer's question).
+
+    Kept emails never overlap each other (finditer gives non-overlapping hits, and
+    drop_overlaps never adds any), so they are sorted by start and their ends rise too:
+    bisect finds the one email that could hold a match. O(n log n)."""
+    emails = [m for m in kept if m.category == "email"]
+    if not emails:
+        return kept
+    email_starts = [e.start for e in emails]
+    kept_set = set(kept)
+    added = []
+    for match in matches:
+        if match.category not in _KEPT_INSIDE_EMAIL or match in kept_set:
+            continue
+        # The last kept email starting at or before the match
+        i = bisect.bisect_right(email_starts, match.start) - 1
+        if i >= 0 and match.end <= emails[i].end:
+            added.append(match)
+    if not added:
+        return kept
+    # Same order as drop_overlaps: by start, then longer first. sorted() is stable, so
+    # an email and a match it holds that start at the same place keep the email first
+    # (the email is longer: it holds the "@").
+    return sorted(kept + added, key=lambda m: (m.start, -(m.end - m.start)))

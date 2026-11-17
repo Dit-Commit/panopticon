@@ -11,7 +11,9 @@ What `install` does on Linux:
    `mode` to `auto` (URL first, so the mode never points at an old URL).
 2. The CA is added to the user's NSS database `~/.pki/nssdb`, which Chrome and
    Chromium on Linux use, under the nickname "Panopticon" (trust `C,,`: a CA
-   trusted for TLS servers). If the database doesn't exist it is created empty.
+   trusted for TLS servers). If the database file `cert9.db` doesn't exist it is
+   created empty first (T39): a folder alone isn't a database, e.g. after an
+   earlier `certutil -N` failed.
 
 Only GNOME (A56): KDE and other desktops keep their proxy settings elsewhere.
 Not here: the system-wide CA store (needs root) and Firefox's own store.
@@ -72,6 +74,13 @@ def _nss_db(home: Path) -> Path:
     return home / ".pki" / "nssdb"
 
 
+# The file that marks an initialised NSS database in the "sql:" (SQLite) format:
+# cert9.db (with key4.db and pkcs11.txt); the old "dbm:" format used cert8.db.
+# Source: the NSS certutil(1) manual's description of the sql: database files,
+# cited from memory. Unverified until run on Linux (A56).
+NSS_DB_FILE = "cert9.db"
+
+
 def _certutil_problem(code: int, step: str) -> str:
     return CERTUTIL_MISSING if code == NOT_FOUND else f"certutil {step} failed for the NSS store"
 
@@ -106,12 +115,16 @@ def trust_ca(run: Runner, state: dict[str, Any], ca_cert: Path, home: Path) -> l
     """Add the CA to ~/.pki/nssdb as "Panopticon", creating the database if needed."""
     db = _nss_db(home)
     db_arg = f"sql:{db}"  # "sql:" = the SQLite format Chrome uses (architecture doc)
-    if not db.exists():
+    # Check the database file, not the folder (T39, B40): if an earlier -N failed,
+    # the folder exists but is empty, and -A against it would fail.
+    if not (db / NSS_DB_FILE).exists():
         # certutil does not create the folder itself (Chromium's Linux cert docs do
         # `mkdir -p` first). Unverified until run on Linux.
         db.mkdir(mode=0o700, parents=True, exist_ok=True)
         code, _ = run(["certutil", "-d", db_arg, "-N", "--empty-password"])
         if code != 0:
+            # Stop before -A; cert9.db is still missing, so the next install
+            # tries -N again.
             return [_certutil_problem(code, "-N")]
     code, _ = run(["certutil", "-d", db_arg, "-A", "-t", "C,,", "-n", NSS_NICKNAME,
                    "-i", str(ca_cert)])

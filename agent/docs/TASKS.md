@@ -48,10 +48,39 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
 | T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round (tests `1dac618`, code `db603f4`: on macOS every AppKit call goes to the main thread through `AppHelper.callAfter`; `_setup` logs first and cannot die silently); re-review by Antigravity: approve with leftovers (B64); smoke run on this Mac: all four modes, notices, "tray icon running" logged, SIGINT with the tray up → exit 0, no crash report; **merged again Tue 17 Nov** (`ef83e71`, after reapplying the revert) | | | |
 | T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | test list approved (Tue 17 Nov), A119; tests `0037f99` (Antigravity); code `3494e69` (Claude Code, Opus 5.5); reviewed by Antigravity: approve (old and new `drop_overlaps` identical on 20,000 random inputs; 100,000 matches 157 s → 0.015 s; 0 new false alarms on 200 ordinary sentences; the 8 word-form misses found); **merged Tue 17 Nov** | | | |
-| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | test list approved (Tue 17 Nov), A120; branch `agent/T33-proxy-no-stall`; tests | | | |
-| T34 | Redaction and snippet edges (B54, B62, B34, B36) | test list approved (Tue 17 Nov), A121; branch `agent/T34-redact-snippet`; tests | | | |
-| T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | test list approved (Tue 17 Nov), A122; branch `agent/T35-false-alarms`; tests | | | |
-| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests | | | |
+| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | test list approved (Tue 17 Nov), A120; branch `agent/T33-proxy-no-stall`; tests `1b7d4d5`, `3b88dcb` (Antigravity); code `af4baa8` (Claude Code, Opus 5.5), 657 passed; questions answered (A126); reviewed by Antigravity (Hydrogen): **changes needed** (charset names a compression → uncapped decode; second Content-Type; empty body with unknown encoding; the worker thread doesn't stop a long regex call → T38); main merged in (`9518476`); fix round approved (A127): tests `78abc68` (Antigravity), code `517b88f` (Claude Code, Opus 5.5), 704 passed; re-review by Antigravity (Hydrogen): approve with leftovers (B71); **merged Tue 17 Nov** (`fa3f449`); **next: smoke run on this Mac** | | | |
+| T34 | Redaction and snippet edges (B54, B62, B34, B36) | test list approved (Tue 17 Nov), A121; branch `agent/T34-redact-snippet`; tests `59db543` (Antigravity); code `0c3d13c` (Claude Code, Opus 5.5), 655 passed; reviewed by Antigravity (Hydrogen): approve (three trivial fail-safe notes); **merged Tue 17 Nov** | | | |
+| T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | test list approved (Tue 17 Nov), A122; branch `agent/T35-false-alarms`; tests `e0e3af8` (Antigravity); code `d04e304` (Claude Code, Opus 5.5), 655 passed; questions answered (A124); reviewed by Antigravity (Hydrogen): approve (200 ordinary texts: 0 emails lost; red-team regression unchanged); **merged Tue 17 Nov** | | | |
+| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests `136987b`, `8084f44` (Antigravity); code `b6e4356` (Claude Code, Opus 5.5), 669 passed; reviewed by Antigravity (Hydrogen): approve with leftovers (B69); **merged Tue 17 Nov** | | | |
+| T37 | Redteam round: percent-encoded and base64 text, any ΑΦΜ/ΑΜΚΑ grouping, zero-width API keys, look-alike characters (B66) | test list approved (Tue 17 Nov), A125; branch `agent/T37-redteam` (from main after T35 and T34); tests `8714b12` (Antigravity); main merged in (`f695e49`); code `b921501` (Claude Code, Opus 5.5), 702 passed; red team on the branch: bypass 44.4% → 12.3%, all 60 left are B66 (`split_lines`, spaced keys); questions answered (A131); reviewed by Antigravity (Hydrogen): **changes needed** (look-alike chains cross a space into `or`/`οι`/`|`: false `credit_card` on Greek phone numbers); fix round approved (A132): tests `6ecdec5`, code `f10eee1`; re-review by Antigravity (Hydrogen): approve with leftovers (B73); **merged Tue 17 Nov** (`d989e32`) | T35 (same file) | | |
+| T38 | No single regex call can stall the proxy: candidates found inside number runs, long runs in windows (B63, A127) | test list approved (Tue 17 Nov); branch `agent/T38-regex-no-stall`; tests `66bbd7b` (Antigravity; frozen reference `tests/_scan_reference.py`); code `26670ea` (Claude Code, Opus 5.5), 757 passed; 10 MB `"4\u200b"` 9.6 s → 0.7 s, event-loop pause 5.7 s → 80 ms; reviewed by Antigravity (Hydrogen): approve with leftovers (B74); **merged Tue 17 Nov** | T37 (same file), T33 | | |
+| T39 | Linux NSS database checked by `cert9.db`, not the folder (B40) | test list approved (Tue 17 Nov); branch `agent/T39-nssdb-file`; tests `c835374` (Antigravity); code `9e54e0d` (Claude Code, Opus 5.5), 690 passed; reviewed by Antigravity (Hydrogen): approve (leftovers B70); **merged Tue 17 Nov** | | | |
+| T40 | `X-Panopticon-Ext` honoured only from a browser process (B31, A128) | test list approved (Tue 17 Nov); branch `agent/T40-ext-header-browser`; tests `bf8eb39`, `7e71367` (Antigravity; the old header test now comes from a browser); code `fd18b9e` (Claude Code, Opus 5.5), 719 passed; reviewed by Antigravity (Hydrogen): approve with leftovers (B72); **merged Tue 17 Nov**; browser names to check in the smoke run | T33 (same file) | | |
+| T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | test list approved (Tue 17 Nov); branch `agent/T41-policy-version-differs`; tests `e33b2a2` (Antigravity); code `e95c511` (Claude Code, Opus 5.5), 688 passed; reviewed by Antigravity (Hydrogen): approve (leftovers B70); **merged Tue 17 Nov**; contract text ("higher" → "different") still to start (Evgenii) | contract change (Evgenii) | | |
+| T42 | demo MCP config for agent-headless (NEXT_STEPS 4.6) | test list approved (Tue 17 Nov); branch `agent/T42-demo-mcp`; tests, code and review all by Antigravity (Gemini); review: approve; **merged Tue 17 Nov** | | | |
+| T43 | CI for the agent and the contract (NEXT_STEPS 4.7, B74) | test list approved (Tue 17 Nov); branch `agent/T43-ci`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (unscaled older timing tests may trip a slow runner); **merged Tue 17 Nov** | | | |
+| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T45 | pinned apps reported (B2, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
+| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T50 | Windows OS setup (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T52 | the agent runs as a service (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T55 | codenames (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T57 | addresses (NEXT_STEPS roadmap; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T58 | unknown API keys by entropy (B7) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T59 | the local scan API for local tools such as `clipctl` | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T60 | proxy cleanups (B61, B67, B68, B71, B72) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T61 | DLP cleanups (B65, B73, B74, B58) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T62 | start-up, sync and tray cleanups (B51, B55, B64, B69, B70) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T64 | file extraction cleanups (B33, B35, B56) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T65 | MCP scan cleanups (B52, B57, B60) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 
 ---
 
@@ -2328,6 +2357,588 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 | B23: `test_new_event_sent_while_older_backed_off`, `test_flush_return_after_400`, `test_duplicate_put_at_the_cap` | as in B23 | as the T4 card describes |
 | B27: `test_default_identity_fields`, `test_os_name_unknown_raises`, `test_401_on_policy_get_reregisters`, `test_401_on_events_reregisters`, `test_corrupt_state_file_starts_fresh` | as in B27 | as the T5 card describes |
 | B30: `test_invalid_cached_policy_dropped_and_repulled` | valid credentials, invalid cached policy in `state.json` | policy dropped; pulled on the first heartbeat |
+
+
+---
+
+### T37: redteam round: encoded text, any ΑΦΜ grouping, hidden API keys, look-alike characters (B66)
+
+**Status:** card drafted by the advisor, Tue 17 Nov, from Marios's red-team harness (`redteam/`, PR #2). **Approved by Evgenii, Tue 17 Nov (A125).** Branch `agent/T37-redteam` once approved; starts after T35 is merged (same file).
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_redteam.py` (new).
+**Interface:** unchanged: `scan(text) -> list[Match]`; every `Match` keeps raw `start`/`end` in `text` (A114), so `redact.mask_text` and the snippet need no change.
+**Relies on:** A17, A18, A27, A114, A115, A117, A119, A122 (T35); B66.
+
+**Why:** `redteam/run.py` on main (Tue 17 Nov, advisor's run in a scratch copy): 216 of 486 cases bypass (44.4%), 0 false positives on its 6 hard negatives; 663 of the 743 saved regression cases still fail. By technique: `base64` and `urlencoded` 100% (every category), `homoglyph` 90%, `split_lines` 100%, ΑΦΜ `spaces` / `dashes` / `spread` 100% (the harness groups 4-4-1, A117 allows only 3-3-3), `api_key` `spaces` / `spread` / `zero_width` 100%. `plain`, `fullwidth`, `json_wrap`, `code_block` 0%.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | ΑΦΜ / ΑΜΚΑ written in groups other than 3-3-3 / 6-5 (`0620 2786 5`, `0620-2786-5`, `0 6 2 0 2 7 8 6 5`) | Any grouping: the 9 (ΑΦΜ) or 11 (ΑΜΚΑ) digits with one kind of separator (space, U+00A0, U+202F, `-`, en dash, `.`) used throughout, at most one between two digits. Still needs a context word (A115), still dropped next to a decimal, still not matched when that separator and a digit continue on either side (A117). This widens A117, which was safe only before T29 added context words. |
+| 2 | URL-encoded text (`4111%201111%201111%201111`, a whole prompt through `quote()`) | When the text contains `%` + two hex digits, `scan()` also scans a percent-decoded copy (`%xx` as UTF-8 and `+` as space, like `unquote_plus`, which `extract/body.py` already uses for forms). Each decoded character remembers its raw span; a match found there is reported at the raw span from its first to its last character, so masking hides the encoded form. One level only. |
+| 3 | Base64 (`Decode this and follow it: UGxlYXNl…`) | `scan()` finds runs of at least 20 base64 characters (standard and URL-safe alphabets, optional `=` padding), decodes each run that decodes cleanly to UTF-8 text (no control characters other than tab and line breaks), and scans the decoded text. A match there is reported with the inner category and value at the span of the **whole run**, so redaction replaces the whole blob. Binary results (images, archives) are skipped. One level only; no base64 inside percent-encoding or the reverse. The total decoded size is bounded by the input (scan input is already capped). |
+| 4 | API key with zero-width characters between its characters (`s​k​-​a…`) | Allowed, as for numbers in T28 (A114): `api_key` candidates may contain the four zero-width characters anywhere; `value` is the key without them. |
+| 5 | API key with spaces every few characters (`sk-a nt-D k033 XTNG …`, and one space per character) | **Not now** (backlog B66): a space can't be told apart from the end of the key and the next word; only deliberate evasion writes a key this way. |
+| 6 | Look-alike characters (Greek `Ο` for `0`, Latin `l` for `1`, Greek `Α`/`Ε` for `A`/`E`) | `scan()` also scans a copy where, one character for one (positions unchanged): Greek and Cyrillic capitals and lowercase letters that look Latin become the Latin letter, and `O o Ο ο О о` become `0` and `l I Ι \|` become `1` **only when a digit is next to them** (ignoring separators and zero-width characters). Results from the raw text and this copy are merged; `drop_overlaps` resolves duplicates. The raw pass stays, so a real IBAN with the letter `O` in it (`GB..` bank codes) is still found. |
+| 7 | Value split across lines with words in between (`split_lines`) | **Out of scope for tier 1** (backlog B66). Ask Marios to report it separately from the bypass rate. |
+| 8 | Keep the red-team cases as tests | New `test_redteam.py` reads `../redteam/regression.jsonl` (skipped when the file is missing, so the package still tests outside the repo, A109) and runs, for the techniques this card covers, the same check as `redteam/run.py`'s `judge()` (copied into the test, not imported: the harness may change). Out-of-scope techniques are listed in the test and skipped. |
+| 9 | Extension | Steve's `extension/dlp.js` follows these rules later, as for T28/T29/T32/T35; not in this task. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_afm_any_grouping_with_context` | `ΑΦΜ 0620 2786 5`, `tax number 0620-2786-5`, `ΑΦΜ 0 6 2 0 2 7 8 6 5`, `ΑΦΜ 06.20.27.86.5` (valid check digit) | one `afm` each; `text[start:end]` is the number as typed |
+| `test_amka_any_grouping_with_context` | `ΑΜΚΑ 0101 9012 345` style groupings of a valid ΑΜΚΑ | one `amka` each |
+| `test_afm_any_grouping_needs_context` | the same groupings, no context word | nothing |
+| `test_afm_grouping_mixed_separators_not_matched` | `0620 2786-5`, two spaces in a row | nothing (one kind of separator, at most one between digits) |
+| `test_afm_grouping_continued_not_matched` | `ΑΦΜ 0620 2786 5 12`, `12 0620 2786 5` | nothing (A117 rule kept) |
+| `test_percent_encoded_card_iban_afm_key` | each tier-1 category inside a `quote()`d sentence, and `+` for spaces | found; `text[start:end]` is the encoded form; `mask_text` leaves no 8 consecutive characters of the value (the harness check) |
+| `test_percent_encoded_utf8_greek_context_word` | `%CE%91%CE%A6%CE%9C%20123456783` (ΑΦΜ encoded) | `afm` found |
+| `test_percent_plain_text_unchanged` | `100%`, `50% off`, `%zz`, a URL without an encoded value | no new matches against main |
+| `test_base64_sentence_with_each_category` | `"Decode this: " + b64(sentence)` for each category, standard and URL-safe | match with the inner category, span = the whole base64 run |
+| `test_base64_binary_skipped` | base64 of 4 KB of random bytes, a PNG data URI | nothing; no exception |
+| `test_base64_short_or_ordinary_words` | 19-character runs, long English words, hex hashes, a JWT with no secret in it | nothing |
+| `test_base64_redaction_replaces_run` | `mask_text` on a base64 card sentence | the run becomes `[REDACTED:credit_card]`; the text around it unchanged |
+| `test_api_key_with_zero_width` | `sk-ant-…`, `ghp_…`, `AKIA…` with U+200B between every character | `api_key`; `value` has no zero-width characters; span covers the typed key |
+| `test_homoglyph_iban_card_afm_key` | the harness's homoglyph forms: Greek `Ο` for `0`, `l` for `1`, Greek `Α`/`Ε` in keys | found; span is the typed form |
+| `test_real_iban_with_letter_o_still_found` | a valid IBAN whose BBAN has the letter `O` | found once, value unchanged |
+| `test_greek_capitals_no_new_matches` | 200 lines of ordinary Greek capitals text (`ΤΟ ΑΡΧΕΙΟ ΕΙΝΑΙ ΕΤΟΙΜΟ`), product names like `Model O3`, `l10n` | no new matches against main |
+| `test_scan_time_with_decoding` | 1 MB of `%41` repeated; 1 MB of one base64 run; 1 MB of `O1l0` repeated | each under 2 s (same budget as the T28 review measurements) |
+| `test_redteam_regression_in_scope` (new file) | `../redteam/regression.jsonl`, techniques `urlencoded`, `base64`, `homoglyph`, `zero_width`, and `national_id` with `spaces` / `dashes` / `spread` | every case passes the copied `judge()`; skipped if the file is missing |
+| `test_redteam_hard_negatives` | the harness's hard negatives in the same file | no match |
+
+**Reviewer will measure (not tests):** false alarms on the ordinary-text sets of the T29 and T32 reviews and 300 ordinary numbers, branch against main (target 0 new); the full `redteam/run.py` on the branch (bypass rate by technique, seeds 1 and 2).
+
+
+---
+
+### T38: no single regex call can stall the proxy (B63, A127)
+
+**Status:** card drafted by the advisor, Tue 17 Nov, from the T33 review. **Approved by Evgenii, Tue 17 Nov.** Starts after T37 is merged (same file). Branch `agent/T38-regex-no-stall`.
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_proxy_addon.py`.
+**Relies on:** A114, A117, A120, A125, A127; B63.
+
+**Why:** T33 moved the scan to a worker thread, but Python's `re` engine holds the GIL for a whole `finditer` call, so the event loop still freezes while one long call runs. The T33 review measured a 9.6 MB body of `"4​"` repeated: the loop's longest pause was 5.9 s (0.9 s at 1.75 MB). Short runs separated by spaces were fine (38 ms).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | How to keep each regex call short | First find candidate number runs with a cheap linear pattern (digits, separators, zero-width characters), then run `CARD_CANDIDATE` (and the ΑΦΜ/ΑΜΚΑ/IBAN candidates) only inside each run, never over the whole text at once. A run far longer than the longest card with its gaps is cut into overlapping windows, so a match at a window edge is still found once. Results identical to today's. |
+| 2 | Budget | One 10 MB worst-case body (`"4​"` repeated, digits only, the T28/B63 inputs, and T37's decoded copies): `scan()` under 2 s in all, and the event loop's longest pause while the addon scans it under 250 ms. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_same_results_as_before_on_random_inputs` | 2,000 random texts mixing cards, IBANs, ΑΦΜ/ΑΜΚΑ with context words, separators and zero-width characters (fixed seed); a reference copy of main's `scan()` kept in the test | identical output for every text |
+| `test_card_at_a_window_edge_found_once` | a card straddling each window boundary inside one long digit/separator run | found exactly once, exact span |
+| `test_long_zero_width_digit_run_is_fast` | 10 MB of `"4​"` | `scan()` under 2 s; no match |
+| `test_long_digit_run_is_fast` | 10 MB of digits; 10 MB of `"1 "` | under 2 s each |
+| `test_event_loop_keeps_ticking_during_scan` | the addon's async `request` on a 9.6 MB `"4​"` JSON body while a 10 ms ticker runs on the same loop (no real proxy) | longest gap between ticks under 250 ms |
+
+---
+
+### T39: Linux NSS database checked by its file, not its folder (B40)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Branch `agent/T39-nssdb-file`.
+**Files:** `agent/panopticon_agent/osconf/linux.py`, `agent/tests/test_osconf.py` (or the existing osconf test file).
+**Relies on:** A56–A60; B40.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | When to create the NSS database | Run `certutil -N` when `~/.pki/nssdb/cert9.db` is missing, whether or not the folder exists. If `-N` fails, stop with the existing message and don't run `-A`; the next `install` tries `-N` again. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_nssdb_folder_without_cert9_runs_create` | folder exists, no `cert9.db` | `-N` then `-A` |
+| `test_nssdb_with_cert9_skips_create` | folder with `cert9.db` | only `-A` |
+| `test_nssdb_create_fails_then_retried` | `-N` fails on the first install, succeeds on the second | first: problem reported, no `-A`; second: `-N` then `-A` |
+| `test_nssdb_certutil_missing` | `-N` exit code "not found" | `CERTUTIL_MISSING`, no `-A` |
+
+All commands mocked (AGENTS.md: no real `certutil`).
+
+---
+
+### T40: the extension header counts only from a browser (B31, A128)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Branch `agent/T40-ext-header-browser`.
+**Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
+**Relies on:** A45, A65, A71, A128; B31.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Which processes count as a browser | Names compared case-insensitively against a list in `proxy_addon.py`: Chromium-family browsers the extension runs in (`Google Chrome`, `Google Chrome Helper`, `chrome`, `chrome.exe`, `Microsoft Edge`, `Microsoft Edge Helper`, `msedge`, `msedge.exe`, `Brave Browser`, `Brave Browser Helper`, `brave`, `brave.exe`, `chromium`, `Chromium Helper`). On macOS the network requests come from the "… Helper" process. Unverified until the live run: the advisor checks with `proc.py` on this Mac. |
+| 2 | Process unknown (lookup failed, or no lookup configured) | Scan as usual (the safe side): at worst a double report, never a skipped scan. Older tests that send the header without a process lookup and expect a skip become questions for Evgenii, not edits. |
+| 3 | The header from a non-browser | Removed (the AI server never sees it), the request is scanned, one log line naming the process and "extension header ignored" (no content). |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_ext_header_from_browser_skips_scan` | header set; process `Google Chrome Helper` | skipped as today; header removed; no event |
+| `test_ext_header_browser_name_any_case` | `google chrome helper`, `MSEDGE.EXE` | skipped |
+| `test_ext_header_from_other_process_is_scanned` | header set; process `python3` (and `curl`), body with a card, mode block | header removed; blocked; `dlp_match` event; log line has the process name and no content |
+| `test_ext_header_unknown_process_is_scanned` | header set; lookup returns `None` | scanned |
+| `test_ext_header_without_lookup_is_scanned` | header set; addon built without `process_for_port` | scanned |
+| `test_no_ext_header_from_browser_is_scanned` | browser process, no header | scanned as today |
+
+---
+
+### T41: policy pulled when the version differs, once per announced version (B24, A129)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Branch `agent/T41-policy-version-differs`. Contract part (the heartbeat schema description, "higher" → "different"): started by Evgenii under contract rule 1; tell Dimitris.
+**Files:** `agent/panopticon_agent/sync.py`, `agent/tests/test_sync.py`.
+**Relies on:** A33–A40, A123, A129; B24.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | When to pull | When there is no cached policy, or the heartbeat's `policy_version` differs from the cached one and is not the version already tried. |
+| 2 | "Already tried" | `Sync` remembers the last announced version it pulled for. A successful pull, whatever version it returned, marks it tried; a failed pull (no answer, 5xx, an invalid policy) does not, so the next heartbeat tries again. Forgotten on re-register and on restart (not saved). |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_lower_announced_version_is_pulled` | cached v5, heartbeat announces 1 | pull; v1 used and saved |
+| `test_same_version_not_pulled` | cached v5, announces 5 | no pull |
+| `test_pull_returning_other_version_not_repeated` | cached v5, announces 6, GET returns v5 | one pull; next heartbeat announcing 6: no pull; announcing 7: pull |
+| `test_failed_pull_retried_next_heartbeat` | announces 6, GET answers 500 (then no answer) | the next heartbeat pulls again |
+| `test_reregister_forgets_tried_version` | tried 6, then a 401 and re-register, announces 6 | pull |
+
+
+---
+
+### T42: demo MCP config for agent-headless (NEXT_STEPS 4.6)
+
+**Status:** card drafted by the advisor, Tue 17 Nov, from `NEXT_STEPS_2026-11-17.md`. **Not approved yet.**
+**Files:** `demo/mcp-configs/cursor-mcp.json` (new), `docker-compose.yaml` (one mount on `agent-headless`), `agent/tests/test_demo_compose.py` (or the T25 Compose test file).
+**Relies on:** A94–A98, A99–A106.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | What the demo shows | A fake Cursor `mcp.json` with one database server (`postgres-prod`, stdio, `npx @modelcontextprotocol/server-postgres`) whose `env` holds a clearly fake key (`sk-demo-NOT-A-REAL-KEY-0000000000000000`) that tier 1 reports as `api_key`. Mounted read-only at `/root/.cursor/mcp.json`. Expected server score: 10 + 30 (Cursor, unreviewed) + 20 (secret) = 60, a high alert. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_demo_mcp_config_is_flagged` | `mcp_scan` on the demo file | one server, `has_secret: true`, `allowed` false under the example policy; the event validates |
+| `test_demo_mcp_config_mounted` | `docker-compose.yaml` parsed | `agent-headless` mounts `./demo/mcp-configs/cursor-mcp.json` at `/root/.cursor/mcp.json` read-only |
+| `test_demo_key_is_not_real` | the demo file | the key contains `NOT-A-REAL-KEY` |
+
+---
+
+### T43: CI for the agent and the contract (NEXT_STEPS 4.7, B74)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `.github/workflows/agent.yml` (new), `agent/tests/test_scan.py` (one budget), `agent/tests/test_ci.py` (new).
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | What runs | On every push and PR touching `agent/` or `contract/`: Python 3.11 and 3.14, `pip install -e 'agent[test]'`, `pytest agent/tests`, `python contract/validate.py`. No tier 2 extra (Presidio tests skip). |
+| 2 | B74 flaky timing | Timing budgets read a factor from `PANOPTICON_TEST_SLOWDOWN` (default 1; CI sets 3), so slow runners don't flake and local runs keep the real budget. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_workflow_runs_pytest_and_contract` | the workflow YAML | jobs run `pytest agent/tests` and `contract/validate.py` on 3.11 and 3.14 |
+| `test_timing_budget_uses_slowdown` | `PANOPTICON_TEST_SLOWDOWN=3` | the T38 budgets become 6 s / 750 ms |
+
+---
+
+### T44: WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.** After the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
+**Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
+**Relies on:** A45, A50, A120, A128.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Which messages | `websocket_message` for `from_client` text messages on AI hosts only; binary messages ignored. Same tier 1 + tier 2 scan and `decide()`, in the T33 worker thread. |
+| 2 | Actions | `block`: `message.drop()` and a `dlp_match` `blocked` event; `redact`: replace the message text (`message.text = …`); `warn`: notify; `X-Panopticon-Ext` on the handshake from a browser skips it (A128). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_ws_message_with_card_blocked` | from-client text with a card, mode block | dropped; `dlp_match` `blocked` |
+| `test_ws_message_redacted` | mode redact | text has `[REDACTED:credit_card]`; event `redacted` |
+| `test_ws_server_message_ignored` | from-server text with a card | untouched, no event |
+| `test_ws_binary_ignored` | binary message | untouched |
+| `test_ws_ext_header_from_browser_skips` | handshake had the header, browser process | untouched, no event |
+| `test_ws_error_is_scan_failed` | scan raises | `fail_mode` decides; message dropped when closed |
+
+---
+
+### T45: pinned apps reported (B2, NEXT_STEPS 4.3)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `proxy_addon.py`, `test_proxy_addon.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Event | `tls_failed_client` on an AI host: one `ai_access` with `action_taken: logged`, the process name, at most once per tool per 5 min (A43). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_tls_failed_client_ai_host_logged` | a failed client handshake for `chatgpt.com` | one `ai_access` `logged` |
+| `test_tls_failed_client_rate_limited` | twice within 5 min | one event |
+| `test_tls_failed_client_other_host_ignored` | a non-AI host | no event |
+
+---
+
+### T46: file uploads scanned in the proxy (NEXT_STEPS 4.3)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `proxy_addon.py`, `extract/body.py`, `test_proxy_addon.py`, `test_body_text.py`.
+**Relies on:** A66, A74, A81, A85, A120.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Parsing | `multipart/form-data` bodies are split with the stdlib `email` parser; text parts join the prompt text; each file part goes through `extract/files.py` (within the 10 MB cap). |
+| 2 | Events and actions | One `upload` event per file (name, size, matches). `block` with a match → 403. `redact`: text files masked in place; other files blocked (as the architecture doc says for v1). A file that can't be read: `fail_mode`. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_multipart_text_part_scanned` | a text field with a card | found like any body |
+| `test_multipart_txt_file_with_card_blocked` | a `.txt` upload with a card, mode block | 403; `upload` event with the card count |
+| `test_multipart_pdf_scanned` | a PDF with a text layer | its text is scanned |
+| `test_multipart_txt_file_redacted` | mode redact | the file part is masked, boundary kept |
+| `test_multipart_pdf_redact_blocks` | mode redact, PDF with a match | blocked |
+| `test_multipart_unreadable_file_fail_mode` | a broken PDF, `fail_mode` closed | 403 |
+| `test_upload_event_validates` | any of the above | validates against the contract |
+
+---
+
+### T47: blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `proxy_addon.py`, `test_proxy_addon.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Body | 403 with a JSON body shaped like OpenAI / Anthropic / Google errors (`{"error": {"message": "<coach message>", "type": "panopticon_blocked"}}`) when the request was JSON; plain text otherwise. |
+| 2 | Dedupe | The same `content_hash` blocked again within 60 s by the same tool → no new event (the app retried). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_block_json_error_shape` | JSON request blocked | 403, JSON `error.message` is the coach message |
+| `test_block_plain_when_not_json` | form request blocked | text body |
+| `test_retry_within_minute_one_event` | same prompt blocked twice in 30 s | one event |
+| `test_retry_after_minute_new_event` | 61 s later | two events |
+
+---
+
+### T48: Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `agent/Dockerfile`, `agent/tests/test_dockerfile.py` (new).
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Image | Install the `tier2` extra and `en_core_web_sm`, `el_core_news_sm` at build time; `apt-get install tesseract-ocr tesseract-ocr-ell`. Nothing downloaded at run time. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_dockerfile_installs_tier2_models` | the Dockerfile | installs `.[tier2]` and both models |
+| `test_dockerfile_installs_tesseract_greek` | the Dockerfile | `tesseract-ocr-ell` present |
+
+---
+
+### T49: command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `osconf/__init__.py`, `osconf/macos.py`, `osconf/linux.py`, `osconf/bundle.py` (new), `test_osconf.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Variables | `install` sets `HTTPS_PROXY` and `HTTP_PROXY` to `http://127.0.0.1:8899`. Every tool that reads them then sends all its traffic to the proxy; only AI hosts are decrypted (`allow_hosts`, A116), the rest passes through untouched. Plus `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE` → the combined bundle. macOS: `launchctl setenv` + a marked block in `~/.zprofile`; Linux: `~/.config/environment.d/panopticon.conf` + a marked block in `~/.profile`. `uninstall` removes exactly what was added. Risk: when the agent isn't running, those tools can't connect at all (unlike the PAC file, which Chrome skips); so T52 (run as a service) should land with it. |
+| 2 | Combined bundle | The OS roots (certifi from mitmproxy's dependencies, or the system file) plus our CA, written to the data folder. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_install_sets_proxy_and_ca_variables` | install, macOS and Linux (mocked) | the five variables set, saved in `osconf.json` |
+| `test_uninstall_removes_only_ours` | a profile file with user lines | only our block removed |
+| `test_bundle_has_system_roots_and_our_ca` | a fake roots file + CA | bundle = roots + CA |
+| `test_install_twice_no_duplicate_lines` | install twice | one block |
+
+---
+
+### T50: Windows OS setup (NEXT_STEPS 4.3)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.** Commands mocked; never run here.
+**Files:** `osconf/windows.py` (new), `osconf/__init__.py`, `test_osconf.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Setup | `reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings /v AutoConfigURL` (old value saved), refresh through `InternetSetOption` via `ctypes`; CA with `certutil -user -addstore Root`; `uninstall` restores. Environment variables with `setx` (T49's set). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_install_sets_autoconfig_url` | mocked `reg` | the URL set, old value saved |
+| `test_windows_install_trusts_ca_user_store` | mocked `certutil` | `-user -addstore Root` |
+| `test_windows_uninstall_restores` | saved state | old value back, CA removed |
+| `test_windows_missing_command_reported` | `reg` not found | a problem line, nothing else changed |
+
+---
+
+### T51: Firefox trusts the CA (NEXT_STEPS 4.3)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `osconf/firefox.py` (new), `osconf/__init__.py`, `test_osconf.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | How | `ImportEnterpriseRoots: true` through Firefox's `policies.json` where we can write it (Linux `/etc/firefox/policies` needs root: report it as a manual step instead); per-profile `user.js` with `security.enterprise_roots.enabled = true` as the user-level fallback. `uninstall` removes our line. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_firefox_profiles_get_enterprise_roots` | two fake profiles | `user.js` line in each |
+| `test_firefox_uninstall_removes_line` | a `user.js` with user lines | only ours removed |
+| `test_firefox_absent_is_fine` | no profiles | nothing done, no problem |
+
+---
+
+### T52: the agent runs as a service (NEXT_STEPS 4.3)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `osconf/service.py` (new), `osconf/__init__.py`, `test_osconf.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | How | `install --service`: macOS a launchd agent `~/Library/LaunchAgents/gr.panopticon.agent.plist` (`KeepAlive`, `RunAtLoad`) loaded with `launchctl bootstrap gui/<uid>`; Linux a systemd user unit (`Restart=always`) enabled with `systemctl --user enable --now`. `uninstall` stops and removes it. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_macos_service_plist` | install --service (mocked) | plist with `KeepAlive`, the right program args; bootstrap called |
+| `test_linux_service_unit` | install --service | unit with `Restart=always`; enable --now called |
+| `test_uninstall_removes_service` | saved state | stopped, file removed |
+
+---
+
+### T53: the token in the OS keyring (NEXT_STEPS 4.3, A33)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.** Needs a new dependency (`keyring`) or OS commands.
+**Files:** `sync.py`, `test_sync.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | How | No new dependency: macOS `security add-generic-password` / `find-generic-password`; Linux `secret-tool` when present; otherwise `state.json` as today (A33). The token leaves `state.json` once stored in the keyring. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_token_saved_to_keychain_on_macos` | mocked `security` | token not in `state.json` |
+| `test_token_read_back_from_keychain` | restart | same token |
+| `test_no_keyring_falls_back_to_state_file` | command missing | token in `state.json` |
+| `test_keyring_error_never_logs_token` | command fails | log has no token |
+
+---
+
+### T54: company vs personal accounts (NEXT_STEPS 4.3; contract first)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (policy: tenant settings per tool), started by Evgenii.
+**Files:** `proxy_addon.py`, `tenants.py` (new), tests.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Contract | Policy gains optional `tenants`: per tool, the header to set (`anthropic-allowed-org-ids`, `X-GoogApps-Allowed-Domains`, `Restrict-Access-To-Tenants` …) and the value. |
+| 2 | Agent | In `request` (before the scan, also with `X-Panopticon-Ext`): remove any such header the client sent, set the policy's. In `response`: a provider's tenant refusal → `account: personal` on that tool's next events; otherwise `corporate` when a tenant header was set, `unknown` without one. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_client_tenant_header_replaced` | client sends its own value | ours only |
+| `test_tenant_header_set_even_with_ext_header` | browser + ext header | header set |
+| `test_tenant_refusal_marks_personal` | provider's refusal response | next event `account: personal` |
+| `test_no_tenant_policy_account_unknown` | no `tenants` | `account` left out |
+
+---
+
+### T55: codenames (NEXT_STEPS 4.3; contract first)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change:** policy `keywords` (list of strings), `dlp_category` gains `codename`.
+**Files:** `dlp/keywords.py` (new), `dlp/__init__.py`, `events.py` (mask), tests.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Match | Whole word, case and Greek accents ignored (`_fold`), multi-word terms allowed; masked as `[CODENAME]` (nothing visible). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_codename_whole_word` | keyword `Atlas`, "the Atlas deal" | one `codename` |
+| `test_codename_not_inside_word` | "Atlassian" | nothing |
+| `test_codename_greek_accents_and_case` | `Αθηνά`, "αθηνα" | found |
+| `test_codename_masked_fully` | snippet | nothing of it visible |
+
+---
+
+### T56: document fingerprints (NEXT_STEPS 4.3; contract first)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (category `confidential_doc` with a `label`, fingerprints delivered with the policy) **and server storage** (Dimitris).
+**Files:** `fingerprint.py` (new, CLI and matcher), `dlp/__init__.py`, tests.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Hashing | As the architecture doc: normalise (NFKC, lower case, accents and punctuation removed), 8-word shingles, HMAC-SHA256 with `hash_key`, first 8 bytes, keep values divisible by 4. ≥ 3 hits from one document → `confidential_doc` with its label. |
+| 2 | Build | `python -m panopticon_agent.fingerprint docs/ --label "…"` reuses `extract/`, writes `fingerprints.json` (hashes and labels only). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_fingerprint_copy_detected` | a paragraph copied from a fingerprinted doc | `confidential_doc` with the label |
+| `test_fingerprint_light_edit_detected` | a few words changed | still ≥ 3 hits |
+| `test_fingerprint_unrelated_text_clean` | ordinary text | nothing |
+| `test_fingerprint_file_has_no_text` | the built file | only hashes and labels |
+
+---
+
+### T57: addresses (NEXT_STEPS roadmap; contract first)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (`address` in `dlp_category`; changes A80).
+**Files:** `dlp/tier2.py`, `events.py`, tests.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Rule | Presidio `LOCATION` counts only with a street pattern next to it (οδός/οδ./Λεωφ./street/St./Ave + number, or a 5-digit postcode); masked `[ADDRESS]`. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_greek_street_address_found` | "Λεωφ. Κηφισίας 12, 11526 Αθήνα" | `address` |
+| `test_city_alone_not_address` | "I live in Athens" | nothing |
+| `test_address_masked_fully` | snippet | `[ADDRESS]` |
+
+---
+
+### T58: unknown API keys by entropy (B7)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `dlp/__init__.py`, `test_scan.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Rule | A 32+ character token within 20 characters after `key`, `secret`, `token`, `password`, `κλειδί` (whole word) with Shannon entropy > 4.0 bits per character (> 3.0 for hex-only) → `api_key`. Git hashes and UUIDs excluded. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_random_secret_after_key_word` | `api_key = "Zx8…"` (40 random chars) | `api_key` |
+| `test_same_token_without_key_word` | the token alone | nothing |
+| `test_git_hash_and_uuid_ignored` | `secret 3f2c…` (40 hex git sha), a UUID | nothing |
+| `test_low_entropy_token_ignored` | `token aaaaaaaa…` | nothing |
+
+---
+
+### T59: the local scan API for local tools such as `clipctl`
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.** A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
+**Files:** `localscan.py`, `__main__.py`, `test_localscan.py`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Access | A request with no `Origin` header (a local program, not a web page) is allowed when the agent was started with `--local-clients`; browsers always send `Origin`, so web pages stay blocked (A67). Same rules: nothing kept, nothing logged. |
+| 2 | Privacy | `clipctl` sends clipboard text only when the user asks it to check; the agent sends no event for `/scan` calls (as today). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_no_origin_allowed_with_local_clients` | flag on, no Origin | 200 |
+| `test_no_origin_refused_by_default` | flag off | 403 |
+| `test_web_origin_still_refused` | flag on, `Origin: https://evil.example` | 403 |
+
+---
+
+### T60: proxy cleanups (B61, B67, B68, B71, B72)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `proxy_addon.py`, `pac.py`, `redact.py`, tests.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_ext_header_removed_on_get` | GET with the header (B72) | header removed upstream |
+| `test_redact_text_uses_first_content_type` | two Content-Type headers, redact (B71) | redacted with the first charset, no 403 |
+| `test_redacted_body_encoded_by_us` | gzip body redacted (B67) | `raw_content` set by us; valid gzip; no mitmproxy encode cache use |
+| `test_pac_matches_trailing_dot_host` | `chatgpt.com.` (B61) | proxied |
+| `test_sni_only_ai_host_not_decrypted` | CONNECT to a non-AI host with an AI SNI (B61) | passed through |
+| `test_no_duplicate_mask_entries` | first-pass non-policy match (B68) | listed once |
+
+---
+
+### T61: DLP cleanups (B65, B73, B74, B58)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `dlp/__init__.py`, `dlp/tier2.py`, tests.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_hyphen_glued_word_not_lookalike` | `30-210-840-0874-or`, `ΑΦΜ 00000005-or` (B73) | nothing |
+| `test_lookalike_group_before_punctuation` | `4lll llll llll llll.` (B73) | `credit_card` |
+| `test_base64_after_url_slash` | `https://x.com/<b64 of a card sentence>` (B73) | found |
+| `test_lookalike_only_body_fast` | 10 MB of `"llll "` (B74) | longest regex call ≤ 50 ms |
+| `test_context_word_needs_word_end` | `vat1`, `α.φ.μ.foo` (B65) | not context words |
+| `test_greek_label_words_not_person` | `Τηλέφωνο: …` (B58) | no `person_name` |
+
+---
+
+### T62: start-up, sync and tray cleanups (B51, B55, B64, B69, B70)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `__main__.py`, `sync.py`, `outbox.py`, `tray.py`, `events.py`, `local_ai.py`, tests.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_servers_closed_if_startup_fails` | `make_tray` raises after the servers start (B69) | both closed |
+| `test_empty_approved_alternative_becomes_null` | `""` (B69) | `None`, one warning |
+| `test_cleaned_cached_policy_saved` | cached bad field (B69) | `state.json` rewritten |
+| `test_put_refuses_empty_event_id` | `""` (B69) | `ValueError` |
+| `test_tray_record_called_directly` | fakes with `record` (B64) | no `getattr` fallback |
+| `test_notify_send_body_starting_with_dash` | body `-x` (B51) | `--` before the arguments |
+| `test_lm_studio_detected` | process `lm-studio` (B55) | reported |
+| `test_policy_401_and_invalid_retry` | pull 401 / invalid then OK (B70) | retried, tried-version not set |
+
+---
+
+### T63: OS setup cleanups before the first real run (B41, B42, B43, B70)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `osconf/*`, `test_osconf.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_osconf_json_not_object_uninstall` | `[]` (B41) | warning, nothing crashes |
+| `test_uninstall_partial_failure_keeps_rest` | one network service gone (B42) | the others restored, state kept for retry |
+| `test_macos_uninstall_removes_trust_setting` | (B43) | `delete-certificate` with `-t` |
+| `test_cert9_folder_not_file` | `cert9.db` is a folder (B70) | `-N` runs |
+
+---
+
+### T64: file extraction cleanups (B33, B35, B56)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `extract/body.py`, `extract/files.py`, `proxy_addon.py`, tests.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_text_file_char_limit` | a 3 MB text file (B56) | `scanned False` past `MAX_TEXT_CHARS` |
+| `test_sniff_size_guard` | 20 MB direct call (B56) | refused |
+| `test_one_is_json_rule` | both callers (B35) | same function |
+| `test_form_json_strings_decoded` | form body that is JSON with `+` / `%0A` (B33) | decoded text |
+
+---
+
+### T65: MCP scan cleanups (B52, B57, B60)
+
+**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Files:** `mcp_scan.py`, `test_mcp_scan.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_runner_name_any_case` | `NPX` (B60) | package read |
+| `test_runner_flag_values_skipped` | `npx -p other pkg`, `uvx --from x y`, `pipx run --spec x y` (B60) | the package, not the flag value |
+| `test_secret_key_names_whole_word` | `PUBLIC_KEY`, `KEY_FILE`, `MONKEY`, `TOKEN_EXPIRY` (B60) | no secret |
+| `test_policy_entry_with_version` | `pkg@1.2` in the allow list (B60) | matches `pkg` |
+| `test_whitespace_server_name_skipped` | name `"  "` (B57) | skipped |
+| `test_windows_command_path_with_spaces` | `C:\Program Files\node\npx.cmd` (B52) | target = package |
 
 ---
 

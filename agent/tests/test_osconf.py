@@ -19,8 +19,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from panopticon_agent.osconf import OSCONF_STATE, install, run_command, uninstall
-from panopticon_agent.osconf.linux import NSS_NICKNAME, read_gnome_proxy
+from panopticon_agent.osconf import NOT_FOUND, OSCONF_STATE, install, run_command, uninstall
+from panopticon_agent.osconf.linux import CERTUTIL_MISSING, NSS_NICKNAME, read_gnome_proxy
 from panopticon_agent.osconf.macos import cert_sha1, list_services, read_autoproxy
 
 PAC_URL = "http://127.0.0.1:8898/proxy.pac"
@@ -493,3 +493,111 @@ def test_run_command_uses_no_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     args, kwargs = recorded[0]
     assert args[0] == ["echo", "hi"]
     assert kwargs.get("shell") is not True
+
+
+# --- T39 ---
+
+
+def test_nssdb_folder_without_cert9_runs_create(tmp_path: Path) -> None:
+    # T39 / B40: an existing ~/.pki/nssdb folder without cert9.db still runs certutil -N before -A.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    (home / ".pki/nssdb").mkdir(parents=True)
+    nss_db = f"sql:{home / '.pki/nssdb'}"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(data_dir=tmp_path / "data", ca_cert=ca_cert, pac_url=PAC_URL, home=home, run=runner, system="Linux")
+
+    assert problems == []
+    init_cmd = ["certutil", "-d", nss_db, "-N", "--empty-password"]
+    add_cmd = ["certutil", "-d", nss_db, "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)]
+    assert init_cmd in runner.calls
+    assert add_cmd in runner.calls
+    assert runner.calls.index(init_cmd) < runner.calls.index(add_cmd)
+
+
+def test_nssdb_with_cert9_skips_create(tmp_path: Path) -> None:
+    # T39 / B40: when ~/.pki/nssdb/cert9.db exists, certutil -N is skipped and only -A runs.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    nss_dir = home / ".pki/nssdb"
+    nss_dir.mkdir(parents=True)
+    (nss_dir / "cert9.db").write_bytes(b"")
+    nss_db = f"sql:{nss_dir}"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(data_dir=tmp_path / "data", ca_cert=ca_cert, pac_url=PAC_URL, home=home, run=runner, system="Linux")
+
+    assert problems == []
+    init_cmd = ["certutil", "-d", nss_db, "-N", "--empty-password"]
+    add_cmd = ["certutil", "-d", nss_db, "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)]
+    assert init_cmd not in runner.calls
+    assert add_cmd in runner.calls
+
+
+def test_nssdb_create_fails_then_retried(tmp_path: Path) -> None:
+    # T39 / B40: if certutil -N fails, install reports a problem without running -A, and the next install retries -N then -A.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    nss_db = f"sql:{home / '.pki/nssdb'}"
+    init_cmd = ["certutil", "-d", nss_db, "-N", "--empty-password"]
+    add_cmd = ["certutil", "-d", nss_db, "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)]
+
+    def first_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        if argv[0] == "certutil" and "-N" in argv:
+            return (1, "nss error")
+        return (0, "")
+
+    r1 = _FakeRunner(first_handler)
+    p1 = install(data_dir=data_dir, ca_cert=ca_cert, pac_url=PAC_URL, home=home, run=r1, system="Linux")
+
+    assert len(p1) == 1
+    assert "-N" in p1[0]
+    assert init_cmd in r1.calls
+    assert not any(c[0] == "certutil" and "-A" in c for c in r1.calls)
+
+    def second_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, f"'{PAC_URL}'\n" if argv[-1] == "autoconfig-url" else "'auto'\n")
+        return (0, "")
+
+    r2 = _FakeRunner(second_handler)
+    p2 = install(data_dir=data_dir, ca_cert=ca_cert, pac_url=PAC_URL, home=home, run=r2, system="Linux")
+
+    assert p2 == []
+    assert init_cmd in r2.calls
+    assert add_cmd in r2.calls
+    assert r2.calls.index(init_cmd) < r2.calls.index(add_cmd)
+
+
+def test_nssdb_certutil_missing(tmp_path: Path) -> None:
+    # T39 / B40: certutil -N returning NOT_FOUND reports CERTUTIL_MISSING and does not run -A.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        if argv[0] == "certutil" and "-N" in argv:
+            return (NOT_FOUND, "")
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(data_dir=tmp_path / "data", ca_cert=ca_cert, pac_url=PAC_URL, home=home, run=runner, system="Linux")
+
+    assert problems == [CERTUTIL_MISSING]
+    assert any(c[0] == "certutil" and "-N" in c for c in runner.calls)
+    assert not any(c[0] == "certutil" and "-A" in c for c in runner.calls)

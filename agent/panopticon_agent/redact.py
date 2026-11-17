@@ -22,13 +22,20 @@ Forms tried, in order (A70 dropped the third, JSON-escaped form from the T7a car
 2. urllib.parse.quote_plus(raw): a field of an application/x-www-form-urlencoded
    body, where a space is "+" and "@" is "%40".
 
+Digit boundaries (A121, B54): a value that starts or ends with a digit is replaced
+only where it is not glued to another digit on that side, the same boundary the
+detectors use (dlp, A117: zero-width characters next to a digit count as part of the
+number). So in "4111111111111111 and 41111111111111112" only the first, the card the
+detector found, is replaced; the longer number is not cut into "[REDACTED:...]2". A
+value found only glued to digits raises RedactFailed (fail_mode decides, A62).
+
 Error messages (RedactFailed, ValueError) carry only categories and numbers, never
 any part of the text or a matched value, because an error can end up in a log.
 """
 
 import urllib.parse
 
-from .dlp import Match
+from .dlp import ZERO_WIDTH, Match
 
 # The replacement for a matched value. Fixed by A62; T7b and T9 must agree on it.
 REDACT_TOKEN = "[REDACTED:{category}]"
@@ -92,15 +99,58 @@ def mask_text(text: str, matches: list[Match]) -> str:
     return result
 
 
+def _glued(body: str, i: int, step: int) -> bool:
+    """True if, stepping from position i by `step` (-1 left, +1 right) over zero-width
+    characters, the first visible character is a digit (A121; same rule as dlp A117).
+
+    isdecimal() is what the detectors' \\d matches in a str pattern (Python re docs:
+    \\d is Unicode category Nd, which is str.isdecimal). Sure.
+    """
+    while 0 <= i < len(body) and body[i] in ZERO_WIDTH:
+        i += step
+    return 0 <= i < len(body) and body[i].isdecimal()
+
+
+def _replace_unglued(body: str, form: str, replacement: str) -> tuple[str, int]:
+    """Replace each occurrence of `form` in body that is not glued to a digit (A121).
+
+    Only the sides of `form` that are digits are checked: "a@b.com" is replaced
+    anywhere, "4111111111111111" not inside "41111111111111112". Returns the new body
+    and how many occurrences were replaced.
+    """
+    check_left = form[:1].isdecimal()
+    check_right = form[-1:].isdecimal()
+    parts: list[str] = []
+    replaced = 0
+    pos = 0  # end of the part of body already copied into parts
+    start = body.find(form)
+    while start != -1:
+        end = start + len(form)
+        glued = (check_left and _glued(body, start - 1, -1)) or \
+                (check_right and _glued(body, end, +1))
+        if glued:
+            # Part of a longer number: leave it and look further on, one character on,
+            # so an occurrence that overlaps this one is still seen.
+            start = body.find(form, start + 1)
+            continue
+        parts.append(body[pos:start])
+        parts.append(replacement)
+        replaced += 1
+        pos = end
+        start = body.find(form, end)
+    parts.append(body[pos:])
+    return "".join(parts), replaced
+
+
 def redact_body(body: str, text: str, matches: list[Match]) -> str:
     """The body with every occurrence of each matched value replaced by its token.
 
     body: the decoded request body (proxy_addon.read_body). text: body_text() of it,
     which the matches point into. Raises RedactFailed if a value is in neither form
-    in the body. No matches: the body unchanged.
+    in the body, or only glued to other digits (A121). No matches: the body unchanged.
     """
     # One entry per distinct value: the same card twice in the text is one value,
-    # and body.replace() below already replaces every occurrence of it.
+    # and _replace_unglued() below already replaces every occurrence of it.
     values: dict[str, str] = {}
     for start, end, category in _merged_spans(text, matches):
         values.setdefault(text[start:end], category)
@@ -116,11 +166,15 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str:
             raw,                            # as in the text: JSON string, plain text
             urllib.parse.quote_plus(raw),   # form-encoded field: " " -> "+", "@" -> "%40"
         ]
-        found = next((form for form in forms if form in result), None)
-        if found is None:
+        # The first form found at a place not glued to a digit (A121) is replaced
+        # there, at every such place.
+        for form in forms:
+            result, replaced = _replace_unglued(result, form, token(category))
+            if replaced:
+                break
+        else:
             # Only the category and the length: never the value or the body.
             raise RedactFailed(
                 f"a {category} value ({len(raw)} characters) was not found in the body"
             )
-        result = result.replace(found, token(category))
     return result
