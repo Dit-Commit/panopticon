@@ -723,6 +723,16 @@ VM clone `compose-test`, main + T25 + local `include:` line: the team's services
 
 Acceptance (advisor, VM clone): `docker compose up --build` → `edr` running, agent-sim healthy and running scenarios, EDR events (incl. `canary_touch` or `taint_flow`) in `/api/events` within 3 min.
 
+## T45 fix round: edr state writable (glue; advisor approves rows, E76; E127; Tue 17 ~02:30)
+VM acceptance run 2 (`.advisor/reviews/accept-t45/`): stack up, `edr` registers in a loop and never sends (EROFS on `state.json.tmp`). Branch `edr/T45-demo-runs`. Files: `edr/compose.yaml` (the `edr` service volumes and the top-level `volumes:` only), `edr/tests/test_compose.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_edr_state_private_and_writable` (T44 row 3, brought forward) | compose | `edr` mounts named volume `edr-state` at its `SENTINEL_EDR_STATE_DIR`, not `:ro`; `edr-state` is declared at top level and mounted in no other service |
+| `test_decoys_and_state_shared_read_only` (**changed**: the test writer edits it) | compose | `agent-home` part unchanged; `canary-state`: read-write in agent-sim at agent-sim's `SENTINEL_EDR_STATE_DIR`, `:ro` in `edr` at `/var/lib/sentinel-canaries`; `edr`'s state dir is not a `canary-state` mount |
+
+Acceptance (advisor, VM clone `compose-test`): rerun `.advisor/tools/accept-t45.sh`: EDR events incl. `canary_touch` or `taint_flow` within 3 min.
+
 ## T26 fix round (core; Sonnet review of 88c02f4, Mon 16 ~22:55; E118, E120, E121)
 Rows approved by Marios Mon 16 ~23:40. `assign_split`: class `agent` → tune if bucket < 50 else report (not `bucket % 2`: all four hashes are even); agy → tune; drop `calibration`. False alarms count only E121's types and print the rule; headline = report split (E120), hand recordings on their own line. Plus review findings 4-7 (host-hours from meta start/end, warn on dropped detections, delay clamp only above -1 s with n of m, cost labelled replay speed and peak RSS).
 
