@@ -2613,6 +2613,15 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_multipart_unreadable_file_fail_mode` | a broken PDF, `fail_mode` closed | 403 |
 | `test_upload_event_validates` | any of the above | validates against the contract |
 
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** Answers: a masked text file gives one `dlp_match` `redacted` event (no `upload` `redacted`, the contract forbids it); in a refused request every event says `blocked`. Non-ASCII values and base64/quoted-printable parts that can't be masked in place: `fail_mode` decides (backlog).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_nested_multipart_mixed_scanned` | a `multipart/form-data` body with a nested `multipart/mixed` part holding a `.txt` file with a card, mode block | 403; the card is found |
+| `test_multipart_part_cap_fails_scan` | a body with more parts than the cap (the implementer names the cap, like `MAX_ZIP_ENTRIES`) | scan failed: `fail_mode` decides (closed → 403) |
+| `test_many_tiny_parts_fast` | a 10 MB multipart just under the cap | scanned once; total time within the T38 budget (× slowdown) |
+| (comment fix) `test_plain_and_multipart_unchanged` | | comment says multipart is unchanged only when no part parses |
 ---
 
 ### T47: blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3)
@@ -2917,6 +2926,10 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_lm_studio_detected` | process `lm-studio` (B55) | reported |
 | `test_policy_401_and_invalid_retry` | pull 401 / invalid then OK (B70) | retried, tried-version not set |
 
+
+**Fix round (the implementer's questions, Wed 18 Nov; Evgenii chose 1a and 2a).** Test changes only, then the implementer builds the whole card:
+1. B64: the three older fakes in `tests/test_main.py` (`_FakeTray`, `_UnavailableTray`, `_FakeQuitTray`) get a no-op `record(self, tool, action, categories)`; `main()` then calls `tray_icon.record` directly, with no `getattr` fallback.
+2. B51: on Linux `notify-send` always gets `--` before the title and body; `test_command_linux` expects `--` in the argv.
 ---
 
 ### T63: OS setup cleanups before the first real run (B41, B42, B43, B70)
