@@ -138,7 +138,9 @@ def command_for(system: str, title: str, body: str) -> list[str] | None:
         # `-a, --app-name=APP_NAME`. Source: man page; not run here. Without a
         # notification daemon (headless box) it exits with an error, which we
         # never see because the process is not waited on.
-        return ["notify-send", "--app-name=Panopticon", title, body]
+        # B51: "--" ends the options, so a title or body starting with "-" is shown,
+        # not read as an option (usual GLib option parsing; unverified on a Linux box).
+        return ["notify-send", "--app-name=Panopticon", "--", title, body]
     # Windows and anything else: no notice in v1 (A63 names macOS and Linux).
     return None
 

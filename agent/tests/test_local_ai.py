@@ -232,3 +232,15 @@ def test_process_cut_to_128():
 def test_listener_repr_has_no_identity():
     listener = Listener("0.0.0.0", 11434, "ollama", "ollama serve --api-key=sk-test")
     assert "sk-test" not in repr(listener)
+
+
+# --- T62 ---
+
+
+def test_lm_studio_detected():
+    # B55: process named lm-studio listening on port 1234 non-loopback is reported as LM Studio.
+    listeners = [Listener("0.0.0.0", 1234, "lm-studio", "lm-studio")]
+    assert find_exposed(listeners) == [
+        Exposure(1234, "0.0.0.0", "LM Studio", "lm-studio"),
+    ]
+
