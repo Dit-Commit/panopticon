@@ -47,6 +47,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; tests `bdcbe9f`, `e71d3df` (Antigravity; two older tests given a context word); code `e3350aa` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (false alarms on 300 ordinary numbers 205 → 0; recall on 75 realistic texts 75 → 62, 5 of the misses the accepted trade-off; B65); **merged Tue 17 Nov** | T28 (same file) | | |
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
 | T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round next | | | |
+| T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | card drafted; decisions and test list wait for Evgenii | | | |
 
 ---
 
@@ -2180,6 +2181,35 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 | `test_record_from_another_thread_never_touches_the_menu_directly` | `TrayIcon` with a fake pystray that records the thread `update_menu` runs on; `record()` called from a worker thread while the icon runs | `update_menu` is never called on the worker thread; it is handed to the main thread (through the hand-off the implementer picks, which the fake can observe) or not called at all |
 | `test_record_on_the_main_thread_still_refreshes` | `record()` called on the thread that runs the icon | the menu is refreshed |
 | `test_tray_running_line_really_logged` | `TrayIcon.run()` with the fake pystray reaching the setup callback, the logger at INFO as `__main__` sets it up | the "tray icon running" record is emitted through a logger that reaches the agent's log output (same logger hierarchy as the other INFO lines) |
+
+### T32: more ΑΦΜ/ΑΜΚΑ words, and `drop_overlaps` in linear time (B65)
+
+**Status:** card drafted by the advisor, Tue 17 Nov, from the T29 review. **Decisions and test list wait for Evgenii.**
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`.
+**Relies on:** A27 (overlaps), A115, A117; B65. Steve's `dlp.js` must follow the word lists.
+
+**Why:** the T29 review wrote 75 realistic texts: `main` before T29 found 75, T29 finds 62. Five misses are the trade-off A115 accepted (a bare number far from its word). Eight are word forms the lists don't have. Separately, `drop_overlaps()` compares every match with every kept match: about 6 s for 20,000 matches in 280 KB, minutes for 100,000, on mitmproxy's event loop.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Which words to add | ΑΦΜ: Latin dotted `a.f.m.` (dots optional, as for the Greek), `tax-id` and `tax id` with a hyphen or a space. ΑΜΚΑ: Latin dotted `a.m.k.a.`, `κοινωνικη ασφαλιση` (the nominative and accusative, besides today's genitive), `ssn`. A word stays whole-word; a digit right after a word now also ends it as today (`ΑΦΜ123456783` keeps working). |
+| 2 | Combining accents | `_fold` drops combining marks (Unicode category Mn) and keeps one-to-one positions by mapping each mark to a character that is not a letter, so `α\u0301φμ` reads as a word. |
+| 3 | `drop_overlaps` | Same result as today, linear after the sort: walk the matches longest-first only within each start position… simpler: sort by start, then longer first; keep the furthest end seen so far among kept matches; a match ending at or before that end and starting after the kept match's start is inside. The test is that the result is the same as today's on the existing tests and on random inputs, and that 100,000 matches take under a second. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_latin_dotted_afm_and_amka_words` | `To A.F.M. mou einai 123456783`, `A.F.M: 123456783`, `A.M.K.A.: 15038500003` | one `afm`; one `afm`; one `amka` |
+| `test_tax_id_with_a_hyphen` | `Tax-ID: 123456783` | one `afm` |
+| `test_amka_nominative_and_ssn` | `Κοινωνική Ασφάλιση: 15038500003`, `Για την κοινωνική ασφάλιση δώσε το 15038500003`, `SSN: 15038500003` | one `amka` each |
+| `test_combining_accent_in_a_word` | `α\u0301φμ 123456783` | one `afm`, span on the number |
+| `test_new_words_are_whole_words` | `ssnx 15038500003`, `xa.f.m. 123456783` | nothing |
+| `test_drop_overlaps_same_result_as_before` | 2,000 random lists of matches (fixed seed) with nested, partial and equal spans and some `api_key` | the same output as the T2a version kept in the test as a reference |
+| `test_drop_overlaps_is_fast` | 100,000 non-overlapping matches | done in under 1 s |
+| `test_scan_of_many_matches_is_fast` | `"ΑΦΜ 123456783 " * 20000` | `scan()` under 2 s, 20,000 `afm` |
 
 ---
 
