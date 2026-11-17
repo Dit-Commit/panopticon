@@ -46,7 +46,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests `cd84426` (Antigravity; 9 fail, 5 guards pass); code `cd0ff2f` (Claude Code, Opus 5.5); review: **changes needed** (26 card regressions); fix round approved (A117): tests | | | |
 | T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; starts when T28 is merged | T28 (same file) | | |
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
-| T31 | Tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card after the live run | live run | | |
+| T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | card drafted; decisions and test list wait for Evgenii | | | |
 
 ---
 
@@ -2142,9 +2142,34 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 |---|---|---|
 | `test_allow_patterns_match_a_trailing_dot_host` | example policy | the patterns match `chatgpt.com.`, `chatgpt.com.:443` and `api.chatgpt.com.:443`, and still match none of `chatgpt.com.evil.org:443`, `chatgpt.com..:443`, `evilchatgpt.com.:443` |
 
-### T31: tray and shutdown leftovers of the T22b review (card still to write)
+### T31: the tray's "last action" line, and saying whether the tray is up
 
-**Status:** waits for Evgenii's live run: tray "last action" wiring, macOS Ctrl+C under pystray, start race and cleanup gaps. The smoke run could not tell whether the icon and the notices appeared (nothing is logged), so SIGINT with pystray owning the main thread is still unchecked.
+**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.** Replaces the placeholder: the leftovers can be done without the live run.
+**Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/tray.py`, `agent/tests/test_main.py`, `agent/tests/test_tray.py`.
+**Relies on:** A50 (1), A61, A63, A82, A90, A92.
+
+**What is wrong (read in the code, Tue 17 Nov):**
+- The tray menu has a "last action" line (A82: "Claude: blocked, credit_card"), but nothing ever calls `TrayIcon.record()`: the addon's `notify` goes to `tray.Notifier` only, and the tray is built later, in `main()`. The line always shows its empty text.
+- Nothing logs whether the tray icon started or the agent fell back to headless, so neither smoke run could say whether Ctrl+C was tested with pystray owning the main thread (macOS).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | How does a decision reach the tray? | The addon's `notify` becomes one small function in `__main__` that calls the `Notifier` and then `agent.record_action` (a callable on `Agent`, `None` until `main()` sets it to `tray_icon.record`). Same calls as the notices: warned, redacted, blocked, never logged (A61). A failure in either part is caught and logged by class name and changes nothing (A50 (1)). |
+| 2 | Logging | `tray.py` logs one INFO line, "tray icon running", once the icon is really up (in the setup callback, T22b); `main()` logs "no tray icon: running headless" when `run()` returns `False`. |
+| 3 | Ctrl+C under pystray on macOS | With row 2, the next smoke run (SIGINT to the process) shows whether the icon was up when the signal came. If it was, that closes the question; if not, it stays for Evgenii's live run. Nothing else changes in the shutdown path. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_tray_records_proxy_decisions` | `main()` with a fake tray and a fake proxy that calls the addon's `notify("Claude", "blocked", ["credit_card"])` once running | the fake tray's `record` gets `("Claude", "blocked", ["credit_card"])`; the `Notifier` is called too |
+| `test_decision_before_the_tray_exists_is_not_lost_for_the_notice` | `notify(...)` called on an agent from `build_agent` before `main()` sets the tray | no exception; the `Notifier` is still called |
+| `test_tray_record_failure_changes_nothing` | fake tray whose `record` raises | no exception reaches the caller; the `Notifier` was called; one log line with the class name only |
+| `test_notifier_failure_still_records` | `Notifier` that raises | the tray's `record` is still called |
+| `test_tray_logs_when_running` | `TrayIcon` with the existing fake pystray; `run()` reaches setup | one INFO line "tray icon running" |
+| `test_main_logs_headless` | fake tray whose `run()` returns `False` | one INFO line "no tray icon: running headless" |
 
 ---
 
