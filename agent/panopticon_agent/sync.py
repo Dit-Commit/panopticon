@@ -301,18 +301,23 @@ def _valid_policy(body: Any) -> bool:
 
 
 def _clean_approved_alternative(policy: dict) -> dict:
-    """B29 (A123): approved_alternative is optional and must be a string (a tool name)
-    or null (policy.schema.json). Anything else becomes None with one warning, and the
-    rest of the policy is still used: refusing the whole policy over an optional
-    display field would stop every policy update. The value is never logged.
+    """B29 (A123): approved_alternative is optional and must be a non-empty string
+    (a tool name; minLength 1 in common.schema.json) or null (policy.schema.json).
+    Anything else, including "" and a string of only whitespace (B69), becomes None
+    with one warning, and the rest of the policy is still used: refusing the whole
+    policy over an optional display field would stop every policy update. The value
+    is never logged.
     Returns the policy itself when it is fine, else a copy with the field set to None."""
     if "approved_alternative" not in policy:
         return policy
     value = policy["approved_alternative"]
-    if value is None or isinstance(value, str):
+    if value is None or (isinstance(value, str) and value.strip()):
         return policy
-    logger.warning("policy: approved_alternative is a %s, not a string or null; using null",
-                   type(value).__name__)
+    if isinstance(value, str):
+        logger.warning("policy: approved_alternative is an empty string; using null")
+    else:
+        logger.warning("policy: approved_alternative is a %s, not a string or null; using null",
+                       type(value).__name__)
     return dict(policy, approved_alternative=None)
 
 
@@ -598,6 +603,14 @@ class Sync:
         if _valid_policy(policy):
             self._policy = _clean_approved_alternative(policy)
             self._policy_version = policy["policy_version"]
+            if self._policy is not policy:
+                # B69: write the cleaned policy back, so state.json doesn't keep the
+                # bad value until the next save. Only when cleaning changed something.
+                try:
+                    self._save_state()
+                except OSError as exc:
+                    # The cleaned policy is still used from memory.
+                    logger.warning("could not rewrite the state file (%s)", type(exc).__name__)
         elif policy is not None:
             logger.warning("cached policy in the state file is invalid; pulling a new one")
 

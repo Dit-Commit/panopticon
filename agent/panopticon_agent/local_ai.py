@@ -45,8 +45,9 @@ log = logging.getLogger(__name__)
 KNOWN_SERVERS: dict[int, tuple[str, tuple[str, ...]]] = {
     # "ollama": binary is named ollama ("ollama serve"). Unverified.
     11434: ("Ollama", ("ollama",)),
-    # "lm studio" (app name, e.g. "LM Studio.app"), "lmstudio", "lms" (its CLI). Unverified.
-    1234: ("LM Studio", ("lm studio", "lmstudio", "lms")),
+    # "lm studio" (app name, e.g. "LM Studio.app"), "lm-studio" (B55: a process
+    # named with a hyphen), "lmstudio", "lms" (its CLI). Unverified.
+    1234: ("LM Studio", ("lm studio", "lm-studio", "lmstudio", "lms")),
     # "jan": app name ("Jan.app"). Unverified.
     1337: ("Jan", ("jan",)),
     # "gpt4all": app name. Unverified.

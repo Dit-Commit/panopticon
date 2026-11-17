@@ -203,6 +203,11 @@ def _occurred_at(occurred_at: datetime | None) -> str:
     return occurred_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _cut_process(process: str | None) -> str | None:
+    """Cut to the contract's maxLength 128 so the event always validates (A72, B55)."""
+    return process[:128] if process is not None else None
+
+
 def ai_access_event(*, agent_id: str, policy_version: int, ai_tool: str, domain: str,
                     action_taken: str, process: str | None = None, event_id: str | None = None,
                     occurred_at: datetime | None = None) -> dict:
@@ -219,7 +224,7 @@ def ai_access_event(*, agent_id: str, policy_version: int, ai_tool: str, domain:
         "event_type": "ai_access",
         "ai_tool": ai_tool,
         "domain": domain,
-        "process": process,
+        "process": _cut_process(process),
         "action_taken": action_taken,
         "dlp_matches": [],
         "redacted_snippet": None,
@@ -254,7 +259,7 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
         "event_type": "dlp_match",
         "ai_tool": ai_tool,
         "domain": domain,
-        "process": process,
+        "process": _cut_process(process),
         "action_taken": action_taken,
         "dlp_matches": count_by_category(matches),
         "redacted_snippet": redacted_snippet(text, matches, also_mask),
@@ -280,8 +285,7 @@ def local_ai_event(*, agent_id: str, policy_version: int, exposure: "Exposure",
         "event_type": "local_ai_exposed",
         "ai_tool": exposure.server,
         "domain": None,
-        # Cut to the contract's maxLength 128 so the event always validates (A72)
-        "process": exposure.process[:128] if exposure.process is not None else None,
+        "process": _cut_process(exposure.process),
         "action_taken": "logged",
         "dlp_matches": [],
         "redacted_snippet": None,
