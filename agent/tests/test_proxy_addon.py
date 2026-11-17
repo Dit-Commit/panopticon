@@ -15,6 +15,7 @@ import gzip
 import inspect
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -2669,4 +2670,6 @@ def test_event_loop_keeps_ticking_during_scan(tmp_path: Path):
     assert flow.response is None
     assert outbox.pending_count() == 0
     assert gaps
-    assert max(gaps) < 0.25
+    # B74: scale the 250 ms event-loop budget by PANOPTICON_TEST_SLOWDOWN (default 1).
+    slowdown = float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
+    assert max(gaps) < 0.25 * slowdown

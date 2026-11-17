@@ -12,6 +12,7 @@ and a made-up AFM and AMKA that pass their checks. Nothing is real data.
 """
 import base64
 import json
+import os
 import random
 import re
 import time
@@ -1394,21 +1395,27 @@ def test_card_at_a_window_edge_found_once():
     assert scan(text) == expected
 
 
+def _slowdown() -> float:
+    """Timing-budget multiplier from PANOPTICON_TEST_SLOWDOWN (B74, default 1)."""
+    return float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
+
+
 def test_long_zero_width_digit_run_is_fast():
-    # T38 / B63 / A127: 10 MB (UTF-8) of "4\u200b" scans in under 2 s with no matches
+    # T38 / B63 / A127: 10 MB (UTF-8) of "4\u200b" scans in under 2 s (* slowdown) with no matches
     text = "4\u200b" * (10_000_000 // 4)
     started = time.perf_counter()
     matches = scan(text)
     seconds = time.perf_counter() - started
     assert matches == []
-    assert seconds < 2
+    assert seconds < 2 * _slowdown()
 
 
 def test_long_digit_run_is_fast():
-    # T38 / B63 / A127: 10 MB of digits and 10 MB of "1 " each scan in under 2 s with no matches
+    # T38 / B63 / A127: 10 MB of digits and 10 MB of "1 " each scan in under 2 s (* slowdown) with no matches
+    budget = 2 * _slowdown()
     for text in ("4" * 10_000_000, "1 " * 5_000_000):
         started = time.perf_counter()
         matches = scan(text)
         seconds = time.perf_counter() - started
         assert matches == []
-        assert seconds < 2
+        assert seconds < budget
