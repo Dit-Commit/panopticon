@@ -12,6 +12,7 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - **T26 r3:** `t26f2-rev` rerunning evaluate on restored labels.
 - **19:10:** T39c Gemini review **approve** (`.advisor/reviews/T39c-review.md`; ~1% Gemini weekly per review, 13% left until Sat 21). T26 r3 Opus final review **approve (code)**, judge notes in `panopticon-T26/edr/docs/REVIEW-latest.md`. T47b Gemini review (`t47b-rev`) running -> `.advisor/reviews/T47b-review.md`. T50 impl still on its full suite.
 - **E144** (append-only family->split table): **next card**: check whether T26 r3's split reshuffles when a family is added; if so, a small glue card (save table at eval-wed18, load it, assign only unknown families). Do before the evaluation of record.
+- **19:30:** Sonnet night batch **cancelled** by Marios (no Claude usage left). One run had started: `claude-sonnet-add-feature-sonnet-s2504` is a PARTIAL recording, left in sim-1 (not fetched): discard it. sim-1 stopped. soak-3 on sim-2 continues. Rerun `night-sonnet.sh` later if wanted (snapshot `pre-sonnet-tue`).
 - Approve loops stop on "cd + relative read" prompts by design; run `tools/watch-agents.sh` in background and approve one at a time.
 
 ## State (Tue 17 Nov 2026, ~18:35, end of advisor session 12)
