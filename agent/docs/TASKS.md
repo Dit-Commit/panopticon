@@ -2903,7 +2903,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T62: start-up, sync and tray cleanups (B51, B55, B64, B69, B70)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `__main__.py`, `sync.py`, `outbox.py`, `tray.py`, `events.py`, `local_ai.py`, tests.
 
 | Test | Given | Expected |
@@ -2938,7 +2938,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T64: file extraction cleanups (B33, B35, B56)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T46 is merged (same files).
 **Files:** `extract/body.py`, `extract/files.py`, `proxy_addon.py`, tests.
 
 | Test | Given | Expected |
