@@ -2842,7 +2842,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T59: the local scan API for local tools such as `clipctl`
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (Host check), re-review approve with leftovers (B80); merged Wed 18 Nov (A133). Privacy row 2 still open: `clipctl watch` reads every copy. A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
 **Files:** `localscan.py`, `__main__.py`, `test_localscan.py`.
 
 | # | Question | Proposal |
