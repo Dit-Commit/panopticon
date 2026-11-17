@@ -78,6 +78,7 @@ ul.tight li{margin:4px 0}
 .pill.c{background:var(--soft);color:var(--deep);border:1px solid var(--line)}
 .pill.p{background:transparent;color:var(--accent);border:1px solid var(--accent)}
 .pill.n{background:var(--deep);color:var(--paper)}
+.pill.b{background:var(--deep);color:var(--paper);border:1px solid var(--deep)}
 
 figure{margin:20px 0 8px}
 .dgwrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
@@ -609,10 +610,10 @@ function replaceText(el, text) {
   <p>On a laptop that runs both, Chrome's AI traffic still passes through the agent's proxy. Without coordination the same prompt would be scanned and reported twice.</p>
   <ul class="tight">
     <li>In the <code>request</code> hook, if <code>X-Panopticon-Ext</code> is present, the agent removes the header, skips the DLP scan and sends no event. The extension has already reported it.</li>
-    <li>In <code>websocket_message</code>, the agent checks the same header on the handshake request.</li>
+    <li>WebSocket messages aren't scanned by the agent yet (Q-3); when they are, the same header on the handshake request will count.</li>
     <li>Blocking at <code>CONNECT</code> is unchanged, so a blocked tool is blocked twice over in Chrome.</li>
     <li>Firefox, Safari and desktop apps never send the header, so the agent scans them as before.</li>
-    <li>The header is a hint, not a lock: someone who crafts requests by hand could add it to skip the agent's scan. That is acceptable for the hackathon. A production version would sign it.</li>
+    <li>The header is a hint, not a lock: any program could add it to skip the agent's scan. Next (A128, task T40): the agent honours it only when the connection comes from a browser process, found with <code>proc.py</code>; from anything else the header is removed and the request scanned. A signed header wouldn't help, because a local program can read any key the extension can.</li>
   </ul>
 
   <h3>Server and dashboard changes</h3>
@@ -653,35 +654,36 @@ function replaceText(el, text) {
 <!-- 02 AGENT -->
 <section id="agent">
   <h2>Endpoint agent</h2>
-  <p class="sub">One Python process per laptop. An asyncio event loop runs the proxy, the PAC server and the sync loop. The tray icon runs on the main thread, which macOS requires for GUI code.</p>
+  <p class="sub">One Python process per laptop (<code>python -m panopticon_agent</code>). The main thread runs the tray icon, which macOS requires for GUI code. mitmproxy's asyncio loop runs in its own thread, and each request's scan runs in one worker thread next to it. The sync loop, the PAC server, the local scan API and the local AI / MCP scanners each have a thread of their own. Quit, SIGINT and SIGTERM stop them all.</p>
+  <p><b>Status, Tue 17 Nov:</b> the modules below marked <span class="pill b">Built</span> exist and are unit-tested (about 690 tests). Each detail links to a numbered decision (<code>A-n</code>) in <code>agent/docs/DECISIONS.md</code>, which is the record when this page and the code disagree. Live runs on a real laptop are still to come; the demo runs the agent headless in Docker.</p>
 
   <div class="tblwrap"><table>
     <thead><tr><th>Module</th><th>Responsibility</th><th>How</th><th>Status</th></tr></thead>
     <tbody>
-      <tr><td><code>pac.py</code></td><td>Tell the OS which hosts go through the proxy</td><td>Serves <code>proxy.pac</code> on <code>127.0.0.1:8898</code>, generated from the AI domain list. Registers it as the system auto-proxy URL at start and removes it on exit.</td><td><span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>proxy_addon.py</code></td><td>See and act on AI traffic</td><td>mitmproxy embedded with <code>DumpMaster</code> on <code>127.0.0.1:8899</code>, using hooks for <code>http_connect</code>, <code>request</code> and <code>websocket_message</code></td><td><span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>dlp/</code></td><td>Find sensitive data in text</td><td>Two tiers. Tier 1: normalizer, regex candidates, a checksum validator per category. Tier 2: Presidio with spaCy models for names, phone numbers and addresses in English and Greek, with the tier 1 validators registered as Presidio recognizers. Shared by the proxy, the local scan API and the EDR sensor.</td><td><span class="pill c">Contract</span> categories · <span class="pill p">Proposal</span> tier 2</td></tr>
-      <tr><td><code>policy.py</code></td><td>Decide log / warn / redact / block</td><td>Applies the 4 rules from the contract to the cached effective policy. Pure function, unit-tested.</td><td><span class="pill c">Contract</span></td></tr>
-      <tr><td><code>events.py</code></td><td>Build contract-shaped events</td><td>UUID <code>event_id</code>, masked snippet, keyed hash, <code>policy_version</code> applied</td><td><span class="pill c">Contract</span></td></tr>
-      <tr><td><code>queue.py</code></td><td>Never lose an event</td><td>SQLite table <code>pending(event_id, body, attempts, next_try)</code>. Flushes up to 50 events or every 5 s, with exponential backoff from 5 s to 5 min. The server drops duplicates.</td><td><span class="pill c">Contract</span></td></tr>
-      <tr><td><code>sync.py</code></td><td>Register, heartbeat, policy pull</td><td>Registers on first start and stores the token in the OS keyring. Heartbeat every 30 s. Fetches the policy when the version is newer.</td><td><span class="pill c">Contract</span></td></tr>
-      <tr><td><code>tray.py</code></td><td>Tell the employee what happened</td><td>pystray icon. Notifications for warn, redact and block that name the category, never the value.</td><td><span class="pill c">Contract</span></td></tr>
-      <tr><td><code>local_ai.py</code></td><td>Find local AI servers exposed to the network</td><td>Every 5 min, checks <code>psutil.net_connections()</code> for listeners on 11434 (Ollama), 1234 (LM Studio), 1337 (Jan), 4891 (GPT4All), 8000 (vLLM) bound to <code>0.0.0.0</code> or <code>::</code>. Check the owning process's name before reporting: 8000 is also the default port of Django and uvicorn dev servers, so the port alone gives false alarms.</td><td><span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>proc.py</code></td><td>Fill the <code>process</code> field</td><td>Maps the client's source port to a PID with psutil. Returns <code>null</code> when the OS refuses, which is common on macOS without root.</td><td><span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>osconf/</code></td><td>OS-specific setup</td><td>Sets and clears the system proxy and the proxy environment variables, installs and removes the CA and the combined CA bundle (see the network layer and desktop apps sections)</td><td><span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>extract/</code></td><td>Get text out of files</td><td>Chooses by magic bytes, not by file extension. Reads text, JSON and CSV directly. PDFs: the text layer with pypdf, and pages without one rendered with pypdfium2 and run through OCR. DOCX, XLSX and PPTX with python-docx, openpyxl and python-pptx. PNG, JPEG and WebP with Tesseract (<code>eng+ell</code>). Limits: 10 OCR pages and 3 s per file.</td><td><span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>localscan.py</code></td><td>Deep scan for the extension</td><td>HTTP server on <code>127.0.0.1:8897</code> inside the agent's event loop. <code>POST /scan</code> takes text and returns matches and masked text. <code>POST /scan-file</code> takes bytes and returns matches, plus a redacted image when the file is an image. Rejects any <code>Origin</code> other than the enrolled extension's. Keeps nothing.</td><td><span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>mcp_scan.py</code></td><td>List MCP servers</td><td>Reads the MCP config files of Claude Desktop, Claude Code, Cursor, VS Code and Windsurf at start and every 5 min. Sends one <code>mcp_server</code> event per new or changed server (see <a href="#mcp">MCP servers</a>).</td><td><span class="pill p">Proposal</span></td></tr>
+      <tr><td><code>pac.py</code></td><td>Tell the OS which hosts go through the proxy</td><td>Serves <code>proxy.pac</code> on <code>127.0.0.1:8898</code>, built from the current policy's AI domains on every request. With no policy yet, the PAC sends everything <code>DIRECT</code>. Registering the PAC URL with the OS is done by <code>install</code>, not by each start (see <code>osconf/</code>).</td><td><span class="pill b">Built</span></td></tr>
+      <tr><td><code>proxy_addon.py</code></td><td>See and act on AI traffic</td><td>mitmproxy embedded on <code>127.0.0.1:8899</code>. Hooks: <code>client_connected</code> (process lookup), <code>http_connect</code> (blocked tools refused before TLS) and <code>request</code> (scan and act). Only AI domains are decrypted: mitmproxy's <code>allow_hosts</code> comes from the same list (A116). The scan runs in a worker thread so the event loop stays free (A120). WebSocket messages are not scanned yet.</td><td><span class="pill b">Built</span></td></tr>
+      <tr><td><code>dlp/</code></td><td>Find sensitive data in text</td><td>Tier 1: regex candidates and a checksum per category (card, IBAN, ΑΦΜ and ΑΜΚΑ with context words, API keys by known prefix, email). Tier 2: Presidio with the small spaCy models for names and phone numbers in English and Greek. Shared by the proxy and the local scan API; the extension's <code>dlp.js</code> follows the tier 1 rules.</td><td><span class="pill c">Contract</span> categories · <span class="pill b">Built</span></td></tr>
+      <tr><td><code>policy.py</code></td><td>Decide log / warn / redact / block</td><td>Applies the contract's rules to the cached effective policy. Pure function.</td><td><span class="pill c">Contract</span> · <span class="pill b">Built</span></td></tr>
+      <tr><td><code>events.py</code></td><td>Build contract-shaped events</td><td>UUID <code>event_id</code>, masked snippet, keyed hash, <code>policy_version</code> applied; validated against <code>contract/</code> in the tests</td><td><span class="pill c">Contract</span> · <span class="pill b">Built</span></td></tr>
+      <tr><td><code>outbox.py</code></td><td>Never lose an event</td><td>SQLite table <code>pending</code> in the agent's data folder. Sends up to 50 events at a time, at least every 5 s, with backoff from 5 s to 5 min; capped at 10,000 rows (the oldest go first). The server drops duplicates.</td><td><span class="pill c">Contract</span> · <span class="pill b">Built</span></td></tr>
+      <tr><td><code>sync.py</code></td><td>Register, heartbeat, policy pull</td><td>Registers on first start (with the enrollment code from <code>PANOPTICON_ENROLL_CODE</code>) and keeps the token, <code>hash_key</code> and cached policy in <code>state.json</code> (mode 600) in the data folder, not the OS keyring (A33). Heartbeat at the policy's <code>heartbeat_seconds</code> (30–300), timed on a monotonic clock. Server calls use <code>urllib</code>, never a proxy and never a redirect (A34, A38, A39). Everything from the server is checked before use (A40).</td><td><span class="pill c">Contract</span> · <span class="pill b">Built</span></td></tr>
+      <tr><td><code>tray.py</code></td><td>Tell the employee what happened</td><td>pystray icon with status and the last action. Notifications for warn, redact and block through the OS (<code>osascript</code>, <code>notify-send</code>) that name the category, never the value.</td><td><span class="pill b">Built</span></td></tr>
+      <tr><td><code>local_ai.py</code></td><td>Find local AI servers exposed to the network</td><td>Every 5 min, checks <code>psutil</code> for listeners on 11434 (Ollama), 1234 (LM Studio), 1337 (Jan), 4891 (GPT4All), 8000 (vLLM) bound to <code>0.0.0.0</code> or <code>::</code>, and checks the owning process's name, since 8000 is also the default port of Django and uvicorn.</td><td><span class="pill b">Built</span></td></tr>
+      <tr><td><code>proc.py</code></td><td>Fill the <code>process</code> field</td><td>Maps the client's source port to a process with psutil. Returns <code>null</code> when the OS refuses, which is common on macOS without root.</td><td><span class="pill b">Built</span></td></tr>
+      <tr><td><code>osconf/</code></td><td>OS-specific setup</td><td><code>python -m panopticon_agent install</code> / <code>uninstall</code> on macOS and Linux (GNOME): sets the auto-proxy URL and trusts the CA, saving the previous settings so <code>uninstall</code> restores them exactly (A56–A58). Running the agent never changes OS settings. Windows, the proxy environment variables and the combined CA bundle are later work (A59).</td><td><span class="pill b">Built</span> · not yet run on a real machine</td></tr>
+      <tr><td><code>extract/</code></td><td>Get text out of bodies and files</td><td><code>body.py</code> walks JSON and form bodies. <code>files.py</code> chooses by magic bytes: text, JSON and CSV directly; PDF text with pypdf, pages without text rendered with pypdfium2 and OCR'd by the <code>tesseract</code> command (at most 10 OCR pages and 10 s, in a worker process); DOCX, XLSX and PPTX through the standard library's <code>zipfile</code>, with size limits; images with <code>tesseract</code> when it is installed.</td><td><span class="pill b">Built</span></td></tr>
+      <tr><td><code>localscan.py</code></td><td>Deep scan for the extension</td><td>HTTP server on <code>127.0.0.1:8897</code>, started only with <code>--extension-id</code>. Accepts only <code>Origin: chrome-extension://&lt;id&gt;</code> for those ids (A67). <code>POST /scan</code> takes text and returns matches and masked text. <code>POST /scan-file</code> takes bytes and returns matches, plus a redacted image (matched words painted black) for an image. Keeps nothing.</td><td><span class="pill b">Built</span></td></tr>
+      <tr><td><code>mcp_scan.py</code></td><td>List MCP servers</td><td>Reads the MCP config files of Claude Desktop, Claude Code, Cursor, VS Code and Windsurf, globally and in project folders, at start and every 5 min. Sends one <code>mcp_server</code> event per new or changed server, with <code>allowed</code> (against the policy's list) and <code>has_secret</code> (see <a href="#mcp">MCP servers</a>).</td><td><span class="pill c">Contract</span> · <span class="pill b">Built</span></td></tr>
     </tbody>
   </table></div>
 
   <h3>Lifecycle</h3>
   <ol>
-    <li><b>Install:</b> generate a per-machine CA in the agent's config directory (key file mode 600), add it to the OS trust store, build the combined CA bundle, set the proxy environment variables, register with the server. The installer ships Tesseract with the Greek language pack and the spaCy models, so nothing is downloaded at run time.</li>
-    <li><b>Start:</b> load the Presidio engine once (a few seconds, a few hundred MB of memory), load the cached policy, start the PAC server and mitmproxy, point the system proxy at the PAC URL, start the sync loop and tray.</li>
-    <li><b>Run:</b> handle flows, queue events, heartbeat every 30 s, pick up new policy versions.</li>
-    <li><b>Stop:</b> restore the previous proxy settings first, then shut down. The environment variables stay while the agent is installed, because the service restarts it; uninstall removes them. Do it in a <code>finally</code> block and on SIGTERM and SIGINT.</li>
-    <li><b>Crash:</b> a hard crash skips that step, and the PAC server dies with the agent, so the system points at a PAC URL nobody serves. What happens next depends on the app: Chrome falls back to going direct, other apps may fail to connect. The <code>; DIRECT</code> fallback inside the PAC file doesn't help here, because it only applies while a browser still has the file cached and the proxy port is down. Either way, direct means uninspected. Run the agent as a service that restarts on crash (a systemd user unit, a launchd agent, a Windows scheduled task), so the gap lasts seconds.</li>
+    <li><b>Install (once):</b> <code>python -m panopticon_agent install</code> creates the per-machine CA with mitmproxy if it is missing, trusts it, and points the OS at the PAC URL. It saves what it changed in <code>osconf.json</code>; <code>uninstall</code> puts it all back. Tesseract and the spaCy models are installed with the agent, so nothing is downloaded at run time.</li>
+    <li><b>Start:</b> load the cached policy (or the fallback file before the first sync), load Presidio if it is installed (a few seconds, a few hundred MB), start the PAC server, mitmproxy, the sync loop, the scanners and the tray. The first sync registers the agent.</li>
+    <li><b>Run:</b> handle flows, queue events, heartbeat, pick up new policy versions; the proxy's <code>allow_hosts</code> follows the policy.</li>
+    <li><b>Stop:</b> Quit, SIGINT or SIGTERM stop the proxy, the servers and the loops. OS settings stay, because they belong to <code>install</code>.</li>
+    <li><b>Not running or crashed:</b> the OS still points at a PAC URL nobody serves. Chrome then goes direct; other apps may fail to connect. Direct means uninspected, so run the agent as a service that restarts it (a launchd agent, a systemd user unit, later a Windows scheduled task), so the gap lasts seconds. <span class="pill p">Proposal</span></li>
   </ol>
 </section>
 
@@ -810,7 +812,7 @@ function replaceText(el, text) {
   <h3>How it plugs into Panopticon</h3>
   <ul class="tight">
     <li><span class="pill p">Proposal</span> <b>Register</b> with <code>kind: "edr"</code>, the same mechanism the extension uses. The Endpoints page lists it like any other kind.</li>
-    <li><span class="pill c">Contract</span> <b>Calls:</b> register, heartbeat, events and policy, with the bearer token from register. The sensor reuses the agent's <code>events.py</code>, <code>queue.py</code> and <code>sync.py</code>, so batching, retries and duplicate handling are identical.</li>
+    <li><span class="pill c">Contract</span> <b>Calls:</b> register, heartbeat, events and policy, with the bearer token from register. The sensor reuses the agent's <code>events.py</code>, <code>outbox.py</code> (was <code>queue.py</code>) and <code>sync.py</code>, so batching, retries and duplicate handling are identical.</li>
     <li><span class="pill p">Proposal</span> <b>New <code>event_type</code> values:</b> <code>agent_detected</code>, <code>taint_flow</code>, <code>canary_touch</code>, <code>local_model</code>, with base scores in the Go server section. Plain process-level AI use is the existing <code>ai_access</code>.</li>
     <li><span class="pill p">Proposal</span> <b>Optional fields</b> <code>process_chain</code> and <code>evidence</code> (see Event fields). The dashboard can draw the chain as an attack path.</li>
     <li><b><code>ai_tool</code></b> comes from the process when it is recognized (Claude Code, Codex CLI, Ollama), otherwise from <code>ai_tool_domains</code>.</li>
@@ -922,18 +924,18 @@ volumes:
       <line class="ar" x1="450" y1="372" x2="538" y2="372" marker-end="url(#a2)"/>
       <text class="lb mid" x="494" y="365">no</text>
       <rect class="box" x="540" y="349" width="320" height="46" rx="6"/>
-      <text class="t mid" x="700" y="377">Pinned app · ai_access event only</text>
+      <text class="t mid" x="700" y="377">Pinned app · not decrypted (event: later)</text>
       <line class="ar" x1="300" y1="404" x2="300" y2="428" marker-end="url(#a2)"/>
       <text class="lb" x="308" y="420">yes</text>
 
       <rect class="box" x="150" y="430" width="300" height="46" rx="6"/>
-      <text class="t mid" x="300" y="458">Decrypt · pull text from body and WS</text>
+      <text class="t mid" x="300" y="458">Decrypt · pull text from the body</text>
       <line class="ar" x1="300" y1="476" x2="300" y2="498" marker-end="url(#a2)"/>
       <rect class="box" x="150" y="500" width="300" height="46" rx="6"/>
-      <text class="t mid" x="300" y="528">Normalize separators, Base64, Unicode</text>
+      <text class="t mid" x="300" y="528">Separators, full-width, encoded text</text>
       <line class="ar" x1="300" y1="546" x2="300" y2="568" marker-end="url(#a2)"/>
       <rect class="box" x="150" y="570" width="300" height="46" rx="6"/>
-      <text class="t mid" x="300" y="598">DLP scan: checksums · Presidio · OCR</text>
+      <text class="t mid" x="300" y="598">DLP scan: checksums · Presidio</text>
       <line class="ar" x1="300" y1="616" x2="300" y2="638" marker-end="url(#a2)"/>
 
       <polygon class="dm" points="300,640 450,672 300,704 150,672"/>
@@ -996,35 +998,38 @@ volumes:
   <p>Browsers and most desktop apps follow the system PAC file. Command-line tools usually don't: <code>curl</code>, Python scripts and Node tools such as Claude Code read the <code>HTTPS_PROXY</code> environment variable or connect directly. Their traffic never reaches the proxy, so it produces no event at all.</p>
   <ul class="tight">
     <li><b>On Linux</b>, the <a href="#edr">EDR sensor</a> covers it from process events.</li>
-    <li><b>On every OS</b>, the agent also sets the proxy environment variables and a combined CA bundle, which many of these tools honor, so their requests are decrypted and edited like a browser's (see <a href="#apps">Desktop apps &amp; CLIs</a>). Tools that ignore them remain a gap on Windows and macOS. Say so in the pitch.</li>
+    <li><span class="pill p">Proposal</span> <b>On every OS</b>, the agent will also set the proxy environment variables and a combined CA bundle (not built yet, A59), which many of these tools honor, so their requests are decrypted and edited like a browser's (see <a href="#apps">Desktop apps &amp; CLIs</a>). Tools that ignore them remain a gap on Windows and macOS. Say so in the pitch.</li>
     <li><span class="pill p">Proposal</span> <b>API domains:</b> add <code>api.openai.com</code>, <code>api.anthropic.com</code> and <code>generativelanguage.googleapis.com</code> to <code>ai_tool_domains</code>, so apps that do use the proxy show up when they call an API. Clients that also pick up the CA variables are decrypted and edited like a browser. The rest ship their own list of trusted certificates and reject the Panopticon CA, so for those expect <code>tls_failed_client</code> and an <code>ai_access</code> event rather than content.</li>
   </ul>
 
   <h3>mitmproxy hooks</h3>
-  <div class="tblwrap"><table>
-    <thead><tr><th>Hook</th><th>What the addon does</th></tr></thead>
-    <tbody>
-      <tr><td><code>client_connected</code></td><td>Record the client's source port so <code>proc.py</code> can resolve the process</td></tr>
-      <tr><td><code>http_connect</code></td><td>Map host to tool. If the tool is in <code>blocked_ai_tools</code>, set a 403 response here. The tunnel is refused before TLS starts and nothing is decrypted. Emit <code>ai_access</code>, <code>blocked</code>.</td></tr>
-      <tr><td><code>tls_failed_client</code></td><td>The client rejected our certificate (a pinned desktop app). Emit <code>ai_access</code> with <code>action_taken: logged</code> and rely on domain rules for this tool.</td></tr>
-      <tr><td><code>request</code></td><td>Extract all text from the body, normalize, scan, apply the mode. For <code>block</code>, set <code>flow.response = http.Response.make(403, …)</code> so the request never goes upstream. For <code>redact</code>, rewrite the matched spans and reserialize.</td></tr>
-      <tr><td><code>websocket_message</code></td><td>Same scan for <code>from_client</code> messages. A blocked message is dropped with <code>message.drop()</code>.</td></tr>
-      <tr><td><code>request</code> (tenants) <span class="pill p">Proposal</span></td><td>Before the scan: remove any tenant-restriction header the client sent and set the policy's own (see <a href="#accounts">Company vs personal accounts</a>). Runs even when <code>X-Panopticon-Ext</code> is present.</td></tr>
-      <tr><td><code>response</code> <span class="pill p">Proposal</span></td><td>Only to fill <code>account</code>: a provider's tenant refusal means a personal sign-in was stopped. The response body isn't scanned or kept.</td></tr>
-    </tbody>
-  </table></div>
+<div class="tblwrap"><table>
+<thead><tr><th>Hook</th><th>What the addon does</th></tr></thead>
+<tbody>
+<tr><td><code>client_connected</code> <span class="pill b">Built</span></td><td>Look up the client's process once from its source port (<code>proc.py</code>) and keep the name for that connection's events.</td></tr>
+<tr><td><code>http_connect</code> <span class="pill b">Built</span></td><td>Map host to tool. If the tool is in <code>blocked_ai_tools</code>, answer 403 here: the tunnel is refused before TLS starts and nothing is decrypted. Emit <code>ai_access</code>, <code>blocked</code>.</td></tr>
+<tr><td><code>request</code> <span class="pill b">Built</span></td><td>A coroutine that hands the work to one worker thread and waits, so other connections keep moving (A120). Read the body (compressed bodies are undone here with a hard 10 MB cap on the output), pull out its text, scan, apply the mode. <code>block</code>: a 403 response, so the request never goes upstream. <code>redact</code>: each match replaced with <code>[REDACTED:&lt;category&gt;]</code>, the body scanned again, and mitmproxy re-encodes it. <code>warn</code>: forward and notify. Any error inside counts as "scan failed" and <code>fail_mode</code> decides (A50).</td></tr>
+<tr><td><code>request</code>: <code>X-Panopticon-Ext</code> <span class="pill b">Built</span></td><td>The extension marks the requests it has already scanned. The proxy removes the header and skips its own scan, so Chrome isn't reported twice (A45). Next: honoured only when the connection comes from a browser process, so another program can't use it to skip the scan (A128, task T40).</td></tr>
+<tr><td><code>tls_failed_client</code> <span class="pill p">Proposal</span></td><td>The client rejected our certificate (a pinned desktop app). Emit <code>ai_access</code> with <code>action_taken: logged</code> and rely on domain rules for this tool. Not built yet (backlog B2).</td></tr>
+<tr><td><code>websocket_message</code> <span class="pill p">Proposal</span></td><td>Same scan for <code>from_client</code> messages; a blocked message dropped with <code>message.drop()</code>. Not built: first check which AI tools send prompts over WebSocket (Q-3).</td></tr>
+<tr><td><code>request</code> (tenants) <span class="pill p">Proposal</span></td><td>Before the scan: remove any tenant-restriction header the client sent and set the policy's own (see <a href="#accounts">Company vs personal accounts</a>). Runs even when <code>X-Panopticon-Ext</code> is present.</td></tr>
+<tr><td><code>response</code> <span class="pill p">Proposal</span></td><td>Only to fill <code>account</code>: a provider's tenant refusal means a personal sign-in was stopped. The response body isn't scanned or kept.</td></tr>
+</tbody>
+</table></div>
 
-  <h3>Getting text out of a request</h3>
+<h3>Getting text out of a request</h3>
   <p>The scanner reads the whole body generically instead of parsing each provider's format. ChatGPT, Claude and Gemini change their internal web APIs often, and a generic walk survives that.</p>
   <ul class="tight">
-    <li><b>JSON:</b> walk the tree recursively and collect every string value. ChatGPT puts prompts in <code>messages[].content.parts[]</code>; Claude uses <code>prompt</code>.</li>
-    <li><b>Form-encoded:</b> URL-decode each value. If a value parses as JSON, walk it too. Gemini's <code>f.req</code> is JSON inside a string inside a form.</li>
-    <li><b>Multipart and file uploads:</b> scan text parts. Every file part goes through <code>extract/</code>: text formats directly, PDFs and Office files by their text, images and scanned pages by OCR. Each produces an <code>upload</code> event with filename, size and any matches. In redact mode, images are re-encoded with the matches blacked out. Other files are blocked, because rewriting them safely is out of scope for v1.</li>
-    <li><b>Size cap:</b> scan at most 10 MB. Anything larger follows <code>fail_mode</code>. The research doc shows vendors silently allowing oversized files; Panopticon makes that an explicit choice.</li>
-    <li><b>Latency budget:</b> tier 1 adds about a millisecond for a 20 KB body. Presidio adds tens of milliseconds for a normal prompt; keep the p95 under 150 ms, and run it in a worker thread (<code>asyncio.to_thread</code>) so one slow scan doesn't stall other flows. Files that need OCR get up to 3 s. Past a budget, <code>fail_mode</code> decides.</li>
-  </ul>
+<li><b>JSON:</b> walk the tree and collect every string value, each kept as its own piece. ChatGPT puts prompts in <code>messages[].content.parts[]</code>; Claude uses <code>prompt</code>. A leading UTF-8 BOM is dropped (A121).</li>
+<li><b>Form-encoded:</b> URL-decode each value. If a value parses as JSON, walk it too. Gemini's <code>f.req</code> is JSON inside a string inside a form.</li>
+<li><b>Compressed bodies:</b> gzip, deflate, br and zstd are undone by the agent itself in steps, stopping at 10 MB of output, so a small "compression bomb" fails the scan in milliseconds instead of filling memory (A120).</li>
+<li><span class="pill p">Proposal</span> <b>Multipart and file uploads:</b> in the proxy, not yet. Files are scanned today through the local scan API (<code>/scan-file</code>), which the extension calls; the same <code>extract/</code> code would serve the proxy later.</li>
+<li><b>Size cap:</b> at most 10 MB is scanned. Anything larger, or anything that can't be decoded, follows <code>fail_mode</code>. The research doc shows vendors silently allowing oversized files; Panopticon makes that an explicit choice.</li>
+<li><b>Latency:</b> tier 1 runs on the whole text; in the proxy, tier 2 (Presidio) reads at most the last 8 KB of it, where the new prompt is (A91, A113). Both run in the request's worker thread. Python's regex engine holds the interpreter lock for a whole call, so a deliberately built 10 MB body can still pause the proxy for seconds; task T38 keeps each regex call short.</li>
+</ul>
 
   <h3>OS setup</h3>
+<p>macOS and Linux (GNOME) are automated by <code>install</code> / <code>uninstall</code> <span class="pill b">Built</span> (not yet run on a real machine); Windows and Firefox are <span class="pill p">Proposal</span>.</p>
   <div class="tblwrap"><table>
     <thead><tr><th>OS</th><th>Set the auto-proxy URL</th><th>Trust the CA</th><th>Watch out for</th></tr></thead>
     <tbody>
@@ -1055,7 +1060,7 @@ volumes:
   </table></div>
 
   <h3>Proxy environment variables <span class="pill p">Proposal</span></h3>
-  <p>The agent sets these for the employee's session at install and removes them on uninstall. They only reach processes started afterwards, so the employee opens a new terminal.</p>
+  <p>Not built yet (A59, backlog B1). The plan: the agent sets these for the employee's session at install and removes them on uninstall. They only reach processes started afterwards, so the employee opens a new terminal.</p>
 <pre><code>HTTPS_PROXY=http://127.0.0.1:8899
 HTTP_PROXY=http://127.0.0.1:8899
 NO_PROXY=localhost,127.0.0.1,::1
@@ -1090,45 +1095,45 @@ CURL_CA_BUNDLE=&lt;agent dir&gt;/ca-bundle.pem</code></pre>
 <!-- 04 DLP -->
 <section id="dlp">
   <h2>Detection &amp; masking</h2>
-  <p class="sub">Two tiers. In tier 1, every category has a cheap regex to find candidates and a checksum to confirm them. The checksum cuts false positives: a random 16-digit order number almost never passes Luhn. The brief specifically mentions Greek IDs such as AFM and AMKA. Tier 2 adds Presidio for data with no checksum, such as names and addresses, and OCR for text inside files.</p>
+  <p class="sub">Two tiers, both built. In tier 1, every category has a cheap regex to find candidates and a checksum to confirm them. The checksum cuts false positives: a random 16-digit order number almost never passes Luhn. The brief specifically mentions Greek IDs such as AFM and AMKA. Tier 2 adds Presidio for data with no checksum: names and phone numbers. OCR reads text inside files and images.</p>
 
   <div class="tblwrap"><table>
     <thead><tr><th>Category</th><th>Candidate</th><th>Validator</th><th>Masked as</th><th>v1?</th></tr></thead>
     <tbody>
-      <tr><td><code>iban</code></td><td>2 letters, 2 digits, 11–30 alphanumerics (GR is 27 characters)</td><td>ISO 13616 mod-97 = 1</td><td><code>GR16 **** **** 4421</code></td><td>Yes</td></tr>
-      <tr><td><code>credit_card</code></td><td>13–19 digits, spaces or dashes allowed, starts with 2, 3, 4, 5 or 6 (Mastercard also issues 2221–2720)</td><td>Luhn</td><td><code>**** **** **** 1234</code></td><td>Yes</td></tr>
-      <tr><td><code>api_key</code></td><td><code>sk-…</code>, <code>sk-ant-…</code>, <code>AKIA[0-9A-Z]{16}</code>, <code>ghp_…</code>, <code>github_pat_…</code>, <code>xox[bap]-…</code>, <code>AIza…</code></td><td>Known prefix, or Shannon entropy &gt; 4.0 bits per character on a 32+ character token near "key", "secret" or "token". Use &gt; 3.0 for hex-only tokens: with 16 possible characters they can never go above 4.0.</td><td><code>sk-****…a9f2</code></td><td>Yes</td></tr>
-      <tr><td><code>national_id</code></td><td>AFM: 9 digits. AMKA: 11 digits</td><td>AFM: mod-11 check digit. AMKA: first 6 digits a valid DDMMYY date, plus Luhn</td><td><code>*******42</code></td><td>Yes <span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>email</code></td><td>Simplified RFC 5322 pattern</td><td>Domain has a dot and a valid TLD</td><td><code>g***@example.com</code></td><td>Yes, low weight</td></tr>
+      <tr><td><code>iban</code></td><td>2 letters, 2 digits, 11–30 alphanumerics (GR is 27 characters)</td><td>ISO 13616 mod-97 = 1</td><td><code>GR16 **** **** 4421</code></td><td>Yes <span class="pill b">Built</span></td></tr>
+      <tr><td><code>credit_card</code></td><td>13–19 digits, starts with 2, 3, 4, 5 or 6 (Mastercard also issues 2221–2720); one space, dash or dot between digits, zero-width characters ignored (A117)</td><td>Luhn</td><td><code>**** **** **** 1234</code></td><td>Yes <span class="pill b">Built</span></td></tr>
+      <tr><td><code>api_key</code></td><td><code>sk-…</code>, <code>sk-ant-…</code>, <code>AKIA[0-9A-Z]{16}</code>, <code>ghp_…</code>, <code>github_pat_…</code>, <code>xox[bap]-…</code>, <code>AIza…</code></td><td>Known prefix and length only (A18). An entropy rule for unknown keys is not used: too many false alarms on hashes and ids.</td><td><code>sk-****…a9f2</code></td><td>Yes <span class="pill b">Built</span></td></tr>
+      <tr><td><code>national_id</code></td><td>AFM: 9 digits. AMKA: 11 digits. Only with a context word nearby (ΑΦΜ, VAT, TIN, ΑΜΚΑ, SSN, …), because 1 in 11 random 9-digit numbers passes the AFM check (A115, A119)</td><td>AFM: mod-11 check digit. AMKA: first 6 digits a valid DDMMYY date, plus Luhn</td><td><code>*******42</code></td><td>Yes <span class="pill b">Built</span> (reported as <code>afm</code> / <code>amka</code>)</td></tr>
+      <tr><td><code>email</code></td><td>Simplified RFC 5322 pattern</td><td>Domain has a dot and a valid TLD</td><td><code>************.com</code> (last 4 kept)</td><td>Yes, low weight <span class="pill b">Built</span></td></tr>
       <tr><td><code>source_code</code></td><td>Fenced block, or 5+ lines with code tokens (<code>def</code>, <code>func</code>, <code>class</code>, <code>import</code>, braces, semicolons)</td><td>Heuristic score threshold</td><td>First line plus <code>[+N lines]</code></td><td>Stretch</td></tr>
-      <tr><td><code>person_name</code></td><td>Presidio <code>PERSON</code> from spaCy NER</td><td>Score at or above the tuned threshold (start at 0.85), not on the allow list of company and product names</td><td><code>[PERSON]</code></td><td>Tier 2 <span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>phone</code></td><td>Presidio <code>PHONE_NUMBER</code>, Greek and international formats</td><td>The <code>phonenumbers</code> library: valid for region GR, or with a + prefix</td><td><code>+30 *** *** **21</code></td><td>Tier 2 <span class="pill p">Proposal</span></td></tr>
-      <tr><td><code>address</code></td><td>Presidio <code>LOCATION</code> plus a street-pattern recognizer (οδός, Λεωφ., street numbers, postcodes)</td><td>A location with a street number or a 5-digit postcode next to it</td><td><code>[ADDRESS]</code></td><td>Tier 2 <span class="pill p">Proposal</span></td></tr>
+      <tr><td><code>person_name</code></td><td>Presidio <code>PERSON</code> from spaCy NER</td><td>Score 0.6 or more (A86)</td><td>fully masked</td><td>Tier 2 <span class="pill b">Built</span></td></tr>
+      <tr><td><code>phone</code></td><td>Presidio <code>PHONE_NUMBER</code>, Greek and international formats</td><td>Score 0.4 or more, and it looks like a phone: <code>+</code> or <code>00</code> first, a separator inside, or a phone word nearby (A86, A87)</td><td><code>*** *** **21</code></td><td>Tier 2 <span class="pill b">Built</span></td></tr>
+      <tr><td><code>address</code></td><td>Presidio <code>LOCATION</code> plus a street-pattern recognizer (οδός, Λεωφ., street numbers, postcodes)</td><td>A location with a street number or a 5-digit postcode next to it</td><td><code>[ADDRESS]</code></td><td>Not in v1: <code>LOCATION</code> is too noisy (A80)</td></tr>
       <tr><td><code>confidential_doc</code></td><td>8-word shingles of the prompt, hashed with the deployment key</td><td>3 or more hits from one fingerprinted document</td><td><code>[CONFIDENTIAL: Q4 strategy]</code></td><td>Yes <span class="pill p">Proposal</span></td></tr>
       <tr><td><code>codename</code></td><td>Terms from the policy's <code>keywords</code> list</td><td>Whole word, ignoring case and Greek accents</td><td><code>[CODENAME]</code></td><td>Yes <span class="pill p">Proposal</span></td></tr>
     </tbody>
   </table></div>
 
-  <h3>Normalization, applied before scanning</h3>
+  <h3>Separators and hidden characters</h3>
+  <p>The scanner never rewrites the text it reports on: every match points at the characters exactly as typed, so redaction replaces the right ones (A114).</p>
   <ul class="tight">
-    <li>Unicode NFKC and zero-width character removal. This defeats lookalike digits and invisible separators.</li>
-    <li>Collapse spaces, dashes and dots inside digit runs, so <code>GR16 0110 1250…</code> and <code>4111-1111-…</code> match.</li>
-    <li>Rejoin split secrets like <code>s k - p r o j …</code> when the joined token matches a key prefix.</li>
-    <li>Decode tokens of 24+ Base64 characters that decode to printable text, then rescan once (no recursion).</li>
-    <li>URL-decode form values.</li>
+    <li><span class="pill b">Built</span> Wider patterns instead of a normalised copy: spaces, non-breaking spaces, dashes and dots between the digits of a card or IBAN; ΑΦΜ in 3-3-3 groups and ΑΜΚΑ in 6-5; zero-width characters anywhere in a number (A114, A117).</li>
+    <li><span class="pill b">Built</span> Full-width digits and letters (<code>４１１１…</code>) are mapped one to one to ASCII; combining accents are ignored in context words (A119).</li>
+    <li><span class="pill p">Proposal</span> Being built now (task T37, A125): text that is URL-encoded or Base64-encoded is decoded once and scanned again; ΑΦΜ / ΑΜΚΑ in any grouping; zero-width characters inside API keys; look-alike letters (Greek <code>Ο</code> for <code>0</code>, <code>l</code> for <code>1</code>) caught by a second pass on a folded copy.</li>
+    <li>Not handled, on purpose: a key typed with spaces between its characters, and a value split over two lines with words between (backlog B66).</li>
   </ul>
-  <p>These counter the obfuscation tricks from the research doc: spaced-out keys, Base64, and changed separators.</p>
+  <p>These counter the obfuscation tricks from the research doc and from Marios's red-team harness (<code>redteam/</code>), which measures how many disguised values get through.</p>
 
-  <h3>Tier 2: Presidio <span class="pill p">Proposal</span></h3>
-  <p>Presidio Analyzer runs after tier 1, on the same normalized text, inside the agent.</p>
+  <h3>Tier 2: Presidio <span class="pill b">Built</span></h3>
+  <p>Presidio Analyzer runs after tier 1, inside the agent, as a separate step: tier 1 keeps its own regexes and checksums.</p>
   <ul class="tight">
-    <li><b>One engine, two languages:</b> an <code>NlpEngineProvider</code> with spaCy <code>en_core_web_md</code> and <code>el_core_news_md</code>, loaded once at start. Pick the language per prompt by the share of Greek letters; mixed prompts run both. The <code>lg</code> models are much larger and add little on short prompts.</li>
-    <li><b>Tier 1 inside Presidio:</b> register each tier 1 category as a <code>PatternRecognizer</code> whose <code>validate_result</code> calls the same checksum function. That gives one result list, one place to resolve overlaps and one masking step. Turn off Presidio's built-in recognizers for the categories tier 1 owns (<code>IBAN_CODE</code>, <code>CREDIT_CARD</code>, <code>EMAIL_ADDRESS</code>), so the two never disagree.</li>
-    <li><b>Context words:</b> Greek and English context such as ΑΦΜ, ΑΜΚΑ, IBAN, όνομα, πελάτης and customer raise the score of nearby matches.</li>
-    <li><b>Thresholds per entity,</b> set on the labelled set rather than left at the default. Names are noisy: start at 0.85 and keep an allow list of the company's own product and team names.</li>
-    <li><b>Masking:</b> Presidio Anonymizer with custom operators that produce the masks in the table above, so a snippet looks the same whichever tier found the match.</li>
-    <li><b>Where it runs:</b> the agent's proxy, the local scan API for the extension, and the EDR sensor's TLS capture. Never on the server, because raw text never goes there.</li>
-    <li><b>Browser without the agent:</b> <code>dlp.js</code> keeps tier 1 only. Presidio has no JavaScript version, and shipping NER models inside an extension isn't worth it for v1.</li>
+    <li><b>Models:</b> spaCy <code>en_core_web_sm</code>, and <code>el_core_news_sm</code> only when the text has Greek letters (A80). The small models load in seconds and are enough for short prompts.</li>
+    <li><b>Entities:</b> <code>PERSON</code> → <code>person_name</code> (score ≥ 0.6) and <code>PHONE_NUMBER</code> → <code>phone</code> (score ≥ 0.4, plus a phone-shape rule against plain numbers) (A86, A87). No <code>address</code> in v1.</li>
+    <li><b>What it reads:</b> each extracted string on its own, only strings with words in them; in the proxy at most the last 8 KB of the text (A91, A113). The local scan API reads the whole text.</li>
+    <li><b>Faults never change the action:</b> if Presidio is missing or fails, tier 1 still decides (A93).</li>
+    <li><b>Masking:</b> the same masks as tier 1 (<code>events.py</code>), so a snippet looks the same whichever tier found the match.</li>
+    <li><b>Where it runs:</b> the agent's proxy and the local scan API. Never on the server, because raw text never goes there.</li>
+    <li><b>Browser without the agent:</b> <code>dlp.js</code> keeps tier 1 only. Presidio has no JavaScript version.</li>
   </ul>
 
   <h3>Document fingerprints and codenames <span class="pill p">Proposal</span></h3>
@@ -1143,28 +1148,29 @@ CURL_CA_BUNDLE=&lt;agent dir&gt;/ca-bundle.pem</code></pre>
     <li><b>Codenames:</b> the policy's <code>keywords</code> list (project names, big clients) is matched as whole words. Cheap, and it catches "summarize the Atlas deal" with no document pasted at all.</li>
   </ul>
 
-  <h3>Files and OCR <span class="pill p">Proposal</span></h3>
+  <h3>Files and OCR <span class="pill b">Built</span></h3>
+  <p>Today through the local scan API (<code>/scan-file</code>), which the extension calls for uploads; the proxy doesn't read multipart uploads yet.</p>
   <div class="tblwrap"><table>
     <thead><tr><th>File kind</th><th>How text is extracted</th><th>In redact mode</th></tr></thead>
     <tbody>
       <tr><td>Text, JSON, CSV, source files</td><td>Read as UTF-8, falling back to Windows-1253 for older Greek files</td><td>Mask in place</td></tr>
       <tr><td>PDF with a text layer</td><td>pypdf, page by page</td><td>Block (v1)</td></tr>
       <tr><td>Scanned PDF, or pages with no text</td><td>Render with pypdfium2 at 200 dpi, then Tesseract</td><td>Block (v1)</td></tr>
-      <tr><td>DOCX, XLSX, PPTX</td><td>python-docx, openpyxl, python-pptx, including cells, comments and notes</td><td>Block (v1)</td></tr>
-      <tr><td>PNG, JPEG, WebP, screenshots</td><td>Tesseract with <code>eng+ell</code>, after grayscale and upscaling small images</td><td>Black boxes over the matched words (presidio-image-redactor), then re-encode</td></tr>
+      <tr><td>DOCX, XLSX, PPTX</td><td>The standard library's <code>zipfile</code> and XML, with limits on size and entry count (A66, A75). Headers, footers, comments and notes are not read in v1</td><td>Block (v1)</td></tr>
+      <tr><td>PNG, JPEG, WebP, screenshots</td><td>Tesseract with <code>eng+ell</code>, after grayscale and upscaling small images</td><td>Black boxes over the matched words (Tesseract word boxes, painted with Pillow), returned as <code>redacted_image</code> (A85)</td></tr>
       <tr><td>Archives, unknown binaries</td><td>Not opened</td><td><code>fail_mode</code></td></tr>
     </tbody>
   </table></div>
   <ul class="tight">
-    <li>OCR text goes through the same normalizer and both tiers. Tesseract confuses O with 0 and l with 1, so inside digit runs the normalizer maps those lookalikes before the checksums run. Matches carry <code>"via": "ocr"</code>, so analysts know where they came from.</li>
-    <li>Limits: 10 OCR pages and 3 s per file, 20 megapixels per image. Past them, <code>fail_mode</code> decides, and the event says the file was only partly read.</li>
+    <li>OCR text goes through both tiers like any other text. Tesseract confuses O with 0 and l with 1; T37's look-alike pass covers those inside numbers.</li>
+    <li>Limits: a PDF's text layer 3 s; at most 10 OCR pages and 10 s per file, in a worker process that is killed at its limit (A74, A81). Past them the file counts as not scanned and <code>fail_mode</code> decides.</li>
     <li>Tesseract is a native binary. The agent installer ships it for Windows and macOS; on Linux and in Docker, install <code>tesseract-ocr</code> and <code>tesseract-ocr-ell</code>.</li>
   </ul>
 
   <h3>What leaves the laptop</h3>
   <div class="grid2">
     <div class="card"><h4>redacted_snippet</h4><p>Up to 40 characters of context around the first match, with every match masked, capped at 160 characters. Enough for an analyst to understand the event, not enough to rebuild the data.</p></div>
-    <div class="card accent"><h4>content_hash <span class="pill p">Proposal</span></h4><p>Use HMAC-SHA256 with one per-deployment key instead of plain SHA-256. A Greek AFM has about 10<sup>8</sup> valid values, so a plain hash can be reversed in seconds. The server reads the key from <code>.env</code> (<code>PANOPTICON_HASH_KEY</code>) and hands it out at <code>register</code>, but never stores it in PostgreSQL, so a leaked database can't be reversed on its own. Whoever runs the server can still test guesses. That is the price of spotting the same value across devices, so state it rather than calling the hash irreversible.</p></div>
+    <div class="card accent"><h4>content_hash <span class="pill b">Built</span></h4><p>Use HMAC-SHA256 with one per-deployment key instead of plain SHA-256. A Greek AFM has about 10<sup>8</sup> valid values, so a plain hash can be reversed in seconds. The server reads the key from <code>.env</code> (<code>PANOPTICON_HASH_KEY</code>) and hands it out at <code>register</code>, but never stores it in PostgreSQL, so a leaked database can't be reversed on its own. Whoever runs the server can still test guesses. That is the price of spotting the same value across devices, so state it rather than calling the hash irreversible.</p></div>
   </div>
 </section>
 
@@ -1439,7 +1445,7 @@ CURL_CA_BUNDLE=&lt;agent dir&gt;/ca-bundle.pem</code></pre>
       <tr><td><code>POST /api/agents/register</code></td><td>First start</td><td><code>hostname</code>, <code>os</code>, <code>os_version</code>, <code>agent_version</code>, <code>os_user</code> (+ <code>kind</code>: agent, extension or edr <span class="pill p">Proposal</span>)</td><td><code>agent_id</code>, <code>token</code> (+ <code>hash_key</code> <span class="pill p">Proposal</span>)</td></tr>
       <tr><td><code>POST /api/agents/{id}/heartbeat</code></td><td>Every 30 s</td><td><code>status</code> ok / degraded, <code>sent_at</code></td><td><code>policy_version</code></td></tr>
       <tr><td><code>POST /api/events</code></td><td>Batched: 50 events or every 5 s</td><td>Array of events</td><td><code>accepted</code></td></tr>
-      <tr><td><code>GET /api/agents/{id}/policy</code></td><td>At start and when the version is newer</td><td>Nothing</td><td>Effective policy JSON</td></tr>
+      <tr><td><code>GET /api/agents/{id}/policy</code></td><td>At start and when the heartbeat's version is newer (planned: different, so a server reset to v1 is picked up; A129)</td><td>Nothing</td><td>Effective policy JSON</td></tr>
     </tbody>
   </table></div>
 
