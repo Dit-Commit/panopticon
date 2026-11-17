@@ -629,3 +629,111 @@ def test_web_origin_still_refused():
     assert "access-control-allow-origin" not in _lower_headers(resp_headers)
 
 
+# --- T59 fix round ---
+
+
+def test_host_not_local_refused():
+    # T59 fix round: DNS-rebinding Host header is refused with 403 on both /scan and /scan-file when --local-clients is on.
+    for path, headers, body in [
+        ("/scan", {"Host": "evil.example:8897", "Content-Type": "application/json"}, b'{"text": "hello"}'),
+        ("/scan-file", {"Host": "evil.example:8897"}, b"hello"),
+    ]:
+        status, resp_headers, _ = localscan.handle(
+            "POST",
+            path,
+            headers,
+            body,
+            extension_ids=set(),
+            get_policy=lambda: POLICY,
+            file_text=_unused_file_text,
+            local_clients=True,
+        )
+        assert status == 403
+        assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+
+
+def test_local_hosts_allowed():
+    # T59 fix round: loopback Host headers (127.0.0.1, localhost, [::1] on :8897) are allowed with no Origin when --local-clients is on.
+    for host in ("127.0.0.1:8897", "localhost:8897", "[::1]:8897"):
+        status, resp_headers, resp_body = localscan.handle(
+            "POST",
+            "/scan",
+            {"Host": host, "Content-Type": "application/json"},
+            b'{"text": "hello"}',
+            extension_ids=set(),
+            get_policy=lambda: POLICY,
+            file_text=_unused_file_text,
+            local_clients=True,
+        )
+        assert status == 200
+        assert json.loads(resp_body) == {"matches": [], "masked_text": "hello"}
+        assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+
+
+def test_host_checked_for_extension_too():
+    # T59 fix round: even with an allowed extension Origin, a non-local Host header is refused with 403.
+    status, resp_headers, _ = localscan.handle(
+        "POST",
+        "/scan",
+        {
+            "Origin": ALLOWED_ORIGIN,
+            "Host": "evil.example:8897",
+            "Content-Type": "application/json",
+        },
+        b'{"text": "hello"}',
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: POLICY,
+        file_text=_unused_file_text,
+    )
+    assert status == 403
+    assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+
+
+def test_repeated_or_empty_origin_refused():
+    # T59 fix round: two Origin headers, Origin: "", and Origin: null are all refused with 403 even when --local-clients is on.
+    body = b'{"text": "hello"}'
+    head = (
+        b"POST /scan HTTP/1.0\r\n"
+        b"Host: 127.0.0.1:8897\r\n"
+        b"Origin: https://evil.example\r\n"
+        + f"Origin: {ALLOWED_ORIGIN}\r\n".encode("ascii")
+        + f"Content-Length: {len(body)}\r\n".encode("ascii")
+        + b"\r\n"
+    )
+    sock = _FakeSocket(head + body)
+    handler_cls = type(
+        "RepeatedOriginHandler",
+        (localscan.LocalScanHandler,),
+        {
+            "extension_ids": frozenset({ALLOWED_EXT_ID}),
+            "local_clients": True,
+            "get_policy": staticmethod(lambda: POLICY),
+            "file_text": staticmethod(_unused_file_text),
+        },
+    )
+    handler_cls(sock, ("127.0.0.1", 12345), None)  # type: ignore[arg-type]
+
+    response_text = bytes(sock.wbuf).decode("utf-8")
+    assert response_text.startswith("HTTP/1.0 403 ")
+    assert "access-control-allow-origin" not in response_text.lower()
+    assert sock.rfile.read_calls == []
+
+    for bad_origin in ("", "null"):
+        status, resp_headers, _ = localscan.handle(
+            "POST",
+            "/scan",
+            {
+                "Host": "127.0.0.1:8897",
+                "Origin": bad_origin,
+                "Content-Type": "application/json",
+            },
+            body,
+            extension_ids={ALLOWED_EXT_ID},
+            get_policy=lambda: POLICY,
+            file_text=_unused_file_text,
+            local_clients=True,
+        )
+        assert status == 403
+        assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+
+
