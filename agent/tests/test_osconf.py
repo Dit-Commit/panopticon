@@ -9,6 +9,7 @@ that changes the machine, and no test reads ~/.mitmproxy/.
 """
 
 import json
+import logging
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -601,3 +602,149 @@ def test_nssdb_certutil_missing(tmp_path: Path) -> None:
     assert problems == [CERTUTIL_MISSING]
     assert any(c[0] == "certutil" and "-N" in c for c in runner.calls)
     assert not any(c[0] == "certutil" and "-A" in c for c in runner.calls)
+
+
+# --- T63 ---
+
+
+def test_osconf_json_not_object_uninstall(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T63 / B41: osconf.json holding non-object JSON ([]) logs a warning and uninstall does not crash.
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+    (data_dir / OSCONF_STATE).write_text("[]\n", encoding="utf-8")
+    runner = _FakeRunner()
+
+    with caplog.at_level(logging.WARNING):
+        problems = uninstall(data_dir=data_dir, home=tmp_path / "home", run=runner, system="Darwin")
+
+    assert len(problems) == 1
+    assert runner.calls == []
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) >= 1
+    assert any(OSCONF_STATE in r.getMessage() for r in warnings)
+
+
+def test_uninstall_partial_failure_keeps_rest(tmp_path: Path) -> None:
+    # T63 / B42: when one network service is gone on uninstall, the others are restored and only the failed service stays in osconf.json for retry.
+    ca_cert, sha1 = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    def install_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+            return (0, "An asterisk (*) denotes…\nWi-Fi\nUSB Ethernet\n")
+        if argv == ["networksetup", "-getautoproxyurl", "Wi-Fi"]:
+            return (0, "URL: http://corp/p.pac\nEnabled: Yes\n")
+        if argv == ["networksetup", "-getautoproxyurl", "USB Ethernet"]:
+            return (0, "URL: (null)\nEnabled: No\n")
+        return (0, "")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(install_handler),
+            system="Darwin",
+        )
+        == []
+    )
+
+    def uninstall_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[0] == "networksetup" and len(argv) > 2 and argv[2] == "USB Ethernet":
+            return (1, "")
+        return (0, "")
+
+    uninstall_runner = _FakeRunner(uninstall_handler)
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Darwin")
+
+    assert len(problems) == 1
+    assert "USB Ethernet" in problems[0]
+    assert ["networksetup", "-setautoproxyurl", "Wi-Fi", "http://corp/p.pac"] in uninstall_runner.calls
+    assert any(c[:2] == ["security", "delete-certificate"] for c in uninstall_runner.calls)
+
+    state_file = data_dir / OSCONF_STATE
+    assert state_file.is_file()
+    state_text = state_file.read_text(encoding="utf-8")
+    assert "USB Ethernet" in state_text
+    assert "Wi-Fi" not in state_text
+    assert sha1 not in state_text
+
+    retry_runner = _FakeRunner()
+    assert uninstall(data_dir=data_dir, home=home, run=retry_runner, system="Darwin") == []
+    assert ["networksetup", "-setautoproxystate", "USB Ethernet", "off"] in retry_runner.calls
+    assert not any(len(c) > 2 and c[2] == "Wi-Fi" for c in retry_runner.calls)
+    assert not any(c[:2] == ["security", "delete-certificate"] for c in retry_runner.calls)
+    assert not state_file.exists()
+
+
+def test_macos_uninstall_removes_trust_setting(tmp_path: Path) -> None:
+    # T63 / B43: macOS uninstall passes -t to security delete-certificate so user trust settings are deleted too.
+    ca_cert, sha1 = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    def install_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+            return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+        if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+            return (0, "URL: (null)\nEnabled: No\n")
+        return (0, "")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(install_handler),
+            system="Darwin",
+        )
+        == []
+    )
+
+    uninstall_runner = _FakeRunner()
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Darwin")
+
+    assert problems == []
+    delete_calls = [c for c in uninstall_runner.calls if c[:2] == ["security", "delete-certificate"]]
+    assert len(delete_calls) == 1
+    cmd = delete_calls[0]
+    assert "-t" in cmd
+    assert "-Z" in cmd
+    assert sha1 in cmd
+    assert str(home / "Library/Keychains/login.keychain-db") in cmd
+
+
+def test_cert9_folder_not_file(tmp_path: Path) -> None:
+    # T63 / B70: when cert9.db is a directory rather than a file, Linux install still runs certutil -N before -A.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    nss_dir = home / ".pki/nssdb"
+    (nss_dir / "cert9.db").mkdir(parents=True)
+    nss_db = f"sql:{nss_dir}"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert problems == []
+    init_cmd = ["certutil", "-d", nss_db, "-N", "--empty-password"]
+    add_cmd = ["certutil", "-d", nss_db, "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)]
+    assert init_cmd in runner.calls
+    assert add_cmd in runner.calls
+    assert runner.calls.index(init_cmd) < runner.calls.index(add_cmd)
