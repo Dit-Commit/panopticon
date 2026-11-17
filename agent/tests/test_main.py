@@ -15,7 +15,9 @@ import json
 import logging
 import os
 import platform
+import shutil
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +36,7 @@ from panopticon_agent.__main__ import (
     build_agent,
     default_data_dir,
     ensure_data_dir,
+    load_fallback_policy,
     main,
     parse_args,
     run_sync_loop,
@@ -570,7 +573,9 @@ def test_scanner_tick_survives_errors(tmp_path: Path, caplog: pytest.LogCaptureF
         )
 
     assert len(mcp_watch.calls) == 1
-    assert mcp_watch.calls[0] == [McpServer("Claude Desktop", "fs", "stdio", "npx")]
+    assert mcp_watch.calls[0] == [
+        McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=False, has_secret=False)
+    ]
     assert any("RuntimeError" in r.getMessage() for r in caplog.records)
     assert all("SECRET" not in r.getMessage() for r in caplog.records)
 
@@ -639,9 +644,9 @@ def test_code_dirs_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_send_mcp_events_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A84 / T22b: --send-mcp-events defaults to False and is True when passed.
+    # A98 / T24 (was A84 / T22b): sending MCP events defaults to True and --send-mcp-events is True.
     _isolate_home(tmp_path, monkeypatch)
-    assert parse_args([]).send_mcp_events is False
+    assert parse_args([]).send_mcp_events is True
     assert parse_args(["--send-mcp-events"]).send_mcp_events is True
 
 
@@ -675,12 +680,10 @@ def test_scanner_tick_sends_mcp_events_when_enabled(tmp_path: Path) -> None:
     assert event["event_type"] == "mcp_server"
     assert event["agent_id"] == AGENT_ID
     assert event["policy_version"] == POLICY["policy_version"]
-    assert event["mcp"] == {
-        "client": "Claude Desktop",
-        "name": "fs",
-        "transport": "stdio",
-        "target": "npx",
-    }
+    assert event["mcp"]["client"] == "Claude Desktop"
+    assert event["mcp"]["name"] == "fs"
+    assert event["mcp"]["transport"] == "stdio"
+    assert event["mcp"]["target"] == "npx"
 
 
 def test_scanner_tick_no_mcp_events_by_default(
@@ -1048,6 +1051,105 @@ def test_build_agent_reads_enroll_code_from_env(
     assert len(sent_bodies) == 2
     assert sent_bodies[0]["enroll_code"] == "demo-enroll-code"
     assert "enroll_code" not in sent_bodies[1]
+
+
+# --- T27: package imports outside the repo (A109) ---
+
+
+def test_package_imports_outside_the_repo(tmp_path: Path) -> None:
+    # A109 / T27: panopticon_agent.__main__ and proxy_addon import cleanly when copied outside the repo.
+    pkgs = tmp_path / "site" / "pkgs"
+    pkgs.mkdir(parents=True)
+    shutil.copytree(
+        REPO / "agent" / "panopticon_agent",
+        pkgs / "panopticon_agent",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
+    env["PYTHONPATH"] = str(pkgs)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import panopticon_agent.__main__, panopticon_agent.proxy_addon; "
+                "import panopticon_agent; print(panopticon_agent.__file__)"
+            ),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    imported = Path(result.stdout.strip()).resolve()
+    assert imported.is_relative_to(tmp_path.resolve())
+
+
+def test_main_outside_the_repo_has_no_fallback_policy(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A51 / A109 / T27: missing fallback policy file returns None and logs one warning naming only the exception class.
+    missing = tmp_path / "no-such-policy.json"
+
+    with caplog.at_level(logging.WARNING):
+        policy = load_fallback_policy(missing)
+
+    assert policy is None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    msg = warnings[0].getMessage()
+    assert "FileNotFoundError" in msg
+    assert str(missing) not in msg
+    assert missing.name not in msg
+
+
+# --- T24: MCP allow-list wiring and default-on events (A94, A96, A98) ---
+
+
+def test_scanner_tick_passes_policy_list(tmp_path: Path) -> None:
+    # A94 / A96 / T24: scanner_tick passes policy.allowed_mcp_servers so mcp.allowed reflects the list.
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "allowed_srv": {"command": "npx"},
+                    "blocked_srv": {"command": "uvx"},
+                }
+            }
+        )
+    )
+    policy = dict(POLICY, allowed_mcp_servers=["allowed_srv"])
+    sync = _FakeSyncState(agent_id=AGENT_ID, policy=policy)
+    outbox = _FakeOutbox()
+
+    main_mod.scanner_tick(
+        sync=sync,
+        outbox=outbox,
+        local_watch=LocalAIWatch(),
+        mcp_watch=McpWatch(),
+        list_listeners=lambda: [],
+        mcp_paths=[("Claude Desktop", cfg)],
+        send_mcp_events=True,
+    )
+
+    by_name = {e["mcp"]["name"]: e for e in outbox.events}
+    assert set(by_name) == {"allowed_srv", "blocked_srv"}
+    assert by_name["allowed_srv"]["mcp"]["allowed"] is True
+    assert by_name["blocked_srv"]["mcp"]["allowed"] is False
+
+
+def test_mcp_events_on_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A98 / T24: mcp_server events are enabled by default; --no-mcp-events disables, --send-mcp-events keeps True.
+    _isolate_home(tmp_path, monkeypatch)
+    assert parse_args([]).send_mcp_events is True
+    assert parse_args(["--no-mcp-events"]).send_mcp_events is False
+    assert parse_args(["--send-mcp-events"]).send_mcp_events is True
 
 
 # --- T30: allow_hosts in proxy_options(), run_sync_loop(), and Agent.set_allow_hosts (A116) ---

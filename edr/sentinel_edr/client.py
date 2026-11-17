@@ -444,14 +444,18 @@ def registration_info(
     env: Mapping[str, str] = os.environ,
     passwd_path: Path = Path("/etc/passwd"),
     os_release_path: Path = Path("/etc/os-release"),
+    enroll_code: str | None = None,
 ) -> dict[str, Any]:
     """The body of POST /api/agents/register for this host (register-request.schema.json).
 
     `os_user` is the value from the config file, if there is one (E41).
+    `enroll_code` (decision D3, contract Mon 16 Nov): the deployment's enrollment code, from the
+    argument or else SENTINEL_ENROLL_CODE; left out when neither is set (the server only needs it
+    when it has ENROLL_CODE). Never logged: the client logs paths and statuses only.
     In a container, pass the host's files (e.g. a bind-mounted /etc/passwd); the container's
     own files describe the image, not the laptop (unverified how compose will mount them).
     """
-    return {
+    info: dict[str, Any] = {
         "kind": "edr",
         "hostname": socket.gethostname()[:HOSTNAME_MAX] or "unknown-host",
         "os": "linux",
@@ -459,6 +463,10 @@ def registration_info(
         "agent_version": _agent_version(),
         "os_user": os_user or env.get("SENTINEL_OS_USER") or _lowest_human_user(passwd_path),
     }
+    code = enroll_code or env.get("SENTINEL_ENROLL_CODE")
+    if code:
+        info["enroll_code"] = code
+    return info
 
 
 def _lowest_human_user(passwd_path: Path) -> str:

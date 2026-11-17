@@ -1,0 +1,8 @@
+.git
+**/.venv
+**/node_modules
+edr/recordings
+**/*.ndjson
+!eval/edr/samples/**
+**/__pycache__
+__pycache__

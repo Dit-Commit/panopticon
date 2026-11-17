@@ -9,6 +9,7 @@ are ever read.
 """
 
 import json
+import logging
 import os
 import sys
 from datetime import datetime, timezone
@@ -47,13 +48,13 @@ STDIO_CONFIG = {
 
 def test_claude_desktop_stdio_server():
     result = parse_config("Claude Desktop", STDIO_CONFIG)
-    assert result == [McpServer("Claude Desktop", "fs", "stdio", "npx")]
+    assert result == [McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=None, has_secret=True)]
 
 
 def test_args_and_env_never_kept():
     result = parse_config("Claude Desktop", STDIO_CONFIG)
     text = repr(result)
-    assert "secret" not in text
+    assert "/Users/x/secret" not in text
     assert "t0ken" not in text
 
 
@@ -163,13 +164,13 @@ def test_mcp_event_shape():
     assert event["redacted_snippet"] is None
     assert event["content_hash"] is None
     assert event["policy_version"] == 1
-    assert set(event["mcp"].keys()) == {"client", "name", "transport", "target"}
-    assert event["mcp"] == {
-        "client": "Claude Desktop",
-        "name": "fs",
-        "transport": "stdio",
-        "target": "npx",
-    }
+    assert set(event["mcp"].keys()) <= {"client", "name", "transport", "target", "allowed", "has_secret"}
+    assert event["mcp"]["client"] == "Claude Desktop"
+    assert event["mcp"]["name"] == "fs"
+    assert event["mcp"]["transport"] == "stdio"
+    assert event["mcp"]["target"] == "npx"
+    assert event["mcp"]["has_secret"] is False
+    assert "allowed" not in event["mcp"]
 
 
 def test_command_with_arguments_has_empty_target():
@@ -351,3 +352,300 @@ def test_mcp_event_cuts_long_target():
     )
     assert len(event["mcp"]["target"]) == 253
     validator_for("agent-event.schema.json").validate(event)
+
+
+# --- T24: MCP allow-list and secret flag (A94-A98, A107) ---
+
+
+def test_contract_examples_validate():
+    # A95 / T24: mcp_server and policy examples validate; non-boolean mcp.allowed is rejected.
+    event_validator = validator_for("agent-event.schema.json")
+    example = json.loads((REPO / "contract/examples/agent-event.mcp-server.json").read_text())
+    assert [e.message for e in event_validator.iter_errors(example)] == []
+
+    policy_validator = validator_for("policy.schema.json", "/$defs/effective")
+    policy_example = json.loads((REPO / "contract/examples/policy-effective.json").read_text())
+    assert [e.message for e in policy_validator.iter_errors(policy_example)] == []
+
+    bad = json.loads((REPO / "contract/examples/agent-event.mcp-server.json").read_text())
+    bad["mcp"]["allowed"] = "yes"
+    assert list(event_validator.iter_errors(bad)) != []
+
+
+def test_no_list_leaves_allowed_none():
+    # A96 / T24: allowed=None leaves McpServer.allowed as None and omits mcp.allowed from the valid event.
+    data = {"mcpServers": {"fs": {"command": "npx"}}}
+    servers = parse_config("Claude Desktop", data, allowed=None)
+    assert len(servers) == 1
+    assert servers[0].allowed is None
+
+    event = mcp_event(
+        agent_id=AGENT_ID,
+        policy_version=1,
+        server=servers[0],
+        event_id="11111111-2222-4333-8444-555555555555",
+        occurred_at=datetime(2026, 11, 16, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    assert "allowed" not in event["mcp"]
+    validator_for("agent-event.schema.json").validate(event)
+
+
+def test_allowed_by_name():
+    # A96 / T24: server key matches allowed_mcp_servers case-insensitively and exact.
+    data = {"mcpServers": {"Filesystem": {"command": "npx"}}}
+    servers = parse_config("Claude Desktop", data, allowed=["filesystem"])
+    assert len(servers) == 1
+    assert servers[0].allowed is True
+
+
+def test_allowed_by_package():
+    # A96 / T24: stdio server via npx matches package name after flags and with @version stripped.
+    data = {
+        "mcpServers": {
+            "fs": {
+                "command": "npx",
+                "args": ["-y", "@modelcontextprotocol/server-filesystem@1.2.0", "/home/x"],
+            }
+        }
+    }
+    servers = parse_config(
+        "Claude Desktop",
+        data,
+        allowed=["@modelcontextprotocol/server-filesystem"],
+    )
+    assert len(servers) == 1
+    assert servers[0].allowed is True
+
+
+def test_allowed_by_host():
+    # A96 / T24: http/sse server matches exact URL host against allowed_mcp_servers.
+    data = {"mcpServers": {"remote": {"url": "https://mcp.acme.gr/sse?key=1"}}}
+    servers = parse_config("Claude Desktop", data, allowed=["mcp.acme.gr"])
+    assert len(servers) == 1
+    assert servers[0].allowed is True
+
+
+def test_not_allowed():
+    # A96 / T24: server whose name, host and package are not in the list gets allowed=False.
+    data = {"mcpServers": {"postgres": {"command": "uvx", "args": ["mcp-server-postgres"]}}}
+    servers = parse_config("Claude Desktop", data, allowed=["github"])
+    assert len(servers) == 1
+    assert servers[0].allowed is False
+
+
+def test_empty_list_allows_nothing():
+    # A95 / A96 / T24: an empty allowed list marks every server allowed=False.
+    data = {"mcpServers": {"fs": {"command": "npx"}}}
+    servers = parse_config("Claude Desktop", data, allowed=[])
+    assert len(servers) == 1
+    assert servers[0].allowed is False
+
+
+def test_package_only_for_known_runners():
+    # A96 / T24: package matching applies only to npx, bunx, uvx, pipx, not python.
+    data = {"mcpServers": {"srv": {"command": "python", "args": ["evil"]}}}
+    servers = parse_config("Claude Desktop", data, allowed=["evil"])
+    assert len(servers) == 1
+    assert servers[0].allowed is False
+
+
+def test_subdomain_is_not_a_match():
+    # A96 / T24: parent domain in allowed list does not match a subdomain host.
+    data = {"mcpServers": {"remote": {"url": "https://mcp.acme.gr/sse"}}}
+    servers = parse_config("Claude Desktop", data, allowed=["acme.gr"])
+    assert len(servers) == 1
+    assert servers[0].allowed is False
+
+
+def test_secret_by_env_key_name():
+    # A97 / T24: env key containing TOKEN with a literal value sets has_secret=True.
+    data = {"mcpServers": {"gh": {"command": "npx", "env": {"GITHUB_TOKEN": "abc123"}}}}
+    servers = parse_config("Claude Desktop", data)
+    assert len(servers) == 1
+    assert servers[0].has_secret is True
+
+
+def test_env_reference_is_not_a_secret():
+    # A97 / T24: env variable references (${VAR}, $X, %X%) are not treated as secrets.
+    for ref in ("${GITHUB_TOKEN}", "$X", "%X%"):
+        data = {"mcpServers": {"gh": {"command": "npx", "env": {"GITHUB_TOKEN": ref}}}}
+        servers = parse_config("Claude Desktop", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for {ref!r}"
+
+
+def test_secret_by_known_key_format_in_args():
+    # A97 / T24: tier 1 api_key match inside args sets has_secret=True.
+    fake_api_key = "sk-proj-TEST0123456789abcdefXYZ"
+    data = {"mcpServers": {"srv": {"command": "npx", "args": ["--flag", fake_api_key]}}}
+    servers = parse_config("Claude Desktop", data)
+    assert len(servers) == 1
+    assert servers[0].has_secret is True
+
+
+def test_secret_in_authorization_header():
+    # A97 / T24: Authorization header with a literal value sets has_secret=True.
+    data = {
+        "mcpServers": {
+            "remote": {
+                "url": "https://mcp.example.com/sse",
+                "headers": {"Authorization": "Bearer abc"},
+            }
+        }
+    }
+    servers = parse_config("Claude Desktop", data)
+    assert len(servers) == 1
+    assert servers[0].has_secret is True
+
+
+def test_secret_in_url_password():
+    # A97 / T24: password in URL sets has_secret=True while target remains only the host.
+    data = {"mcpServers": {"remote": {"url": "https://user:pw@host/"}}}
+    servers = parse_config("Claude Desktop", data)
+    assert len(servers) == 1
+    assert servers[0].has_secret is True
+    assert servers[0].target == "host"
+
+
+def test_plain_env_is_not_a_secret():
+    # A97 / T24: non-secret env keys and empty secret-named env values give has_secret=False.
+    data = {"mcpServers": {"fs": {"command": "npx", "env": {"LOG_LEVEL": "debug", "KEY": ""}}}}
+    servers = parse_config("Claude Desktop", data)
+    assert len(servers) == 1
+    assert servers[0].has_secret is False
+
+
+def test_nothing_secret_is_kept_or_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    # A73 / A94 / T24: token, package name and args never appear in McpServer repr, event JSON or DEBUG logs.
+    token = "s3cret-tok-value"
+    pkg = "@scope/private-mcp-pkg"
+    secret_arg = "/Users/jane/private-arg"
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "fs": {
+                        "command": "npx",
+                        "args": ["-y", pkg, secret_arg],
+                        "env": {"GITHUB_TOKEN": token},
+                    }
+                }
+            }
+        )
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        servers = scan([("Claude Desktop", cfg)], allowed=[pkg])
+
+    assert len(servers) == 1
+    server = servers[0]
+    event = mcp_event(agent_id=AGENT_ID, policy_version=1, server=server)
+    event_json = json.dumps(event)
+    log_text = "\n".join(r.getMessage() for r in caplog.records)
+
+    for forbidden in (token, pkg, secret_arg):
+        assert forbidden not in repr(server)
+        assert forbidden not in event_json
+        assert forbidden not in log_text
+
+
+def test_watch_reports_a_flip():
+    # T24: McpWatch reports the same server again when has_secret or allowed flips.
+    watch = McpWatch()
+    s1 = McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=True, has_secret=False)
+    s2 = McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=True, has_secret=True)
+    s3 = McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=False, has_secret=True)
+
+    assert watch.changes([s1]) == [s1]
+    assert watch.changes([s2]) == [s2]
+    assert watch.changes([s3]) == [s3]
+
+
+def test_event_has_flags_and_validates():
+    # A95 / T24: mcp_event includes mcp.allowed and mcp.has_secret and validates against the schema.
+    server = McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=False, has_secret=True)
+    event = mcp_event(
+        agent_id=AGENT_ID,
+        policy_version=1,
+        server=server,
+        event_id="11111111-2222-4333-8444-555555555555",
+        occurred_at=datetime(2026, 11, 16, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    assert event["mcp"]["allowed"] is False
+    assert event["mcp"]["has_secret"] is True
+    validator_for("agent-event.schema.json").validate(event)
+
+
+# --- T24 fix round (A110-A112) ---
+
+
+def test_watch_same_key_different_flags_reported_once():
+    # A110 / T24 fix round: two servers sharing (client, name, target) with different flags are both kept once.
+    watch = McpWatch()
+    s_secret = McpServer("Claude Code", "fs", "stdio", "npx", allowed=False, has_secret=True)
+    s_plain = McpServer("Claude Code", "fs", "stdio", "npx", allowed=False, has_secret=False)
+
+    assert watch.changes([s_secret, s_plain]) == [s_secret, s_plain]
+    assert watch.changes([s_secret, s_plain]) == []
+
+
+def test_watch_flip_still_reported():
+    # A110 / T24 fix round: when one of two same-key servers changes allowed, only the changed one is reported.
+    watch = McpWatch()
+    s_secret = McpServer("Claude Code", "fs", "stdio", "npx", allowed=False, has_secret=True)
+    s_plain = McpServer("Claude Code", "fs", "stdio", "npx", allowed=False, has_secret=False)
+    assert watch.changes([s_secret, s_plain]) == [s_secret, s_plain]
+
+    s_plain_allowed = McpServer("Claude Code", "fs", "stdio", "npx", allowed=True, has_secret=False)
+    assert watch.changes([s_secret, s_plain_allowed]) == [s_plain_allowed]
+
+
+def test_allowed_by_package_pipx_run():
+    # A111 / T24 fix round: pipx skips leading "run" to read package; npx treats "run" as the package.
+    pipx_cfg = {"mcpServers": {"git": {"command": "pipx", "args": ["run", "mcp-server-git"]}}}
+    pipx_servers = parse_config("Claude Desktop", pipx_cfg, allowed=["mcp-server-git"])
+    assert len(pipx_servers) == 1
+    assert pipx_servers[0].allowed is True
+
+    npx_cfg = {"mcpServers": {"srv": {"command": "npx", "args": ["run", "x"]}}}
+    assert parse_config("Claude Desktop", npx_cfg, allowed=["run"])[0].allowed is True
+    assert parse_config("Claude Desktop", npx_cfg, allowed=["x"])[0].allowed is False
+
+
+def test_vscode_style_references_are_not_secrets():
+    # A112 / T24 fix round: ${env:VAR}, ${input:name}, and scheme-prefixed references are not secrets.
+    for env in ({"API_TOKEN": "${env:API_TOKEN}"}, {"API_KEY": "${input:key}"}):
+        data = {"servers": {"srv": {"command": "npx", "env": env}}}
+        servers = parse_config("VS Code", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for env={env!r}"
+
+    for value in ("Bearer ${TOKEN}", "Bearer ${env:TOKEN}", "Basic $CREDS"):
+        data = {
+            "servers": {
+                "remote": {
+                    "url": "https://mcp.example.com/sse",
+                    "headers": {"Authorization": value},
+                }
+            }
+        }
+        servers = parse_config("VS Code", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for header={value!r}"
+
+
+def test_scheme_word_with_a_literal_is_a_secret():
+    # A112 / T24 fix round: Authorization with a literal or mixed reference+literal is a secret.
+    for value in ("Bearer abc123", "Bearer ${X}abc"):
+        data = {
+            "servers": {
+                "remote": {
+                    "url": "https://mcp.example.com/sse",
+                    "headers": {"Authorization": value},
+                }
+            }
+        }
+        servers = parse_config("VS Code", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is True, f"missed secret for header={value!r}"
