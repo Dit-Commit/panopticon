@@ -2628,3 +2628,45 @@ def test_no_ext_header_from_browser_is_scanned(tmp_path: Path):
     assert events[0]["action_taken"] == "blocked"
     assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
     assert events[0]["process"] == "Google Chrome Helper"
+
+
+# --- T38 ---
+
+
+def test_event_loop_keeps_ticking_during_scan(tmp_path: Path):
+    # T38 / B63 / A127: scanning a 9.6 MB "4\u200b" JSON body must not stall the asyncio event loop for >= 250 ms
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox,
+        now=clock,
+    )
+    payload = json.dumps({"prompt": "4\u200b" * 2_400_000}, ensure_ascii=False)
+    assert len(payload.encode("utf-8")) < MAX_SCAN_BYTES
+    flow = request_flow(
+        "chatgpt.com",
+        body=payload,
+        content_type="application/json",
+    )
+
+    async def run() -> list[float]:
+        gaps: list[float] = []
+        scan_task = asyncio.create_task(addon.request(flow))
+
+        async def ticker() -> None:
+            last = time.perf_counter()
+            while not scan_task.done():
+                await asyncio.sleep(0.01)
+                now = time.perf_counter()
+                gaps.append(now - last)
+                last = now
+
+        await asyncio.gather(scan_task, ticker())
+        return gaps
+
+    gaps = asyncio.run(run())
+    assert flow.response is None
+    assert outbox.pending_count() == 0
+    assert gaps
+    assert max(gaps) < 0.25

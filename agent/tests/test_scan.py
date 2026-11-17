@@ -24,6 +24,8 @@ from panopticon_agent.dlp import Match, drop_overlaps, find_cards, scan
 from panopticon_agent.events import count_by_category, redacted_snippet
 from panopticon_agent.redact import mask_text
 
+from ._scan_reference import scan as _scan_before_t38
+
 CARD_TEXT = "card 4111 1111 1111 1111 exp 09/28"
 CARD_RAW = "4111 1111 1111 1111"
 CARD_DIGITS = "4111111111111111"
@@ -1300,3 +1302,113 @@ def test_lookalike_glued_to_digit_still_converted():
         found = [m for m in matches if m.category == category]
         assert len(found) == 1, f"{category} in {text!r}: {matches}"
         assert text[found[0].start:found[0].end] == raw_target
+
+
+# --- T38 ---
+
+
+def _random_with_gaps(rng: random.Random, value: str, seps: tuple[str, ...], zws: tuple[str, ...]) -> str:
+    """Insert random separators and zero-width characters into a published test value."""
+    sep = rng.choice(seps)
+    out = [value[0]]
+    for ch in value[1:]:
+        if rng.random() < 0.25:
+            out.append(rng.choice(zws))
+        if sep and rng.random() < 0.35:
+            out.append(sep)
+        if rng.random() < 0.15:
+            out.append(rng.choice(zws))
+        out.append(ch)
+    return "".join(out)
+
+
+def test_scan_same_results_as_before_on_random_inputs():
+    # T38 / A127: chunked/windowed scanning matches pre-T38 main scan() on 2,000 random texts
+    rng = random.Random(38)
+    cards = ("4111111111111111", "5555555555554444", "4111111111111111110", "4111111111111112")
+    ibans = (IBAN_VALUE, DE_IBAN_VALUE, "NO9386011117947")
+    afms = (AFM, "062027865", "123456789")
+    amkas = (AMKA, "15038500003")
+    afm_words = ("ΑΦΜ", "AFM", "VAT", "TIN", "Tax-ID", "α.φ.μ.", "φορολογικός", "")
+    amka_words = ("ΑΜΚΑ", "AMKA", "SSN", "κοινωνική ασφάλιση", "")
+    seps = ("", " ", "\u00a0", "\u202f", "\t", "-", "\u2013", ".")
+    zws = ("\u200b", "\u200c", "\u200d", "\ufeff")
+    joiners = (" ", "  ", "\t", "\n", ".", ",", ". ", "\u200b", "")
+    words = ("order", "ref", "total", "price", "37.", ",50", "call", "6912345678", "123456783000")
+
+    for case_idx in range(2000):
+        parts: list[str] = []
+        for _ in range(rng.randint(2, 10)):
+            kind = rng.choice(("card", "iban", "afm", "amka", "noise", "digit_run"))
+            if kind == "card":
+                parts.append(_random_with_gaps(rng, rng.choice(cards), seps, zws))
+            elif kind == "iban":
+                parts.append(_random_with_gaps(rng, rng.choice(ibans), seps, zws))
+            elif kind == "afm":
+                word = rng.choice(afm_words)
+                num = _random_with_gaps(rng, rng.choice(afms), seps, zws)
+                parts.append(f"{word} {num}" if word else num)
+            elif kind == "amka":
+                word = rng.choice(amka_words)
+                num = _random_with_gaps(rng, rng.choice(amkas), seps, zws)
+                parts.append(f"{word} {num}" if word else num)
+            elif kind == "digit_run":
+                parts.append("".join(rng.choice("0123456789 \u200b-") for _ in range(rng.randint(20, 120))))
+            else:
+                parts.append(rng.choice(words))
+            parts.append(rng.choice(joiners))
+        text = "".join(parts)
+        got = [(m.category, m.value, m.start, m.end) for m in scan(text)]
+        expected = [(m.category, m.value, m.start, m.end) for m in _scan_before_t38(text)]
+        assert got == expected, f"case {case_idx}"
+
+
+def test_card_at_a_window_edge_found_once():
+    # T38 / A127: cards placed across many non-periodic offsets in a 200,000+ char digit/separator/zero-width run
+    # are each found once with exact span, regardless of window size
+    card_variants = (
+        "4111 1111 1111 1111",
+        "4111-1111-1111-1111",
+        "4\u200b111 1111 1111 1111",
+    )
+    filler_counts = (20, 21, 22, 23, 25, 29)
+    parts: list[str] = []
+    expected: list[Match] = []
+    pos = 0
+    idx = 0
+    while pos < 200_000:
+        filler = "1" * filler_counts[idx % len(filler_counts)] + " "
+        parts.append(filler)
+        pos += len(filler)
+        card = card_variants[idx % len(card_variants)]
+        expected.append(Match("credit_card", CARD_DIGITS, pos, pos + len(card)))
+        parts.append(card)
+        pos += len(card)
+        parts.append(" ")
+        pos += 1
+        idx += 1
+    parts.append("1" * 20)
+    text = "".join(parts)
+
+    assert len(text) >= 200_000
+    assert scan(text) == expected
+
+
+def test_long_zero_width_digit_run_is_fast():
+    # T38 / B63 / A127: 10 MB (UTF-8) of "4\u200b" scans in under 2 s with no matches
+    text = "4\u200b" * (10_000_000 // 4)
+    started = time.perf_counter()
+    matches = scan(text)
+    seconds = time.perf_counter() - started
+    assert matches == []
+    assert seconds < 2
+
+
+def test_long_digit_run_is_fast():
+    # T38 / B63 / A127: 10 MB of digits and 10 MB of "1 " each scan in under 2 s with no matches
+    for text in ("4" * 10_000_000, "1 " * 5_000_000):
+        started = time.perf_counter()
+        matches = scan(text)
+        seconds = time.perf_counter() - started
+        assert matches == []
+        assert seconds < 2
