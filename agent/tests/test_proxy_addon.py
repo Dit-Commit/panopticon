@@ -160,6 +160,13 @@ def drain_events(outbox: EventQueue, clock: Clock) -> list[dict]:
     return collected
 
 
+def run_request(addon: PanopticonAddon, flow) -> None:
+    """Run addon.request(flow) whether the hook is synchronous or a coroutine (T33, A120)."""
+    result = addon.request(flow)
+    if inspect.isawaitable(result):
+        asyncio.run(result)
+
+
 # --- Host matching and CONNECT handling (A41, A43, A47, B28) -----------------
 
 
@@ -250,7 +257,7 @@ def test_get_is_not_scanned(tmp_path: Path):
         body="",
         content_type="",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert outbox.pending_count() == 0
@@ -267,7 +274,7 @@ def test_monitor_mode_passes_and_reports(tmp_path: Path):
         body=json.dumps({"prompt": f"send to {IBAN_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -294,7 +301,7 @@ def test_block_mode_refuses_and_reports(tmp_path: Path):
         body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -317,7 +324,7 @@ def test_warn_mode_passes_and_reports_warned(tmp_path: Path):
         body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -341,7 +348,7 @@ def test_category_not_in_policy_is_not_reported(tmp_path: Path):
         body=json.dumps({"prompt": f"contact {EMAIL}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert outbox.pending_count() == 0
@@ -359,7 +366,7 @@ def test_only_policy_categories_are_counted(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW} and email {EMAIL}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -381,7 +388,7 @@ def test_json_body_is_walked(tmp_path: Path):
         body=raw_json,
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -401,7 +408,7 @@ def test_form_body_is_decoded(tmp_path: Path):
         body="prompt=4111+1111+1111+1111",
         content_type="application/x-www-form-urlencoded",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -423,7 +430,7 @@ def test_extension_header_skips_scan(tmp_path: Path):
         content_type="application/json",
         extra_headers={"X-Panopticon-Ext": "1"},
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert "X-Panopticon-Ext" not in flow.request.headers
@@ -444,7 +451,7 @@ def test_oversized_body_follows_fail_mode(tmp_path: Path, monkeypatch):
         now=clock_closed,
     )
     flow_closed = request_flow("chatgpt.com", body=oversized, content_type="text/plain")
-    addon_closed.request(flow_closed)
+    run_request(addon_closed, flow_closed)
 
     assert flow_closed.response is not None
     assert flow_closed.response.status_code == 403
@@ -462,7 +469,7 @@ def test_oversized_body_follows_fail_mode(tmp_path: Path, monkeypatch):
         now=clock_open,
     )
     flow_open = request_flow("chatgpt.com", body=oversized, content_type="text/plain")
-    addon_open.request(flow_open)
+    run_request(addon_open, flow_open)
 
     assert flow_open.response is None
     events_open = drain_events(outbox_open, clock_open)
@@ -483,7 +490,7 @@ def test_no_events_before_register_but_block_still_works(tmp_path: Path, caplog)
             body=json.dumps({"prompt": f"card {CARD_RAW}"}),
             content_type="application/json",
         )
-        addon.request(flow)
+        run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -544,7 +551,7 @@ def test_event_carries_policy_version_and_agent(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -581,7 +588,7 @@ def test_nothing_sensitive_in_logs(tmp_path: Path, caplog):
                 body=payload,
                 content_type="application/json",
             )
-            addon.request(flow)
+            run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 3
@@ -618,7 +625,7 @@ def test_snippet_masks_categories_outside_the_policy(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW} email {EMAIL}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -650,7 +657,7 @@ def test_hook_error_follows_fail_mode(tmp_path: Path, monkeypatch):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon_closed.request(flow_closed)
+    run_request(addon_closed, flow_closed)
 
     assert flow_closed.response is not None
     assert flow_closed.response.status_code == 403
@@ -672,7 +679,7 @@ def test_hook_error_follows_fail_mode(tmp_path: Path, monkeypatch):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon_open.request(flow_open)
+    run_request(addon_open, flow_open)
 
     assert flow_open.response is None
     events_open = drain_events(outbox_open, clock_open)
@@ -693,7 +700,7 @@ def test_bytes_charset_does_not_fail_open(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json; charset=identity",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -711,7 +718,7 @@ def test_json_is_read_as_utf8_whatever_the_charset(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json; charset=utf-16le",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -735,7 +742,7 @@ def test_undecodable_json_is_scan_failed(tmp_path: Path):
         body=b'{"p": "\xff\xfe"}',
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -759,7 +766,7 @@ def test_faked_host_header_does_not_skip_the_check(tmp_path: Path):
         content_type="application/json",
         extra_headers={"Host": "example.org"},
     )
-    addon.request(flow_req)
+    run_request(addon, flow_req)
     assert flow_req.response is not None
     assert flow_req.response.status_code == 403
 
@@ -791,7 +798,7 @@ def test_event_domain_is_the_policy_domain(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -813,7 +820,7 @@ def test_tool_blocked_mid_session_refuses_everything(tmp_path: Path):
         body="",
         content_type="",
     )
-    addon.request(flow_get)
+    run_request(addon, flow_get)
     assert flow_get.response is not None
     assert flow_get.response.status_code == 403
 
@@ -824,7 +831,7 @@ def test_tool_blocked_mid_session_refuses_everything(tmp_path: Path):
         content_type="application/json",
         extra_headers={"X-Panopticon-Ext": "1"},
     )
-    addon.request(flow_ext)
+    run_request(addon, flow_ext)
     assert flow_ext.response is not None
     assert flow_ext.response.status_code == 403
 
@@ -856,7 +863,7 @@ def test_first_content_type_is_used(tmp_path: Path):
             content=raw_json.encode("utf-8"),
         )
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -878,7 +885,7 @@ def test_redact_mode_rewrites_json_body(tmp_path: Path):
         body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     raw_text = flow.request.content.decode("utf-8")
@@ -908,7 +915,7 @@ def test_redact_mode_keeps_gzip(tmp_path: Path):
         content_type="application/json",
         extra_headers={"Content-Encoding": "gzip"},
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert flow.request.headers.get("content-encoding") == "gzip"
@@ -929,7 +936,7 @@ def test_redact_mode_rewrites_form_body(tmp_path: Path):
         body="q=card+4111+1111+1111+1111",
         content_type="application/x-www-form-urlencoded",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert flow.request.text == "q=card+[REDACTED:credit_card]"
@@ -948,7 +955,7 @@ def test_redact_leaves_other_categories(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW} email {EMAIL}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
@@ -969,7 +976,7 @@ def test_redact_mode_clean_body_untouched(tmp_path: Path):
         body=raw_body,
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert flow.request.raw_content == raw_body
@@ -989,7 +996,7 @@ def test_redact_not_possible_fail_closed_refuses(tmp_path: Path):
         body=body,
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -1013,7 +1020,7 @@ def test_redact_not_possible_fail_open_passes(tmp_path: Path):
         body=raw_bytes,
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert flow.request.raw_content == raw_bytes
@@ -1040,7 +1047,7 @@ def test_notify_on_warn(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert calls == [("Claude", "warned", ["credit_card"])]
 
@@ -1057,7 +1064,7 @@ def test_notify_on_block_and_redact(tmp_path: Path):
         notify=lambda tool, action, cats: calls.append((tool, action, cats)),
     )
 
-    addon.request(
+    run_request(addon, 
         request_flow(
             "claude.ai",
             body=json.dumps({"prompt": f"card {CARD_RAW}"}),
@@ -1065,7 +1072,7 @@ def test_notify_on_block_and_redact(tmp_path: Path):
         )
     )
     sync.policy = make_policy(mode="redact")
-    addon.request(
+    run_request(addon, 
         request_flow(
             "claude.ai",
             body=json.dumps({"prompt": f"card {CARD_RAW}"}),
@@ -1114,7 +1121,7 @@ def test_no_notify_on_logged(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert calls == []
 
@@ -1135,7 +1142,7 @@ def test_notify_error_changes_nothing(tmp_path: Path, caplog):
             body=json.dumps({"prompt": f"secret prompt card {CARD_RAW}"}),
             content_type="application/json",
         )
-        addon.request(flow)
+        run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1170,7 +1177,7 @@ def test_event_carries_process_name(tmp_path: Path):
     )
     flow.client_conn.peername = ("127.0.0.1", 50123)
     addon.client_connected(flow.client_conn)
-    addon.request(flow)
+    run_request(addon, flow)
     addon.client_disconnected(flow.client_conn)
 
     assert flow.response is None
@@ -1200,7 +1207,7 @@ def test_process_unknown_is_null(tmp_path: Path):
     )
     flow.client_conn.peername = ("127.0.0.1", 50123)
     addon.client_connected(flow.client_conn)
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1227,7 +1234,7 @@ def test_process_lookup_error_is_null(tmp_path: Path):
     )
     flow.client_conn.peername = ("127.0.0.1", 50123)
     addon.client_connected(flow.client_conn)
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1291,7 +1298,7 @@ def test_proxy_tier2_adds_matches(tmp_path: Path):
         body=json.dumps({"prompt": "Send this to John Smith today"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert calls == [("ChatGPT", "warned", ["person_name"])]
@@ -1322,7 +1329,7 @@ def test_proxy_tier2_scans_only_the_tail(tmp_path: Path):
         body=json.dumps({"prompt": prompt}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert len(tier2.seen) == 1
@@ -1360,7 +1367,7 @@ def test_proxy_tier2_category_not_in_policy_ignored(tmp_path: Path):
         body=json.dumps({"prompt": "Hello John Smith"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert calls == []
@@ -1403,7 +1410,7 @@ def test_proxy_tier2_bad_offsets_ignored(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1429,7 +1436,7 @@ def test_proxy_tier2_scan_returning_none_ignored(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1455,7 +1462,7 @@ def test_tier2_ready_raising_ignored(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1505,7 +1512,7 @@ def test_tier2_error_mid_iteration_ignored(tmp_path: Path):
         body=json.dumps({"prompt": f"John Smith card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1653,7 +1660,7 @@ def test_request_scans_per_piece(tmp_path: Path):
         ),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert calls == []
@@ -1691,7 +1698,7 @@ def test_redact_second_pass_takes_a_new_match(tmp_path: Path):
         body=json.dumps({"prompt": f"Please call {name} on {phone} about her loan."}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
@@ -1735,7 +1742,7 @@ def test_redact_still_fails_after_the_second_pass(tmp_path: Path):
         body=json.dumps({"prompt": "alpha bravo charlie delta"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert len(tier2.seen) == 3  # initial scan + two redaction passes
     assert flow.response is not None
@@ -1759,7 +1766,7 @@ def test_redact_tier1_path_unchanged(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW} iban {IBAN_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
