@@ -777,3 +777,37 @@ def test_windows_unsafe_split_gives_empty_target():
         for forbidden in forbidden_parts:
             assert forbidden not in repr(servers[0])
             assert forbidden not in event_json
+
+
+# --- T65 fix round 3 ---
+
+
+def test_windows_relative_or_unc_argument_not_target():
+    # A73 / T65 fix round 3: unquoted Windows commands outside Program Files with spaces (including relative or UNC exe args) give empty target.
+    cases = [
+        r"C:\node\python foo\evil.exe",
+        r"C:\node\python \\server\share\evil.exe",
+    ]
+    for command in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", "")]
+
+
+def test_windows_program_files_keeps_name():
+    # A73 / T65 fix round 3: unquoted Windows commands under Program Files or Program Files (x86) keep the executable name regardless of drive letter or case.
+    cases = [
+        (r"C:\Program Files\nodejs\node.exe server.js", "node.exe"),
+        (r"D:\PROGRAM FILES (X86)\tool\run.exe -x", "run.exe"),
+    ]
+    for command, expected_target in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", expected_target)]
+
+
+def test_windows_other_folder_with_space_empty():
+    # A73 / T65 fix round 3: unquoted Windows commands with spaces outside Program Files yield empty target.
+    data = {"mcpServers": {"srv": {"command": r"C:\Users\Jane Doe\AppData\npx.cmd -y pkg"}}}
+    servers = parse_config("Claude Desktop", data)
+    assert servers == [McpServer("Claude Desktop", "srv", "stdio", "")]
