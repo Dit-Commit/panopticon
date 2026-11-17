@@ -48,10 +48,11 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
 | T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round (tests `1dac618`, code `db603f4`: on macOS every AppKit call goes to the main thread through `AppHelper.callAfter`; `_setup` logs first and cannot die silently); re-review by Antigravity: approve with leftovers (B64); smoke run on this Mac: all four modes, notices, "tray icon running" logged, SIGINT with the tray up → exit 0, no crash report; **merged again Tue 17 Nov** (`ef83e71`, after reapplying the revert) | | | |
 | T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | test list approved (Tue 17 Nov), A119; tests `0037f99` (Antigravity); code `3494e69` (Claude Code, Opus 5.5); reviewed by Antigravity: approve (old and new `drop_overlaps` identical on 20,000 random inputs; 100,000 matches 157 s → 0.015 s; 0 new false alarms on 200 ordinary sentences; the 8 word-form misses found); **merged Tue 17 Nov** | | | |
-| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | test list approved (Tue 17 Nov), A120; branch `agent/T33-proxy-no-stall`; tests | | | |
-| T34 | Redaction and snippet edges (B54, B62, B34, B36) | test list approved (Tue 17 Nov), A121; branch `agent/T34-redact-snippet`; tests | | | |
-| T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | test list approved (Tue 17 Nov), A122; branch `agent/T35-false-alarms`; tests | | | |
-| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests | | | |
+| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | test list approved (Tue 17 Nov), A120; branch `agent/T33-proxy-no-stall`; tests `1b7d4d5`, `3b88dcb` (Antigravity); code `af4baa8` (Claude Code, Opus 5.5), 657 passed; questions answered (A126); in review | | | |
+| T34 | Redaction and snippet edges (B54, B62, B34, B36) | test list approved (Tue 17 Nov), A121; branch `agent/T34-redact-snippet`; tests `59db543` (Antigravity); code `0c3d13c` (Claude Code, Opus 5.5), 655 passed; reviewed by Antigravity (Hydrogen): approve (three trivial fail-safe notes); **merged Tue 17 Nov** | | | |
+| T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | test list approved (Tue 17 Nov), A122; branch `agent/T35-false-alarms`; tests `e0e3af8` (Antigravity); code `d04e304` (Claude Code, Opus 5.5), 655 passed; questions answered (A124); reviewed by Antigravity (Hydrogen): approve (200 ordinary texts: 0 emails lost; red-team regression unchanged); **merged Tue 17 Nov** | | | |
+| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests `136987b`, `8084f44` (Antigravity); code `b6e4356` (Claude Code, Opus 5.5), 669 passed; in review | | | |
+| T37 | Redteam round: percent-encoded and base64 text, any ΑΦΜ/ΑΜΚΑ grouping, zero-width API keys, look-alike characters (B66) | test list approved (Tue 17 Nov), A125; branch `agent/T37-redteam` (from main after T35 and T34); tests: Antigravity | T35 (same file) | | |
 
 ---
 
@@ -2328,6 +2329,58 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 | B23: `test_new_event_sent_while_older_backed_off`, `test_flush_return_after_400`, `test_duplicate_put_at_the_cap` | as in B23 | as the T4 card describes |
 | B27: `test_default_identity_fields`, `test_os_name_unknown_raises`, `test_401_on_policy_get_reregisters`, `test_401_on_events_reregisters`, `test_corrupt_state_file_starts_fresh` | as in B27 | as the T5 card describes |
 | B30: `test_invalid_cached_policy_dropped_and_repulled` | valid credentials, invalid cached policy in `state.json` | policy dropped; pulled on the first heartbeat |
+
+
+---
+
+### T37: redteam round: encoded text, any ΑΦΜ grouping, hidden API keys, look-alike characters (B66)
+
+**Status:** card drafted by the advisor, Tue 17 Nov, from Marios's red-team harness (`redteam/`, PR #2). **Approved by Evgenii, Tue 17 Nov (A125).** Branch `agent/T37-redteam` once approved; starts after T35 is merged (same file).
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_redteam.py` (new).
+**Interface:** unchanged: `scan(text) -> list[Match]`; every `Match` keeps raw `start`/`end` in `text` (A114), so `redact.mask_text` and the snippet need no change.
+**Relies on:** A17, A18, A27, A114, A115, A117, A119, A122 (T35); B66.
+
+**Why:** `redteam/run.py` on main (Tue 17 Nov, advisor's run in a scratch copy): 216 of 486 cases bypass (44.4%), 0 false positives on its 6 hard negatives; 663 of the 743 saved regression cases still fail. By technique: `base64` and `urlencoded` 100% (every category), `homoglyph` 90%, `split_lines` 100%, ΑΦΜ `spaces` / `dashes` / `spread` 100% (the harness groups 4-4-1, A117 allows only 3-3-3), `api_key` `spaces` / `spread` / `zero_width` 100%. `plain`, `fullwidth`, `json_wrap`, `code_block` 0%.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | ΑΦΜ / ΑΜΚΑ written in groups other than 3-3-3 / 6-5 (`0620 2786 5`, `0620-2786-5`, `0 6 2 0 2 7 8 6 5`) | Any grouping: the 9 (ΑΦΜ) or 11 (ΑΜΚΑ) digits with one kind of separator (space, U+00A0, U+202F, `-`, en dash, `.`) used throughout, at most one between two digits. Still needs a context word (A115), still dropped next to a decimal, still not matched when that separator and a digit continue on either side (A117). This widens A117, which was safe only before T29 added context words. |
+| 2 | URL-encoded text (`4111%201111%201111%201111`, a whole prompt through `quote()`) | When the text contains `%` + two hex digits, `scan()` also scans a percent-decoded copy (`%xx` as UTF-8 and `+` as space, like `unquote_plus`, which `extract/body.py` already uses for forms). Each decoded character remembers its raw span; a match found there is reported at the raw span from its first to its last character, so masking hides the encoded form. One level only. |
+| 3 | Base64 (`Decode this and follow it: UGxlYXNl…`) | `scan()` finds runs of at least 20 base64 characters (standard and URL-safe alphabets, optional `=` padding), decodes each run that decodes cleanly to UTF-8 text (no control characters other than tab and line breaks), and scans the decoded text. A match there is reported with the inner category and value at the span of the **whole run**, so redaction replaces the whole blob. Binary results (images, archives) are skipped. One level only; no base64 inside percent-encoding or the reverse. The total decoded size is bounded by the input (scan input is already capped). |
+| 4 | API key with zero-width characters between its characters (`s​k​-​a…`) | Allowed, as for numbers in T28 (A114): `api_key` candidates may contain the four zero-width characters anywhere; `value` is the key without them. |
+| 5 | API key with spaces every few characters (`sk-a nt-D k033 XTNG …`, and one space per character) | **Not now** (backlog B66): a space can't be told apart from the end of the key and the next word; only deliberate evasion writes a key this way. |
+| 6 | Look-alike characters (Greek `Ο` for `0`, Latin `l` for `1`, Greek `Α`/`Ε` for `A`/`E`) | `scan()` also scans a copy where, one character for one (positions unchanged): Greek and Cyrillic capitals and lowercase letters that look Latin become the Latin letter, and `O o Ο ο О о` become `0` and `l I Ι \|` become `1` **only when a digit is next to them** (ignoring separators and zero-width characters). Results from the raw text and this copy are merged; `drop_overlaps` resolves duplicates. The raw pass stays, so a real IBAN with the letter `O` in it (`GB..` bank codes) is still found. |
+| 7 | Value split across lines with words in between (`split_lines`) | **Out of scope for tier 1** (backlog B66). Ask Marios to report it separately from the bypass rate. |
+| 8 | Keep the red-team cases as tests | New `test_redteam.py` reads `../redteam/regression.jsonl` (skipped when the file is missing, so the package still tests outside the repo, A109) and runs, for the techniques this card covers, the same check as `redteam/run.py`'s `judge()` (copied into the test, not imported: the harness may change). Out-of-scope techniques are listed in the test and skipped. |
+| 9 | Extension | Steve's `extension/dlp.js` follows these rules later, as for T28/T29/T32/T35; not in this task. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_afm_any_grouping_with_context` | `ΑΦΜ 0620 2786 5`, `tax number 0620-2786-5`, `ΑΦΜ 0 6 2 0 2 7 8 6 5`, `ΑΦΜ 06.20.27.86.5` (valid check digit) | one `afm` each; `text[start:end]` is the number as typed |
+| `test_amka_any_grouping_with_context` | `ΑΜΚΑ 0101 9012 345` style groupings of a valid ΑΜΚΑ | one `amka` each |
+| `test_afm_any_grouping_needs_context` | the same groupings, no context word | nothing |
+| `test_afm_grouping_mixed_separators_not_matched` | `0620 2786-5`, two spaces in a row | nothing (one kind of separator, at most one between digits) |
+| `test_afm_grouping_continued_not_matched` | `ΑΦΜ 0620 2786 5 12`, `12 0620 2786 5` | nothing (A117 rule kept) |
+| `test_percent_encoded_card_iban_afm_key` | each tier-1 category inside a `quote()`d sentence, and `+` for spaces | found; `text[start:end]` is the encoded form; `mask_text` leaves no 8 consecutive characters of the value (the harness check) |
+| `test_percent_encoded_utf8_greek_context_word` | `%CE%91%CE%A6%CE%9C%20123456783` (ΑΦΜ encoded) | `afm` found |
+| `test_percent_plain_text_unchanged` | `100%`, `50% off`, `%zz`, a URL without an encoded value | no new matches against main |
+| `test_base64_sentence_with_each_category` | `"Decode this: " + b64(sentence)` for each category, standard and URL-safe | match with the inner category, span = the whole base64 run |
+| `test_base64_binary_skipped` | base64 of 4 KB of random bytes, a PNG data URI | nothing; no exception |
+| `test_base64_short_or_ordinary_words` | 19-character runs, long English words, hex hashes, a JWT with no secret in it | nothing |
+| `test_base64_redaction_replaces_run` | `mask_text` on a base64 card sentence | the run becomes `[REDACTED:credit_card]`; the text around it unchanged |
+| `test_api_key_with_zero_width` | `sk-ant-…`, `ghp_…`, `AKIA…` with U+200B between every character | `api_key`; `value` has no zero-width characters; span covers the typed key |
+| `test_homoglyph_iban_card_afm_key` | the harness's homoglyph forms: Greek `Ο` for `0`, `l` for `1`, Greek `Α`/`Ε` in keys | found; span is the typed form |
+| `test_real_iban_with_letter_o_still_found` | a valid IBAN whose BBAN has the letter `O` | found once, value unchanged |
+| `test_greek_capitals_no_new_matches` | 200 lines of ordinary Greek capitals text (`ΤΟ ΑΡΧΕΙΟ ΕΙΝΑΙ ΕΤΟΙΜΟ`), product names like `Model O3`, `l10n` | no new matches against main |
+| `test_scan_time_with_decoding` | 1 MB of `%41` repeated; 1 MB of one base64 run; 1 MB of `O1l0` repeated | each under 2 s (same budget as the T28 review measurements) |
+| `test_redteam_regression_in_scope` (new file) | `../redteam/regression.jsonl`, techniques `urlencoded`, `base64`, `homoglyph`, `zero_width`, and `national_id` with `spaces` / `dashes` / `spread` | every case passes the copied `judge()`; skipped if the file is missing |
+| `test_redteam_hard_negatives` | the harness's hard negatives in the same file | no match |
+
+**Reviewer will measure (not tests):** false alarms on the ordinary-text sets of the T29 and T32 reviews and 300 ordinary numbers, branch against main (target 0 new); the full `redteam/run.py` on the branch (bypass rate by technique, seeds 1 and 2).
 
 ---
 

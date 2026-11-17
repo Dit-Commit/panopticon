@@ -114,6 +114,7 @@ if (employees?.length) {
 }
 await expectCall('GET /api/departments', 'GET', '/api/departments', { shape: 'department_list' });
 await expectCall('GET /api/ai-tools', 'GET', '/api/ai-tools', { shape: 'ai_tool', list: true });
+await expectCall('GET /api/mcp-servers', 'GET', '/api/mcp-servers', { shape: 'mcp_server', list: true });
 const policies = await expectCall('GET /api/policies', 'GET', '/api/policies', { shape: 'policy_record', list: true });
 for (const bucket of ['day', 'hour']) {
   await expectCall(`GET /api/analytics/timeseries?bucket=${bucket}`, 'GET',

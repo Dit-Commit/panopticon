@@ -432,3 +432,28 @@ def test_snippet_of_a_card_before_a_number():
     assert redacted_snippet(text, matches) == "Card ************1111. 42 items."
 
 
+# --- T34: snippet centres on the first policy match (B34, A121) --------------
+
+
+def test_snippet_centres_on_the_first_policy_match():
+    # T34 / B34: redacted_snippet centres on the first policy match even when an also_mask match comes earlier.
+    addr = "jane@example.com"
+    filler = "x" * 100
+    text = f"{addr}{filler}{CARD_RAW} end"
+    email = Match(category="email", value=addr, start=0, end=len(addr))
+    card_start = len(addr) + len(filler)
+    card = Match(
+        category="credit_card",
+        value=CARD_DIGITS,
+        start=card_start,
+        end=card_start + len(CARD_RAW),
+    )
+
+    ev = dlp_match(text=text, matches=[card], also_mask=[email])
+    VALIDATOR.validate(ev)
+    assert CARD_MASKED in ev["redacted_snippet"]
+    assert CARD_RAW not in ev["redacted_snippet"]
+    assert addr not in ev["redacted_snippet"]
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+

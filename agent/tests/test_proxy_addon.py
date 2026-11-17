@@ -2133,3 +2133,126 @@ def test_redacted_gzip_body_stays_gzip(tmp_path: Path):
     assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
 
 
+# --- T34: second-pass redaction edges and JSON BOM (B62, B36, A121) ----------
+
+
+def test_no_original_text_warning_on_the_failing_pass(tmp_path: Path, caplog):
+    # T34 / B62: in_original_text does not run or warn on the final failing redaction pass.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="redact",
+        fail_mode="closed",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name", "phone"],
+    )
+    sync = FakeSync(policy=policy)
+    phone = "+30 694 123 4567"
+    name = "Maria Papadopoulou"
+
+    def two_passes_then_cross_token(t: str) -> list[Match]:
+        if phone in t:
+            return _match_for_substring(t, "phone", phone)
+        if "[REDACTED:phone]" in t and name in t:
+            return _match_for_substring(t, "person_name", name)
+        if "[REDACTED:person_name]" in t:
+            return _match_for_substring(t, "person_name", "Call [REDACTED:person_name]")
+        return []
+
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        tier2=FakeTier2(two_passes_then_cross_token),
+    )
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"Call {name} on {phone}"}),
+        content_type="application/json",
+    )
+    with caplog.at_level(logging.WARNING):
+        run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    assert "not in the original text" not in caplog.text
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "blocked"
+
+
+def test_second_pass_non_policy_category_masked_in_snippet(tmp_path: Path):
+    # T34 / B62: a non-policy category first found by the second pass is still masked in redacted_snippet.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", dlp_categories=["phone"])
+    sync = FakeSync(policy=policy)
+    name = "Maria Papadopoulou"
+    phone = "+30 694 123 4567"
+
+    def phone_then_name(t: str) -> list[Match]:
+        if phone in t:
+            return _match_for_substring(t, "phone", phone)
+        if "[REDACTED:phone]" in t and name in t:
+            return _match_for_substring(t, "person_name", name)
+        return []
+
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        tier2=FakeTier2(phone_then_name),
+    )
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"Please call {name} on {phone} today."}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    parsed = json.loads(flow.request.content.decode("utf-8"))
+    assert "[REDACTED:phone]" in parsed["prompt"]
+    assert phone not in parsed["prompt"]
+    assert name in parsed["prompt"]
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["action_taken"] == "redacted"
+    assert ev["dlp_matches"] == [{"category": "phone", "count": 1}]
+    assert phone not in ev["redacted_snippet"]
+    assert name not in ev["redacted_snippet"]
+    assert "Maria" not in ev["redacted_snippet"]
+    assert "Papadopoulou" not in ev["redacted_snippet"]
+
+
+def test_redacted_json_keeps_its_bom(tmp_path: Path):
+    # T34 / B36: redacting a JSON body with a UTF-8 BOM preserves the BOM in the upstream body.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="redact"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    payload = {"messages": [{"role": "user", "content": f"my card is {CARD_RAW}"}]}
+    raw_bytes = b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=raw_bytes,
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.content is not None
+    assert flow.request.content.startswith(b"\xef\xbb\xbf")
+    assert b"[REDACTED:credit_card]" in flow.request.content
+    assert b"4111" not in flow.request.content
+    parsed = json.loads(flow.request.content.decode("utf-8-sig"))
+    assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card]"
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]

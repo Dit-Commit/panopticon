@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* JetBrains Mono, bundled (works offline). Covers Latin and Greek. */
+@import "@fontsource-variable/jetbrains-mono";
 
 /* Dark mode follows a .dark class on <html>; index.html sets it from localStorage or the OS preference. */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -37,7 +39,8 @@
 }
 
 @theme inline {
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "JetBrains Mono Variable", ui-monospace, "Cascadia Code", Consolas, monospace;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "Cascadia Code", Consolas, monospace;
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
@@ -69,6 +72,14 @@ body {
   color: var(--ink);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Tailwind v4 dropped the pointer cursor on buttons; clickable things should look clickable. */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+select:not(:disabled),
+summary {
+  cursor: pointer;
 }
 
 /* Visible focus everywhere, keyboard only. */

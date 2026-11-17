@@ -1,0 +1,230 @@
+import { useMemo } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useEmployees, useMcpServers, usePolicies, useUpdatePolicy } from '../api/hooks';
+import type { McpServer, PolicyRecord } from '../api/schema';
+import { Card, PageHeader } from '../components/Card';
+import { FilterChip, Select, TextField } from '../components/Controls';
+import { ScrollBox } from '../components/ScrollBox';
+import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
+import { formatDateTime, formatNumber, timeAgo, useNow } from '../lib/format';
+import { draftOf, normalizeMcpEntry } from '../lib/policy';
+
+type ListStatus = 'allowed' | 'not_allowed' | 'no_list';
+
+/**
+ * Status against the default policy's allow list, from what the dashboard can see: the
+ * server's name and, for http/sse, its host. A package-name entry is matched by the agent on
+ * the laptop (the package is in the arguments, which never leave it), so it can't be seen here.
+ */
+function statusOf(s: McpServer, list: string[] | null | undefined): ListStatus {
+  if (!list) return 'no_list';
+  const keys = [s.name, s.transport !== 'stdio' ? s.target : ''].filter(Boolean).map(normalizeMcpEntry);
+  return keys.some((k) => list.includes(k)) ? 'allowed' : 'not_allowed';
+}
+
+const STATUS_FILTER = [
+  { value: 'not_allowed', label: 'Not on the allow list' },
+  { value: 'allowed', label: 'On the allow list' },
+];
+
+export default function McpServers() {
+  const [params, setParams] = useSearchParams();
+  const now = useNow(60_000);
+  const q = params.get('q') ?? '';
+  const client = params.get('client') ?? '';
+  const status = params.get('status') ?? '';
+  const employeeId = params.get('employee_id') ?? '';
+
+  const servers = useMcpServers(employeeId ? { employee_id: employeeId } : {});
+  const policies = usePolicies();
+  const employees = useEmployees();
+  const def = policies.data?.find((p) => p.scope === 'default');
+  const allowList = def?.allowed_mcp_servers ?? null;
+
+  const set = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+  };
+
+  const all = servers.data ?? [];
+  const clients = useMemo(() => [...new Set(all.map((s) => s.client))].sort((a, b) => a.localeCompare(b)), [all]);
+  const needle = q.trim().toLowerCase();
+  const rows = all.filter(
+    (s) =>
+      (!needle || s.name.toLowerCase().includes(needle) || s.target.toLowerCase().includes(needle)) &&
+      (!client || s.client === client) &&
+      (!status || statusOf(s, allowList) === status),
+  );
+  const devices = all.reduce((n, s) => n + s.device_count, 0);
+  const flagged = allowList ? all.filter((s) => statusOf(s, allowList) === 'not_allowed').length : 0;
+  const remote = all.filter((s) => s.transport !== 'stdio').length;
+  const employeeName = employees.data?.find((e) => e.id === employeeId)?.name;
+
+  return (
+    <>
+      <PageHeader title="MCP servers">Found in AI clients’ config files by the desktop agent</PageHeader>
+
+      {servers.data && (
+        <p className="mb-4 text-sm text-ink-2">
+          <span className="font-semibold text-ink">{all.length}</span> distinct servers ·{' '}
+          <span className="font-semibold text-ink">{formatNumber(devices)}</span> installs ·{' '}
+          <span className="font-semibold text-ink">{remote}</span> reach a remote host ·{' '}
+          {allowList ? (
+            <>
+              <span className="font-semibold text-ink">{flagged}</span> not on the allow list
+            </>
+          ) : (
+            <span>
+              no allow list yet (
+              <Link to="/policies" className="font-medium text-accent hover:underline">
+                set one in Policies
+              </Link>
+              )
+            </span>
+          )}
+        </p>
+      )}
+
+      <Card
+        bodyClassName=""
+        title="Inventory"
+        action={
+          <div className="flex flex-wrap items-end gap-2">
+            <TextField id="q" type="search" label="Search" placeholder="Name or host" value={q} onChange={(v) => set('q', v)} />
+            <Select
+              id="client"
+              label="AI client"
+              value={client}
+              onChange={(v) => set('client', v)}
+              options={clients.map((c) => ({ value: c, label: c }))}
+            />
+            {allowList && <Select id="status" label="Allow list" value={status} onChange={(v) => set('status', v)} options={STATUS_FILTER} />}
+          </div>
+        }
+      >
+        {employeeId && (
+          <div className="border-b border-line px-4 py-2">
+            <FilterChip onRemove={() => set('employee_id', '')}>Employee: {employeeName ?? 'selected'}</FilterChip>
+          </div>
+        )}
+        {servers.isLoading ? (
+          <div className="p-4">
+            <SkeletonRows rows={5} />
+          </div>
+        ) : servers.isError ? (
+          <ErrorState error={servers.error} onRetry={() => servers.refetch()} />
+        ) : all.length === 0 ? (
+          <EmptyState title="No MCP servers reported">
+            The desktop agent reads Claude Desktop, Cursor and VS Code config files and reports every MCP server it finds.
+          </EmptyState>
+        ) : rows.length === 0 ? (
+          <EmptyState title="No servers match">
+            <button type="button" className="text-accent underline" onClick={() => setParams({}, { replace: true })}>
+              Clear filters
+            </button>
+          </EmptyState>
+        ) : (
+          <ScrollBox label="MCP server inventory">
+            <table className="w-full min-w-[920px] text-left text-sm">
+              <thead className="bg-surface-2 text-xs text-ink-3">
+                <tr>
+                  {['Server', 'AI client', 'Allow list', 'Employees', 'Devices', 'Seen'].map((h) => (
+                    <th
+                      key={h}
+                      scope="col"
+                      className={`px-4 py-2 font-medium ${h === 'Employees' || h === 'Devices' ? 'text-right' : ''}`}
+                    >
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {rows.map((s) => (
+                  <ServerRow key={`${s.client}|${s.name}|${s.transport}|${s.target}`} server={s} def={def} now={now} />
+                ))}
+              </tbody>
+            </table>
+          </ScrollBox>
+        )}
+      </Card>
+
+      <p className="mt-3 text-xs text-ink-3">
+        The agent sends only the server’s name, transport and command or host: never arguments, environment values,
+        headers or URL paths. Allow-list status here is checked against the default policy by name and host; an entry
+        that is a package name is matched on the laptop, so its events say “allowed” even if this column doesn’t.
+      </p>
+    </>
+  );
+}
+
+function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyRecord | undefined; now: number }) {
+  const update = useUpdatePolicy();
+  const list = def?.allowed_mcp_servers ?? null;
+  const st = statusOf(s, list);
+
+  const allow = () => {
+    if (!def || !list) return;
+    const next = [...new Set([...list, normalizeMcpEntry(s.name)])].sort((a, b) => a.localeCompare(b));
+    update.mutate({ id: def.id, expected_version: def.version, ...draftOf(def), allowed_mcp_servers: next });
+  };
+
+  return (
+    <tr className="align-top hover:bg-surface-2/60">
+      <th scope="row" className="px-4 py-3 text-left font-medium">
+        <span className="font-mono text-ink">{s.name}</span>
+        <span className="block font-mono text-xs font-normal text-ink-3">
+          {s.transport}
+          {s.target ? ` · ${s.target}` : ''}
+          {s.transport !== 'stdio' && <span className="ml-1 font-sans">(remote)</span>}
+        </span>
+      </th>
+      <td className="px-4 py-3 text-ink-2">{s.client}</td>
+      <td className="px-4 py-3">
+        {st === 'allowed' ? (
+          <span className="inline-flex items-center gap-1 text-xs text-ink-2">
+            <span aria-hidden className="text-ok">
+              ✓
+            </span>
+            Allowed
+          </span>
+        ) : st === 'not_allowed' ? (
+          <span className="flex flex-col items-start gap-1">
+            <span className="inline-flex items-center gap-1 text-xs text-ink-2">
+              <span aria-hidden className="text-sev-critical">
+                ✕
+              </span>
+              Not on the list
+            </span>
+            <button
+              type="button"
+              onClick={allow}
+              disabled={update.isPending}
+              className="text-xs font-medium text-accent hover:underline disabled:opacity-50"
+            >
+              {update.isPending ? 'Adding…' : 'Allow'}
+              <span className="sr-only"> {s.name}</span>
+            </button>
+          </span>
+        ) : (
+          <span className="text-xs text-ink-3">No list</span>
+        )}
+        {update.isError && (
+          <span role="alert" className="mt-1 block text-xs text-ink">
+            ⚠ Not saved: {update.error.message}
+          </span>
+        )}
+      </td>
+      <td className="px-4 py-3 text-right text-ink-2 tabular-nums">{formatNumber(s.employee_count)}</td>
+      <td className="px-4 py-3 text-right text-ink-2 tabular-nums">{formatNumber(s.device_count)}</td>
+      <td className="px-4 py-3 text-xs whitespace-nowrap text-ink-3">
+        <span title={formatDateTime(s.last_seen)}>Last {timeAgo(s.last_seen, now)}</span>
+        <span className="block" title={formatDateTime(s.first_seen)}>
+          First {timeAgo(s.first_seen, now)}
+        </span>
+      </td>
+    </tr>
+  );
+}

@@ -253,15 +253,33 @@ def load_fallback_policy(path: Path | None) -> dict | None:
     """The policy before the first sync (A51), or None if it can't be read.
 
     Only the exception class is logged, never the file's contents.
+    B39 (A123): JSON that is not an object ([], 123, "x") counts as no fallback, with
+    one warning naming its type only; used as the policy, it would make the PAC server
+    answer 500 and hand the addon a non-dict.
     """
     if path is None:
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        policy = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:  # missing file, unreadable, not JSON
         logger.warning("fallback policy not loaded (%s): no policy until the first sync",
                        type(exc).__name__)
         return None
+    if not isinstance(policy, dict):
+        logger.warning("fallback policy is a JSON %s, not an object: no policy until the first sync",
+                       type(policy).__name__)
+        return None
+    return policy
+
+
+def _stop_server(server: Any) -> None:
+    """B39 (A123): shutdown() stops serve_forever(); server_close() then closes the
+    listening socket (socketserver docs: shutdown does not close it). server_close()
+    runs even when shutdown() raises, so the port is always released."""
+    try:
+        server.shutdown()
+    finally:
+        server.server_close()
 
 
 class Agent:
@@ -761,7 +779,7 @@ def main(argv: list[str] | None = None, *,
         except OSError as exc:  # port 8897 taken, for instance
             # T15 review: don't leave the PAC server running behind a failed start.
             logger.error("local scan API not started (%s); stopping", type(exc).__name__)
-            pac_server.shutdown()
+            _stop_server(pac_server)
             return 1
         logger.info("local scan API on http://%s:%d for %d extension id(s)",
                     localscan.LOCALSCAN_HOST, localscan.LOCALSCAN_PORT,
@@ -851,10 +869,13 @@ def main(argv: list[str] | None = None, *,
             if thread.is_alive():
                 logger.warning("%s still busy after %.0f s; exiting anyway",
                                thread.name, JOIN_SECONDS)
-        pac_server.shutdown()
-        if localscan_server is not None:
-            localscan_server.shutdown()
-        _restore_signal_handlers(old_handlers)
+        try:
+            _stop_server(pac_server)
+        finally:
+            # Even when the PAC server's stop raised: close the local scan API too.
+            if localscan_server is not None:
+                _stop_server(localscan_server)
+            _restore_signal_handlers(old_handlers)
     return exit_code
 
 

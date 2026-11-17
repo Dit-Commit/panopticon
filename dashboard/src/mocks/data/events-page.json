@@ -28,7 +28,8 @@
       "department": "Finance",
       "hostname": "browser-k3f9a2",
       "sanctioned": false,
-      "alert_id": "df1582b0-eab4-47d2-a415-479c65dc9f50"
+      "alert_id": "df1582b0-eab4-47d2-a415-479c65dc9f50",
+      "account": "personal"
     },
     {
       "event_id": "72fdf202-2a96-4b1a-94a0-f9e77f1b103c",
@@ -58,7 +59,8 @@
       "department": "Finance",
       "hostname": "FIN-LAPTOP-07",
       "sanctioned": false,
-      "alert_id": "1a28f7b3-24e4-425a-95fc-899e4fd58dbe"
+      "alert_id": "1a28f7b3-24e4-425a-95fc-899e4fd58dbe",
+      "account": null
     },
     {
       "event_id": "43c71b9a-bd87-4865-97b6-fb7ebfeaa155",
@@ -88,7 +90,8 @@
       "department": "Engineering",
       "hostname": "eng-thinkpad-11",
       "sanctioned": false,
-      "alert_id": "9c9011ef-256b-4df9-a7e6-529bce76e9f4"
+      "alert_id": "9c9011ef-256b-4df9-a7e6-529bce76e9f4",
+      "account": null
     },
     {
       "event_id": "796f74ad-faf5-4496-988a-f3fbd39630d6",
@@ -113,7 +116,8 @@
       "department": "Engineering",
       "hostname": "eng-thinkpad-11",
       "sanctioned": false,
-      "alert_id": null
+      "alert_id": null,
+      "account": null
     },
     {
       "event_id": "27e9e06f-59b4-4e92-affd-deeaa842bc19",
@@ -147,7 +151,8 @@
       "department": "Sales",
       "hostname": "demo-linux-01",
       "sanctioned": false,
-      "alert_id": "4d82feac-ab62-46cd-b672-d6ae12b80aed"
+      "alert_id": "4d82feac-ab62-46cd-b672-d6ae12b80aed",
+      "account": "personal"
     },
     {
       "event_id": "c6e50df2-e5a3-463e-9f52-5265c8b007ee",
@@ -178,7 +183,8 @@
       "department": "Engineering",
       "hostname": "ENG-MBP-03",
       "sanctioned": false,
-      "alert_id": null
+      "alert_id": null,
+      "account": "personal"
     },
     {
       "event_id": "a4b9a9c4-b753-41ee-b083-60852789d059",
@@ -203,7 +209,8 @@
       "department": "Finance",
       "hostname": "browser-k3f9a2",
       "sanctioned": true,
-      "alert_id": null
+      "alert_id": null,
+      "account": null
     },
     {
       "event_id": "40cbacd0-249a-4584-9dbe-3023a906922f",
@@ -233,7 +240,8 @@
       "department": "Engineering",
       "hostname": "ENG-MBP-03",
       "sanctioned": null,
-      "alert_id": null
+      "alert_id": null,
+      "account": null
     }
   ],
   "next_cursor": "eyJzZXEiOjEwMzV9"

@@ -1,7 +1,7 @@
 import type { StoredEvent } from '../api/schema';
 import { ScrollBox } from './ScrollBox';
 import { employeeLabel, formatDateTime, label, timeAgo } from '../lib/format';
-import { ActionBadge, SeverityBadge } from './Badges';
+import { AccountTag, ActionBadge, SeverityBadge } from './Badges';
 import { eventSummary } from './EventRow';
 
 /**
@@ -19,10 +19,10 @@ export function EventTable({
   now: number;
   hideEmployee?: boolean;
 }) {
-  const heads = ['Time', 'Severity', ...(hideEmployee ? [] : ['Employee']), 'What happened', 'Action', 'Source', 'Device'];
+  const heads = ['Time', 'Severity', ...(hideEmployee ? [] : ['Employee']), 'What happened', 'Action', 'Account', 'Source', 'Device'];
   return (
     <ScrollBox label="Events table">
-      <table className="w-full min-w-[900px] text-left text-sm">
+      <table className="w-full min-w-[1000px] text-left text-sm">
         <thead className="bg-surface-2 text-xs text-ink-3">
           <tr>
             {heads.map((h) => (
@@ -67,6 +67,9 @@ export function EventTable({
               </td>
               <td className="px-4 py-2.5">
                 <ActionBadge action={e.action_taken} />
+              </td>
+              <td className="px-4 py-2.5">
+                <AccountTag account={e.account} />
               </td>
               <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">{label(e.source)}</td>
               <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">{e.hostname}</td>

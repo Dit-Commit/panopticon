@@ -73,6 +73,7 @@ the package, not contract/examples, so an import-time read crashed
 `python -m panopticon_agent` there. The `mitmdump -s` dev run lives in dev_addon.py.
 """
 import asyncio
+import codecs
 import json
 import logging
 import re
@@ -418,9 +419,9 @@ def read_body(request: http.Request, content_type: str) -> str:
       (net/encoding.py:76-83: repr(encoded)[:10]), so the exception is never logged.
 
     A50 (2): JSON is always UTF-8 (RFC 8259, 8.1), whatever charset says; the AI
-    server reads it as UTF-8, so we decode the bytes as UTF-8 ourselves. Other types
-    go through mitmproxy's charset rules, and anything that isn't a str comes back as
-    ScanFailed.
+    server reads it as UTF-8, so we decode the bytes as UTF-8 ourselves (utf-8-sig:
+    a leading BOM is dropped, A121). Other types go through mitmproxy's charset rules,
+    and anything that isn't a str comes back as ScanFailed.
     """
     raw = request.raw_content
     if raw is None or len(raw) > MAX_SCAN_BYTES:
@@ -428,7 +429,9 @@ def read_body(request: http.Request, content_type: str) -> str:
     content = decompress_capped(raw, request.headers.get("content-encoding", ""))
     try:
         if is_json_type(content_type):
-            return content.decode("utf-8")
+            # A121 (B36): utf-8-sig drops a leading BOM (EF BB BF), which json.loads
+            # rejects; without a BOM it is plain utf-8. Sure (Python codecs docs).
+            return content.decode("utf-8-sig")
         charset = infer_content_encoding(request.headers.get("content-type", ""), content)
         text = mitmproxy_encoding.decode(content, charset)
     except ValueError as exc:  # mitmproxy's decode errors, and UnicodeDecodeError (a ValueError)
@@ -841,8 +844,10 @@ class PanopticonAddon:
             redacted = self._redact(flow, policy, content_type, body, text, matches)
             if redacted is None:
                 return  # could not redact: _scan_failed already acted (A62)
-            # A113: the event counts every match redacted, in either pass.
-            matches = redacted
+            # A113: the event counts every match redacted, in either pass. A121: the
+            # other categories the re-scans found are masked in the snippet too.
+            matches, found_later = redacted
+            others = others + found_later
             categories = sorted({m.category for m in matches})
 
         counts = {c: sum(1 for m in matches if m.category == c) for c in categories}
@@ -867,13 +872,15 @@ class PanopticonAddon:
             return False
 
     def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
-                body: str, text: str, matches: list[Match]) -> list[Match] | None:
+                body: str, text: str,
+                matches: list[Match]) -> tuple[list[Match], list[Match]] | None:
         """A62 + A113: rewrite the body with each policy match replaced, then scan it again.
 
-        Returns every match redacted, with offsets in the original text (for the event),
-        or None: it could not be done (RedactFailed, ScanFailed on the re-read, or a
-        policy-category match left); _scan_failed has already applied fail_mode, and
-        the caller must stop.
+        Returns (every match redacted, other-category matches the re-scans found), both
+        with offsets in the original text (for the event: counts, and the snippet's
+        masking, A121), or None: it could not be done (RedactFailed, ScanFailed on the
+        re-read, or a policy-category match left); _scan_failed has already applied
+        fail_mode, and the caller must stop.
 
         A113, the second pass: tier 2 reads the words around a name, so replacing one
         value can uncover another (smoke run: the phone replaced, then the name found).
@@ -883,11 +890,21 @@ class PanopticonAddon:
         a match left after redaction means the redaction itself went wrong.
 
         Only the policy's matches are replaced (A46): other categories stay as sent.
+        A121: a re-scan's results are placed in the original text only on a pass that
+        is used (one that succeeds, or is followed by another pass); on the last,
+        failing pass nothing is placed and nothing is logged about it.
         """
         req = flow.request
         passes = 2 if self._tier2_on() else 1
         current_body, current_text, to_redact = body, text, matches
         redacted = list(matches)  # every match redacted so far, offsets in `text`
+        found_later: list[Match] = []  # other categories first found by a re-scan
+        # A121 (B36): read_body drops a JSON body's UTF-8 BOM (utf-8-sig); put it back
+        # so the body goes upstream as it came, only the values changed. get_content
+        # is the decoded body read_body already checked (size and encoding), so it
+        # can't fail here; strict=False only to be sure it never raises.
+        keep_bom = is_json_type(content_type) and \
+            (req.get_content(strict=False) or b"").startswith(codecs.BOM_UTF8)
         for pass_number in range(1, passes + 1):
             try:
                 new_body = redact_body(current_body, current_text, to_redact)
@@ -904,7 +921,7 @@ class PanopticonAddon:
             # is UTF-8 whatever charset says (A50 (2)), so it is encoded here, as read_body
             # decoded it.
             if is_json_type(content_type):
-                req.content = new_body.encode("utf-8")
+                req.content = (codecs.BOM_UTF8 if keep_bom else b"") + new_body.encode("utf-8")
             else:
                 req.text = new_body
 
@@ -916,13 +933,20 @@ class PanopticonAddon:
                 return None
             pieces = body_pieces(content_type, current_body)
             current_text = "\n".join(pieces)
-            left = [m for m in scan_pieces(pieces, self._tier2)
-                    if m.category in policy["dlp_categories"]]
-            if not left:
-                return redacted
+            rescan = scan_pieces(pieces, self._tier2)
+            left = [m for m in rescan if m.category in policy["dlp_categories"]]
+            if left and pass_number == passes:
+                break  # the last pass failed: nothing to place or count (A121)
             # Redacted in the next pass, if there is one (A113).
             to_redact = left
             redacted += in_original_text(text, current_text, left, redacted)
+            # A121: other categories (A46: not redacted, not counted) still get masked
+            # in the snippet. Ones already masked are skipped by in_original_text.
+            others = [m for m in rescan if m.category not in policy["dlp_categories"]]
+            found_later += in_original_text(text, current_text, others,
+                                            redacted + found_later)
+            if not left:
+                return redacted, found_later
 
         self._scan_failed(flow, req.method, "match left after redaction")
         return None

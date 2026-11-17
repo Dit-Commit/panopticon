@@ -22,7 +22,8 @@
       "api_key"
     ],
     "coach_message": "Client and payment data must not go into public AI tools. Use Microsoft Copilot with your work account instead.",
-    "approved_alternative": "Microsoft Copilot"
+    "approved_alternative": "Microsoft Copilot",
+    "allowed_mcp_servers": ["filesystem"]
   },
   {
     "id": "18189af4-f3d7-4f82-bf26-8ea03836e865",
@@ -40,7 +41,8 @@
     ],
     "dlp_categories": null,
     "coach_message": null,
-    "approved_alternative": null
+    "approved_alternative": null,
+    "allowed_mcp_servers": null
   },
   {
     "id": "29acf1a5-7cbd-4f5a-a28a-f60465f42986",
@@ -55,6 +57,7 @@
     "blocked_ai_tools": null,
     "dlp_categories": null,
     "coach_message": null,
-    "approved_alternative": null
+    "approved_alternative": null,
+    "allowed_mcp_servers": null
   }
 ]

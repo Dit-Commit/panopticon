@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { qs, type Query } from '../api/client';
 import { useAiTools, useDebounced, useDepartments, useEmployees, useEventsPaged } from '../api/hooks';
 import { SENSOR_KINDS, SEVERITIES, type ActionTaken, type DlpCategory, type EventType } from '../api/schema';
-import { SeverityBadge } from '../components/Badges';
+import { SeverityToggle } from '../components/Badges';
 import { Card, PageHeader } from '../components/Card';
 import { btn, FilterChip, Select, TextField } from '../components/Controls';
 import { EventDrawer } from '../components/EventDetail';
@@ -21,6 +21,7 @@ import {
 
 const EVENT_TYPES: EventType[] = [
   'ai_access', 'dlp_match', 'upload', 'local_ai_exposed', 'mcp_server', 'agent_detected', 'taint_flow', 'canary_touch', 'local_model',
+  'sensor_silent',
 ];
 const ACTIONS: ActionTaken[] = ['logged', 'warned', 'redacted', 'blocked'];
 const CATEGORIES: DlpCategory[] = ['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email', 'person_name', 'phone', 'source_code'];
@@ -32,7 +33,13 @@ const RANGES = [
   { value: 'custom', label: 'Custom dates' },
 ];
 /** Filters passed straight through to GET /api/events. */
-const PASS_THROUGH = ['severity', 'event_type', 'action_taken', 'ai_tool', 'dlp_category', 'department', 'source', 'sanctioned', 'employee_id', 'q'];
+const PASS_THROUGH = ['severity', 'event_type', 'action_taken', 'ai_tool', 'dlp_category', 'department', 'source', 'sanctioned', 'account', 'employee_id', 'q'];
+const ACCOUNT_OPTIONS = [
+  { value: 'corporate', label: 'Corporate' },
+  { value: 'personal', label: 'Personal' },
+  { value: 'anonymous', label: 'Anonymous (not signed in)' },
+  { value: 'unknown', label: 'Unknown' },
+];
 const opts = (values: readonly string[]) => values.map((v) => ({ value: v, label: label(v) }));
 
 /** URL params → the from/to the API wants. Rounded so the query key stays stable between renders. */
@@ -139,6 +146,7 @@ export default function Logs() {
               { value: 'true', label: 'Sanctioned' },
               { value: 'false', label: 'Unsanctioned' },
             ]} />
+          <Select id="account" label="Account" value={get('account')} onChange={(v) => set({ account: v })} options={ACCOUNT_OPTIONS} />
           {range === 'custom' && !params.get('from') && (
             <>
               <TextField id="from_date" type="date" label="From" value={get('from_date')} onChange={(v) => set({ from_date: v })} />
@@ -153,15 +161,7 @@ export default function Logs() {
           </span>
           <div role="group" aria-labelledby="sev-label" className="flex flex-wrap gap-1.5">
             {SEVERITIES.map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={severities.includes(s)}
-                onClick={() => toggleSeverity(s)}
-                className={`rounded-full p-0.5 ${severities.includes(s) ? 'ring-2 ring-accent' : 'opacity-70 hover:opacity-100'}`}
-              >
-                <SeverityBadge severity={s} />
-              </button>
+              <SeverityToggle key={s} severity={s} pressed={severities.includes(s)} onClick={() => toggleSeverity(s)} />
             ))}
           </div>
           {get('employee_id') && (

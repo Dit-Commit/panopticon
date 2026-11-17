@@ -9,6 +9,7 @@ const NAV = [
   { to: '/endpoints', label: 'Endpoints' },
   { to: '/analytics', label: 'Analytics' },
   { to: '/ai-tools', label: 'AI tools' },
+  { to: '/mcp-servers', label: 'MCP servers' },
   { to: '/employees', label: 'Employees' },
 ];
 

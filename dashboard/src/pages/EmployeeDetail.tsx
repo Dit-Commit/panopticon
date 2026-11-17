@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
-import { useEmployee } from '../api/hooks';
+import { useEmployee, useMcpServers } from '../api/hooks';
 import type { EmployeeDetail as Detail } from '../api/schema';
 import { StatusBadge } from '../components/Badges';
 import { Card } from '../components/Card';
@@ -102,6 +102,8 @@ export default function EmployeeDetail() {
         <PolicyCard policy={e.effective_policy} />
       </div>
 
+      <McpCard employeeId={e.id} />
+
       <Card
         className="mt-4"
         bodyClassName=""
@@ -165,6 +167,48 @@ function Chips({ items, empty }: { items: string[]; empty: string }) {
 }
 
 /** The fully resolved policy this employee's sensors enforce (default + department + personal overrides). */
+/** MCP servers in this employee's AI clients (GET /api/mcp-servers?employee_id=). */
+function McpCard({ employeeId }: { employeeId: string }) {
+  const q = useMcpServers({ employee_id: employeeId });
+  const rows = q.data ?? [];
+  return (
+    <Card
+      className="mt-4"
+      bodyClassName=""
+      title={`MCP servers${q.data ? ` (${rows.length})` : ''}`}
+      action={
+        rows.length > 0 && (
+          <Link to={`/mcp-servers?employee_id=${employeeId}`} className="text-xs font-medium text-accent hover:underline">
+            Open in MCP servers →
+          </Link>
+        )
+      }
+    >
+      {q.isLoading ? (
+        <div className="p-4">
+          <SkeletonRows rows={2} />
+        </div>
+      ) : q.isError ? (
+        <ErrorState error={q.error} onRetry={() => q.refetch()} />
+      ) : rows.length === 0 ? (
+        <p className="px-4 py-3 text-sm text-ink-3">None found in this employee’s AI clients.</p>
+      ) : (
+        <ul className="flex flex-wrap gap-1.5 px-4 py-3">
+          {rows.map((s) => (
+            <li
+              key={`${s.client}|${s.name}|${s.transport}|${s.target}`}
+              className="rounded-full border border-line bg-surface-2 px-2.5 py-0.5 text-xs text-ink-2"
+              title={`${s.transport}${s.target ? ` · ${s.target}` : ''}`}
+            >
+              <span className="font-mono text-ink">{s.name}</span> in {s.client}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
 function PolicyCard({ policy: p }: { policy: Detail['effective_policy'] }) {
   return (
     <Card
