@@ -158,9 +158,10 @@ NO_HOST_PATTERN = r"^$"
 def allow_patterns(policy: dict | None) -> list[str]:
     """policy -> mitmproxy allow_hosts: one pattern per policy domain (T30, A116).
 
-    'chatgpt.com' -> the pattern ^(.+[.])?chatgpt[.]com(:[0-9]+)?$ (written here
+    'chatgpt.com' -> the pattern ^(.+[.])?chatgpt[.]com[.]?(:[0-9]+)?$ (written here
     without backslashes; the code builds the same with re.escape): the domain itself
-    or any subdomain (A8, the same rule as match_host), with or without a :port. The domain
+    or any subdomain (A8, the same rule as match_host), with or without one trailing
+    DNS root dot, with or without a :port. The domain
     is normalised like match_host's (A47: lowercase, no trailing dot) and escaped, so
     its dots match only dots. Empty domains are skipped (B28). No policy, or no
     domain left, gives [NO_HOST_PATTERN]: nothing is decrypted until a policy exists.
@@ -175,6 +176,12 @@ def allow_patterns(policy: dict | None) -> list[str]:
       once connected (peername), the CONNECT target, the Host header of plain HTTP
       inside the tunnel, the TLS SNI. One match is enough. Our pattern needs to match
       only the name (the CONNECT target or SNI); an IP never has to match.
+    - The strings are the raw host as the client wrote it, not normalised: a CONNECT
+      to "chatgpt.com.:443" is matched as "chatgpt.com.:443" (next_layer.py:223-225,
+      f"{host}:{port}" from server.address, which http/__init__.py:777 takes from the
+      request). "chatgpt.com." is the same name (A47), so the pattern allows one
+      optional "." after the domain (T30 fix round). Only that one form is added:
+      "chatgpt.com..", "chatgpt.com.evil.org" and "evilchatgpt.com." still don't match.
     - next_layer.py:127-132: an ignored connection becomes TCPLayer(ignore=True), a
       plain tunnel: no TLS interception, no flow, no hooks of ours.
     """
@@ -186,7 +193,8 @@ def allow_patterns(policy: dict | None) -> list[str]:
             d = normalise_host(domain)
             if not d:
                 continue  # B28: an empty domain would match any host
-            pattern = r"^(.+\.)?" + re.escape(d) + r"(:\d+)?$"
+            # (.+\.)? any subdomain; \.? one trailing root dot; (:\d+)? any port
+            pattern = r"^(.+\.)?" + re.escape(d) + r"\.?(:\d+)?$"
             if pattern not in patterns:  # two tools may share a domain
                 patterns.append(pattern)
     return patterns or [NO_HOST_PATTERN]
