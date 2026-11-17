@@ -9,6 +9,7 @@ and a fake wait for the sync loop. No test starts mitmproxy, the PAC server, a
 socket or a long-running thread.
 """
 
+import copy
 import inspect
 import json
 import logging
@@ -461,13 +462,34 @@ def test_localscan_started_with_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert localscan_server.shutdown_called is True
 
 
-def test_addon_gets_notifier(tmp_path: Path) -> None:
-    # A61 / A63 / T15: build_agent wires a tray.Notifier using agent.current_policy into the addon.
+def test_addon_gets_notifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A61 / A63 / T15 / A118: build_agent wires a tray.Notifier using agent.current_policy into the addon.
+    import panopticon_agent.tray as tray_mod
+
+    calls: list[tuple[str, str, list[str]]] = []
+    built: list["_FakeNotifier"] = []
+
+    class _FakeNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            self.get_policy = get_policy
+            built.append(self)
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            calls.append((tool, action, list(categories)))
+
+    monkeypatch.setattr(tray_mod, "Notifier", _FakeNotifier)
+
     cfg = Config(server_url="http://localhost:3000", data_dir=tmp_path / "data", fallback_policy_path=EXAMPLE_POLICY_PATH)
     agent = build_agent(cfg)
 
-    assert isinstance(agent.addon._notify, Notifier)
-    assert agent.addon._notify._get_policy() == POLICY
+    assert len(built) == 1
+    assert built[0].get_policy is not None
+    assert built[0].get_policy() == POLICY
+
+    agent.addon._notify("Claude", "blocked", ["credit_card"])
+    assert calls == [("Claude", "blocked", ["credit_card"])]
 
 
 def test_scanner_tick_queues_local_ai_events() -> None:
@@ -572,7 +594,9 @@ def test_scanner_tick_survives_errors(tmp_path: Path, caplog: pytest.LogCaptureF
         )
 
     assert len(mcp_watch.calls) == 1
-    assert mcp_watch.calls[0] == [McpServer("Claude Desktop", "fs", "stdio", "npx")]
+    assert mcp_watch.calls[0] == [
+        McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=False, has_secret=False)
+    ]
     assert any("RuntimeError" in r.getMessage() for r in caplog.records)
     assert all("SECRET" not in r.getMessage() for r in caplog.records)
 
@@ -641,9 +665,9 @@ def test_code_dirs_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_send_mcp_events_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A84 / T22b: --send-mcp-events defaults to False and is True when passed.
+    # A98 / T24 (was A84 / T22b): sending MCP events defaults to True and --send-mcp-events is True.
     _isolate_home(tmp_path, monkeypatch)
-    assert parse_args([]).send_mcp_events is False
+    assert parse_args([]).send_mcp_events is True
     assert parse_args(["--send-mcp-events"]).send_mcp_events is True
 
 
@@ -677,12 +701,10 @@ def test_scanner_tick_sends_mcp_events_when_enabled(tmp_path: Path) -> None:
     assert event["event_type"] == "mcp_server"
     assert event["agent_id"] == AGENT_ID
     assert event["policy_version"] == POLICY["policy_version"]
-    assert event["mcp"] == {
-        "client": "Claude Desktop",
-        "name": "fs",
-        "transport": "stdio",
-        "target": "npx",
-    }
+    assert event["mcp"]["client"] == "Claude Desktop"
+    assert event["mcp"]["name"] == "fs"
+    assert event["mcp"]["transport"] == "stdio"
+    assert event["mcp"]["target"] == "npx"
 
 
 def test_scanner_tick_no_mcp_events_by_default(
@@ -1105,4 +1127,549 @@ def test_main_outside_the_repo_has_no_fallback_policy(
     assert "FileNotFoundError" in msg
     assert str(missing) not in msg
     assert missing.name not in msg
+
+
+# --- T24: MCP allow-list wiring and default-on events (A94, A96, A98) ---
+
+
+def test_scanner_tick_passes_policy_list(tmp_path: Path) -> None:
+    # A94 / A96 / T24: scanner_tick passes policy.allowed_mcp_servers so mcp.allowed reflects the list.
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "allowed_srv": {"command": "npx"},
+                    "blocked_srv": {"command": "uvx"},
+                }
+            }
+        )
+    )
+    policy = dict(POLICY, allowed_mcp_servers=["allowed_srv"])
+    sync = _FakeSyncState(agent_id=AGENT_ID, policy=policy)
+    outbox = _FakeOutbox()
+
+    main_mod.scanner_tick(
+        sync=sync,
+        outbox=outbox,
+        local_watch=LocalAIWatch(),
+        mcp_watch=McpWatch(),
+        list_listeners=lambda: [],
+        mcp_paths=[("Claude Desktop", cfg)],
+        send_mcp_events=True,
+    )
+
+    by_name = {e["mcp"]["name"]: e for e in outbox.events}
+    assert set(by_name) == {"allowed_srv", "blocked_srv"}
+    assert by_name["allowed_srv"]["mcp"]["allowed"] is True
+    assert by_name["blocked_srv"]["mcp"]["allowed"] is False
+
+
+def test_mcp_events_on_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A98 / T24: mcp_server events are enabled by default; --no-mcp-events disables, --send-mcp-events keeps True.
+    _isolate_home(tmp_path, monkeypatch)
+    assert parse_args([]).send_mcp_events is True
+    assert parse_args(["--no-mcp-events"]).send_mcp_events is False
+    assert parse_args(["--send-mcp-events"]).send_mcp_events is True
+
+
+# --- T23: tier-2 start-up log and presidio logger level (A113) ----------------
+
+
+def test_start_logs_tier2_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A113 / T23: build_agent logs one INFO line stating whether tier 2 is ready or not.
+    _isolate_home(tmp_path, monkeypatch)
+
+    class _ReadyTier2:
+        ready = True
+
+    class _NotReadyTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _ReadyTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _ReadyTier2, raising=False)
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "ready",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+    ready_infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert len(ready_infos) == 1
+    assert "tier 2 ready" in ready_infos[0].lower()
+
+    caplog.clear()
+    monkeypatch.setattr(tier2_mod, "Tier2", _NotReadyTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _NotReadyTier2, raising=False)
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "not-ready",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+    not_ready_infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert len(not_ready_infos) == 1
+    assert "tier 2 not ready" in not_ready_infos[0].lower()
+
+
+def test_presidio_logger_is_quiet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A113 / T23: after build_agent, the presidio-analyzer logger level is ERROR.
+    _isolate_home(tmp_path, monkeypatch)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    presidio_logger = logging.getLogger("presidio-analyzer")
+    old_level = presidio_logger.level
+    presidio_logger.setLevel(logging.NOTSET)
+    try:
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "data",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+        assert presidio_logger.level == logging.ERROR
+    finally:
+        presidio_logger.setLevel(old_level)
+
+
+# --- T30: allow_hosts in proxy_options(), run_sync_loop(), and Agent.set_allow_hosts (A116) ---
+
+
+def test_proxy_options_have_allow_hosts(tmp_path: Path) -> None:
+    # A2 / A116 / T30: proxy_options() includes allow_hosts=allow_patterns(policy) and keeps A2 values unchanged.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    cfg_with = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "with-policy",
+        fallback_policy_path=EXAMPLE_POLICY_PATH,
+    )
+    opts_with = build_agent(cfg_with).proxy_options()
+    assert opts_with["allow_hosts"] == allow_patterns(POLICY)
+    assert opts_with["listen_host"] == PROXY_HOST
+    assert opts_with["listen_port"] == PROXY_PORT
+
+    cfg_none = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "no-policy",
+        fallback_policy_path=None,
+    )
+    opts_none = build_agent(cfg_none).proxy_options()
+    assert opts_none["allow_hosts"] == allow_patterns(None)
+    assert opts_none["listen_host"] == PROXY_HOST
+    assert opts_none["listen_port"] == PROXY_PORT
+
+
+def test_sync_loop_updates_allow_hosts_on_new_policy() -> None:
+    # A116 / T30: run_sync_loop calls set_allow_hosts once on policy_version change, not while version stays.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    v4 = copy.deepcopy(POLICY)
+    v5 = copy.deepcopy(POLICY)
+    v5["policy_version"] = 5
+    v5["ai_tool_domains"] = dict(POLICY["ai_tool_domains"])
+    v5["ai_tool_domains"]["CustomAI"] = ["custom-ai.example"]
+
+    ticks = 0
+
+    class _FakeSync:
+        def __init__(self) -> None:
+            self.policy: dict | None = v4
+
+        def tick(self) -> None:
+            nonlocal ticks
+            ticks += 1
+            if ticks >= 2:
+                self.policy = v5
+
+    allow_calls: list[list[str]] = []
+
+    def fake_set_allow_hosts(patterns: list[str]) -> None:
+        allow_calls.append(list(patterns))
+
+    stop = threading.Event()
+    wait_calls = 0
+
+    def fake_wait(_timeout: float) -> bool:
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls >= 3:
+            stop.set()
+            return True
+        return False
+
+    run_sync_loop(_FakeSync(), stop, wait=fake_wait, set_allow_hosts=fake_set_allow_hosts)
+
+    assert ticks == 3
+    assert allow_calls == [allow_patterns(v5)]
+
+
+def test_set_allow_hosts_before_proxy_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A116 / T30: policy changing while set_allow_hosts is None raises nothing; proxy starts with new patterns.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    _isolate_home(tmp_path, monkeypatch)
+
+    v4 = copy.deepcopy(POLICY)
+    v5 = copy.deepcopy(POLICY)
+    v5["policy_version"] = 5
+    v5["ai_tool_domains"] = dict(POLICY["ai_tool_domains"])
+    v5["ai_tool_domains"]["CustomAI"] = ["custom-ai.example"]
+
+    class _FakeSync:
+        def __init__(self, **_kwargs) -> None:
+            self.agent_id = None
+            self.hash_key = None
+            self.policy: dict | None = v4
+
+        def tick(self) -> None:
+            self.policy = v5
+
+    monkeypatch.setattr(main_mod, "Sync", _FakeSync)
+
+    first_tick_handled = threading.Event()
+    orig_sync_loop = main_mod.run_sync_loop
+
+    def spy_sync_loop(sync, stop, **kwargs):
+        def wait(timeout: float) -> bool:
+            first_tick_handled.set()
+            return stop.wait(min(timeout, 0.01))
+
+        kwargs.setdefault("wait", wait)
+        return orig_sync_loop(sync, stop, **kwargs)
+
+    monkeypatch.setattr(main_mod, "run_sync_loop", spy_sync_loop)
+
+    captured_allow_hosts: list[list[str]] = []
+
+    def fake_run_proxy(agent: Agent) -> None:
+        assert agent.set_allow_hosts is None
+        assert first_tick_handled.wait(timeout=2.0)
+        assert agent.set_allow_hosts is None
+        captured_allow_hosts.append(agent.proxy_options()["allow_hosts"])
+
+    with caplog.at_level(logging.WARNING):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=fake_run_proxy,
+        )
+
+    assert rc == 0
+    assert captured_allow_hosts == [allow_patterns(v5)]
+    assert [
+        r for r in caplog.records
+        if r.name == main_mod.__name__ and r.levelno >= logging.WARNING
+    ] == []
+
+
+# --- T31: tray last action wiring and tray/headless log lines (A118) ---
+
+
+def test_tray_records_proxy_decisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A118 / T31: addon notify calls Notifier and forwards the decision to TrayIcon.record via agent.record_action.
+    import panopticon_agent.tray as tray_mod
+
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    notifier_calls: list[tuple[str, str, list[str], object]] = []
+
+    class _FakeNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            self._get_policy = get_policy
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            notifier_calls.append((tool, action, list(categories), self._get_policy()))
+
+    monkeypatch.setattr(tray_mod, "Notifier", _FakeNotifier)
+
+    recorded: list[tuple[str, str, list[str]]] = []
+    tray_running = threading.Event()
+    tray_stopped = threading.Event()
+
+    class _FakeTray:
+        def __init__(self, *, on_quit, status) -> None:
+            self._on_quit = on_quit
+            self._status = status
+
+        def run(self) -> bool:
+            tray_running.set()
+            tray_stopped.wait(timeout=2.0)
+            return True
+
+        def stop(self) -> None:
+            tray_stopped.set()
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            recorded.append((tool, action, list(categories)))
+
+    seen_record_action: list[object] = []
+
+    def fake_run_proxy(agent: Agent) -> None:
+        assert tray_running.wait(timeout=2.0)
+        seen_record_action.append(agent.record_action)
+        agent.addon._notify("Claude", "blocked", ["credit_card"])
+
+    rc = main(
+        ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=fake_run_proxy,
+        make_tray=_FakeTray,
+    )
+
+    assert rc == 0
+    assert len(seen_record_action) == 1 and callable(seen_record_action[0])
+    assert recorded == [("Claude", "blocked", ["credit_card"])]
+    assert notifier_calls == [("Claude", "blocked", ["credit_card"], POLICY)]
+
+
+def test_decision_before_the_tray_exists_is_not_lost_for_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A118 / T31: before main() sets agent.record_action, notify() does not raise and still calls Notifier.
+    import panopticon_agent.tray as tray_mod
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    notifier_calls: list[tuple[str, str, list[str]]] = []
+
+    class _FakeNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            self._get_policy = get_policy
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            notifier_calls.append((tool, action, list(categories)))
+
+    monkeypatch.setattr(tray_mod, "Notifier", _FakeNotifier)
+
+    agent = build_agent(
+        Config(
+            server_url="http://localhost:3000",
+            data_dir=tmp_path / "data",
+            fallback_policy_path=EXAMPLE_POLICY_PATH,
+        )
+    )
+
+    assert agent.record_action is None
+    agent.addon._notify("Claude", "blocked", ["credit_card"])
+
+    assert notifier_calls == [("Claude", "blocked", ["credit_card"])]
+
+
+def test_tray_record_failure_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A50(1) / A118 / T31: a raising TrayIcon.record is caught, Notifier still ran, and one class-name-only log is written.
+    import panopticon_agent.tray as tray_mod
+
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    notifier_calls: list[tuple[str, str, list[str]]] = []
+
+    class _FakeNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            self._get_policy = get_policy
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            notifier_calls.append((tool, action, list(categories)))
+
+    monkeypatch.setattr(tray_mod, "Notifier", _FakeNotifier)
+
+    tray_running = threading.Event()
+    tray_stopped = threading.Event()
+
+    class _BrokenRecordTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            tray_running.set()
+            tray_stopped.wait(timeout=2.0)
+            return True
+
+        def stop(self) -> None:
+            tray_stopped.set()
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            raise RuntimeError("boom SECRET tray")
+
+    notify_returned = False
+
+    def fake_run_proxy(agent: Agent) -> None:
+        nonlocal notify_returned
+        assert tray_running.wait(timeout=2.0)
+        agent.addon._notify("Claude", "blocked", ["credit_card"])
+        notify_returned = True
+
+    with caplog.at_level(logging.WARNING):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=fake_run_proxy,
+            make_tray=_BrokenRecordTray,
+        )
+
+    assert rc == 0
+    assert notify_returned is True
+    assert notifier_calls == [("Claude", "blocked", ["credit_card"])]
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert "RuntimeError" in warnings[0].getMessage()
+    assert "boom" not in warnings[0].getMessage()
+    assert "SECRET" not in warnings[0].getMessage()
+
+
+def test_notifier_failure_still_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A50(1) / A118 / T31: a raising Notifier is caught (class name logged) and TrayIcon.record is still called.
+    import panopticon_agent.tray as tray_mod
+
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _BrokenNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            pass
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            raise RuntimeError("boom SECRET notifier")
+
+    monkeypatch.setattr(tray_mod, "Notifier", _BrokenNotifier)
+
+    recorded: list[tuple[str, str, list[str]]] = []
+    tray_running = threading.Event()
+    tray_stopped = threading.Event()
+
+    class _FakeTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            tray_running.set()
+            tray_stopped.wait(timeout=2.0)
+            return True
+
+        def stop(self) -> None:
+            tray_stopped.set()
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            recorded.append((tool, action, list(categories)))
+
+    notify_returned = False
+
+    def fake_run_proxy(agent: Agent) -> None:
+        nonlocal notify_returned
+        assert tray_running.wait(timeout=2.0)
+        agent.addon._notify("Claude", "blocked", ["credit_card"])
+        notify_returned = True
+
+    with caplog.at_level(logging.WARNING):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=fake_run_proxy,
+            make_tray=_FakeTray,
+        )
+
+    assert rc == 0
+    assert notify_returned is True
+    assert recorded == [("Claude", "blocked", ["credit_card"])]
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert "RuntimeError" in warnings[0].getMessage()
+    assert "SECRET" not in warnings[0].getMessage()
+
+
+def test_main_logs_headless(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A118 / T31: when TrayIcon.run() returns False, main() logs one INFO line "no tray icon: running headless".
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _UnavailableTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            pass
+
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=lambda _agent: None,
+            make_tray=_UnavailableTray,
+        )
+
+    assert rc == 0
+    headless_infos = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.INFO and "no tray icon: running headless" in r.getMessage()
+    ]
+    assert headless_infos == ["no tray icon: running headless"]
 

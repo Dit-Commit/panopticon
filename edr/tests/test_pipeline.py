@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
@@ -784,3 +785,192 @@ def test_pipeline_repeated_taint_label_no_agent_detected() -> None:
     detected_payloads = [p for p in payloads if p["event_type"] == "agent_detected"]
     assert len(taint_payloads) == 1
     assert detected_payloads == []
+
+
+# --- T40b: live GGUF magic check --------------------------------------------------------------
+
+
+def test_live_pipeline_checks_gguf_magic() -> None:
+    blob_path = "/home/dev/.ollama/models/blobs/sha256-" + "a" * 64
+
+    def reader(path: str, offset: int, size: int) -> bytes | None:
+        if path == blob_path:
+            return b"GGUF\x03\x00\x00\x00"[offset : offset + size]
+        return None
+
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, read_file=reader)
+    root = ProcKey(100, 1)
+
+    payloads: list[dict] = []
+    payloads.extend(pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/ollama", argv=["ollama", "serve"])))
+    payloads.extend(pipeline.feed(open_(t=11, proc=root, path=blob_path)))
+
+    assert pipeline.stats.live_roots == 1
+    local_payloads = [p for p in payloads if p["event_type"] == "local_model"]
+    assert len(local_payloads) == 1
+    payload = local_payloads[0]
+    VALIDATOR.validate(payload)
+    assert payload["evidence"][0]["detector"] == "model_load"
+    assert "gguf" in payload["evidence"][0]["detail"].lower()
+    wire = json.dumps(payload)
+    assert "/home/dev" not in wire
+    assert "sha256-" not in wire
+
+
+def test_live_pipeline_rejects_non_gguf_blob() -> None:
+    blob_path = "/home/dev/.ollama/models/blobs/sha256-" + "b" * 64
+
+    def reader(path: str, offset: int, size: int) -> bytes | None:
+        if path == blob_path:
+            return b'{"schemaVersion":2}'[offset : offset + size]
+        return None
+
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, read_file=reader)
+    root = ProcKey(100, 1)
+
+    payloads: list[dict] = []
+    payloads.extend(pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/ollama", argv=["ollama", "serve"])))
+    payloads.extend(pipeline.feed(open_(t=11, proc=root, path=blob_path)))
+
+    assert payloads == []
+    assert pipeline.stats.live_roots == 0
+
+
+def test_replay_never_reads_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sentinel_edr.enroll as enroll_mod
+
+    calls: list[tuple[str, int, int]] = []
+
+    def spy_reader(path: str, offset: int, size: int) -> bytes | None:
+        calls.append((path, offset, size))
+        return b"GGUF\x03\x00\x00\x00"[offset : offset + size]
+
+    monkeypatch.setattr(enroll_mod, "read_file_head", spy_reader)
+
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, read_file=None)
+    root = ProcKey(100, 1)
+    blob_path = "/home/dev/.ollama/models/blobs/sha256-" + "c" * 64
+
+    payloads: list[dict] = []
+    payloads.extend(pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/ollama", argv=["ollama", "serve"])))
+    payloads.extend(pipeline.feed(open_(t=11, proc=root, path=blob_path)))
+
+    assert calls == []
+    assert pipeline.stats.live_roots == 1
+    local_payloads = [p for p in payloads if p["event_type"] == "local_model"]
+    assert len(local_payloads) == 1
+    VALIDATOR.validate(local_payloads[0])
+
+
+def test_unreadable_blob_trusts_path_logs_once(caplog: pytest.LogCaptureFixture) -> None:
+    def failing_reader(path: str, offset: int, size: int) -> bytes | None:
+        raise PermissionError(f"permission denied: {path}")
+
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, read_file=failing_reader)
+    p1 = ProcKey(100, 1)
+    p2 = ProcKey(200, 2)
+    blob1 = "/usr/share/ollama/.ollama/models/blobs/sha256-" + "1" * 64
+    blob2 = "/usr/share/ollama/.ollama/models/blobs/sha256-" + "2" * 64
+
+    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+        payloads: list[dict] = []
+        payloads.extend(pipeline.feed(exec_(t=10, proc=p1, path="/usr/bin/ollama", argv=["ollama", "serve"])))
+        payloads.extend(pipeline.feed(open_(t=11, proc=p1, path=blob1)))
+        payloads.extend(pipeline.feed(exec_(t=20, proc=p2, path="/usr/bin/ollama", argv=["ollama", "serve"])))
+        payloads.extend(pipeline.feed(open_(t=21, proc=p2, path=blob2)))
+
+    local_payloads = [p for p in payloads if p["event_type"] == "local_model"]
+    assert len(local_payloads) == 2
+    assert pipeline.stats.live_roots == 2
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+def test_absolute_ollama_blob_path() -> None:
+    blob_path = "/usr/share/ollama/.ollama/models/blobs/sha256-" + "d" * 64
+
+    def reader(path: str, offset: int, size: int) -> bytes | None:
+        if path == blob_path:
+            return b"GGUF\x03\x00\x00\x00"[offset : offset + size]
+        return None
+
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, read_file=reader)
+    root = ProcKey(100, 1)
+
+    payloads: list[dict] = []
+    payloads.extend(pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/ollama", argv=["ollama", "serve"])))
+    payloads.extend(pipeline.feed(open_(t=11, proc=root, path=blob_path)))
+
+    assert pipeline.stats.live_roots == 1
+    local_payloads = [p for p in payloads if p["event_type"] == "local_model"]
+    assert len(local_payloads) == 1
+    VALIDATOR.validate(local_payloads[0])
+
+def test_pipeline_live_alarms_only_on_manifest_decoys(tmp_path: Path) -> None:
+    from sentinel_edr.canary import kernel_dev
+
+    cfg_dir = tmp_path / "cfg"
+    shutil.copytree(EDR_ROOT / "config", cfg_dir)
+    (cfg_dir / "canaries.toml").write_text(
+        "\n".join(
+            [
+                "canary_bits = 20",
+                "dedupe_s = 600",
+                "",
+                "[[canary]]",
+                'label = "aws_credentials_backup"',
+                'path = "~/.aws/credentials.old"',
+                'source = "test decoy 1"',
+                "",
+                "[[canary]]",
+                'label = "ssh_key_backup"',
+                'path = "~/.ssh/id_ed25519_backup"',
+                'source = "test decoy 2"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    home = tmp_path / "home" / "dev"
+    planted = home / ".aws" / "credentials.old"
+    unlisted = home / ".ssh" / "id_ed25519_backup"
+    planted.parent.mkdir(parents=True)
+    unlisted.parent.mkdir(parents=True)
+    planted.write_text("FAKE_DECOY\n", encoding="utf-8")
+    unlisted.write_text("real user ssh key\n", encoding="utf-8")
+
+    st = planted.stat()
+    manifest_path = tmp_path / "canaries.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "canaries": [
+                    {
+                        "label": "aws_credentials_backup",
+                        "path": str(planted),
+                        "user": "dev",
+                        "dev": kernel_dev(st.st_dev),
+                        "inode": st.st_ino,
+                        "sha256": "a" * 64,
+                        "planted_at": "2026-11-16T00:00:00Z",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        config_dir=cfg_dir,
+        manifest_path=manifest_path,
+    )
+    proc = ProcKey(100, 1)
+    assert pipeline.feed(exec_(t=10, proc=proc, path="/usr/bin/cat", argv=["cat"])) == []
+    assert pipeline.feed(open_(t=20, proc=proc, path=str(unlisted))) == []
+
+    payloads = pipeline.feed(open_(t=21, proc=proc, path=str(planted)))
+    assert len(payloads) == 1
+    assert payloads[0]["event_type"] == "canary_touch"

@@ -18,15 +18,15 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T5 | `sync.py`: register, heartbeat, policy pull, send batches (covers B20) | test list approved (Sun 15 Nov), A33–A38; tests `0ec5eac`, `dca0f73` (proxy row corrected), `8010374` (A39); code `be375b4`, `b9de37f`; 170 passed; reviewed by Antigravity `t1q`: approve, but 401 loop and bad-policy crash found → A40, B24–B27; fix round (A40): tests `9c4872b`, `37cb8d3`, code `c925a67`, 175 passed; reviewed by Antigravity `t1r`: approve, leftovers B28–B30; done (merged Sun 15 Nov) | T4; server endpoints beyond register **unverified** (ask Dimitris) | Antigravity (herdr `t1d`) | Claude Code (herdr `t1h`) |
 | T6a | `extract/body.py`: text out of JSON and form bodies (fixes B14) | tests `4136e0a`, `8e77a4a` (offset fix); code `d600887`; 186 passed; reviewed by Antigravity `t1t`: approve, but a slow-body stall and missed text found → A48; fix round (A48): tests `6aa1250`, code `4b9d985`, 192 passed; reviewed by Antigravity `t1w`: approve, leftovers B33; done (merged Sun 15 Nov, with T6b) | | Antigravity (herdr `t1d`) | Claude Code (herdr `t1s`) |
 | T6b | Proxy uses `scan()`, the synced policy and the outbox; emits events (covers B28, Q-6) | test list approved (Sun 15 Nov), A41–A47, A49; tests `1e6a91e`; T6a merged into the branch; code `1b1957d`; T6a fix merged in, 213 passed; reviewed by Antigravity `t1w`: changes needed (fail-open on hook errors, snippet leak, Host spoofing) → A50; fix round (A50): tests `c36421e`, code `f4d7091`, 223 passed; reviewed by Antigravity `t1y` (Gemini 4 Hydrogen; Argon quota ran out): approve, leftovers B34–B36; done (merged Sun 15 Nov) | T5, T6a | Antigravity (herdr `t1d`) | Claude Code (new herdr session) |
-| T7a | `redact.py`: `mask_text`, `redact_body` (A62, A70) | test list approved (Mon 16 Nov); tests `e42d78d`, fixture fix `1370fe5` (row 11); code `ab6e612`; 268 passed; reviewed by Antigravity (Hydrogen): approve, leftovers B54; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
-| T7b | `warned` and `redacted` in the proxy; `notify` hook (A61, A62) | test list approved (Mon 16 Nov) | T7a | | |
-| T8 | `tray.py`: notifications through the OS (A63) | test list approved (Mon 16 Nov); tests `9f10d47`; code `190a2c2`; 269 passed; reviewed by Antigravity (Hydrogen): approve, leftovers B51; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
-| T9 | `localscan.py` (A67, A68) | test list approved (Mon 16 Nov); tests `a589035` committed (19 failing as expected); code waits for T7a on main; shape to confirm with Steve | T7a, T12 | Antigravity (Hydrogen) | |
+| T7a | `redact.py`: `mask_text`, `redact_body` (A62, A70) | test list approved (Mon 16 Nov); tests `e42d78d`, fixture fix `1370fe5` (row 11); code `ab6e612`; 268 passed; reviewed by Antigravity (Hydrogen): approve, leftovers B54; **ready to merge**; **merged** Mon 16 Nov (board row updated Tue 17 Nov) | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T7b | `warned` and `redacted` in the proxy; `notify` hook (A61, A62) | test list approved (Mon 16 Nov); **merged** Mon 16 Nov (board row updated Tue 17 Nov) | T7a | | |
+| T8 | `tray.py`: notifications through the OS (A63) | test list approved (Mon 16 Nov); tests `9f10d47`; code `190a2c2`; 269 passed; reviewed by Antigravity (Hydrogen): approve, leftovers B51; **ready to merge**; **merged** Mon 16 Nov (board row updated Tue 17 Nov) | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T9 | `localscan.py` (A67, A68) | test list approved (Mon 16 Nov); tests `a589035` committed (19 failing as expected); code waits for T7a on main; shape to confirm with Steve; **merged** Mon 16 Nov (board row updated Tue 17 Nov) | T7a, T12 | Antigravity (Hydrogen) | |
 | T10 | `osconf/` (macOS and Linux GNOME, A56): `install` / `uninstall` set the auto-proxy URL and trust the CA; commands mocked in tests | test list approved (Sun 15 Nov), A56–A60; tests `7c80776`; code `d73b9de`; 256 passed; reviewed by Antigravity `t23` (Hydrogen): approve, leftovers B40–B44; done (merged Sun 15 Nov); **next: Evgenii's first `install` run** | T13 | Antigravity (Hydrogen) | Claude Code |
-| T11a | `proc.py`: process for a source port (A65, A71) | tests `64bf367`; code `da6f7ed`; review: changes needed (`OSError`); fix round: tests `50d9c44`, code `8997c56`; 267 passed; re-review: approve, leftovers B49; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
-| T11b | `local_ai.py` + `events.local_ai_event` (A65, A72) | tests `9aba411`; code `fae1b46`; review: approve but no macOS fallback; fix round: tests `cafded9`, `d3d4746` (access-denied row), code `5ed0dec`; 273 passed; re-review: approve, leftovers B50, B55; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
-| T11c | `mcp_scan.py`, sends nothing until the contract change (A64, A73) | tests `2edc3b2`; code `0ed30d9`; review: changes needed (args leak, watch key); fix round: tests `1b0478b`, code `e8c6427`; 274 passed; re-review: approve, leftovers B52, B57; **ready to merge** | contract change (Evgenii) for events | Antigravity (Hydrogen) | Claude Code (Opus) |
-| T12 | `extract/files.py` (A66, A74, A75) | tests `cc35d0c`; code `9543569`; review: changes needed (PDF stall); fix round: tests `02afbf2`, code `4ef5a9c`; 279 passed; re-review: approve, leftovers B53, B56; **ready to merge** | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T11a | `proc.py`: process for a source port (A65, A71) | tests `64bf367`; code `da6f7ed`; review: changes needed (`OSError`); fix round: tests `50d9c44`, code `8997c56`; 267 passed; re-review: approve, leftovers B49; **ready to merge**; **merged** Mon 16 Nov (board row updated Tue 17 Nov) | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T11b | `local_ai.py` + `events.local_ai_event` (A65, A72) | tests `9aba411`; code `fae1b46`; review: approve but no macOS fallback; fix round: tests `cafded9`, `d3d4746` (access-denied row), code `5ed0dec`; 273 passed; re-review: approve, leftovers B50, B55; **ready to merge**; **merged** Mon 16 Nov (board row updated Tue 17 Nov) | | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T11c | `mcp_scan.py`, sends nothing until the contract change (A64, A73) | tests `2edc3b2`; code `0ed30d9`; review: changes needed (args leak, watch key); fix round: tests `1b0478b`, code `e8c6427`; 274 passed; re-review: approve, leftovers B52, B57; **ready to merge**; **merged** Mon 16 Nov (board row updated Tue 17 Nov) | contract change (Evgenii) for events | Antigravity (Hydrogen) | Claude Code (Opus) |
+| T12 | `extract/files.py` (A66, A74, A75) | tests `cc35d0c`; code `9543569`; review: changes needed (PDF stall); fix round: tests `02afbf2`, code `4ef5a9c`; 279 passed; re-review: approve, leftovers B53, B56; **ready to merge**; **merged** Mon 16 Nov (board row updated Tue 17 Nov) | | Antigravity (Hydrogen) | Claude Code (Opus) |
 | T13 | `__main__.py`: start the PAC server, embedded mitmproxy and the sync loop in one process (A41; tray is T8, OS settings T10) | test list approved (Sun 15 Nov), A51–A55; tests `7fadb9b`, `a2bcfbf` (no network in `main()` tests); code `f106aa6`; 236 passed; reviewed by Antigravity `t21` (Hydrogen): approve, leftovers B39; done (merged Sun 15 Nov); **next: Evgenii's first live run** | T6b; covers B22, B26 (B25 stays in the backlog, A54) | Antigravity (Hydrogen) | Claude Code |
 | T14 | `events.py`: mask per category (A19) | done (merged Sun 15 Nov; reviewed by Claude Code `t5`) | | Claude Code (`t2`) | Antigravity (`t3`, Gemini 4 Argon) |
 | T15 | Wire T7b–T12 into `__main__` | review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
@@ -38,15 +38,20 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T21 | Redacted images `extract/image_redact.py` (A85) | review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22a | Tier 2 + redacted images in proxy and `:8897` (A91, A93) | review: changes needed; fix round (A93); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
-| T23 | Tier 2 on each extracted string, not the joined text (smoke run: false name, missed name, redact → block); second redaction pass; tier-2 start line, quiet Presidio log | test list approved (Mon 16 Nov), A113; branch `agent/T23-tier2-per-piece`; tests | | | |
-| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98, A107; contract part done (Dimitris merged `server/mcp-align-t24`, which follows our draft); agent part: branch `agent/T24-mcp-flags`; tests `1dc00c8`, `2c1a6ec` (Antigravity; 20 fail, the contract test passes already; one old assertion that pinned the four `mcp` keys loosened); five older tests brought in line with the card (`f49a9be`, `cf74801`); code `48d560d` (Claude Code, Opus 5.5); fix round (A110–A112): tests `5232491`, code `1db7292`, 537 passed; review by Antigravity running | | | |
+| T23 | Tier 2 on each extracted string, not the joined text (smoke run: false name, missed name, redact → block); second redaction pass; tier-2 start line, quiet Presidio log | test list approved (Mon 16 Nov), A113; branch `agent/T23-tier2-per-piece`; tests `bad6906`, `4c6f049` (Antigravity; 13 fail; the tail limit corrected to A91's 8 KB); code `e6027d4` (Claude Code, Opus 5.5), 532 passed; checked by the advisor with the real Presidio model (the four smoke-run prompts: false name gone, name and phone found); reviewed by Antigravity: approve with leftovers (B62); **merged Tue 17 Nov** | | | |
+| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98, A107; contract part done (Dimitris merged `server/mcp-align-t24`, which follows our draft); agent part: branch `agent/T24-mcp-flags`; tests `1dc00c8`, `2c1a6ec` (Antigravity; 20 fail, the contract test passes already; one old assertion that pinned the four `mcp` keys loosened); five older tests brought in line with the card (`f49a9be`, `cf74801`); code `48d560d` (Claude Code, Opus 5.5); fix round (A110–A112): tests `5232491`, code `1db7292`, 537 passed; reviewed by Antigravity (Hydrogen): approve, open questions to B60; main merged in (548 passed); **merged Tue 17 Nov** | | | |
 | T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; reviewed by Antigravity (Hydrogen): approve with leftovers; fix round (five tests, approved Mon 16 Nov): tests `a936d49`, code `1cf81ad`, 511 passed; re-review by Antigravity (Hydrogen): approve, leftovers to the backlog; **merged Mon 16 Nov (`bcbbfb7`)**. Run by Dimitris under podman on Mon 16 Nov with a `contract/examples` mount (see T27): `demo-linux-01` registers, traffic-gen 5 tp / 6 tn / 0 fp / 0 fn; the shared network namespace works there (A99). Docker on the clean VM: Thursday | "Mock AI" is in the catalog (migration 009, on main); still open with Dimitris: the demo policy must block all six tier-1 categories (A105) | | |
 | T26 | `enroll_code` at register (D3): adopt Dimitris's proposal branch `agent/d3-enroll-code` | test list approved (Mon 16 Nov), A108; branch `agent/T26-enroll-code` (starts from Dimitris's `agent/d3-enroll-code`); tests `c3fbe78`, `ab19881` (Antigravity); Compose line `b74475c` (Claude Code); main merged in (`5766223`); 518 passed; reviewed by Antigravity (Hydrogen): approve with leftovers; proposal note dropped (`4fe3634`); **merged Mon 16 Nov (`270230a`)**; Compose conflict with Dimitris's `USER: demo` resolved by keeping both variables | | proposal: Claude (for Dimitris) | proposal: the same agent, so it needs an independent review |
 | T27 | The agent package imports without the repo around it (B38, first half): no file read at import in `proxy_addon.py`. Dimitris hit the crash under podman and works around it with a read-only mount of `contract/examples` on agent-headless | test list approved (Mon 16 Nov), A109; tests `037ef3f` (Antigravity); code `576414c` (Claude Code, Opus 5.5), 522 passed; reviewed by Antigravity (Hydrogen): approve with leftovers (docs only); **merged Mon 16 Nov**. For Dimitris: the reviewer advises removing the `contract/examples` mount (the example policy has no `mock-ai`, so it doesn't help before the first sync); its comment is out of date either way | | | |
-| T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests | | | |
-| T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; starts when T28 is merged | T28 (same file) | | |
-| T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests | | | |
-| T31 | Tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card after the live run | live run | | |
+| T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests `cd84426` (Antigravity; 9 fail, 5 guards pass); code `cd0ff2f` (Claude Code, Opus 5.5); review: **changes needed** (26 card regressions); fix round approved (A117): tests `0eb8e88`, code `5d2b625`; re-review by Antigravity: approve with leftovers (0 regressions on the 73 inputs; B63); **merged Tue 17 Nov** | | | |
+| T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; tests `bdcbe9f`, `e71d3df` (Antigravity; two older tests given a context word); code `e3350aa` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (false alarms on 300 ordinary numbers 205 → 0; recall on 75 realistic texts 75 → 62, 5 of the misses the accepted trade-off; B65); **merged Tue 17 Nov** | T28 (same file) | | |
+| T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
+| T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round (tests `1dac618`, code `db603f4`: on macOS every AppKit call goes to the main thread through `AppHelper.callAfter`; `_setup` logs first and cannot die silently); re-review by Antigravity: approve with leftovers (B64); smoke run on this Mac: all four modes, notices, "tray icon running" logged, SIGINT with the tray up → exit 0, no crash report; **merged again Tue 17 Nov** (`ef83e71`, after reapplying the revert) | | | |
+| T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | test list approved (Tue 17 Nov), A119; tests `0037f99` (Antigravity); code `3494e69` (Claude Code, Opus 5.5); reviewed by Antigravity: approve (old and new `drop_overlaps` identical on 20,000 random inputs; 100,000 matches 157 s → 0.015 s; 0 new false alarms on 200 ordinary sentences; the 8 word-form misses found); **merged Tue 17 Nov** | | | |
+| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | test list approved (Tue 17 Nov), A120; branch `agent/T33-proxy-no-stall`; tests | | | |
+| T34 | Redaction and snippet edges (B54, B62, B34, B36) | test list approved (Tue 17 Nov), A121; branch `agent/T34-redact-snippet`; tests | | | |
+| T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | test list approved (Tue 17 Nov), A122; branch `agent/T35-false-alarms`; tests | | | |
+| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests | | | |
 
 ---
 
@@ -1743,7 +1748,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 
 **Status:** card drafted by the advisor, Mon 16 Nov, from the smoke run. **Approved by Evgenii, Mon 16 Nov (A113).** Branch `agent/T23-tier2-per-piece`. The tray and shutdown leftovers of the T22b review moved to T31 (they still need the live run).
 **Files:** `agent/panopticon_agent/extract/body.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/__main__.py` (two log lines), `agent/tests/test_body_text.py`, `agent/tests/test_proxy_addon.py`, `agent/tests/test_main.py`. `localscan.py` is not touched: `/scan` gets one text from the extension, not a body.
-**Relies on:** A62 (redact, then scan again), A80, A91 (tier 2 on the last 64 KB in the proxy), A93 (a tier-2 fault never changes the action), A48 (the JSON walk).
+**Relies on:** A62 (redact, then scan again), A80, A91 (tier 2 on the last 8 KB in the proxy, `PROXY_TIER2_TAIL`), A93 (a tier-2 fault never changes the action), A48 (the JSON walk).
 
 **What is wrong (smoke run, reproduced offline):** `body_text` joins the JSON strings with `\n` and tier 2 reads the joined text, so the model sees `user\nSummarise the Q3 marketing plan…`:
 - "Summarise the Q3 marketing plan in three bullets." → `person_name` = "Summarise" (a false warning). Alone, the sentence gives nothing.
@@ -1756,7 +1761,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 |---|---|---|
 | 1 | What does tier 2 read? | Each extracted string on its own. `body.py` gets `body_pieces(content_type, body) -> list[str]`; `body_text` stays and is exactly `"\n".join(body_pieces(...))`, so tier 1, the snippet, the hash and redaction are unchanged. The proxy runs tier 2 per piece and shifts each match by the piece's offset in the joined text. |
 | 2 | Which pieces? | Only pieces that contain whitespace between two non-space characters (a sentence, "Maria Papadopoulou"). A single token (`user`, a model name, a UUID) is skipped: it is where the false names came from, and it keeps the cost down on bodies with dozens of short fields. Trade-off: a surname alone in its own field is not found. |
-| 3 | A91's 64 KB limit | Kept, counted from the end: pieces are taken from the last one backwards until 64 KB of text has been read; a piece that crosses the limit is read from its tail. |
+| 3 | A91's 8 KB limit (`PROXY_TIER2_TAIL`) | Kept, counted from the end: pieces are taken from the last one backwards until 8 KB of piece text has been read (the `\n` joiners are not counted); a piece that crosses the limit is read from its tail. (The card first said 64 KB, the advisor's mistake: that was A80's old figure, which A91 replaced. Caught by the test writer.) |
 | 4 | The re-scan after redaction finds something new | Tier 2 depends on the words around a name, so replacing one value can still uncover another. Redact what the re-scan found too and scan once more; only if policy matches are left after that second pass does `fail_mode` apply. The event counts every match redacted in either pass. |
 | 5 | Logging | One line at start: "tier 2 ready" or "tier 2 not ready: tier 1 only" (it was silently off in the main venv). The `presidio-analyzer` logger goes to ERROR: its 15 start-up warnings and the per-scan "Entity CARDINAL is not mapped" line bury our own. |
 
@@ -1779,7 +1784,7 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None) -> list[Match]          
 | `test_tier2_runs_per_piece` | fake Tier2 recording its inputs; pieces `["user", "call Maria Papadopoulou now"]` | called once, with the second piece only, never with a text containing `"user\n"` |
 | `test_tier2_skips_single_tokens` | pieces `["user", "gpt-4o", "3f2a…uuid", "  x  "]` | Tier2 never called |
 | `test_tier2_match_offsets_are_in_the_joined_text` | fake Tier2 returning a match at (5, 23) in piece 2 | the `Match` has `start`/`end` shifted by the length of piece 1 plus 1; `joined[start:end]` is the value |
-| `test_tier2_tail_limit_counts_from_the_end` | three pieces of 40 KB each | the last piece whole, the last 24 KB of the middle one, nothing of the first; offsets still right |
+| `test_tier2_tail_limit_counts_from_the_end` | three pieces of 5 KB each | the last piece whole, the last 3 KB of the middle one, nothing of the first; offsets still right |
 | `test_tier2_fault_in_one_piece_keeps_the_others` | fake Tier2 raising on piece 1, one match in piece 2 | that match returned, nothing raised (A93) |
 | `test_request_scans_per_piece` | a flow with the "Summarise…" chat body; fake Tier2 that reports a person only when its text starts with `user\n` | action `logged`, no event |
 | `test_redact_second_pass_takes_a_new_match` | `redact` mode; fake Tier2 that reports the phone first and the name only once the phone is replaced | upstream body has both tokens; action `redacted`; the event counts `phone` and `person_name` |
@@ -2039,6 +2044,28 @@ class Sync:
 | `test_look_alikes_still_rejected` | every look-alike already in `test_scan.py` / `test_dlp.py` (wrong check digit, phone numbers, order numbers) | unchanged: not matched |
 | `test_published_values_unchanged` | the four published test values as written in `dev/test-chat/README.md` | same matches, values and spans as before |
 
+Code `cd0ff2f` (Claude Code, Opus 5.5), 532 passed. Review (Antigravity, Hydrogen, Mon 16 Nov): **changes needed** (`.worktrees/T28-review.md`). Measured on 73 realistic sentences and table rows: 24 cards that `main` finds are missed and 2 come out corrupted (`Card 4111111111111111. 42 items.` → value `411111111111111142`, snippet shows `11. 42`), because `.`, tab and two-character separators like `. ` let a card candidate run into the number next to it (`1. <card>`, `<card>. 123`, `v2024.<card>`, TSV columns). Also: a zero-width character next to a digit defeats the digit boundary (`123456783\u200b000` is an ΑΦΜ); 3-3-3 accepts mixed separators and slices of longer grouped numbers (IPs, dotted prices): 12 new ΑΦΜ false alarms in 230 ordinary numbers. Linear time and positions are fine.
+
+**Fix round (approved by Evgenii, Tue 17 Nov; A117, narrowing A114):**
+
+| # | Rule | Why |
+|---|---|---|
+| 1 | Between two digits of a card: exactly one of space, U+00A0, U+202F, `-`, en dash (mixing them allowed, as `main` allowed space and dash), **or** `.` only when every separator in that card is `.`. No tab, no two separators in a row, for cards. IBAN unchanged. | Stops a card joining the number before or after it on `.`, `. ` and tab, while `4111.1111.1111.1111` and `4111 1111-1111 1111` still match |
+| 2 | A zero-width character next to a digit counts as part of the number for the boundary checks (card, IBAN, ΑΦΜ, ΑΜΚΑ) | `123456783\u200b000` is one longer number, not an ΑΦΜ |
+| 3 | Grouped ΑΦΜ (3-3-3) needs the same separator twice; grouped ΑΦΜ and ΑΜΚΑ (6-5) are not matched when that separator and a digit continue on either side | `123 456-783`, `10.123.456.783`, an IP: not an ΑΦΜ. Plain 9 and 11 digits keep today's rule (T29 deals with them) |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_card_cases_from_the_t28_review` | the 26 inputs listed in `.worktrees/T28-review.md`, section 2, "Where `main` found the value and the branch did not" (copied into the test as a table) | exactly one `credit_card` each, value `4111111111111111`, and `text[start:end]` is the card as typed |
+| `test_card_dotted_only_when_all_dots` | `4111.1111.1111.1111`; `4111.1111 1111 1111` | a card; no card |
+| `test_card_space_and_dash_may_mix` | `4111-1111 1111-1111` | a card (as on `main`) |
+| `test_card_tab_and_double_separators_not_joined` | `4111\t1111\t1111\t1111`; `4111  1111  1111  1111` | no card |
+| `test_zero_width_next_to_a_digit_extends_the_number` | `ref 123456783\u200b000`, `1\u200b123456783`, `4111111111111111\u200b12345` | no `afm`, no `credit_card` |
+| `test_grouped_afm_needs_the_same_separator` | `ΑΦΜ 123 456 783`, `ΑΦΜ 123-456-783`; `ΑΦΜ 123 456-783`, `ΑΦΜ 123.456 783` | an `afm` for the first two; none for the last two |
+| `test_grouped_afm_inside_a_longer_group_not_matched` | `10.123.456.783`, `00 123 456 783`, `123 456 783 001`, `118.115.158.117`; and `ΑΦΜ 123 456 783, τηλ 210 1234567` | no `afm` for the first four; one for the last |
+| `test_grouped_amka_inside_a_longer_group_not_matched` | `150385-00003-12`; `ΑΜΚΑ 150385-00003.` | no `amka`; one `amka` |
+| `test_snippet_of_a_card_before_a_number` | `events` snippet for `Card 4111111111111111. 42 items.` | the whole card masked, `. 42 items.` unchanged |
+
 ### T29: fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10)
 
 **Status:** card drafted by the advisor, Mon 16 Nov. **Approved by Evgenii, Mon 16 Nov (A115).** After T28 (same file).
@@ -2112,9 +2139,195 @@ def allow_patterns(policy: dict | None) -> list[str]
 | `test_set_allow_hosts_before_proxy_is_built` | policy changes while `set_allow_hosts` is still `None` | nothing raised; the proxy starts with the current policy's patterns |
 | `test_blocked_tool_domain_stays_in_the_list` | policy with DeepSeek blocked | its domain is matched by the patterns |
 
-### T31: tray and shutdown leftovers of the T22b review (card still to write)
+Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host written with the DNS root dot (`chatgpt.com.`) is the same site and `match_host` treats it so (A47), but mitmproxy matches `allow_hosts` against the raw `host:port`, so `chatgpt.com.:443` was passed through undecrypted: the one way T30 scanned less than before. Other leftovers to B61.
 
-**Status:** waits for Evgenii's live run: tray "last action" wiring, macOS Ctrl+C under pystray, start race and cleanup gaps. The smoke run could not tell whether the icon and the notices appeared (nothing is logged), so SIGINT with pystray owning the main thread is still unchecked.
+**Fix round (approved by Evgenii, Tue 17 Nov):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_allow_patterns_match_a_trailing_dot_host` | example policy | the patterns match `chatgpt.com.`, `chatgpt.com.:443` and `api.chatgpt.com.:443`, and still match none of `chatgpt.com.evil.org:443`, `chatgpt.com..:443`, `evilchatgpt.com.:443` |
+
+### T31: the tray's "last action" line, and saying whether the tray is up
+
+**Status:** approved by Evgenii, Tue 17 Nov (A118). Branch `agent/T31-tray-last-action`. Replaces the placeholder: the leftovers can be done without the live run.
+**Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/tray.py`, `agent/tests/test_main.py`, `agent/tests/test_tray.py`.
+**Relies on:** A50 (1), A61, A63, A82, A90, A92.
+
+**What is wrong (read in the code, Tue 17 Nov):**
+- The tray menu has a "last action" line (A82: "Claude: blocked, credit_card"), but nothing ever calls `TrayIcon.record()`: the addon's `notify` goes to `tray.Notifier` only, and the tray is built later, in `main()`. The line always shows its empty text.
+- Nothing logs whether the tray icon started or the agent fell back to headless, so neither smoke run could say whether Ctrl+C was tested with pystray owning the main thread (macOS).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | How does a decision reach the tray? | The addon's `notify` becomes one small function in `__main__` that calls the `Notifier` and then `agent.record_action` (a callable on `Agent`, `None` until `main()` sets it to `tray_icon.record`). Same calls as the notices: warned, redacted, blocked, never logged (A61). A failure in either part is caught and logged by class name and changes nothing (A50 (1)). |
+| 2 | Logging | `tray.py` logs one INFO line, "tray icon running", once the icon is really up (in the setup callback, T22b); `main()` logs "no tray icon: running headless" when `run()` returns `False`. |
+| 3 | Ctrl+C under pystray on macOS | With row 2, the next smoke run (SIGINT to the process) shows whether the icon was up when the signal came. If it was, that closes the question; if not, it stays for Evgenii's live run. Nothing else changes in the shutdown path. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_tray_records_proxy_decisions` | `main()` with a fake tray and a fake proxy that calls the addon's `notify("Claude", "blocked", ["credit_card"])` once running | the fake tray's `record` gets `("Claude", "blocked", ["credit_card"])`; the `Notifier` is called too |
+| `test_decision_before_the_tray_exists_is_not_lost_for_the_notice` | `notify(...)` called on an agent from `build_agent` before `main()` sets the tray | no exception; the `Notifier` is still called |
+| `test_tray_record_failure_changes_nothing` | fake tray whose `record` raises | no exception reaches the caller; the `Notifier` was called; one log line with the class name only |
+| `test_notifier_failure_still_records` | `Notifier` that raises | the tray's `record` is still called |
+| `test_tray_logs_when_running` | `TrayIcon` with the existing fake pystray; `run()` reaches setup | one INFO line "tray icon running" |
+| `test_main_logs_headless` | fake tray whose `run()` returns `False` | one INFO line "no tray icon: running headless" |
+
+**Crash after the merge (smoke run, Tue 17 Nov):** the agent died with SIGTRAP on the first warned request. The macOS crash report (faulting thread `panopticon-proxy`): `TrayIcon.record()` → pystray `Icon.update_menu()` → `NSStatusItem setMenu:` off the main thread → `BSServiceMainRunLoopQueue assertBarrierOnQueue`. Before T31 `record()` was never called, so the T20 comment "unverified on macOS; checked live in T22" was never tested. Also: "tray icon running" did not appear in the log although the icon was up. The T31 merge was reverted on main (`a218f98`).
+
+**Fix round (approved by Evgenii, Tue 17 Nov):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_record_from_another_thread_never_touches_the_menu_directly` | `TrayIcon` with a fake pystray that records the thread `update_menu` runs on; `record()` called from a worker thread while the icon runs | `update_menu` is never called on the worker thread; it is handed to the main thread (through the hand-off the implementer picks, which the fake can observe) or not called at all |
+| `test_record_on_the_main_thread_still_refreshes` | `record()` called on the thread that runs the icon | the menu is refreshed |
+| `test_tray_running_line_really_logged` | `TrayIcon.run()` with the fake pystray reaching the setup callback, the logger at INFO as `__main__` sets it up | the "tray icon running" record is emitted through a logger that reaches the agent's log output (same logger hierarchy as the other INFO lines) |
+
+### T32: more ΑΦΜ/ΑΜΚΑ words, and `drop_overlaps` in linear time (B65)
+
+**Status:** approved by Evgenii, Tue 17 Nov (A119). Branch `agent/T32-words-overlaps`.
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`.
+**Relies on:** A27 (overlaps), A115, A117; B65. Steve's `dlp.js` must follow the word lists.
+
+**Why:** the T29 review wrote 75 realistic texts: `main` before T29 found 75, T29 finds 62. Five misses are the trade-off A115 accepted (a bare number far from its word). Eight are word forms the lists don't have. Separately, `drop_overlaps()` compares every match with every kept match: about 6 s for 20,000 matches in 280 KB, minutes for 100,000, on mitmproxy's event loop.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Which words to add | ΑΦΜ: Latin dotted `a.f.m.` (dots optional, as for the Greek), `tax-id` and `tax id` with a hyphen or a space. ΑΜΚΑ: Latin dotted `a.m.k.a.`, `κοινωνικη ασφαλιση` (the nominative and accusative, besides today's genitive), `ssn`. A word stays whole-word; a digit right after a word now also ends it as today (`ΑΦΜ123456783` keeps working). |
+| 2 | Combining accents | `_fold` drops combining marks (Unicode category Mn) and returns an index map back to the text, so `α\u0301φμ` reads as a word and positions stay exact (a placeholder character, the first idea here, would have split the word; see A119 and the code). |
+| 3 | `drop_overlaps` | Same result as today, in O(n log n): sort by start, then longer first, and remember the largest end among the matches kept so far; a match whose end is at or before that end lies wholly inside a kept match and is dropped (`api_key` always kept, A27). Checked against today's version on random inputs, and 100,000 matches must take under a second. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_latin_dotted_afm_and_amka_words` | `To A.F.M. mou einai 123456783`, `A.F.M: 123456783`, `A.M.K.A.: 15038500003` | one `afm`; one `afm`; one `amka` |
+| `test_tax_id_with_a_hyphen` | `Tax-ID: 123456783` | one `afm` |
+| `test_amka_nominative_and_ssn` | `Κοινωνική Ασφάλιση: 15038500003`, `Για την κοινωνική ασφάλιση δώσε το 15038500003`, `SSN: 15038500003` | one `amka` each |
+| `test_combining_accent_in_a_word` | `α\u0301φμ 123456783` | one `afm`, span on the number |
+| `test_new_words_are_whole_words` | `ssnx 15038500003`, `xa.f.m. 123456783` | nothing |
+| `test_drop_overlaps_same_result_as_before` | 2,000 random lists of matches (fixed seed) with nested, partial and equal spans and some `api_key` | the same output as the T2a version kept in the test as a reference |
+| `test_drop_overlaps_is_fast` | 100,000 non-overlapping matches | done in under 1 s |
+| `test_scan_of_many_matches_is_fast` | `"ΑΦΜ 123456783 " * 20000` | `scan()` under 2 s, 20,000 `afm` |
+
+### T33: one bad request can't stall or exhaust the proxy (B63, B32)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov (A120).** Branch `agent/T33-proxy-no-stall`.
+**Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
+**Relies on:** A41, A48, A50, A62, A91, A93; B63, B32.
+
+**Why:** the scan runs inside the `request` hook on mitmproxy's single event loop, so a slow body (the T28/T29 reviews built ones taking 6–19 s) holds every connection of the proxy meanwhile. And `read_body` lets mitmproxy decompress a gzip/br/zstd body in memory before the 10 MB check, so a 10 MB compressed body can expand to gigabytes. mitmproxy awaits a coroutine hook (`addonmanager.py:271-279`, venv 12.3.1).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where does the scan run? | `request` becomes `async def`; the existing body (read, scan, decide, redact, events, notify) runs in one dedicated worker thread (`ThreadPoolExecutor(max_workers=1)`), awaited from the hook. The loop stays free for every other connection. One worker, not many, so Presidio and the outbox see one request at a time as today; two AI requests at once wait in turn. `http_connect` stays as it is (no body, fast). |
+| 2 | Errors in the worker | Same as today (A50 (1)): any exception becomes "scan failed" and `fail_mode` decides. |
+| 3 | Compressed bodies | `read_body` decompresses itself, in chunks, stopping as soon as the output passes `MAX_SCAN_BYTES`: gzip and deflate with `zlib`, `br` with `brotli`, `zstd` with the module mitmproxy uses (both already installed with mitmproxy, no new dependency). Over the cap, a broken stream or an unknown `Content-Encoding` → `ScanFailed` (`fail_mode` decides, as for a 10 MB body today). Redaction keeps re-encoding as today. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_request_hook_is_a_coroutine` | the addon | `inspect.iscoroutinefunction(addon.request)` |
+| `test_scan_runs_off_the_event_loop_thread` | a card body; fake scan recording its thread | the scan ran on a thread other than the one running the loop; the flow ends as today (blocked / warned per policy) |
+| `test_slow_scan_does_not_block_the_loop` | fake scan sleeping 0.5 s; a second coroutine on the same loop ticking every 50 ms | the ticker ran at least 5 times during the scan |
+| `test_scans_run_one_at_a_time` | two requests started together; fake scan recording how many run at once | never more than one |
+| `test_worker_exception_is_scan_failed` | fake scan raising | same response and event as today's hook-error path, under `closed` and `open` |
+| `test_gzip_bomb_is_scan_failed_quickly` | 1 KB gzip body that expands past 10 MB; `fail_mode: closed`, then `open` | blocked as "could not be scanned" / passes as today's too-big body; under 1 s |
+| `test_compressed_bodies_still_scanned` | the test card in a gzip, a deflate, a br and a zstd body | `credit_card` found each time |
+| `test_unknown_encoding_is_scan_failed` | `Content-Encoding: x-made-up` | scan failed, `fail_mode` decides |
+| `test_redacted_gzip_body_stays_gzip` | `redact` mode, gzip body with a card | upstream body is gzip and decodes to the redacted text |
+
+### T34: redaction and snippet edges (B54, B62, B34, B36)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov (A121).** Branch `agent/T34-redact-snippet`.
+**Files:** `agent/panopticon_agent/redact.py`, `agent/panopticon_agent/events.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/extract/body.py`, their tests.
+**Relies on:** A19, A50, A62, A70, A113; B54, B62, B34, B36.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | B54: a replacement cuts a longer number that contains the value (`41111111111111112` → `[REDACTED:credit_card]2`) | `redact_body` replaces a digit value only where it is not glued to another digit on either side, the same boundary the detector uses. A body where no such place exists → `RedactFailed` (fail_mode, as today). |
+| 2 | B62 | The "not in the original text" count runs only on a pass that will be used (not on the last, failing pass). A non-policy category first found by the second pass is masked in the snippet too. The cross-token case stays as it is (redacted, not counted). |
+| 3 | B34: the snippet centres on the first match of any category | Centre on the first match whose category is in the policy; every match is still masked. |
+| 4 | B36: a JSON body with a UTF-8 BOM is scanned raw | JSON is decoded with `utf-8-sig` in `read_body` and the BOM is ignored by `body_pieces`; redaction keeps the BOM in the body it sends. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_does_not_cut_a_longer_number` | body `4111111111111111 and 41111111111111112`, match on the first | only the first replaced; `41111111111111112` unchanged |
+| `test_redact_glued_value_only_fails` | body where the value appears only glued to digits | `RedactFailed` |
+| `test_no_original_text_warning_on_the_failing_pass` | redaction failing after two passes with a cross-token match | no "not in the original text" log line |
+| `test_second_pass_non_policy_category_masked_in_snippet` | policy lists `phone` only; the second pass finds a `person_name` | the name is masked in the snippet |
+| `test_snippet_centres_on_the_first_policy_match` | email (not in policy) 100 characters before a card (in policy) | the snippet window holds the masked card |
+| `test_json_with_bom_is_parsed` | `EF BB BF` + chat JSON with a card | `body_pieces` gives the strings, card found once |
+| `test_redacted_json_keeps_its_bom` | the same in `redact` mode | upstream body starts with the BOM and holds the token |
+
+### T35: fewer false alarms and a hidden IBAN (B12, B13, B18)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov (A122).** Branch `agent/T35-false-alarms`.
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_dlp.py`. Steve's `dlp.js` must follow.
+**Relies on:** A17, A20, A21, A23, A26, A27; B12, B13, B18. B17 stays in the backlog (two extra digits shown in a contrived case).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | B12: a country-shaped reference right before a real IBAN passes mod-97 by chance and hides it | After an IBAN match, the search moves on one position instead of past the match; `drop_overlaps` keeps the longer of overlapping IBANs (changes A20's wording). |
+| 2 | B13: email false alarms | Not an email: a domain whose last label is a file extension (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`, `ico`, `js`, `css`, `json`, `md`, `txt`, `py`, `zip`, `git`); an address followed right away by `:` and a non-space (an SSH remote `git@github.com:org/repo.git`); a local part with no letter or digit, or starting or ending with `.`. |
+| 3 | B18: a card or IBAN used as an email's local part is reported as `email` only | A `credit_card` or `iban` wholly inside an `email` is kept as well (like `api_key`, A27), so the policy sees it. ΑΦΜ/ΑΜΚΑ need a context word anyway. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_iban_after_a_lookalike_reference_is_found` | `BE90 1234 5678 GR16 0110 1250 0000 0001 2300 695` (made-up prefix, published IBAN) | an `iban` covering the published IBAN, its whole span masked |
+| `test_image_names_are_not_emails` | `a@2x.png`, `icon@3x.webp`, `logo@2x.svg` | no `email` |
+| `test_ssh_remote_is_not_an_email` | `git@github.com:org/repo.git` | no `email` |
+| `test_odd_local_parts_are_not_emails` | `..@example.com`, `---@example.com`, `.jane@example.com`, `jane.@example.com` | no `email` |
+| `test_real_emails_still_found` | `jane.doe@example.com`, `j@example.co.uk`, an email at the end of a sentence (`… jane@example.com.`), one followed by `: hi` | one `email` each |
+| `test_card_as_local_part_is_also_a_card` | `4111-1111-1111-1111@example.com` | `email` and `credit_card` both reported |
+| `test_iban_as_local_part_is_also_an_iban` | the published IBAN without spaces + `@example.com` | `email` and `iban` |
+
+### T36: sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov (A123).** Branch `agent/T36-sync-tests`.
+**Files:** `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/outbox.py`, `agent/panopticon_agent/__main__.py`, `agent/tests/test_sync.py`, `agent/tests/test_outbox.py`, `agent/tests/test_main.py`, `agent/tests/test_scan.py`.
+**Relies on:** A28–A40, A51; B21, B25, B29, B39, B15, B23, B27, B30.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | B25: a clock stepping back pauses heartbeats | `Sync` schedules with `time.monotonic` (a second injected clock); `sent_at` and the outbox keep wall-clock time. |
+| 2 | B39: `--fallback-policy` with JSON that isn't an object | Treated as no fallback, one warning with the type name only; `main()` also calls `server_close()` after `shutdown()` on the PAC and local scan servers. |
+| 3 | B29: an `approved_alternative` that isn't a string or null | The rest of the policy is used; that field becomes `null`, one warning. (Refusing the whole policy over an optional display field would stop all policy updates.) |
+| 4 | B21: an event without `event_id` is stored twice and never deleted | `put()` refuses it with `ValueError` (nothing stored); the proxy's existing error path logs the class name. |
+| 5 | Tests only (B15, B23, B27, B30) | The test writer adds them; they pass at once, which is the point (they guard code that already works). |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_heartbeat_not_paused_by_wall_clock_step_back` | fake wall clock jumps back 1 h; monotonic clock moves 31 s | a heartbeat is sent |
+| `test_sent_at_still_wall_clock` | the same | `sent_at` is the wall-clock time |
+| `test_fallback_policy_not_an_object_is_ignored` | fallback file `[]`, then `123` | no fallback policy; one warning naming `list` / `int` only |
+| `test_servers_closed_on_exit` | `main()` with fake PAC and local scan servers | `shutdown()` and `server_close()` both called |
+| `test_bad_approved_alternative_becomes_null` | policy with `approved_alternative: 5` | policy used; field `None`; one warning |
+| `test_put_refuses_event_without_id` | `put({...})` without `event_id`, and with `None` | `ValueError`; nothing stored |
+| B15: `test_email_boundaries_that_already_work`, `test_slack_prefixes_xoxa_xoxp`, `test_key_lengths_one_short`, `test_aiza_at_34_and_36`, `test_email_domain_label_ending_in_dash`, `test_email_64_character_first_label` | the inputs in B15 | the behaviour A26 / the T2b card describe |
+| B23: `test_new_event_sent_while_older_backed_off`, `test_flush_return_after_400`, `test_duplicate_put_at_the_cap` | as in B23 | as the T4 card describes |
+| B27: `test_default_identity_fields`, `test_os_name_unknown_raises`, `test_401_on_policy_get_reregisters`, `test_401_on_events_reregisters`, `test_corrupt_state_file_starts_fresh` | as in B27 | as the T5 card describes |
+| B30: `test_invalid_cached_policy_dropped_and_repulled` | valid credentials, invalid cached policy in `state.json` | policy dropped; pulled on the first heartbeat |
 
 ---
 

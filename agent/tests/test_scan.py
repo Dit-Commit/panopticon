@@ -10,7 +10,12 @@ start/end point at the raw text, separators included.
 Test values: Visa's published test card, the Greek example from the IBAN registry,
 and a made-up AFM and AMKA that pass their checks. Nothing is real data.
 """
+import json
+import random
 import time
+from pathlib import Path
+
+import pytest
 
 from panopticon_agent.dlp import Match, drop_overlaps, find_cards, scan
 from panopticon_agent.events import count_by_category, redacted_snippet
@@ -429,3 +434,424 @@ def test_scan_key_in_url_credentials_is_reported_as_api_key():
         Match("api_key", "sk-proj-TEST0123456789abcdefXYZ", 13, 44),
     ]
     assert {"category": "api_key", "count": 1} in count_by_category(matches)
+
+
+# --- T28: separators inside numbers (T28 card in docs/TASKS.md; decision A114) ---
+
+def test_afm_grouped_3_3_3():
+    # A114: AFM is accepted in 3-3-3 grouping with space, "-", or "."; span covers the grouped text
+    for sep in (" ", "-", "."):
+        grouped = f"123{sep}456{sep}783"
+        text = f"ΑΦΜ {grouped}"
+        matches = scan(text)
+        assert matches == [Match("afm", AFM, 4, 4 + len(grouped))]
+        assert text[matches[0].start:matches[0].end] == grouped
+
+
+def test_afm_other_groupings_not_matched():
+    # A114: only 9 digits or 3-3-3 are matched for AFM; other groupings must not match
+    for text in ("12 34 56 78 3", "1234 56783"):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_amka_date_dash_rest():
+    # A114: AMKA is accepted in 6-5 grouping (date then rest) with "-" or space, using published test value
+    for sep in ("-", " "):
+        text = f"ΑΜΚΑ 150385{sep}00003"
+        matches = scan(text)
+        assert matches == [Match("amka", "15038500003", 5, 17)]
+
+
+def test_iban_nbsp_tab_en_dash():
+    # A114: IBAN accepts \u00a0 (NO-BREAK SPACE), \t (TAB), and \u2013 (EN DASH) between groups
+    for sep in ("\u00a0", "\t", "\u2013"):
+        iban = IBAN_RAW.replace(" ", sep)
+        assert scan(iban) == [Match("iban", IBAN_VALUE, 0, len(iban))]
+
+
+def test_iban_double_space_and_space_after_country():
+    # A114: IBAN allows up to two separators between characters, including after the country code
+    double_space = "GR16  0110 1250 0000 0001 2300 695"
+    space_after_country = "GR 16 0110 1250 0000 0001 2300 695"
+    assert scan(double_space) == [Match("iban", IBAN_VALUE, 0, len(double_space))]
+    assert scan(space_after_country) == [Match("iban", IBAN_VALUE, 0, len(space_after_country))]
+
+
+def test_card_nbsp_and_dots():
+    # A114: credit_card accepts \u00a0 (NO-BREAK SPACE) and "." between digit groups
+    nbsp_card = CARD_RAW.replace(" ", "\u00a0")
+    dot_card = CARD_RAW.replace(" ", ".")
+    assert scan(nbsp_card) == [Match("credit_card", CARD_DIGITS, 0, len(nbsp_card))]
+    assert scan(dot_card) == [Match("credit_card", CARD_DIGITS, 0, len(dot_card))]
+
+
+def test_zero_width_inside_a_number():
+    # A114: \u200b (ZERO WIDTH SPACE) inside card, IBAN, or AFM is allowed and stripped from Match.value
+    card = "4111\u200b111111111111"
+    iban = "GR16\u200b01101250000000012300695"
+    afm_raw = "1234\u200b56783"
+    afm_text = f"ΑΦΜ {afm_raw}"
+    assert scan(card) == [Match("credit_card", CARD_DIGITS, 0, len(card))]
+    assert scan(iban) == [Match("iban", IBAN_VALUE, 0, len(iban))]
+    afm_matches = scan(afm_text)
+    assert afm_matches == [Match("afm", AFM, 4, len(afm_text))]
+    assert afm_text[afm_matches[0].start:afm_matches[0].end] == afm_raw
+
+
+def test_fullwidth_digits():
+    # A114: full-width digits (\uff10-\uff19: FULLWIDTH DIGIT ZERO through NINE) map 1-to-1 so start/end stay raw
+    fw_card = "\uff14\uff11\uff11\uff11 \uff11\uff11\uff11\uff11 \uff11\uff11\uff11\uff11 \uff11\uff11\uff11\uff11"
+    card_text = f"card {fw_card} ok"
+    card_matches = scan(card_text)
+    assert card_matches == [Match("credit_card", CARD_DIGITS, 5, 5 + len(fw_card))]
+    assert card_text[card_matches[0].start:card_matches[0].end] == fw_card
+
+    fw_afm = "\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff13"
+    afm_text = f"ΑΦΜ {fw_afm} ok"
+    afm_matches = scan(afm_text)
+    assert afm_matches == [Match("afm", AFM, 4, 4 + len(fw_afm))]
+    assert afm_text[afm_matches[0].start:afm_matches[0].end] == fw_afm
+
+
+def test_line_break_does_not_join_numbers():
+    # A114: line breaks never join numbers across separate lines/fields
+    assert [m for m in scan("4111 1111\n1111 1111") if m.category == "credit_card"] == []
+    # Two 9-digit numbers that fail afm_ok individually, joined would pass card_ok if "\n" were a separator
+    assert scan("411111111\n111111118") == []
+
+
+def test_three_separators_do_not_match():
+    # A114: at most two separators between characters, so three spaces must not match
+    assert [m for m in scan("4111   1111 1111 1111") if m.category == "credit_card"] == []
+
+
+def test_positions_are_raw_positions():
+    # A114: Match start/end slice the exact typed IBAN in the raw text, including special separators:
+    # \u00a0 (NO-BREAK SPACE), \u2013 (EN DASH), \u202f (NARROW NO-BREAK SPACE), \t (TAB), \u200b (ZERO WIDTH SPACE)
+    typed_iban = "GR16\u00a00110\u20131250\u202f0000\t0001\u200b2300.695"
+    text = f"please pay {typed_iban} tomorrow"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "iban"
+    assert matches[0].value == IBAN_VALUE
+    assert text[matches[0].start:matches[0].end] == typed_iban
+
+
+def test_look_alikes_still_rejected():
+    # Regression guard: every look-alike in test_scan.py and test_dlp.py stays unmatched
+    lookalikes = [
+        "order 123456789, tel 6912345678, ref 4111111111111112",
+        "ref 123456783000",
+        "FY26 REPORT ON SALES AND MARKETING COSTS",
+        "4da60990-bd0d-8cfe-ee59-b397cd751e08",
+        "AB12-3456-7890-1234-5678",
+        "GR1601101250000000012300695OK",
+        "order number 4111111111111112",
+        "call me on 6912345678",
+    ]
+    for text in lookalikes:
+        assert scan(text) == []
+    assert find_cards("order number 4111111111111112") == []
+    assert find_cards("call me on 6912345678") == []
+
+
+def test_published_values_unchanged():
+    # Regression guard: the four published values in dev/test-chat/README.md keep the same matches, values, and spans
+    assert scan(IBAN_RAW) == [Match("iban", IBAN_VALUE, 0, 33)]
+    assert scan(CARD_RAW) == [Match("credit_card", CARD_DIGITS, 0, 19)]
+    assert scan("ΑΦΜ 123456783") == [Match("afm", "123456783", 4, 13)]
+    assert scan("ΑΜΚΑ 15038500003") == [Match("amka", "15038500003", 5, 16)]
+
+
+# --- T28 fix round (T28 card, "Fix round"; decision A117) ---
+
+# All 26 inputs from .worktrees/T28-review.md section 2 ("Where main found the value and
+# the branch did not"); \t is TAB (U+0009).
+_T28_REVIEW_CARD_CASES = [
+    ("Paid with 4111 1111 1111 1111. 123 left.", "4111 1111 1111 1111"),
+    ("Use 4111 1111 1111 1111. 99.50 EUR total.", "4111 1111 1111 1111"),
+    ("Card 4111111111111111. 42 items.", "4111111111111111"),
+    ("Card 4111-1111-1111-1111. 12", "4111-1111-1111-1111"),
+    ("v2024.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("v2.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("1.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("2.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("12.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("123.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("1. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("2. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("10. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("Item 3. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("Price 99.95. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("Total: 4111 1111 1111 1111\t100", "4111 1111 1111 1111"),
+    ("4111 1111 1111 1111\t50\tEUR", "4111 1111 1111 1111"),
+    ("1\t4111 1111 1111 1111\tPaid", "4111 1111 1111 1111"),
+    ("100\t4111 1111 1111 1111\tPaid", "4111 1111 1111 1111"),
+    ("250.00\t4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("4111 1111 1111 1111.\t123", "4111 1111 1111 1111"),
+    ("4111 1111 1111 1111.123", "4111 1111 1111 1111"),
+    ("Πλήρωσε με 4111 1111 1111 1111. 50 ευρώ.", "4111 1111 1111 1111"),
+    ("tel +30 210 1234567. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("ref 4111 1111 1111 1111.1", "4111 1111 1111 1111"),
+    ("order 42\t4111 1111 1111 1111\t2026-11-16", "4111 1111 1111 1111"),
+]
+
+
+@pytest.mark.parametrize("text,expected_raw", _T28_REVIEW_CARD_CASES)
+def test_card_cases_from_the_t28_review(text: str, expected_raw: str):
+    # A117: every card adjacent to a number across ".", ". ", or "\t" (TAB) in the T28 review still matches cleanly
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "credit_card"
+    assert matches[0].value == CARD_DIGITS
+    assert text[matches[0].start:matches[0].end] == expected_raw
+
+
+def test_card_dotted_only_when_all_dots():
+    # A117: "." is allowed in a card only when every separator in that card is "."
+    assert scan("4111.1111.1111.1111") == [Match("credit_card", CARD_DIGITS, 0, 19)]
+    assert [m for m in scan("4111.1111 1111 1111") if m.category == "credit_card"] == []
+
+
+def test_card_space_and_dash_may_mix():
+    # A117: mixing spaces and dashes in a card stays allowed, as on main
+    text = "4111-1111 1111-1111"
+    assert scan(text) == [Match("credit_card", CARD_DIGITS, 0, len(text))]
+
+
+def test_card_tab_and_double_separators_not_joined():
+    # A117: \t (TAB) and two separators in a row never join digits into a credit_card
+    assert [m for m in scan("4111\t1111\t1111\t1111") if m.category == "credit_card"] == []
+    assert [m for m in scan("4111  1111  1111  1111") if m.category == "credit_card"] == []
+
+
+def test_zero_width_next_to_a_digit_extends_the_number():
+    # A117: \u200b (ZERO WIDTH SPACE) next to a digit counts as part of the number for boundary checks
+    for text in (
+        "ref 123456783\u200b000",
+        "1\u200b123456783",
+        "4111111111111111\u200b12345",
+    ):
+        assert [m for m in scan(text) if m.category in ("afm", "credit_card")] == []
+
+
+def test_grouped_afm_needs_the_same_separator():
+    # A117: 3-3-3 grouped AFM accepts the same separator twice, and rejects mixed separators
+    assert scan("ΑΦΜ 123 456 783") == [Match("afm", AFM, 4, 15)]
+    assert scan("ΑΦΜ 123-456-783") == [Match("afm", AFM, 4, 15)]
+    assert [m for m in scan("ΑΦΜ 123 456-783") if m.category == "afm"] == []
+    assert [m for m in scan("ΑΦΜ 123.456 783") if m.category == "afm"] == []
+
+
+def test_grouped_afm_inside_a_longer_group_not_matched():
+    # A117: grouped 3-3-3 AFM does not match when separator+digit continues on either side;
+    # punctuation like "," before another number does not block a valid AFM
+    for text in (
+        "10.123.456.783",
+        "00 123 456 783",
+        "123 456 783 001",
+        "118.115.158.117",
+    ):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+    assert scan("ΑΦΜ 123 456 783, τηλ 210 1234567") == [Match("afm", AFM, 4, 15)]
+
+
+def test_grouped_amka_inside_a_longer_group_not_matched():
+    # A117: grouped 6-5 AMKA does not match when separator+digit continues on either side;
+    # a trailing "." without a digit after it keeps the match
+    assert [m for m in scan("150385-00003-12") if m.category == "amka"] == []
+    assert scan("ΑΜΚΑ 150385-00003.") == [Match("amka", "15038500003", 5, 17)]
+
+
+# --- T29: fewer false AFM and AMKA alarms (T29 card in docs/TASKS.md; decision A115) ---
+
+def test_afm_with_word_before():
+    # A115: AFM is matched when one of its context words appears within 40 characters before it
+    for text in (
+        "ΑΦΜ 123456783",
+        "AFM: 123456783",
+        "VAT no 123456783",
+        "α.φ.μ. 123456783",
+    ):
+        start = text.index(AFM)
+        assert scan(text) == [Match("afm", AFM, start, start + len(AFM))]
+
+
+def test_afm_with_word_after():
+    # A115: AFM is matched when one of its context words appears within 20 characters after it
+    text = "123456783 (ΑΦΜ)"
+    assert scan(text) == [Match("afm", AFM, 0, len(AFM))]
+
+
+def test_bare_valid_afm_not_matched():
+    # A115: a valid AFM without a nearby context word is not matched
+    assert [m for m in scan("order 123456783 shipped") if m.category == "afm"] == []
+
+
+def test_afm_word_too_far():
+    # A115: a context word more than 40 characters before the candidate does not count
+    text = "ΑΦΜ " + "item " * 12 + AFM
+    assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_afm_decimal_not_matched():
+    # A115: a candidate next to a decimal point or comma with a digit is dropped even with a context word
+    for text in ("ΑΦΜ 37.123456783", "ΑΦΜ 123456783,50"):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_amka_with_word():
+    # A115: AMKA is matched when one of its context words is near it
+    for text in ("ΑΜΚΑ 15038500003", "AMKA 15038500003"):
+        assert scan(text) == [Match("amka", "15038500003", 5, 16)]
+
+
+def test_bare_valid_amka_not_matched():
+    # A115: a valid AMKA without a nearby context word is not matched
+    assert [m for m in scan("ref 15038500003") if m.category == "amka"] == []
+
+
+def test_word_of_the_other_category_does_not_count():
+    # A115: an AMKA context word does not license an AFM candidate
+    assert [m for m in scan("ΑΜΚΑ 123456783") if m.category == "afm"] == []
+
+
+def test_word_must_be_a_word():
+    # A115: substrings inside longer words (AFM in SAFMODE, VAT in vatican) do not count
+    for text in ("SAFMODE 123456783", "vatican 123456783"):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_accents_and_case_ignored():
+    # A115: context-word matching ignores case and Greek accents
+    for word in ("αφμ", "Αφμ", "ΆΦΜ", "άφμ"):
+        text = f"{word} {AFM}"
+        assert scan(text) == [Match("afm", AFM, len(word) + 1, len(text))]
+
+
+def test_card_and_iban_need_no_word():
+    # A115: credit_card and iban still match without any context word
+    assert scan(CARD_RAW) == [Match("credit_card", CARD_DIGITS, 0, len(CARD_RAW))]
+    assert scan(IBAN_RAW) == [Match("iban", IBAN_VALUE, 0, len(IBAN_RAW))]
+
+
+def test_traffic_gen_prompts_still_labelled_right():
+    # A115: every prompt in demo/traffic-gen/prompts.jsonl still scans to its expected categories
+    prompts_path = Path(__file__).resolve().parents[2] / "demo" / "traffic-gen" / "prompts.jsonl"
+    rows = [
+        json.loads(line)
+        for line in prompts_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(rows) > 0
+    for idx, row in enumerate(rows, start=1):
+        found = {m.category for m in scan(row["text"])}
+        assert found == set(row["expect"]), f"row {idx}: got {sorted(found)}, expected {row['expect']}"
+
+
+# --- T32: more AFM/AMKA context words and linear-time drop_overlaps (T32 card in docs/TASKS.md; decision A119) ---
+
+_CONTRACT_CATEGORIES = (
+    "iban",
+    "credit_card",
+    "afm",
+    "amka",
+    "api_key",
+    "email",
+    "source_code",
+    "person_name",
+    "phone",
+)
+
+
+def _drop_overlaps_before_t32(matches: list[Match]) -> list[Match]:
+    """Reference copy of today's (pre-T32, A27) drop_overlaps() body for comparison."""
+    best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start))
+
+    kept: list[Match] = []
+    for match in best_first:
+        if match.category == "api_key":
+            kept.append(match)
+            continue
+        inside = any(k.start <= match.start and match.end <= k.end for k in kept)
+        if not inside:
+            kept.append(match)
+
+    return sorted(kept, key=lambda m: (m.start, -(m.end - m.start)))
+
+
+def test_latin_dotted_afm_and_amka_words():
+    # A119: Latin dotted A.F.M. and A.M.K.A. (dots optional) trigger AFM and AMKA
+    for text in ("To A.F.M. mou einai 123456783", "A.F.M: 123456783"):
+        start = text.index(AFM)
+        assert scan(text) == [Match("afm", AFM, start, start + len(AFM))]
+
+    amka_text = "A.M.K.A.: 15038500003"
+    assert scan(amka_text) == [Match("amka", "15038500003", 10, 21)]
+
+
+def test_tax_id_with_a_hyphen():
+    # A119: Tax-ID with a hyphen triggers AFM
+    text = "Tax-ID: 123456783"
+    assert scan(text) == [Match("afm", AFM, 8, 17)]
+
+
+def test_amka_nominative_and_ssn():
+    # A119: nominative/accusative "κοινωνική ασφάλιση" and "SSN" trigger AMKA
+    amka = "15038500003"
+    for text in (
+        "Κοινωνική Ασφάλιση: 15038500003",
+        "Για την κοινωνική ασφάλιση δώσε το 15038500003",
+        "SSN: 15038500003",
+    ):
+        start = text.index(amka)
+        assert scan(text) == [Match("amka", amka, start, start + len(amka))]
+
+
+def test_combining_accent_in_a_word():
+    # A119: \u0301 (COMBINING ACUTE ACCENT) inside a context word does not break matching or shift spans
+    text = "α\u0301φμ 123456783"
+    matches = scan(text)
+    assert matches == [Match("afm", AFM, 5, 14)]
+    assert text[matches[0].start:matches[0].end] == AFM
+
+
+def test_new_words_are_whole_words():
+    # A119: new context words stay whole words; adjacent letters block matching
+    assert scan("ssnx 15038500003") == []
+    assert scan("xa.f.m. 123456783") == []
+
+
+def test_drop_overlaps_same_result_as_before():
+    # A119: O(n log n) drop_overlaps must match the pre-T32 quadratic version on 2,000 random lists
+    rng = random.Random(119)
+    for case_idx in range(2000):
+        count = rng.randint(0, 30)
+        matches = []
+        for item_idx in range(count):
+            start = rng.randint(0, 20)
+            end = start + rng.randint(1, 15)
+            category = rng.choice(_CONTRACT_CATEGORIES)
+            matches.append(Match(category, f"v{item_idx}", start, end))
+        assert drop_overlaps(list(matches)) == _drop_overlaps_before_t32(list(matches)), f"case {case_idx}"
+
+
+def test_drop_overlaps_is_fast():
+    # A119: drop_overlaps handles 100,000 non-overlapping matches in under 1 second
+    matches = [Match("afm", AFM, i * 10, i * 10 + 9) for i in range(100_000)]
+    started = time.perf_counter()
+    kept = drop_overlaps(matches)
+    seconds = time.perf_counter() - started
+    assert len(kept) == 100_000
+    assert seconds < 1
+
+
+def test_scan_of_many_matches_is_fast():
+    # A119: scanning a body packed with 20,000 AFM matches completes in under 2 seconds
+    text = "ΑΦΜ 123456783 " * 20_000
+    started = time.perf_counter()
+    matches = scan(text)
+    seconds = time.perf_counter() - started
+    assert len(matches) == 20_000
+    assert all(m.category == "afm" for m in matches)
+    assert seconds < 2

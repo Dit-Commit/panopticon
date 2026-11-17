@@ -20,6 +20,19 @@ message, and the 30 s limit keys on (tool, action, reason). T22b closed the
 start race: a stop() that lands while pystray is starting is applied by the
 setup callback, once the icon can really be stopped.
 
+T31 (A118): the setup callback also logs one INFO line, "tray icon running", so a
+smoke run's log shows that the icon really came up (main() logs the headless case).
+`record()` is now called for every warned, redacted and blocked decision, from
+the proxy thread, through `__main__.decide_notify`.
+
+T31 fix round (macOS crash): pystray calls into AppKit (the menu, `visible`) from
+whatever thread calls it, and AppKit kills the process (SIGTRAP) when a status
+item's menu is set off the main thread. So every pystray call that changes the
+icon goes through `_call_on_icon_thread`: run directly on the thread that runs the
+icon, otherwise handed to it: on macOS with PyObjCTools.AppHelper.callAfter, on
+the other real backends as before (they do their own hand-off, or need none).
+`_setup`, which pystray runs on a thread of its own, logs first and never raises.
+
 Layout: two pure functions, `message()` (the text) and `command_for()` (the
 command line), a thin `Notifier` that adds the 30 s limit and starts the
 command, and `TrayIcon`. Tests pass a fake `run`, a fake clock and a fake
@@ -223,6 +236,51 @@ ICON_COLOR = (30, 60, 140, 255)
 # Card T20: the "last action" line before anything has happened.
 NO_ACTION_TEXT = "No action yet"
 
+# T31 fix round: pystray backends (the module that defines the Icon class) whose
+# icon calls are made directly from any thread, as before. Checked by reading
+# pystray 0.19.5 in the venv:
+# - _gtk, _appindicator: _show/_hide/_update_icon/_update_title/_update_menu are
+#   wrapped in @mainloop (_gtk.py:38-58, _appindicator.py:56-82), which schedules
+#   them on the GLib loop with GObject.idle_add (_util/gtk.py:38-56). Sure.
+# - _xorg: _update_menu does nothing ("Menus are not supported on X",
+#   _xorg.py:182-184); its other calls are rewritten to run "in the mainloop
+#   thread" (_xorg.py:118-125 and the docstrings at :138-180). Sure (source).
+# - _win32: _update_menu rebuilds a Win32 menu handle (_win32.py:99-111), with no
+#   hand-off. Kept as before T31: whether that is safe off the icon's thread is
+#   unverified (no Windows run).
+_DIRECT_BACKENDS = frozenset({"pystray._gtk", "pystray._appindicator",
+                              "pystray._xorg", "pystray._win32"})
+
+# The macOS backend (pystray/__init__.py:30 imports _darwin on Darwin, and
+# `Icon = backend().Icon` at :64). Sure (source).
+_DARWIN_BACKEND = "pystray._darwin"
+
+
+def _hand_off_for(icon: Any) -> Callable[[Callable[[], None]], None] | None:
+    """How to run a call on the icon's thread from another thread, for this
+    icon's pystray backend; None when we don't know (then the call is skipped).
+
+    macOS: _darwin.py calls AppKit directly with no hand-off (_update_menu ->
+    `self._status_item.setMenu_` at :85-93; _show -> `button().setHidden_` and
+    `_assert_image` -> `setImage_` at :66-70, :158-183), and the crash report
+    shows setMenu: off the main thread killing the process. PyObjCTools.AppHelper
+    .callAfter posts the call to the main thread's run loop
+    (performSelectorOnMainThread_withObject_waitUntilDone_, waitUntilDone False:
+    AppHelper.py:64-70, :108-116), where NSApplication.run() (_darwin.py:108)
+    runs it. PyObjCTools.AppHelper ships in pyobjc-framework-Cocoa (its RECORD),
+    which pystray already pulls in on macOS (pystray METADATA: pyobjc-framework-
+    Quartz on darwin, which requires pyobjc-framework-Cocoa): no new dependency.
+    Sure (source); that the menu then updates live is for the smoke run.
+    """
+    module = type(icon).__module__
+    if module == _DARWIN_BACKEND:
+        from PyObjCTools.AppHelper import callAfter  # see the docstring
+
+        return callAfter
+    if module in _DIRECT_BACKENDS:
+        return lambda fn: fn()
+    return None
+
 
 def _import_pystray() -> Any:
     """Import pystray on demand. pystray picks its OS backend at import time
@@ -287,6 +345,11 @@ class TrayIcon:
         # (or a click that lands while the icon is going away) does not call
         # on_quit again and start a second shutdown.
         self._quit_done = False
+        # T31 fix round: the thread that runs the icon (the one in run()), and
+        # how to reach it from another thread (_hand_off_for). Set together with
+        # _icon in run(), cleared when run() ends.
+        self._icon_thread: threading.Thread | None = None
+        self._hand_off: Callable[[Callable[[], None]], None] | None = None
 
     def record(self, tool: str, action: str, categories: list[str]) -> None:
         """Remember the last action and refresh the menu. Never raises."""
@@ -296,14 +359,41 @@ class TrayIcon:
             icon = self._icon
         if icon is None:  # not running (yet, or any more since A90): the
             return  # menu reads _last when it is built
+        # pystray docs (Icon.update_menu, _base.py:261-275): needed when callable
+        # menu texts change outside a menu click, since some platforms build the
+        # menu ahead of time. record() runs on the proxy thread, and on macOS
+        # update_menu off the main thread crashed the agent (T31 smoke run), so
+        # it goes through the icon's thread.
+        self._call_on_icon_thread(icon.update_menu, "menu update")
+
+    def _call_on_icon_thread(self, fn: Callable[[], None], what: str) -> None:
+        """Run fn on the thread that runs the icon (T31 fix round). Never raises.
+
+        On that thread: at once. On another: through the backend's hand-off
+        (_hand_off_for), which runs it later; with no known hand-off it is
+        skipped, and the menu shows the new text at its next refresh (pystray
+        refreshes after every menu click: _base.py:314-332, _handler). A failure
+        is logged as "tray <what> failed: <class name>", here or, after a
+        hand-off, on the icon's thread, where it must not reach AppKit's loop.
+        """
+        def guarded() -> None:
+            try:
+                fn()
+            except Exception as exc:
+                log.warning("tray %s failed: %s", what, type(exc).__name__)
+
+        with self._lock:
+            icon_thread = self._icon_thread
+            hand_off = self._hand_off
+        if threading.current_thread() is icon_thread:
+            guarded()
+            return
+        if hand_off is None:
+            return
         try:
-            # pystray docs (Icon.update_menu): needed when callable menu texts
-            # change outside a menu click, since some platforms build the menu
-            # ahead of time. Calling it from a non-main thread is not covered
-            # by the docs (unverified on macOS; checked live in T22).
-            icon.update_menu()
+            hand_off(guarded)
         except Exception as exc:
-            log.warning("tray menu update failed: %s", type(exc).__name__)
+            log.warning("tray %s failed: %s", what, type(exc).__name__)
 
     def _last_text(self) -> str:
         with self._lock:
@@ -356,12 +446,17 @@ class TrayIcon:
                 title="Panopticon",
                 menu=self._build_menu(pystray),
             )
+            hand_off = _hand_off_for(icon)
             with self._lock:
                 # stop() can still land while the icon is being built (from a
                 # signal handler); it then found no icon to stop, so check again.
                 if self._stopped:
                     return True
                 self._icon = icon
+                # pystray runs the icon on the thread that calls icon.run(),
+                # this one (_base.py:211-212: run() calls _run() directly).
+                self._icon_thread = threading.current_thread()
+                self._hand_off = hand_off
             # pystray docs (Icon.run): blocks until stop(); must be called on
             # the main thread on macOS. setup runs in a pystray thread once
             # the loop has started (`_base.py`, _start_setup; read, sure).
@@ -378,19 +473,37 @@ class TrayIcon:
             with self._lock:
                 self._icon = None
                 self._running = False
+                self._icon_thread = None
+                self._hand_off = None
 
     def _setup(self, icon: Any) -> None:
-        """pystray's setup callback: show the icon, mark it running, and apply
-        a stop() that came while it was starting (T22b, T20 review).
+        """pystray's setup callback: log, mark it running, show the icon, and
+        apply a stop() that came while it was starting (T22b, T20 review).
+
+        Which thread: pystray runs setup on a thread of its own, `_setup_thread`,
+        once the loop is ready (_base.py:390-403 starts it; it waits for
+        _mark_ready, _base.py:299-312, which _darwin.py:95-97 calls just before
+        NSApplication.run()). Read in the venv, pystray 0.19.5; sure. So on
+        macOS this is NOT the main thread, and `visible` (AppKit calls,
+        _darwin.py:66-70) goes through _call_on_icon_thread like the menu.
 
         A custom setup must set `visible` itself (pystray docs, Icon.run).
+        Nothing here may raise: pystray's setup thread has no try/except
+        (_base.py:395-400), so an error would end it without a word.
         """
-        icon.visible = True
-        with self._lock:
-            self._running = True
-            stop_now = self._stopped
-        if stop_now:
-            self._stop_icon(icon)
+        try:
+            # T31 (A118): logged first, before any call that could fail or block.
+            # The loop has started (see above), so the icon is really up.
+            log.info("tray icon running")
+            with self._lock:
+                self._running = True
+                stop_now = self._stopped
+            if stop_now:  # a stop() came while starting: no point showing it
+                self._stop_icon(icon)
+                return
+            self._call_on_icon_thread(lambda: setattr(icon, "visible", True), "show")
+        except Exception as exc:
+            log.warning("tray setup failed: %s", type(exc).__name__)
 
     def stop(self) -> None:
         """Remove the icon and make run() return. Safe to call more than once,
