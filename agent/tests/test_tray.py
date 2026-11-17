@@ -597,3 +597,126 @@ def test_tray_logs_when_running(caplog: pytest.LogCaptureFixture) -> None:
 
     infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
     assert infos == ["tray icon running"]
+
+
+# --- T31 fix round: no menu update off the main thread, logger propagation ---
+
+
+def test_record_from_another_thread_never_touches_the_menu_directly() -> None:
+    # T31 fix round: record() from a worker thread never calls icon.update_menu() on that thread.
+    from panopticon_agent.tray import TrayIcon
+
+    run_thread = threading.current_thread()
+    update_threads: list[threading.Thread] = []
+    worker_threads: list[threading.Thread] = []
+    observed_texts: list[str] = []
+
+    class _ThreadTrackingIcon(_FakeIcon):
+        def update_menu(self) -> None:
+            update_threads.append(threading.current_thread())
+            super().update_menu()
+
+    class _ThreadTrackingPystray(_FakePystray):
+        def Icon(self, name: str, icon=None, title: str | None = None, menu=None, **kwargs):
+            created = _ThreadTrackingIcon(
+                name, icon=icon, title=title, menu=menu, _on_run=self._on_run, **kwargs
+            )
+            self.icons.append(created)
+            return created
+
+    def while_running(icon: _FakeIcon) -> None:
+        def call_record() -> None:
+            worker_threads.append(threading.current_thread())
+            tray.record("Claude", "warned", ["credit_card"])
+
+        worker = threading.Thread(target=call_record, name="panopticon-proxy-test")
+        worker.start()
+        worker.join(timeout=2.0)
+        assert not worker.is_alive()
+        observed_texts.extend(item.text for item in icon.menu)
+
+    fake = _ThreadTrackingPystray(on_run=while_running)
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    assert len(worker_threads) == 1
+    assert worker_threads[0] not in update_threads
+    assert all(t is run_thread for t in update_threads)
+    assert "Claude: warned, credit_card" in observed_texts
+
+
+def test_record_on_the_main_thread_still_refreshes() -> None:
+    # T31 fix round: record() called on the thread running the icon still refreshes the menu.
+    from panopticon_agent.tray import TrayIcon
+
+    run_thread = threading.current_thread()
+    update_threads: list[threading.Thread] = []
+    observed_texts: list[str] = []
+
+    class _ThreadTrackingIcon(_FakeIcon):
+        def update_menu(self) -> None:
+            update_threads.append(threading.current_thread())
+            super().update_menu()
+
+    class _ThreadTrackingPystray(_FakePystray):
+        def Icon(self, name: str, icon=None, title: str | None = None, menu=None, **kwargs):
+            created = _ThreadTrackingIcon(
+                name, icon=icon, title=title, menu=menu, _on_run=self._on_run, **kwargs
+            )
+            self.icons.append(created)
+            return created
+
+    def while_running(icon: _FakeIcon) -> None:
+        assert threading.current_thread() is run_thread
+        tray.record("Claude", "warned", ["credit_card"])
+        observed_texts.extend(item.text for item in icon.menu)
+
+    fake = _ThreadTrackingPystray(on_run=while_running)
+    tray = TrayIcon(
+        on_quit=lambda: None,
+        status=lambda: "Panopticon: registered",
+        backend=lambda: fake,
+    )
+
+    assert tray.run() is True
+    assert "Claude: warned, credit_card" in observed_texts
+    assert fake.icons[-1].update_menu_count >= 1
+    assert run_thread in update_threads
+
+
+def test_tray_running_line_really_logged(caplog: pytest.LogCaptureFixture) -> None:
+    # T31 fix round: "tray icon running" reaches root INFO logging (as __main__ sets it up) under panopticon_agent.
+    import io
+    from panopticon_agent.tray import TrayIcon
+
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        fake = _FakePystray()
+        tray = TrayIcon(
+            on_quit=lambda: None,
+            status=lambda: "Panopticon: registered",
+            backend=lambda: fake,
+        )
+
+        # Level on root only (like logging.basicConfig(level=logging.INFO) in __main__), not tray's logger directly.
+        with caplog.at_level(logging.INFO):
+            assert tray.run() is True
+    finally:
+        root.removeHandler(handler)
+
+    matching = [r for r in caplog.records if r.getMessage() == "tray icon running"]
+    assert len(matching) == 1
+    assert matching[0].levelno == logging.INFO
+    assert (
+        matching[0].name == "panopticon_agent"
+        or matching[0].name.startswith("panopticon_agent.")
+    )
+    assert f"INFO {matching[0].name}: tray icon running" in buf.getvalue()
