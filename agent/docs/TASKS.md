@@ -2921,7 +2921,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T63: OS setup cleanups before the first real run (B41, B42, B43, B70)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (T10 test gets `-t`, B43), re-review approve with leftovers (B81); merged Wed 18 Nov.
 **Files:** `osconf/*`, `test_osconf.py`.
 
 | Test | Given | Expected |
