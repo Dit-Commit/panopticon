@@ -790,3 +790,24 @@ Branch `edr/T26-on-main` (rebase on main first: E128 and the Copilot recordings 
 | `test_probe_runs_excluded` (E46, coverage) | meta `split: probe` | excluded from every number (may already pass: then it's a coverage row, say so) |
 
 Not in this round (review §2, non-blocking): 2c "bound, not a rate" goes into the slide notes; 2f attribution helper → backlog. After it lands: rerun the full evaluation (`.advisor/reviews/eval-tue17/`) and put the numbers in front of Marios before any slide.
+
+## T38 fix round 3: the false-alarm guard at the shipped point (core; fix A chosen by Marios Tue 17 ~13:00; review `t38-rev3` findings 2a, 2b; **rows need Marios's approval**)
+Branch `edr/T38-lineage` (rebased on main by the advisor, full suite green after removing duplicate recordings). Files: `edr/tools/fit_lineage.py`, `edr/tests/test_lineage.py`.
+Interface change (approved with fix A): `leave_one_scenario_out(..., tau: float | None = None, min_edges: int | None = None)`; `None` = today's behaviour (per-fold fitted tau, config `min_edges`); the CLI runs it **after** the grid with `tau=best.tau, min_edges=best.min_edges` and prints the line as "LOSO at the chosen tau X, min_edges Y". No other default for `min_edges` remains (2b).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_loso_uses_given_operating_point` | small fit dir; `leave_one_scenario_out(..., tau=T, min_edges=M)` | every fold scores with threshold `T` and `M` (a tree that alarms at `T` but not at the fold's fitted tau counts) |
+| `test_cli_loso_after_grid_at_chosen_point` | `main` with `--tune-dir` on a fixture where the grid picks a point different from the fitted tau | the printed LOSO line names the grid's tau and min_edges, and its rate is the one computed there |
+| `test_no_second_min_edges_default` | `leave_one_scenario_out` and `tune_weight` called without `min_edges` | both use `config/lineage.toml`'s value |
+
+## T48: thread-exit tolerance (core; E130; **rows need Marios's approval**)
+Branch `edr/T48-thread-exit`. Files: `edr/sentinel_edr/tree.py` (the late check only), `edr/tests/test_tree.py`. New constant `_LATE_THREAD_EXIT_NS = 25_000_000` with E130's source; `_LATE_AFTER_EXIT_NS` (10 ms) unchanged for everything else.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_thread_exit_within_25ms_not_late` | a thread's `Exit` (tid ≠ pid) 11.5 ms after its process's exit | `late_events == 0` |
+| `test_thread_exit_after_25ms_late` | same, 26 ms | `late_events == 1` |
+| `test_other_events_keep_10ms` | a `FileOpen` 11 ms after the process's exit | `late_events == 1` |
+
+After landing (advisor): move `_night-claude-v0/` and `_copilot-v0/` back into `recordings/`, run the full suite.
