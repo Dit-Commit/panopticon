@@ -57,6 +57,8 @@ Why it is built this way:
   tool). allow_patterns() turns the same policy list into mitmproxy's `allow_hosts`
   option, so mitmproxy itself passes any other CONNECT through as a plain tunnel,
   never opened. __main__.py sets the option and updates it when the policy changes.
+  mitmproxy also decrypts when only the TLS SNI names an AI domain (T60, B61), so
+  next_layer turns such a tunnel back into a plain one unless its real target is AI.
 
 - One bad request can't stall or exhaust the proxy (T33, A120; B63, B32). mitmproxy
   runs every connection on one asyncio loop, so a scan inside the hook (some built
@@ -81,8 +83,8 @@ Why it is built this way:
   content_hash blocked again on the same tool within BLOCK_REPEAT_EVERY gives no new
   event: the server sees one event per prompt, not one per retry.
 
-Hooks used: client_connected, client_disconnected, http_connect, tls_failed_client,
-request, done. websocket_message (Q-3) is not used.
+Hooks used: client_connected, client_disconnected, http_connect, next_layer,
+tls_failed_client, request, done. websocket_message (Q-3) is not used.
 
 This module reads no file when it is imported (A109): the installed agent has only
 the package, not contract/examples, so an import-time read crashed
@@ -90,6 +92,7 @@ the package, not contract/examples, so an import-time read crashed
 """
 import asyncio
 import codecs
+import gzip
 import json
 import logging
 import re
@@ -104,6 +107,8 @@ from typing import Any
 import brotli
 from mitmproxy import http
 from mitmproxy.net.http.headers import infer_content_encoding
+from mitmproxy.proxy.layers.tcp import TCPLayer
+from mitmproxy.proxy.layers.tls import ClientTLSLayer, ServerTLSLayer
 
 # The same zstd module mitmproxy imports (net/encoding.py:15-18, venv source, mitmproxy
 # 12.3.1, read): installed with mitmproxy, no new dependency. brotli likewise
@@ -438,6 +443,47 @@ def decompress_capped(raw: bytes, content_encoding: str) -> bytes:
     except (zlib.error, brotli.error, zstd.ZstdError, EOFError) as exc:
         raise ScanFailed() from exc
     raise AssertionError(ce)  # not reached: every name in COMPRESSED returns above
+
+
+def compress(data: bytes, content_encoding: str) -> bytes:
+    """Apply Content-Encoding to a rewritten body ourselves (T60, B67).
+
+    mitmproxy's `.content = ...` compresses through net/encoding.encode, which keeps
+    one module-wide cache (`_cache`) and is not safe to call from our worker thread
+    while the loop thread uses it. So the redacted body is compressed here, with the
+    same settings mitmproxy uses (net/encoding.py:167-220, custom_encode; venv source,
+    mitmproxy 12.3.1, read): gzip level 1 with mtime 0, zlib (with header) level 1 for
+    both deflate and deflateraw, brotli quality 0, zstd level 1. Sure (source read).
+
+    content_encoding is read the same way as in decompress_capped. Only names
+    decompress_capped accepts reach here (the body was read with it first); anything
+    else raises ScanFailed.
+    """
+    ce = content_encoding.strip().lower()
+    if ce in NOT_COMPRESSED:
+        return data
+    if ce == "gzip":
+        return gzip.compress(data, compresslevel=1, mtime=0)
+    if ce in ("deflate", "deflateraw"):
+        return zlib.compress(data, 1)
+    if ce == "br":
+        return brotli.compress(data, quality=0)
+    if ce == "zstd":
+        return zstd.compress(data, level=1)
+    raise ScanFailed()
+
+
+def set_body(request: http.Request, data: bytes) -> None:
+    """Put a rewritten (uncompressed) body back on the request, compressed by us (B67).
+
+    Sets raw_content directly, so nothing of mitmproxy's encode path (or its cache)
+    runs, and updates Content-Length the way mitmproxy's set_content does
+    (http.py:378-383, venv source, mitmproxy 12.3.1, read): not when the request has
+    a Transfer-Encoding header. Sure (source read).
+    """
+    request.raw_content = compress(data, request.headers.get("content-encoding", ""))
+    if "transfer-encoding" not in request.headers:
+        request.headers["content-length"] = str(len(request.raw_content))
 
 
 def read_body(request: http.Request, content_type: str) -> str:
@@ -832,6 +878,46 @@ class PanopticonAddon:
             logger.error("http_connect hook failed (%s)", type(exc).__name__)
             self._scan_failed(flow, "CONNECT", type(exc).__name__)
 
+    def next_layer(self, nextlayer: Any) -> None:
+        """Decrypt a tunnel only when its real target is an AI host (T60, B61).
+
+        mitmproxy's own NextLayer addon matches allow_hosts against every name of the
+        connection, the TLS SNI included (addons/next_layer.py:219-252), so a CONNECT
+        to example.org whose ClientHello says SNI chatgpt.com got TLS layers, i.e. was
+        decrypted. The addon decides by the real target, so the SNI alone must not
+        widen what is decrypted (AGENTS.md, "Only AI domains are decrypted").
+
+        How it works (venv source, mitmproxy 12.3.1, read; driven in memory by
+        test_sni_only_ai_host_not_decrypted, not run live):
+        - next_layer is called on every addon in turn; mitmproxy's NextLayer is a
+          default addon, so it runs before ours (__main__.py adds ours to DumpMaster
+          after its defaults) and has already set nextlayer.layer. NextLayer itself
+          never overrides a layer that is set (next_layer.py:101-103).
+        - When it chose TLS interception (a ServerTLSLayer or ClientTLSLayer) and the
+          CONNECT target (context.server.address, as in tls_failed_client) is not an
+          AI host, we replace it with TCPLayer(ignore=True): the same plain tunnel
+          NextLayer builds for a host outside allow_hosts (next_layer.py:127-132).
+        - Any other layer (HTTP inside an AI tunnel, a tunnel already ignored, no
+          decision yet) is left as it is.
+
+        No policy or no target known: nothing is changed (with no policy allow_hosts
+        is NO_HOST_PATTERN, so nothing is decrypted anyway). An error is logged by
+        class name and leaves mitmproxy's own decision (allow_hosts) as it was.
+        """
+        try:
+            if not isinstance(nextlayer.layer, (ServerTLSLayer, ClientTLSLayer)):
+                return
+            policy = self._policy()
+            if policy is None:
+                return
+            address = nextlayer.context.server.address
+            if not address or not address[0]:
+                return
+            if match_host(address[0], policy) is None:
+                nextlayer.layer = TCPLayer(nextlayer.context, ignore=True)
+        except Exception as exc:  # noqa: BLE001 - a hook never raises to mitmproxy (A50 (1))
+            logger.error("next_layer hook failed (%s)", type(exc).__name__)
+
     def tls_failed_client(self, data: Any) -> None:
         """The TLS handshake with the client failed (T45, B2): report AI use, no content.
 
@@ -973,18 +1059,23 @@ class PanopticonAddon:
             self._access_event(flow, policy, tool, domain, "blocked")
             return
 
+        # A45: the extension sets this header on a prompt it already scanned and
+        # reported. It is removed from every request, any method (T60, B72: a GET used
+        # to return before this line), so the AI server never sees it.
+        ext_header = EXT_HEADER in req.headers
+        if ext_header:
+            del req.headers[EXT_HEADER]
+
         if req.method not in SCANNED_METHODS:
             return  # A9: a GET loads a page, no prompt
 
-        # A45: the extension already scanned and reported this one. The header is
-        # always removed so the AI server never sees it. A128: it only skips the scan
-        # when the connection's process is a browser; any other program, or an unknown
-        # process (no lookup, or the lookup failed), is scanned as usual (T40 card
-        # row 2: the safe side, at worst a double report). The process name is read
-        # from the per-connection cache, as the event code does (_process_of): it was
-        # written in client_connected before this request's hook ran.
-        if EXT_HEADER in req.headers:
-            del req.headers[EXT_HEADER]
+        # A128: the header only skips the scan when the connection's process is a
+        # browser; any other program, or an unknown process (no lookup, or the lookup
+        # failed), is scanned as usual (T40 card row 2: the safe side, at worst a
+        # double report). The process name is read from the per-connection cache, as
+        # the event code does (_process_of): it was written in client_connected before
+        # this request's hook ran.
+        if ext_header:
             process = self._process_of(flow)
             if process is not None and process.lower() in BROWSER_PROCESSES:
                 logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
@@ -1015,7 +1106,7 @@ class PanopticonAddon:
 
         if action == "redacted":
             redacted = self._redact(flow, policy, content_type, body, text, matches,
-                                    has_bom)
+                                    others, has_bom)
             if redacted is None:
                 return  # could not redact: _scan_failed already acted (A62)
             # A113: the event counts every match redacted, in either pass. A121: the
@@ -1051,13 +1142,16 @@ class PanopticonAddon:
             return False
 
     def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
-                body: str, text: str, matches: list[Match],
+                body: str, text: str, matches: list[Match], others: list[Match],
                 keep_bom: bool) -> tuple[list[Match], list[Match]] | None:
         """A62 + A113: rewrite the body with each policy match replaced, then scan it again.
 
-        Returns (every match redacted, other-category matches the re-scans found), both
-        with offsets in the original text (for the event: counts, and the snippet's
-        masking, A121), or None: it could not be done (RedactFailed, ScanFailed on the
+        others: the first scan's other-category matches, already masked in the snippet;
+        a re-scan finding them again does not add them a second time (T60, B68).
+
+        Returns (every match redacted, other-category matches the re-scans newly
+        found), both with offsets in the original text (for the event: counts, and the
+        snippet's masking, A121), or None: it could not be done (RedactFailed, ScanFailed on the
         re-read, or a policy-category match left); _scan_failed has already applied
         fail_mode, and the caller must stop.
 
@@ -1091,16 +1185,21 @@ class PanopticonAddon:
                 self._scan_failed(flow, req.method, "value not found for redaction")
                 return None
 
-            # Setting the body back (checked in the venv, mitmproxy 12.3.1, on tutils.treq
-            # requests): .content = bytes re-applies Content-Encoding (a gzip body stays
-            # gzip, header kept) and updates Content-Length; .text = str encodes with the
-            # Content-Type charset (latin-1 stayed latin-1) and then does the same. JSON
-            # is UTF-8 whatever charset says (A50 (2)), so it is encoded here, as read_body
-            # decoded it.
+            # Setting the body back, encoded and compressed by us (T60): set_body applies
+            # Content-Encoding itself and updates Content-Length (B67: mitmproxy's
+            # .content would go through its shared encode cache from this thread).
+            # JSON is UTF-8 whatever charset says (A50 (2)), so it is encoded as
+            # read_body decoded it. Other text is encoded with the FIRST Content-Type's
+            # charset (A50 (6), B71: mitmproxy's .text read all the headers joined and
+            # raised TypeError on two conflicting ones), inferred the way mitmproxy's
+            # set_text does (infer_content_encoding of the header alone; http.py:411,
+            # venv source, mitmproxy 12.3.1, read). An unencodable body raises
+            # ValueError/LookupError: the hook's except makes it scan failed (A50 (1)).
             if is_json_type(content_type):
-                req.content = (codecs.BOM_UTF8 if keep_bom else b"") + new_body.encode("utf-8")
+                data = (codecs.BOM_UTF8 if keep_bom else b"") + new_body.encode("utf-8")
             else:
-                req.text = new_body
+                data = new_body.encode(infer_content_encoding(content_type))
+            set_body(req, data)
 
             # Scan what will actually go upstream, read back the same way as the first time.
             try:
@@ -1119,9 +1218,10 @@ class PanopticonAddon:
             redacted += in_original_text(text, current_text, left, redacted)
             # A121: other categories (A46: not redacted, not counted) still get masked
             # in the snippet. Ones already masked are skipped by in_original_text.
-            others = [m for m in rescan if m.category not in policy["dlp_categories"]]
-            found_later += in_original_text(text, current_text, others,
-                                            redacted + found_later)
+            new_others = [m for m in rescan if m.category not in policy["dlp_categories"]]
+            # B68: the first scan's `others` are taken too, so they are not listed twice.
+            found_later += in_original_text(text, current_text, new_others,
+                                            redacted + others + found_later)
             if not left:
                 return redacted, found_later
 
@@ -1158,6 +1258,7 @@ def in_original_text(text: str, rewritten: str, found: list[Match],
                 placed.append(Match(m.category, m.value, start, end))
             start = text.find(value, end)
     if missing:
-        logger.warning("redaction: %d match(es) not in the original text; not counted", missing)
+        logger.warning("redaction: %d match(es) not in the original text; left out of the event",
+                       missing)
     return placed
 

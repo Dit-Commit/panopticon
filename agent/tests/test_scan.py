@@ -1480,3 +1480,138 @@ def test_api_key_inside_api_key_counted_once():
     start = text.index(raw)
     assert matches == [Match("api_key", raw.replace("\u200b", ""), start, start + len(raw))]
 
+
+# --- T61 ---
+
+
+def test_hyphen_glued_word_not_lookalike():
+    # T61 (B73): an ordinary word glued to a number by a hyphen does not convert its look-alike letters into digits
+    for text in ("30-210-840-0874-or", "ΑΦΜ 00000005-or"):
+        assert scan(text) == []
+
+
+def test_lookalike_group_before_punctuation():
+    # T61 (B73): trailing sentence punctuation after a 4-look-alike group still lets it convert to a credit_card
+    text = "4lll llll llll llll."
+    matches = scan(text)
+    assert matches == [Match("credit_card", CARD_DIGITS, 0, 19)]
+    assert text[matches[0].start:matches[0].end] == "4lll llll llll llll"
+
+
+def test_base64_after_url_slash():
+    # T61 (B73): a base64 sentence right after "/" in a URL path is still decoded and found
+    blob = base64.b64encode(b"Charge card 4111 1111 1111 1111 now").decode("ascii")
+    text = f"https://x.com/{blob}"
+    matches = scan(text)
+    assert matches == [Match("credit_card", CARD_DIGITS, len("https://x.com/"), len(text))]
+
+
+def test_lookalike_only_body_fast(monkeypatch: pytest.MonkeyPatch):
+    # T61 (B74): 10 MB of "llll " scans with no single regex call exceeding 250 ms (T38 budget, A127; Evgenii, Wed 18 Nov) (* slowdown)
+    import panopticon_agent.dlp as dlp_mod
+
+    max_call = 0.0
+
+    def _record(duration: float) -> None:
+        nonlocal max_call
+        if duration > max_call:
+            max_call = duration
+
+    class _TimedIter:
+        def __init__(self, it):
+            self._it = it
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            started = time.perf_counter()
+            try:
+                return next(self._it)
+            finally:
+                _record(time.perf_counter() - started)
+
+    class _TimedPattern:
+        def __init__(self, pat: re.Pattern[str]) -> None:
+            self._pat = pat
+
+        def __getattr__(self, name: str):
+            return getattr(self._pat, name)
+
+        def finditer(self, *args, **kwargs):
+            started = time.perf_counter()
+            it = self._pat.finditer(*args, **kwargs)
+            _record(time.perf_counter() - started)
+            return _TimedIter(it)
+
+        def search(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.search(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def match(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.match(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def fullmatch(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.fullmatch(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def findall(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.findall(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def split(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.split(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def sub(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.sub(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def subn(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.subn(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+    for attr, val in list(vars(dlp_mod).items()):
+        if isinstance(val, re.Pattern):
+            monkeypatch.setattr(dlp_mod, attr, _TimedPattern(val))
+        elif isinstance(val, list) and val and all(isinstance(x, re.Pattern) for x in val):
+            monkeypatch.setattr(dlp_mod, attr, [_TimedPattern(x) for x in val])
+        elif hasattr(val, "pattern") and isinstance(val.pattern, re.Pattern):
+            for sub_attr in ("pattern", "long_group", "last_digits"):
+                sub_val = getattr(val, sub_attr, None)
+                if isinstance(sub_val, re.Pattern):
+                    monkeypatch.setattr(val, sub_attr, _TimedPattern(sub_val))
+
+    text = "llll " * 2_000_000
+    assert scan(text) == []
+    assert max_call <= 0.25 * _slowdown()
+
+
+def test_context_word_needs_word_end():
+    # T61 (B65): vat1 and α.φ.μ.foo are not whole context words, so a valid AFM after them does not match
+    for text in (f"vat1 {AFM}", f"α.φ.μ.foo {AFM}"):
+        assert scan(text) == []
+
+

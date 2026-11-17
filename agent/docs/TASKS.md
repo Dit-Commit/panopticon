@@ -2842,7 +2842,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T59: the local scan API for local tools such as `clipctl`
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (Host check), re-review approve with leftovers (B80); merged Wed 18 Nov (A133). Privacy row 2 still open: `clipctl watch` reads every copy. A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
 **Files:** `localscan.py`, `__main__.py`, `test_localscan.py`.
 
 | # | Question | Proposal |
@@ -2856,11 +2856,22 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_no_origin_refused_by_default` | flag off | 403 |
 | `test_web_origin_still_refused` | flag on, `Origin: https://evil.example` | 403 |
 
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov). Merge when the re-review passes.**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_host_not_local_refused` | `--local-clients` on, no Origin, `Host: evil.example:8897` (DNS rebinding), on `/scan` and `/scan-file` | 403 |
+| `test_local_hosts_allowed` | `Host` `127.0.0.1:8897`, `localhost:8897`, `[::1]:8897`, no Origin, flag on | 200 |
+| `test_host_checked_for_extension_too` | allowed extension Origin, `Host: evil.example:8897` | 403 |
+| `test_main_local_clients_without_extension_id` | `main(["--local-clients", ...])`, no `--extension-id` | the scan API starts with no extension ids and local clients on |
+| `test_repeated_or_empty_origin_refused` | two Origin headers; `Origin: ""`; `Origin: null` (flag on) | 403 |
+
 ---
 
 ### T60: proxy cleanups (B61, B67, B68, B71, B72)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B78); merged Wed 18 Nov. Accepted: a CONNECT to an IP with an AI SNI is now a plain tunnel (B61), so T45 no longer sees pinned apps that connect by IP.
 **Files:** `proxy_addon.py`, `pac.py`, `redact.py`, tests.
 
 | Test | Given | Expected |
@@ -2876,7 +2887,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T61: DLP cleanups (B65, B73, B74, B58)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; look-alike budget raised to T38's 250 ms per call (Evgenii, Wed 18 Nov); merged Wed 18 Nov. Leftovers B79.
 **Files:** `dlp/__init__.py`, `dlp/tier2.py`, tests.
 
 | Test | Given | Expected |
@@ -2892,7 +2903,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T62: start-up, sync and tray cleanups (B51, B55, B64, B69, B70)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `__main__.py`, `sync.py`, `outbox.py`, `tray.py`, `events.py`, `local_ai.py`, tests.
 
 | Test | Given | Expected |
@@ -2910,7 +2921,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T63: OS setup cleanups before the first real run (B41, B42, B43, B70)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (T10 test gets `-t`, B43), re-review approve with leftovers (B81); merged Wed 18 Nov.
 **Files:** `osconf/*`, `test_osconf.py`.
 
 | Test | Given | Expected |
@@ -2920,11 +2931,14 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_macos_uninstall_removes_trust_setting` | (B43) | `delete-certificate` with `-t` |
 | `test_cert9_folder_not_file` | `cert9.db` is a folder (B70) | `-N` runs |
 
+
+**Fix round (Wed 18 Nov; approved by Evgenii).** B43's test change: in `test_uninstall_removes_the_ca_by_hash` (T10) the expected argv becomes `["security", "delete-certificate", "-Z", sha1, "-t", keychain]`. No other test changes.
+
 ---
 
 ### T64: file extraction cleanups (B33, B35, B56)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T46 is merged (same files).
 **Files:** `extract/body.py`, `extract/files.py`, `proxy_addon.py`, tests.
 
 | Test | Given | Expected |
@@ -2938,7 +2952,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T65: MCP scan cleanups (B52, B57, B60)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; three fix rounds (Windows target leak, secret names); fourth review approve with leftovers (B82); merged Wed 18 Nov (A134, A135).
 **Files:** `mcp_scan.py`, `test_mcp_scan.py`.
 
 | Test | Given | Expected |
@@ -2950,6 +2964,32 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_whitespace_server_name_skipped` | name `"  "` (B57) | skipped |
 | `test_windows_command_path_with_spaces` | `C:\Program Files\node\npx.cmd` (B52) | target = package |
 
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** Secret key names (replaces A97 "contains"): a name is secret when any of its words is `KEY`, `TOKEN`, `SECRET` or `PASSWORD` (words split on `_`, `-`, `.`, lower→upper and acronym→TitleCase, so `APIKey` is `API_Key`), unless it is `PUBLIC_KEY` or its last word is `FILE`, `PATH`, `EXPIRY`, `URL`, `ID`, `NAME` or `TYPE`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_command_argument_never_target` | `C:\node\python.exe C:\Users\alice\secret.py`; `C:\Program Files\nodejs\node.exe C:\srv\index.js` | target is the executable's name (`python.exe`, `node.exe`), never from an argument |
+| `test_windows_quoted_and_forward_slash_paths` | `"C:\Program Files\nodejs\node.exe" server.js`; `C:/Program Files/nodejs/node.exe` | target `node.exe` |
+| `test_secret_key_names_with_qualifiers` | `AUTH_TOKEN_V2`, `KEY_1`, `APIKey`, `apiKey`, `API_KEY` with a literal value | secret |
+| `test_secret_key_names_not_secret` | `KEY_FILE`, `TOKEN_EXPIRY`, `PUBLIC_KEY`, `MONKEY`, `KEY_PATH`, `TOKEN_URL` | no secret |
+
+
+**Fix round 2 (re-review of Wed 18 Nov; same approval).** A73 holds: when an unquoted Windows command with spaces can't be split safely (the executable has no `.exe`/`.cmd`/`.bat`/`.com`, more than one such match, a `://`, or a second drive-letter path after it), the target is empty, as on `main` before T65.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_unsafe_split_gives_empty_target` | `C:\node\python C:\Users\alice\evil.exe`; `C:\node\script.py C:\Users\alice\secret.exe`; `C:\node\python C:\Users\alice\secret.bat`; `C:\node\curl https://secret.example.com`; `C:\node\npx --url https://internal.corp.com`; `C:\my.exe dir\python.exe` | target `""`; no argument, path folder or URL host in the event |
+| (round 1 tests) | | still pass |
+
+**Fix round 3 (re-review 3 of Wed 18 Nov; Evgenii chose option B).** An unquoted Windows command with spaces keeps a name only when it starts with a known install folder (`C:\Program Files\` or `C:\Program Files (x86)\`, any drive letter, any case); every other unquoted Windows command with spaces gives an empty target (as on `main` before T65). Quoted paths and paths without spaces are unchanged.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_relative_or_unc_argument_not_target` | `C:\node\python foo\evil.exe`; `C:\node\python \\server\share\evil.exe` | target `""` |
+| `test_windows_program_files_keeps_name` | `C:\Program Files\nodejs\node.exe server.js`; `D:\PROGRAM FILES (X86)\tool\run.exe -x` | target `node.exe`, `run.exe` |
+| `test_windows_other_folder_with_space_empty` | `C:\Users\Jane Doe\AppData\npx.cmd -y pkg` | target `""` |
+| (round 1 and 2 tests) | | still pass |
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
