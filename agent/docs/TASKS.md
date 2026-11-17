@@ -2617,7 +2617,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T47: blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B77); merged Wed 18 Nov. Answers: tool blocks keep '<tool> is not allowed'; retry window starts at the last event sent; the tray notifies on every block.
 **Files:** `proxy_addon.py`, `test_proxy_addon.py`.
 
 | # | Question | Proposal |
@@ -2814,7 +2814,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T58: unknown API keys by entropy (B7)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; one fix round (below), second review approve; merged Wed 18 Nov. Answers: URL paths = 3+ slashes or after '://'; KNOWN_KEY_PREFIXES merged with API_KEY_PATTERNS later (B76).
 **Files:** `dlp/__init__.py`, `test_scan.py`.
 
 | # | Question | Proposal |
