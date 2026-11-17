@@ -115,3 +115,16 @@ def test_blocked_tool_domain_stays_in_the_list() -> None:
     patterns = allow_patterns(POLICY)
     assert _matches_any(patterns, "chat.deepseek.com")
     assert _matches_any(patterns, "chat.deepseek.com:443")
+
+
+def test_allow_patterns_match_a_trailing_dot_host() -> None:
+    # A47 / A116 / T30 fix round: a single DNS root trailing dot (before optional :port) matches; double dot or lookalike does not.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    patterns = allow_patterns(POLICY)
+    assert _matches_any(patterns, "chatgpt.com.")
+    assert _matches_any(patterns, "chatgpt.com.:443")
+    assert _matches_any(patterns, "api.chatgpt.com.:443")
+    assert not _matches_any(patterns, "chatgpt.com.evil.org:443")
+    assert not _matches_any(patterns, "chatgpt.com..:443")
+    assert not _matches_any(patterns, "evilchatgpt.com.:443")
