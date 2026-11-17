@@ -2577,7 +2577,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T45: pinned apps reported (B2, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B75); merged Tue 17 Nov. Open questions answered as recommended: one 5-minute timer per tool shared with CONNECT; no decide() in the hook.
 **Files:** `proxy_addon.py`, `test_proxy_addon.py`.
 
 | # | Question | Proposal |
