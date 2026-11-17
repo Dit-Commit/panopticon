@@ -32,7 +32,9 @@ Why it is built this way:
   The server is still reported, just without a target. One exception (T65, B52): a
   Windows drive path (C:\\Program Files\\node\\npx.cmd, quoted or not, with \\ or /)
   keeps the executable's file name, never anything from an argument after it; when
-  an unquoted one can't be split safely it stays "" (fix round 2; see _command_name).
+  an unquoted one can't be split safely it stays "" (fix round 2), and an unquoted
+  one with a space inside the path keeps a name only under Program Files or
+  Program Files (x86) (fix round 3; see _command_name).
 - McpWatch keys on every McpServer field (A110, extends A73): Claude Code can have a
   global "fs" and a project "fs" that differ only in target or only in a flag. With
   a shorter key they overwrote each other and showed up as "changed" on every scan.
@@ -143,6 +145,12 @@ NOT_SECRET_ENDINGS = (("PUBLIC", "KEY"),)
 # T65 fix round (B52): a Windows drive path, "C:\\" or "C:/", after an optional
 # opening quote.
 _DRIVE_PATH = re.compile(r'"?[A-Za-z]:[\\/]')
+
+# T65 fix round 3 (A73, Evgenii's option B): the known install folders an unquoted
+# Windows executable path with a space in it may start with: <drive>:\\Program Files\\
+# or <drive>:\\Program Files (x86)\\, any drive letter, any case, \\ or /. These are
+# the folder names Windows uses by default; sure. Any other spaced path gives "".
+_INSTALL_FOLDER = re.compile(r"[A-Za-z]:[\\/]Program Files(?: \(x86\))?[\\/]", re.IGNORECASE)
 
 # T65 fix round (B52): where an unquoted Windows executable path ends: a Windows
 # executable extension followed by whitespace or the end of the command. The
@@ -259,7 +267,12 @@ def _command_name(command: str) -> str | None:
       "python.exe"). Only when that split is safe (fix round 2); otherwise "", as
       before T65: no such end, more than one ("C:\\my.exe dir\\python.exe"), a "://"
       anywhere ("C:\\node\\curl https://x.example.com"), or a second drive path
-      before the end ("C:\\node\\python C:\\Users\\a\\evil.exe").
+      before the end ("C:\\node\\python C:\\Users\\a\\evil.exe"). And when the
+      executable path itself has a space in it, only if it starts with
+      <drive>:\\Program Files\\ or <drive>:\\Program Files (x86)\\, any case (fix
+      round 3): "C:\\Users\\Jane Doe\\npx.cmd -y pkg" and
+      "C:\\node\\python foo\\evil.exe" give "". A path without a space
+      ("C:\\node\\python.exe C:\\Users\\a\\x.py") is unchanged.
     A file name with whitespace in it gives "". Only Windows drive paths: on macOS
     and Linux a spaced path stays "" (A73), as nothing in T65 asks otherwise.
 
@@ -285,6 +298,11 @@ def _command_name(command: str) -> str | None:
             command = command[:matches[0].end()]  # the executable path; arguments dropped
             if _DRIVE_PATH.search(command, 1):
                 return ""  # a second drive path before the end: the program was earlier
+            if any(ch.isspace() for ch in command) and not _INSTALL_FOLDER.match(command):
+                # fix round 3: a space inside the path is trusted only under a known
+                # install folder; "C:\\node\\python foo\\evil.exe" could be a program
+                # plus an argument
+                return ""
         name = re.split(r"[\\/]", command)[-1]
         if any(ch.isspace() for ch in name):
             return ""  # "C:\\a\\b c.exe": maybe a program plus an argument
