@@ -1419,3 +1419,35 @@ def test_long_digit_run_is_fast():
         seconds = time.perf_counter() - started
         assert matches == []
         assert seconds < budget
+
+
+# --- T58 ---
+
+_T58_RANDOM_TOKEN = "Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA8eN2uX4z"
+
+
+def test_random_secret_after_key_word():
+    # T58 (B7): a 40-char high-entropy token within 20 chars after a key word matches as api_key
+    text = f'api_key = "{_T58_RANDOM_TOKEN}"'
+    matches = scan(text)
+    start = text.index(_T58_RANDOM_TOKEN)
+    assert matches == [Match("api_key", _T58_RANDOM_TOKEN, start, start + len(_T58_RANDOM_TOKEN))]
+
+
+def test_same_token_without_key_word():
+    # T58 (B7): the same 40-char high-entropy token alone (no key word nearby) produces no match
+    assert scan(_T58_RANDOM_TOKEN) == []
+
+
+def test_git_hash_and_uuid_ignored():
+    # T58 (B7): a 40-hex git SHA after a key word and a UUID (with or without a key word) are ignored
+    git_sha = "3f2c9a8b1d4e70f6c2a5b8d9e1f3047a6c8b9d2e"
+    uuid_val = "7e3c91a4-5b8d-4f20-9a6e-0d1c8b3f4275"
+    assert scan(f"secret {git_sha}") == []
+    assert scan(uuid_val) == []
+    assert scan(f"secret {uuid_val}") == []
+
+
+def test_low_entropy_token_ignored():
+    # T58 (B7): a 40-char low-entropy token after a key word is ignored
+    assert scan("token " + "a" * 40) == []
