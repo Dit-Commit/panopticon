@@ -8,13 +8,16 @@ prefixes only, A18; a real-looking domain, A23). Each hit becomes a Match with t
 normalised value and the raw position (A13). When a hit lies wholly inside a longer
 one (a card inside a key, an AFM inside an IBAN), drop_overlaps() drops the inner one,
 so it is not counted twice (A27). Hits that only partly overlap are both kept, so both
-get masked, and an api_key is never dropped (A27).
+get masked, and an api_key is never dropped (A27). An AFM or AMKA also needs one of its
+context words near it and must not be part of a decimal number, because their checksums
+are too weak on their own (T29, A115).
 
 find_cards() is the older card-only function; the proxy still calls it until it
 switches to scan() (T6).
 """
 
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -315,9 +318,107 @@ def _iban_matches(text: str) -> list[Match]:
     return found
 
 
+# --- AFM and AMKA need a context word; decimals are dropped (T29, A115) ---
+#
+# About 1 in 11 random 9-digit numbers passes the AFM check and about 1 in 27 random
+# 11-digit numbers passes AMKA (B8, B10), so a bare number is too weak a signal. An AFM
+# or AMKA now counts only when one of its own words sits near it.
+
+# How far from the number a context word may be: the word must lie wholly inside the
+# 40 characters before the number's start and the 20 characters after its end.
+# Source: T29 card row 2, A115. Sure (by project decision).
+CONTEXT_BEFORE = 40
+CONTEXT_AFTER = 20
+
+# The context words, written lowercase and without accents, with final sigma written
+# as "σ": _fold() turns the text into the same form before these run.
+# - The dotted Greek forms: each dot is optional, so "ΑΦΜ", "Α.Φ.Μ." and "Α.Φ.Μ" all count.
+# - "φορολογικ" is a stem: any ending counts (φορολογικός, φορολογικού, φορολογική...).
+# - Two-word terms allow any run of whitespace between the words.
+# Source: T29 card row 2, A115. Sure (by project decision).
+_AFM_WORDS = [r"α\.?φ\.?μ\.?", "afm", "vat", "tin", r"tax\s+id", r"tax\s+number", "φορολογικ"]
+_AMKA_WORDS = [r"α\.?μ\.?κ\.?α\.?", "amka", r"social\s+security", r"κοινωνικησ\s+ασφαλισησ"]
+
+# A whole word: no letter right before it and, except for the stem "φορολογικ", no
+# letter right after it. So SAFMODE and vatican do not count (A115), but "AFM:" and
+# "ΑΦΜ123456783" do. [^\W\d_] is "a letter of any script": a word character (\w)
+# that is not a digit and not "_".
+_LETTER = r"[^\W\d_]"
+
+
+def _word_pattern(words: list[str]) -> re.Pattern[str]:
+    """One regex for a category's context words, each one a whole word."""
+    alternatives = []
+    for word in words:
+        # A stem has no right boundary: any ending is allowed
+        right = "" if word == "φορολογικ" else f"(?!{_LETTER})"
+        alternatives.append(f"(?<!{_LETTER})(?:{word}){right}")
+    return re.compile("|".join(alternatives))
+
+
+AFM_WORDS = _word_pattern(_AFM_WORDS)
+AMKA_WORDS = _word_pattern(_AMKA_WORDS)
+
+
+def _fold(text: str) -> str:
+    """The text in lowercase without Greek accents, one character for one character, so
+    a position in the result is the same position in `text`.
+
+    For each character: unicodedata NFD splits an accented letter into the letter and
+    its accent marks ("ά" -> "α" + tonos, "ϊ" -> "ι" + dialytika); we keep only the
+    letter. Then lowercase, kept only if it is still one character ("İ".lower() is two).
+    Final sigma "ς" becomes "σ" so the word lists need one form only.
+    Source: Python unicodedata docs (NFD = canonical decomposition, base letter first).
+    Sure for the precomposed Greek letters; an accent typed as a separate combining
+    character stays in place and breaks the word (unverified how often that happens).
+    """
+    folded = []
+    for ch in text:
+        base = unicodedata.normalize("NFD", ch)[0]
+        lower = base.lower()
+        if len(lower) != 1:
+            lower = base
+        folded.append("σ" if lower == "ς" else lower)
+    return "".join(folded)
+
+
+def _has_context_word(text: str, start: int, end: int, words: re.Pattern[str]) -> bool:
+    """True if one of `words` lies wholly within CONTEXT_BEFORE characters before
+    `start` or CONTEXT_AFTER characters after `end` (the number itself is digits, so
+    no word can sit inside it).
+
+    Only that small window is read, never the whole text, so scan() stays linear (A115).
+    The slice takes one extra character on each side so the whole-word check can see
+    what is just outside the window ("XAFM" must not count because the window starts
+    at its "A"); a word must still lie wholly inside the window to count."""
+    low = max(0, start - CONTEXT_BEFORE)
+    high = min(len(text), end + CONTEXT_AFTER)
+    slice_start = max(0, low - 1)
+    window = _fold(text[slice_start:min(len(text), high + 1)])
+    # Window edges as positions in `window`
+    first = low - slice_start
+    last = high - slice_start
+    return any(first <= w.start() and w.end() <= last for w in words.finditer(window))
+
+
+def _next_to_a_decimal(text: str, start: int, end: int) -> bool:
+    """True if a digit and "." or "," come right before the number, or "." or "," and a
+    digit right after it: "37.123456783", "123456783,50" (A115 row 1). Zero-width
+    characters are stepped over, as in the other boundary checks (A117).
+    A "." or "," with no digit behind it ("ΑΦΜ 123456783." at a sentence end,
+    "123456783, 50") does not count."""
+    for mark in ".,":
+        if _char_before(text, start) == mark and _is_ascii_digit(_char_before(text, start, mark)):
+            return True
+        if _char_after(text, end) == mark and _is_ascii_digit(_char_after(text, end, mark)):
+            return True
+    return False
+
+
 def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bool],
-                   category: str) -> list[Match]:
-    """Digits found by `candidate` that pass the checksum `ok` (AFM, AMKA).
+                   category: str, words: re.Pattern[str]) -> list[Match]:
+    """Digits found by `candidate` that pass the checksum `ok` (AFM, AMKA), are not part
+    of a decimal number and have one of the category's context `words` near them (A115).
     The value has separators and zero-width characters taken out."""
     found = []
     for m in candidate.finditer(text):
@@ -332,8 +433,12 @@ def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bo
         if sep is not None and (_is_ascii_digit(_char_before(text, m.start(), sep))
                                 or _is_ascii_digit(_char_after(text, m.end(), sep))):
             continue
+        # Part of a decimal number, with or without a context word (A115 row 1)
+        if _next_to_a_decimal(text, m.start(), m.end()):
+            continue
         value = _without_gaps(m.group())
-        if ok(value):
+        # Checksum first (cheap), then the context word (reads a small window, A115 row 2)
+        if ok(value) and _has_context_word(text, m.start(), m.end(), words):
             found.append(Match(category, value, m.start(), m.end()))
     return found
 
@@ -452,8 +557,8 @@ def scan(text: str) -> list[Match]:
     matches = (
         _card_matches(text)
         + _iban_matches(text)
-        + _digit_matches(text, AFM_CANDIDATE, afm_ok, "afm")
-        + _digit_matches(text, AMKA_CANDIDATE, amka_ok, "amka")
+        + _digit_matches(text, AFM_CANDIDATE, afm_ok, "afm", AFM_WORDS)
+        + _digit_matches(text, AMKA_CANDIDATE, amka_ok, "amka", AMKA_WORDS)
         + _api_key_matches(text)
         + _email_matches(text)
     )
