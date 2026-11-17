@@ -751,3 +751,21 @@ Two Sonnet investigators, one worktree `../panopticon-T47` (main at T45 landed).
 - **T47-B (measure, laptop, no privileges):** reproduce `/proc` mode locally without Docker: run agent-sim's `taint`, `taint-via-tool` and `coding` plans against the local fake AI (`tools.fakeai`, loopback) while `proc_source` polls only agent-sim's process tree (in-process harness or a CLI flag that already exists; never the whole host, never read other users' processes' environ beyond what the code already does), collect the emitted events to ndjson, then replay them through the pipeline (`python -m sentinel_edr replay --json`). Report per plan: which raw events `/proc` saw vs what the plan did, and which detections fire. Then **one variable at a time**, no source edits (config, env, flags, agent-sim `--pace`, plan copies in scratch): what would make taint and the agent loop fire. Output `scratch/T47-B-report.md` with the commands to reproduce.
 
 Both reports end with **options for Marios** (e.g. slower agent-sim plans, a poll-gap floor for watched trees, the E88 replay service, accept canary-only and say so in the README/pitch) with trade-offs and a recommendation. Deciding is Marios's; fixes become their own cards.
+
+## T42 fix round 2 + T44 (glue; advisor approves rows, E76; E112, E124, E125, E127; Tue 17 ~12:10)
+Branch `edr/T42-canary-manifest`, rebased on main (T25 + T45 landed; advisor resolved one test-only conflict in `test_procsource.py`, both sides kept). **T42 must not land without this round:** on main's compose (1) agent-sim's image has no `sentinel_edr`, so the new `plant-canaries.sh` (`python3 -m sentinel_edr canaries plant`) fails, agent-sim never turns healthy and `edr` never starts; (2) `edr` would read the manifest from its own `edr-state` (E127), which is empty, so no canary alarms. T44's rows are folded in here (its row 3 already landed with E127). Review `t42-rev2` findings A1, A2 and the `is_file()` gap.
+
+Files: `sentinel_edr/canaries_admin.py`, `sentinel_edr/canary.py` (manifest loading only), `sentinel_edr/settings.py` (`canary_manifest`), `sentinel_edr/__main__.py` (`run` uses it in live modes), `edr/compose.yaml`, `edr/demo/agent-sim/Dockerfile`, `edr/README.md` (one paragraph), tests.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_remove_refuses_corrupt_manifest` | `canaries.json` = `{`, decoys on disk | `remove` exits non-zero with one line naming the manifest; manifest bytes unchanged; decoys untouched (A1) |
+| `test_plant_refuses_corrupt_manifest` | same | `plant` exits non-zero; nothing planted; manifest bytes unchanged (A1) |
+| `test_plant_records_decoys_before_failure` | two users; planting for the 2nd raises (injected) | non-zero exit; the manifest lists the 1st user's decoys (A2) |
+| `test_sensor_manifest_unreadable_no_crash` | manifest path whose `is_file()`/`open` raises `PermissionError` | no decoys, one warning, no exception (review §1) |
+| `test_canary_manifest_defaults_to_state_dir` (T44) | no env | `<state_dir>/canaries.json` |
+| `test_canary_manifest_env_overrides` (T44) | `SENTINEL_EDR_CANARY_MANIFEST=/x/c.json` | live `run` passes `/x/c.json` to the pipeline and the canary watch; replay passes none |
+| `test_edr_reads_agent_sim_manifest` (compose; replaces T44 row 4) | compose | `edr` sets `SENTINEL_EDR_CANARY_MANIFEST` to `canaries.json` inside its `:ro` `canary-state` mount, and that mount is the volume agent-sim mounts read-write at its own `SENTINEL_EDR_STATE_DIR` |
+| `test_agent_sim_image_can_plant` (compose) | `edr/demo/agent-sim/Dockerfile` | the image copies `edr/sentinel_edr` where `plant-canaries.sh` puts it on `PYTHONPATH` (`/opt/plant/edr/sentinel_edr`), with `edr/config/canaries.toml` |
+
+Acceptance (advisor, VM clone `compose-test`): `.advisor/tools/accept-main.sh` on this branch: default stack still sends `canary_touch`; the manifest in `canary-state` lists the decoys. Unverified until then: that `edr` sees the same `st_dev`/inode for `/home/agent` files as agent-sim (same named volume, same kernel; expected).
