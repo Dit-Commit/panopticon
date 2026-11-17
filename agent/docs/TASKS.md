@@ -48,6 +48,10 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
 | T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round (tests `1dac618`, code `db603f4`: on macOS every AppKit call goes to the main thread through `AppHelper.callAfter`; `_setup` logs first and cannot die silently); re-review by Antigravity: approve with leftovers (B64); smoke run on this Mac: all four modes, notices, "tray icon running" logged, SIGINT with the tray up → exit 0, no crash report; **merged again Tue 17 Nov** (`ef83e71`, after reapplying the revert) | | | |
 | T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | test list approved (Tue 17 Nov), A119; tests `0037f99` (Antigravity); code `3494e69` (Claude Code, Opus 5.5); reviewed by Antigravity: approve (old and new `drop_overlaps` identical on 20,000 random inputs; 100,000 matches 157 s → 0.015 s; 0 new false alarms on 200 ordinary sentences; the 8 word-form misses found); **merged Tue 17 Nov** | | | |
+| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | card drafted; decisions and test list wait for Evgenii | | | |
+| T34 | Redaction and snippet edges (B54, B62, B34, B36) | card drafted; decisions and test list wait for Evgenii | | | |
+| T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | card drafted; decisions and test list wait for Evgenii | | | |
+| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | card drafted; decisions and test list wait for Evgenii | | | |
 
 ---
 
@@ -2210,6 +2214,120 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 | `test_drop_overlaps_same_result_as_before` | 2,000 random lists of matches (fixed seed) with nested, partial and equal spans and some `api_key` | the same output as the T2a version kept in the test as a reference |
 | `test_drop_overlaps_is_fast` | 100,000 non-overlapping matches | done in under 1 s |
 | `test_scan_of_many_matches_is_fast` | `"ΑΦΜ 123456783 " * 20000` | `scan()` under 2 s, 20,000 `afm` |
+
+### T33: one bad request can't stall or exhaust the proxy (B63, B32)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.**
+**Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
+**Relies on:** A41, A48, A50, A62, A91, A93; B63, B32.
+
+**Why:** the scan runs inside the `request` hook on mitmproxy's single event loop, so a slow body (the T28/T29 reviews built ones taking 6–19 s) holds every connection of the proxy meanwhile. And `read_body` lets mitmproxy decompress a gzip/br/zstd body in memory before the 10 MB check, so a 10 MB compressed body can expand to gigabytes. mitmproxy awaits a coroutine hook (`addonmanager.py:271-279`, venv 12.3.1).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where does the scan run? | `request` becomes `async def`; the existing body (read, scan, decide, redact, events, notify) runs in one dedicated worker thread (`ThreadPoolExecutor(max_workers=1)`), awaited from the hook. The loop stays free for every other connection. One worker, not many, so Presidio and the outbox see one request at a time as today; two AI requests at once wait in turn. `http_connect` stays as it is (no body, fast). |
+| 2 | Errors in the worker | Same as today (A50 (1)): any exception becomes "scan failed" and `fail_mode` decides. |
+| 3 | Compressed bodies | `read_body` decompresses itself, in chunks, stopping as soon as the output passes `MAX_SCAN_BYTES`: gzip and deflate with `zlib`, `br` with `brotli`, `zstd` with the module mitmproxy uses (both already installed with mitmproxy, no new dependency). Over the cap, a broken stream or an unknown `Content-Encoding` → `ScanFailed` (`fail_mode` decides, as for a 10 MB body today). Redaction keeps re-encoding as today. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_request_hook_is_a_coroutine` | the addon | `inspect.iscoroutinefunction(addon.request)` |
+| `test_scan_runs_off_the_event_loop_thread` | a card body; fake scan recording its thread | the scan ran on a thread other than the one running the loop; the flow ends as today (blocked / warned per policy) |
+| `test_slow_scan_does_not_block_the_loop` | fake scan sleeping 0.5 s; a second coroutine on the same loop ticking every 50 ms | the ticker ran at least 5 times during the scan |
+| `test_scans_run_one_at_a_time` | two requests started together; fake scan recording how many run at once | never more than one |
+| `test_worker_exception_is_scan_failed` | fake scan raising | same response and event as today's hook-error path, under `closed` and `open` |
+| `test_gzip_bomb_is_scan_failed_quickly` | 1 KB gzip body that expands past 10 MB; `fail_mode: closed`, then `open` | blocked as "could not be scanned" / passes as today's too-big body; under 1 s |
+| `test_compressed_bodies_still_scanned` | the test card in a gzip, a deflate, a br and a zstd body | `credit_card` found each time |
+| `test_unknown_encoding_is_scan_failed` | `Content-Encoding: x-made-up` | scan failed, `fail_mode` decides |
+| `test_redacted_gzip_body_stays_gzip` | `redact` mode, gzip body with a card | upstream body is gzip and decodes to the redacted text |
+
+### T34: redaction and snippet edges (B54, B62, B34, B36)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.**
+**Files:** `agent/panopticon_agent/redact.py`, `agent/panopticon_agent/events.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/extract/body.py`, their tests.
+**Relies on:** A19, A50, A62, A70, A113; B54, B62, B34, B36.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | B54: a replacement cuts a longer number that contains the value (`41111111111111112` → `[REDACTED:credit_card]2`) | `redact_body` replaces a digit value only where it is not glued to another digit on either side, the same boundary the detector uses. A body where no such place exists → `RedactFailed` (fail_mode, as today). |
+| 2 | B62 | The "not in the original text" count runs only on a pass that will be used (not on the last, failing pass). A non-policy category first found by the second pass is masked in the snippet too. The cross-token case stays as it is (redacted, not counted). |
+| 3 | B34: the snippet centres on the first match of any category | Centre on the first match whose category is in the policy; every match is still masked. |
+| 4 | B36: a JSON body with a UTF-8 BOM is scanned raw | JSON is decoded with `utf-8-sig` in `read_body` and the BOM is ignored by `body_pieces`; redaction keeps the BOM in the body it sends. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_does_not_cut_a_longer_number` | body `4111111111111111 and 41111111111111112`, match on the first | only the first replaced; `41111111111111112` unchanged |
+| `test_redact_glued_value_only_fails` | body where the value appears only glued to digits | `RedactFailed` |
+| `test_no_original_text_warning_on_the_failing_pass` | redaction failing after two passes with a cross-token match | no "not in the original text" log line |
+| `test_second_pass_non_policy_category_masked_in_snippet` | policy lists `phone` only; the second pass finds a `person_name` | the name is masked in the snippet |
+| `test_snippet_centres_on_the_first_policy_match` | email (not in policy) 100 characters before a card (in policy) | the snippet window holds the masked card |
+| `test_json_with_bom_is_parsed` | `EF BB BF` + chat JSON with a card | `body_pieces` gives the strings, card found once |
+| `test_redacted_json_keeps_its_bom` | the same in `redact` mode | upstream body starts with the BOM and holds the token |
+
+### T35: fewer false alarms and a hidden IBAN (B12, B13, B18)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.**
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_dlp.py`. Steve's `dlp.js` must follow.
+**Relies on:** A17, A20, A21, A23, A26, A27; B12, B13, B18. B17 stays in the backlog (two extra digits shown in a contrived case).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | B12: a country-shaped reference right before a real IBAN passes mod-97 by chance and hides it | After an IBAN match, the search moves on one position instead of past the match; `drop_overlaps` keeps the longer of overlapping IBANs (changes A20's wording). |
+| 2 | B13: email false alarms | Not an email: a domain whose last label is a file extension (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`, `ico`, `js`, `css`, `json`, `md`, `txt`, `py`, `zip`, `git`); an address followed right away by `:` and a non-space (an SSH remote `git@github.com:org/repo.git`); a local part with no letter or digit, or starting or ending with `.`. |
+| 3 | B18: a card or IBAN used as an email's local part is reported as `email` only | A `credit_card` or `iban` wholly inside an `email` is kept as well (like `api_key`, A27), so the policy sees it. ΑΦΜ/ΑΜΚΑ need a context word anyway. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_iban_after_a_lookalike_reference_is_found` | `BE90 1234 5678 GR16 0110 1250 0000 0001 2300 695` (made-up prefix, published IBAN) | an `iban` covering the published IBAN, its whole span masked |
+| `test_image_names_are_not_emails` | `a@2x.png`, `icon@3x.webp`, `logo@2x.svg` | no `email` |
+| `test_ssh_remote_is_not_an_email` | `git@github.com:org/repo.git` | no `email` |
+| `test_odd_local_parts_are_not_emails` | `..@example.com`, `---@example.com`, `.jane@example.com`, `jane.@example.com` | no `email` |
+| `test_real_emails_still_found` | `jane.doe@example.com`, `j@example.co.uk`, an email at the end of a sentence (`… jane@example.com.`), one followed by `: hi` | one `email` each |
+| `test_card_as_local_part_is_also_a_card` | `4111-1111-1111-1111@example.com` | `email` and `credit_card` both reported |
+| `test_iban_as_local_part_is_also_an_iban` | the published IBAN without spaces + `@example.com` | `email` and `iban` |
+
+### T36: sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.**
+**Files:** `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/outbox.py`, `agent/panopticon_agent/__main__.py`, `agent/tests/test_sync.py`, `agent/tests/test_outbox.py`, `agent/tests/test_main.py`, `agent/tests/test_scan.py`.
+**Relies on:** A28–A40, A51; B21, B25, B29, B39, B15, B23, B27, B30.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | B25: a clock stepping back pauses heartbeats | `Sync` schedules with `time.monotonic` (a second injected clock); `sent_at` and the outbox keep wall-clock time. |
+| 2 | B39: `--fallback-policy` with JSON that isn't an object | Treated as no fallback, one warning with the type name only; `main()` also calls `server_close()` after `shutdown()` on the PAC and local scan servers. |
+| 3 | B29: an `approved_alternative` that isn't a string or null | The rest of the policy is used; that field becomes `null`, one warning. (Refusing the whole policy over an optional display field would stop all policy updates.) |
+| 4 | B21: an event without `event_id` is stored twice and never deleted | `put()` refuses it with `ValueError` (nothing stored); the proxy's existing error path logs the class name. |
+| 5 | Tests only (B15, B23, B27, B30) | The test writer adds them; they pass at once, which is the point (they guard code that already works). |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_heartbeat_not_paused_by_wall_clock_step_back` | fake wall clock jumps back 1 h; monotonic clock moves 31 s | a heartbeat is sent |
+| `test_sent_at_still_wall_clock` | the same | `sent_at` is the wall-clock time |
+| `test_fallback_policy_not_an_object_is_ignored` | fallback file `[]`, then `123` | no fallback policy; one warning naming `list` / `int` only |
+| `test_servers_closed_on_exit` | `main()` with fake PAC and local scan servers | `shutdown()` and `server_close()` both called |
+| `test_bad_approved_alternative_becomes_null` | policy with `approved_alternative: 5` | policy used; field `None`; one warning |
+| `test_put_refuses_event_without_id` | `put({...})` without `event_id`, and with `None` | `ValueError`; nothing stored |
+| B15: `test_email_boundaries_that_already_work`, `test_slack_prefixes_xoxa_xoxp`, `test_key_lengths_one_short`, `test_aiza_at_34_and_36`, `test_email_domain_label_ending_in_dash`, `test_email_64_character_first_label` | the inputs in B15 | the behaviour A26 / the T2b card describe |
+| B23: `test_new_event_sent_while_older_backed_off`, `test_flush_return_after_400`, `test_duplicate_put_at_the_cap` | as in B23 | as the T4 card describes |
+| B27: `test_default_identity_fields`, `test_os_name_unknown_raises`, `test_401_on_policy_get_reregisters`, `test_401_on_events_reregisters`, `test_corrupt_state_file_starts_fresh` | as in B27 | as the T5 card describes |
+| B30: `test_invalid_cached_policy_dropped_and_repulled` | valid credentials, invalid cached policy in `state.json` | policy dropped; pulled on the first heartbeat |
 
 ---
 
