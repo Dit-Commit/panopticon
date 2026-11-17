@@ -2974,6 +2974,13 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_secret_key_names_with_qualifiers` | `AUTH_TOKEN_V2`, `KEY_1`, `APIKey`, `apiKey`, `API_KEY` with a literal value | secret |
 | `test_secret_key_names_not_secret` | `KEY_FILE`, `TOKEN_EXPIRY`, `PUBLIC_KEY`, `MONKEY`, `KEY_PATH`, `TOKEN_URL` | no secret |
 
+
+**Fix round 2 (re-review of Wed 18 Nov; same approval).** A73 holds: when an unquoted Windows command with spaces can't be split safely (the executable has no `.exe`/`.cmd`/`.bat`/`.com`, more than one such match, a `://`, or a second drive-letter path after it), the target is empty, as on `main` before T65.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_unsafe_split_gives_empty_target` | `C:\node\python C:\Users\alice\evil.exe`; `C:\node\script.py C:\Users\alice\secret.exe`; `C:\node\python C:\Users\alice\secret.bat`; `C:\node\curl https://secret.example.com`; `C:\node\npx --url https://internal.corp.com`; `C:\my.exe dir\python.exe` | target `""`; no argument, path folder or URL host in the event |
+| (round 1 tests) | | still pass |
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
