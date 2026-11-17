@@ -48,11 +48,15 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
 | T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round (tests `1dac618`, code `db603f4`: on macOS every AppKit call goes to the main thread through `AppHelper.callAfter`; `_setup` logs first and cannot die silently); re-review by Antigravity: approve with leftovers (B64); smoke run on this Mac: all four modes, notices, "tray icon running" logged, SIGINT with the tray up → exit 0, no crash report; **merged again Tue 17 Nov** (`ef83e71`, after reapplying the revert) | | | |
 | T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | test list approved (Tue 17 Nov), A119; tests `0037f99` (Antigravity); code `3494e69` (Claude Code, Opus 5.5); reviewed by Antigravity: approve (old and new `drop_overlaps` identical on 20,000 random inputs; 100,000 matches 157 s → 0.015 s; 0 new false alarms on 200 ordinary sentences; the 8 word-form misses found); **merged Tue 17 Nov** | | | |
-| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | test list approved (Tue 17 Nov), A120; branch `agent/T33-proxy-no-stall`; tests `1b7d4d5`, `3b88dcb` (Antigravity); code `af4baa8` (Claude Code, Opus 5.5), 657 passed; questions answered (A126); in review | | | |
+| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | test list approved (Tue 17 Nov), A120; branch `agent/T33-proxy-no-stall`; tests `1b7d4d5`, `3b88dcb` (Antigravity); code `af4baa8` (Claude Code, Opus 5.5), 657 passed; questions answered (A126); reviewed by Antigravity (Hydrogen): **changes needed** (charset names a compression → uncapped decode; second Content-Type; empty body with unknown encoding; the worker thread doesn't stop a long regex call → T38); main merged in (`9518476`); fix round approved (A127) | | | |
 | T34 | Redaction and snippet edges (B54, B62, B34, B36) | test list approved (Tue 17 Nov), A121; branch `agent/T34-redact-snippet`; tests `59db543` (Antigravity); code `0c3d13c` (Claude Code, Opus 5.5), 655 passed; reviewed by Antigravity (Hydrogen): approve (three trivial fail-safe notes); **merged Tue 17 Nov** | | | |
 | T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | test list approved (Tue 17 Nov), A122; branch `agent/T35-false-alarms`; tests `e0e3af8` (Antigravity); code `d04e304` (Claude Code, Opus 5.5), 655 passed; questions answered (A124); reviewed by Antigravity (Hydrogen): approve (200 ordinary texts: 0 emails lost; red-team regression unchanged); **merged Tue 17 Nov** | | | |
-| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests `136987b`, `8084f44` (Antigravity); code `b6e4356` (Claude Code, Opus 5.5), 669 passed; in review | | | |
+| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests `136987b`, `8084f44` (Antigravity); code `b6e4356` (Claude Code, Opus 5.5), 669 passed; reviewed by Antigravity (Hydrogen): approve with leftovers (B69); **merged Tue 17 Nov** | | | |
 | T37 | Redteam round: percent-encoded and base64 text, any ΑΦΜ/ΑΜΚΑ grouping, zero-width API keys, look-alike characters (B66) | test list approved (Tue 17 Nov), A125; branch `agent/T37-redteam` (from main after T35 and T34); tests: Antigravity | T35 (same file) | | |
+| T38 | No single regex call can stall the proxy: candidates found inside number runs, long runs in windows (B63, A127) | card drafted (Tue 17 Nov); **waiting for approval** | T37 (same file), T33 | | |
+| T39 | Linux NSS database checked by `cert9.db`, not the folder (B40) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T40 | `X-Panopticon-Ext` honoured only from a browser process (B31, A128) | card drafted (Tue 17 Nov); **waiting for approval** | T33 (same file) | | |
+| T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | card drafted (Tue 17 Nov); **waiting for approval** | contract change (Evgenii) | | |
 
 ---
 
@@ -2381,6 +2385,111 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 | `test_redteam_hard_negatives` | the harness's hard negatives in the same file | no match |
 
 **Reviewer will measure (not tests):** false alarms on the ordinary-text sets of the T29 and T32 reviews and 300 ordinary numbers, branch against main (target 0 new); the full `redteam/run.py` on the branch (bypass rate by technique, seeds 1 and 2).
+
+
+---
+
+### T38: no single regex call can stall the proxy (B63, A127)
+
+**Status:** card drafted by the advisor, Tue 17 Nov, from the T33 review. **Not approved yet.** Starts after T37 is merged (same file). Branch `agent/T38-regex-no-stall`.
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_proxy_addon.py`.
+**Relies on:** A114, A117, A120, A125, A127; B63.
+
+**Why:** T33 moved the scan to a worker thread, but Python's `re` engine holds the GIL for a whole `finditer` call, so the event loop still freezes while one long call runs. The T33 review measured a 9.6 MB body of `"4​"` repeated: the loop's longest pause was 5.9 s (0.9 s at 1.75 MB). Short runs separated by spaces were fine (38 ms).
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | How to keep each regex call short | First find candidate number runs with a cheap linear pattern (digits, separators, zero-width characters), then run `CARD_CANDIDATE` (and the ΑΦΜ/ΑΜΚΑ/IBAN candidates) only inside each run, never over the whole text at once. A run far longer than the longest card with its gaps is cut into overlapping windows, so a match at a window edge is still found once. Results identical to today's. |
+| 2 | Budget | One 10 MB worst-case body (`"4​"` repeated, digits only, the T28/B63 inputs, and T37's decoded copies): `scan()` under 2 s in all, and the event loop's longest pause while the addon scans it under 250 ms. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_same_results_as_before_on_random_inputs` | 2,000 random texts mixing cards, IBANs, ΑΦΜ/ΑΜΚΑ with context words, separators and zero-width characters (fixed seed); a reference copy of main's `scan()` kept in the test | identical output for every text |
+| `test_card_at_a_window_edge_found_once` | a card straddling each window boundary inside one long digit/separator run | found exactly once, exact span |
+| `test_long_zero_width_digit_run_is_fast` | 10 MB of `"4​"` | `scan()` under 2 s; no match |
+| `test_long_digit_run_is_fast` | 10 MB of digits; 10 MB of `"1 "` | under 2 s each |
+| `test_event_loop_keeps_ticking_during_scan` | the addon's async `request` on a 9.6 MB `"4​"` JSON body while a 10 ms ticker runs on the same loop (no real proxy) | longest gap between ticks under 250 ms |
+
+---
+
+### T39: Linux NSS database checked by its file, not its folder (B40)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Not approved yet.** Branch `agent/T39-nssdb-file`.
+**Files:** `agent/panopticon_agent/osconf/linux.py`, `agent/tests/test_osconf.py` (or the existing osconf test file).
+**Relies on:** A56–A60; B40.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | When to create the NSS database | Run `certutil -N` when `~/.pki/nssdb/cert9.db` is missing, whether or not the folder exists. If `-N` fails, stop with the existing message and don't run `-A`; the next `install` tries `-N` again. |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_nssdb_folder_without_cert9_runs_create` | folder exists, no `cert9.db` | `-N` then `-A` |
+| `test_nssdb_with_cert9_skips_create` | folder with `cert9.db` | only `-A` |
+| `test_nssdb_create_fails_then_retried` | `-N` fails on the first install, succeeds on the second | first: problem reported, no `-A`; second: `-N` then `-A` |
+| `test_nssdb_certutil_missing` | `-N` exit code "not found" | `CERTUTIL_MISSING`, no `-A` |
+
+All commands mocked (AGENTS.md: no real `certutil`).
+
+---
+
+### T40: the extension header counts only from a browser (B31, A128)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Not approved yet.** Branch `agent/T40-ext-header-browser`.
+**Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
+**Relies on:** A45, A65, A71, A128; B31.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Which processes count as a browser | Names compared case-insensitively against a list in `proxy_addon.py`: Chromium-family browsers the extension runs in (`Google Chrome`, `Google Chrome Helper`, `chrome`, `chrome.exe`, `Microsoft Edge`, `Microsoft Edge Helper`, `msedge`, `msedge.exe`, `Brave Browser`, `Brave Browser Helper`, `brave`, `brave.exe`, `chromium`, `Chromium Helper`). On macOS the network requests come from the "… Helper" process. Unverified until the live run: the advisor checks with `proc.py` on this Mac. |
+| 2 | Process unknown (lookup failed, or no lookup configured) | Scan as usual (the safe side): at worst a double report, never a skipped scan. Older tests that send the header without a process lookup and expect a skip become questions for Evgenii, not edits. |
+| 3 | The header from a non-browser | Removed (the AI server never sees it), the request is scanned, one log line naming the process and "extension header ignored" (no content). |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_ext_header_from_browser_skips_scan` | header set; process `Google Chrome Helper` | skipped as today; header removed; no event |
+| `test_ext_header_browser_name_any_case` | `google chrome helper`, `MSEDGE.EXE` | skipped |
+| `test_ext_header_from_other_process_is_scanned` | header set; process `python3` (and `curl`), body with a card, mode block | header removed; blocked; `dlp_match` event; log line has the process name and no content |
+| `test_ext_header_unknown_process_is_scanned` | header set; lookup returns `None` | scanned |
+| `test_ext_header_without_lookup_is_scanned` | header set; addon built without `process_for_port` | scanned |
+| `test_no_ext_header_from_browser_is_scanned` | browser process, no header | scanned as today |
+
+---
+
+### T41: policy pulled when the version differs, once per announced version (B24, A129)
+
+**Status:** card drafted by the advisor, Tue 17 Nov. **Not approved yet.** Branch `agent/T41-policy-version-differs`. Contract part (the heartbeat schema description, "higher" → "different"): started by Evgenii under contract rule 1; tell Dimitris.
+**Files:** `agent/panopticon_agent/sync.py`, `agent/tests/test_sync.py`.
+**Relies on:** A33–A40, A123, A129; B24.
+
+**Decisions to confirm:**
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | When to pull | When there is no cached policy, or the heartbeat's `policy_version` differs from the cached one and is not the version already tried. |
+| 2 | "Already tried" | `Sync` remembers the last announced version it pulled for. A successful pull, whatever version it returned, marks it tried; a failed pull (no answer, 5xx, an invalid policy) does not, so the next heartbeat tries again. Forgotten on re-register and on restart (not saved). |
+
+**Test list (approve before writing):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_lower_announced_version_is_pulled` | cached v5, heartbeat announces 1 | pull; v1 used and saved |
+| `test_same_version_not_pulled` | cached v5, announces 5 | no pull |
+| `test_pull_returning_other_version_not_repeated` | cached v5, announces 6, GET returns v5 | one pull; next heartbeat announcing 6: no pull; announcing 7: pull |
+| `test_failed_pull_retried_next_heartbeat` | announces 6, GET answers 500 (then no answer) | the next heartbeat pulls again |
+| `test_reregister_forgets_tried_version` | tried 6, then a 401 and re-register, announces 6 | pull |
 
 ---
 
