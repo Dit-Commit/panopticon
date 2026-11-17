@@ -2543,19 +2543,19 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 | # | Question | Proposal |
 |---|---|---|
-| 1 | What runs | On every push and PR touching `agent/` or `contract/`: Python 3.11 and 3.14, `pip install -e 'agent[test]'`, `pytest agent/tests`, `python contract/validate.py`. No tier 2 extra (Presidio tests skip). |
+| 1 | What runs | On every push and PR touching `agent/` or `contract/`: Python 3.12 and 3.14, `pip install -e 'agent[test]'`, `pytest agent/tests`, `python contract/validate.py`. No tier 2 extra (Presidio tests skip). |
 | 2 | B74 flaky timing | Timing budgets read a factor from `PANOPTICON_TEST_SLOWDOWN` (default 1; CI sets 3), so slow runners don't flake and local runs keep the real budget. |
 
 | Test | Given | Expected |
 |---|---|---|
-| `test_workflow_runs_pytest_and_contract` | the workflow YAML | jobs run `pytest agent/tests` and `contract/validate.py` on 3.11 and 3.14 |
+| `test_workflow_runs_pytest_and_contract` | the workflow YAML | jobs run `pytest agent/tests` and `contract/validate.py` on 3.12 and 3.14 |
 | `test_timing_budget_uses_slowdown` | `PANOPTICON_TEST_SLOWDOWN=3` | the T38 budgets become 6 s / 750 ms |
 
 ---
 
 ### T44: WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** After the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5). After the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
 **Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
 **Relies on:** A45, A50, A120, A128.
 
@@ -2577,7 +2577,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T45: pinned apps reported (B2, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B75); merged Tue 17 Nov. Open questions answered as recommended: one 5-minute timer per tool shared with CONNECT; no decide() in the hook.
 **Files:** `proxy_addon.py`, `test_proxy_addon.py`.
 
 | # | Question | Proposal |
@@ -2594,7 +2594,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T46: file uploads scanned in the proxy (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `proxy_addon.py`, `extract/body.py`, `test_proxy_addon.py`, `test_body_text.py`.
 **Relies on:** A66, A74, A81, A85, A120.
 
@@ -2617,7 +2617,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T47: blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B77); merged Wed 18 Nov. Answers: tool blocks keep '<tool> is not allowed'; retry window starts at the last event sent; the tray notifies on every block.
 **Files:** `proxy_addon.py`, `test_proxy_addon.py`.
 
 | # | Question | Proposal |
@@ -2814,7 +2814,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T58: unknown API keys by entropy (B7)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; one fix round (below), second review approve; merged Wed 18 Nov. Answers: URL paths = 3+ slashes or after '://'; KNOWN_KEY_PREFIXES merged with API_KEY_PATTERNS later (B76).
 **Files:** `dlp/__init__.py`, `test_scan.py`.
 
 | # | Question | Proposal |
@@ -2827,6 +2827,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_same_token_without_key_word` | the token alone | nothing |
 | `test_git_hash_and_uuid_ignored` | `secret 3f2c…` (40 hex git sha), a UUID | nothing |
 | `test_low_entropy_token_ignored` | `token aaaaaaaa…` | nothing |
+
+**Fix round (review of Tue 17 Nov; approved by Evgenii, Tue 17 Nov).**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_entropy_key_needs_a_digit` | `const key=getConfigurationPropertyFromRemoteServerEndpointWithFallback("default");` | nothing (a token with no digit is a name, not a key) |
+| `test_entropy_key_skips_url_paths` | `key = "https://example.com/api/v2/organizations/acme-corp/repositories/panopticon-agent/pull-requests/12345"`; `token: /oauth2/authorize/v2/callback/organizations/acme-corp/integrations/github-enterprise` | nothing |
+| `test_api_key_inside_api_key_counted_once` | `api_key = "sk-proj-Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA\u200b8eN2uX4z123"` | one `api_key` match (an `api_key` wholly inside another `api_key` is dropped) |
+| `test_unknown_key_snippet_shows_last_four_only` | `redacted_snippet` for a T58 key with no known prefix | no leading character of the key visible; last 4 visible. Known prefixed keys keep (2, 4) (A25) |
+| `test_random_secret_after_key_word` (existing) | | still `api_key` (its token has digits) |
 
 ---
 
@@ -2850,7 +2860,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T60: proxy cleanups (B61, B67, B68, B71, B72)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `proxy_addon.py`, `pac.py`, `redact.py`, tests.
 
 | Test | Given | Expected |
@@ -2866,7 +2876,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T61: DLP cleanups (B65, B73, B74, B58)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `dlp/__init__.py`, `dlp/tier2.py`, tests.
 
 | Test | Given | Expected |

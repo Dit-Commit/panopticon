@@ -67,7 +67,7 @@ def _has_slowdown_env(workflow: dict, jobs: dict) -> bool:
 
 
 def test_workflow_runs_pytest_and_contract() -> None:
-    # T43: CI workflow triggers on push/PR to agent/ and contract/ and runs pytest agent/tests and contract/validate.py on 3.11 and 3.14.
+    # T43: CI workflow triggers on push/PR to agent/ and contract/ and runs pytest agent/tests and contract/validate.py on 3.12 and 3.14 (mitmproxy>=12 needs 3.12).
     assert WORKFLOW_PATH.is_file()
     workflow = YAML(typ="safe").load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     assert isinstance(workflow, dict)
@@ -97,8 +97,8 @@ def test_workflow_runs_pytest_and_contract() -> None:
         if any("contract/validate.py" in cmd for cmd in runs):
             contract_versions.update(versions)
 
-    assert {"3.11", "3.14"} <= pytest_versions
-    assert {"3.11", "3.14"} <= contract_versions
+    assert {"3.12", "3.14"} <= pytest_versions
+    assert {"3.12", "3.14"} <= contract_versions
     assert any("agent[test]" in cmd for cmd in all_runs)
     assert all("tier2" not in cmd for cmd in all_runs)
     assert _has_slowdown_env(workflow, jobs)

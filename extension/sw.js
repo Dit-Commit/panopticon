@@ -242,24 +242,67 @@ async function applyRules(policy) {
 
 let flushTimer = null;
 
+// One change to the queue at a time. Every change reads the whole queue from storage, edits
+// it and writes it back; two at once (an upload and a dlp_match reported together, or an
+// event arriving while a batch is on its way to the server) would each write back their own
+// copy and the other's change would be lost. The lock is a promise chain: each change starts
+// when the previous one has finished, failed or not. It lives in this worker only, which is
+// the only code that writes the queue.
+let queueLock = Promise.resolve();
+function withQueueLock(change) {
+  const run = queueLock.then(change);
+  queueLock = run.catch(() => {});
+  return run;
+}
+
+function scheduleFlush() {
+  if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; flush(); }, BATCH_WAIT_MS);
+}
+
 async function enqueue(body) {
-  const s = await get(['agent_id', 'policy_version', 'queue']);
-  if (!s.agent_id) return; // not enrolled: nothing to report to
-  const event = { event_id: crypto.randomUUID(), agent_id: s.agent_id, ...body, policy_version: s.policy_version || 1 };
-  const queue = s.queue || [];
-  queue.push(event);
-  const dropped = Math.max(0, queue.length - QUEUE_CAP);
-  if (dropped) queue.splice(0, dropped); // oldest first
-  await set({ queue });
+  const waiting = await withQueueLock(async () => {
+    const s = await get(['agent_id', 'policy_version', 'queue']);
+    if (!s.agent_id) return 0; // not enrolled: nothing to report to
+    const event = { event_id: crypto.randomUUID(), agent_id: s.agent_id, ...body, policy_version: s.policy_version || 1 };
+    const queue = s.queue || [];
+    queue.push(event);
+    const dropped = Math.max(0, queue.length - QUEUE_CAP);
+    if (dropped) queue.splice(0, dropped); // oldest first
+    await set({ queue });
+    return queue.length;
+  });
+  if (!waiting) return;
   // Send 5 s after the first event (or now when 50 are waiting). setTimeout is fine here:
   // the worker just woke for this message; the heartbeat alarm is the backstop.
-  if (queue.length >= BATCH_MAX) return flush();
-  if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; flush(); }, BATCH_WAIT_MS);
+  if (waiting >= BATCH_MAX) return flush();
+  scheduleFlush();
+}
+
+/** Take the events of a finished batch out of the queue, by id: events queued meanwhile stay. */
+function removeSent(batch, extra) {
+  const sent = new Set(batch.map((e) => e.event_id));
+  return withQueueLock(async () => {
+    const { queue = [] } = await get('queue');
+    const rest = queue.filter((e) => !sent.has(e.event_id));
+    await set({ queue: rest, ...extra });
+    return rest.length;
+  });
 }
 
 const backoff = (attempts) => Math.min(BACKOFF_FIRST_MS * 2 ** (attempts - 1), BACKOFF_MAX_MS);
 
-async function flush() {
+// One batch on its way at a time: a timer flush and a tick flush at once would otherwise send
+// the same events twice. A second caller waits for the batch already going out.
+let flushing = null;
+function flush() {
+  if (!flushing) flushing = sendBatch().finally(() => { flushing = null; });
+  return flushing;
+}
+
+async function sendBatch() {
+  // The batch is a snapshot taken without the lock: the network call can take seconds and
+  // must not hold up new events. Events are only ever added at the end, or dropped from the
+  // front by the cap, and removeSent() works by id, so a stale snapshot is harmless.
   const s = await get(['token', 'queue', 'queue_next_try', 'queue_attempts']);
   const queue = s.queue || [];
   if (!s.token || queue.length === 0) return;
@@ -272,12 +315,13 @@ async function flush() {
     return retryLater(s.queue_attempts || 0);
   }
   if (r.status === 200 && r.json && isInt(r.json.accepted)) {
-    await set({ queue: queue.slice(batch.length), queue_next_try: 0, queue_attempts: 0, last_sent_at: Date.now() });
+    const left = await removeSent(batch, { queue_next_try: 0, queue_attempts: 0, last_sent_at: Date.now() });
     if (Array.isArray(r.json.rejected) && r.json.rejected.length) console.warn('Panopticon: server rejected', r.json.rejected.length, 'event(s)');
+    if (left > 0) scheduleFlush(); // what arrived meanwhile goes in the next batch
     return;
   }
   if (r.status === 400) {
-    await set({ queue: queue.slice(batch.length), queue_next_try: 0, queue_attempts: 0 }); // would never pass; don't block newer events
+    await removeSent(batch, { queue_next_try: 0, queue_attempts: 0 }); // would never pass; don't block newer events
     return console.warn('Panopticon: a batch was rejected (400) and dropped');
   }
   if (r.status === 401) return dropToken('events');
@@ -329,8 +373,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return sendResponse(await get(['status', 'status_detail', 'agent_id']));
       case 'unenroll': {
         const { debug, hostname } = await get(['debug', 'hostname']);
-        await chrome.storage.local.clear();
-        await set({ server_url: DEFAULT_SERVER, debug: !!debug, hostname }); // keep the device name: re-enrolling keeps the same sensor
+        // Under the queue lock, so an event being queued right now can't write the old queue back.
+        await withQueueLock(async () => {
+          await chrome.storage.local.clear();
+          await set({ server_url: DEFAULT_SERVER, debug: !!debug, hostname }); // keep the device name: re-enrolling keeps the same sensor
+        });
         await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: (await chrome.declarativeNetRequest.getDynamicRules()).map((r) => r.id) });
         await badge('not_enrolled');
         return sendResponse({ ok: true });

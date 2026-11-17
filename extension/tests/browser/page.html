@@ -7,7 +7,11 @@
 <div id="composer" contenteditable="true" style="border:1px solid #ccc;min-height:40px">type here</div>
 <script>
   // Like React: listeners delegated on the document, not on the elements.
-  window.got = { change: [], input: [], drop: [], dragleave: 0, paste: [], uploads: [] };
+  window.got = { change: [], input: [], drop: [], dragleave: 0, paste: [], uploads: [], sends: [] };
+  // "Sent": an Enter in the composer that reached the site (the extension stops the ones it holds).
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'composer') got.sends.push(e.target.textContent);
+  });
   const names = (files) => [...files].map((f) => f.name + ':' + f.size);
   document.addEventListener('input', (e) => { if (e.target.id === 'f') got.input.push(names(e.target.files)); });
   document.addEventListener('change', (e) => { if (e.target.id === 'f') got.change.push(names(e.target.files)); });
@@ -34,5 +38,37 @@
     got.uploads.push({ kind: 'bytes', status: r.status });
     return r.status;
   };
+  // fetch(new Request(...)) with a body, the style of libraries such as ky.
+  window.fetchRequest = async (text) => {
+    try {
+      const r = await fetch(new Request('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: [text] }) }));
+      return { status: r.status, body: await r.text() };
+    } catch (e) {
+      return { error: String(e) };
+    }
+  };
+  // XMLHttpRequest the way older clients send prompts. Settles on loadend, or reports a hang.
+  window.xhrPost = (text, { responseType = '', sync = false } = {}) => new Promise((resolve) => {
+    const x = new XMLHttpRequest();
+    const events = [];
+    for (const t of ['readystatechange', 'load', 'error', 'abort', 'loadend']) x.addEventListener(t, () => events.push(t));
+    let viaProperty = false;
+    x.onload = () => { viaProperty = true; };
+    const done = () => resolve({
+      status: x.status, readyState: x.readyState, events, viaProperty,
+      text: responseType === '' || responseType === 'text' ? x.responseText : null,
+      json: responseType === 'json' ? x.response : null,
+      contentType: x.getResponseHeader('Content-Type'),
+    });
+    x.open('POST', '/api/chat', !sync);
+    x.setRequestHeader('Content-Type', 'application/json');
+    if (!sync) {
+      x.responseType = responseType;
+      x.addEventListener('loadend', done);
+      setTimeout(() => resolve({ hang: true, events, readyState: x.readyState }), 4000);
+    }
+    x.send(JSON.stringify({ messages: [text] }));
+    if (sync) done();
+  });
 </script>
 </body></html>

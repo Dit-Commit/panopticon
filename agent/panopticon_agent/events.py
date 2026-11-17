@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from .dlp import Match
+from .dlp import KNOWN_KEY_PREFIXES, Match
 
 if TYPE_CHECKING:
     # Only for the type hint: events.py doesn't need psutil (which local_ai imports) at run time
@@ -44,9 +44,10 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     "credit_card": (0, 4),
     "afm": (0, 2),
     "amka": (0, 2),
-    # api_key: the first 2 are always part of the fixed prefix (sk, AK, gh, gi, xo, AI),
-    # so nothing secret shows; the last 4 are like the contract's "sk-****...a9f2".
-    # Source: A25 (docs/DECISIONS.md). Sure.
+    # api_key with a known prefix: the first 2 are part of the fixed prefix (sk, AK, gh,
+    # gi, xo, AI), so nothing secret shows; the last 4 are like the contract's
+    # "sk-****...a9f2". Source: A25 (docs/DECISIONS.md). Sure.
+    # An api_key with no known prefix (entropy rule, T58) uses UNKNOWN_KEY_VISIBLE_ENDS.
     "api_key": (2, 4),
     # A93 (T22a review: "John Smith" became "**** *mith"): a name keeps nothing visible,
     # since any letters of it identify the person. Sure (decided).
@@ -54,6 +55,11 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     # A93: a phone keeps its last 2 digits, like afm/amka. Sure (decided).
     "phone": (0, 2),
 }
+
+# An api_key whose value starts with none of dlp.KNOWN_KEY_PREFIXES (found by the T58
+# entropy rule): its first characters are secret, so none shows; the last 4 as A25.
+# Source: T58 fix round (approved Tue 17 Nov). Sure (decided).
+UNKNOWN_KEY_VISIBLE_ENDS: tuple[int, int] = (0, 4)
 
 # Fallback (visible at start, visible at end) for any category not in VISIBLE_ENDS
 # (e.g. email, which keeps the fallback by A25).
@@ -94,6 +100,16 @@ def _check_positions(text: str, match: Match) -> None:
         )
 
 
+def _visible_ends(match: Match) -> tuple[int, int]:
+    """(visible at start, visible at end) for one match. An api_key is told apart by its
+    value: one starting with a known prefix keeps (2, 4) (A25); any other (T58 entropy
+    rule) keeps only the last 4. The value has zero-width characters taken out, so a
+    prefix typed with them still counts."""
+    if match.category == "api_key" and not match.value.startswith(KNOWN_KEY_PREFIXES):
+        return UNKNOWN_KEY_VISIBLE_ENDS
+    return VISIBLE_ENDS.get(match.category, DEFAULT_VISIBLE_ENDS)
+
+
 def _positions_to_mask(text: str, match: Match) -> list[int]:
     """The positions one match masks, judged on the ORIGINAL text (A19).
 
@@ -107,7 +123,7 @@ def _positions_to_mask(text: str, match: Match) -> list[int]:
     # Positions inside the match that hold a letter or digit
     positions = [i for i in range(match.start, match.end) if text[i].isalnum()]
 
-    keep_start, keep_end = VISIBLE_ENDS.get(match.category, DEFAULT_VISIBLE_ENDS)
+    keep_start, keep_end = _visible_ends(match)
     visible = keep_start + keep_end
 
     # Short match (no more than twice the visible count): mask every letter/digit,

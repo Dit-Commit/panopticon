@@ -4,7 +4,8 @@ scan(text) is the entry point (T2a). For the number categories (card, IBAN, AFM,
 AMKA) a regex finds candidates and a checksum validator from validators.py confirms
 them (A6), so a random number that merely looks right is dropped. api_key and email
 (T2b) have no checksum: the regex alone decides, so their rules are strict (known key
-prefixes only, A18; a real-looking domain, A23). Each hit becomes a Match with the
+prefixes, A18; a real-looking domain, A23). A key with no known prefix counts only as a
+long random-looking token right after a word like "key" or "secret" (T58, B7). Each hit becomes a Match with the
 normalised value and the raw position (A13). When a hit lies wholly inside a longer
 one (a card inside a key, an AFM inside an IBAN), drop_overlaps() drops the inner one,
 so it is not counted twice (A27). Hits that only partly overlap are both kept, so both
@@ -21,8 +22,10 @@ switches to scan() (T6).
 import base64
 import binascii
 import bisect
+import math
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
@@ -738,7 +741,8 @@ def _key_body(char_class: str, count: str) -> str:
     return f"(?:{_ZW}*{char_class}){count}"
 
 
-# One regex per known prefix (A18: known prefixes only, no entropy rule).
+# One regex per known prefix (A18). Keys with no known prefix: the entropy rule
+# below (T58, B7).
 # Keys are case-sensitive, so no re.IGNORECASE.
 API_KEY_PATTERNS: list[re.Pattern[str]] = [
     # sk- (OpenAI; also sk-ant- Anthropic and sk-proj-): 20 or more of [A-Za-z0-9_-],
@@ -767,6 +771,10 @@ API_KEY_PATTERNS: list[re.Pattern[str]] = [
     # Source: a common secret-scanner rule. Unverified against Google docs.
     re.compile(_key_prefix("AIza") + _key_body("[A-Za-z0-9_-]", "{35}") + _KEY_AFTER),
 ]
+# The same prefixes as plain text, for events.redacted_snippet: a key whose value starts
+# with one of them may show its first 2 characters (A25); any other api_key (found by
+# the entropy rule, T58) shows none. Keep in step with API_KEY_PATTERNS.
+KNOWN_KEY_PREFIXES: tuple[str, ...] = ("sk-", "AKIA", "ghp_", "github_pat_", "xox", "AIza")
 
 # Email: local part, "@", one or more labels each followed by a dot, then a top-level
 # domain of 2 to 63 letters (A23, no IANA list).
@@ -822,7 +830,7 @@ def _is_email(text: str, local: str, domain: str, end: int) -> bool:
 
 
 def _api_key_matches(text: str) -> list[Match]:
-    """Keys with a known prefix (A18). The value is the key as written, with
+    """Keys with a known prefix (A18); keys without one are _entropy_key_matches (T58). The value is the key as written, with
     zero-width characters taken out (A125 row 4) and full-width letters already mapped
     to ASCII by scan() (A114); keys are case-sensitive, so nothing else changes."""
     found = []
@@ -838,6 +846,112 @@ def _api_key_matches(text: str) -> list[Match]:
             found.append(Match("api_key", value, m.start(), m.end()))
     return found
 
+
+
+# --- api_key without a known prefix: the entropy rule (T58, B7) ---
+#
+# A token of 32 or more key characters counts as an api_key when a key word ends at most
+# KEY_WORD_GAP characters before it and the token looks random: Shannon entropy above
+# 4.0 bits per character, or above 3.0 when it is hex only (hex has 16 symbols, so at most
+# 4.0 bits). Git commit hashes (40 or 64 hex) and UUIDs are never keys.
+# Source: T58 card row 1 (approved Tue 17 Nov). Thresholds unverified on real text (B7).
+# Fix round (T58 card, approved Tue 17 Nov): the token needs at least one digit (a long
+# name like "getConfigurationProperty..." is not a key), and a URL path is not a key
+# (_looks_like_url).
+
+# Key characters: letters, digits and "_", "-" (URL-safe base64), "+", "/" (base64).
+# "=" is left out on purpose: in "api_key=Zx8..." it would join the word and the token
+# into one run, and the word would no longer sit before the token. A base64 "=" pad is
+# then left outside the match. Our choice (T58 card names no character set). Unverified.
+_ENTROPY_KEY_CHARS = "A-Za-z0-9_+/-"
+MIN_ENTROPY_KEY_LENGTH = 32
+# The whole token: no key character right before or after it, so a key is taken whole.
+ENTROPY_KEY_CANDIDATE = re.compile(
+    rf"(?<![{_ENTROPY_KEY_CHARS}])[{_ENTROPY_KEY_CHARS}]{{{MIN_ENTROPY_KEY_LENGTH},}}"
+    rf"(?![{_ENTROPY_KEY_CHARS}])")
+
+# How far after the end of the key word the token may start ("api_key = \"" is 4).
+# Source: T58 card row 1 ("within 20 characters after"). Sure (by project decision).
+KEY_WORD_GAP = 20
+# The key words, folded like the AFM/AMKA words (_fold: lowercase, no accents), each a
+# whole word: no letter right before or after it. "_" and digits are not letters, so
+# "api_key", "SECRET_KEY" and "key1" count; "keyboard", "tokenizer", "monkey" do not.
+# Source: T58 card row 1. Sure (by project decision).
+_KEY_WORDS = ["key", "secret", "token", "password", "κλειδι"]
+KEY_WORDS = _word_pattern(_KEY_WORDS)
+# The longest key word, so the window read before a token always holds a whole word
+_LONGEST_KEY_WORD = max(len(w) for w in _KEY_WORDS)
+
+ENTROPY_BITS = 4.0
+ENTROPY_BITS_HEX = 3.0
+_HEX_ONLY = re.compile(r"[0-9A-Fa-f]+")
+# Git object ids: SHA-1 (40 hex) and SHA-256 (64 hex, git's newer object format).
+# Source: git docs, hash-function-transition. Sure.
+GIT_HASH_LENGTHS = (40, 64)
+# A UUID: 8-4-4-4-12 hex digits (RFC 9562). Sure.
+_UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+_DIGIT = re.compile(r"[0-9]")
+# A token with this many "/" or more is a path, not a key ("com/api/v2/orgs/...").
+# Our choice (T58 fix round: "several / segments"). Unverified: a random standard-base64
+# key also holds "/" (1 in 64 characters), so about 1 in 40 random 40-character keys has
+# 3 or more and is missed (Poisson estimate, not measured). Hex and URL-safe base64 keys
+# have no "/" at all.
+URL_MIN_SLASHES = 3
+
+
+def _shannon_entropy(token: str) -> float:
+    """Bits per character: -sum(p * log2 p) over how often each character occurs.
+    "aaaa" gives 0.0; 32 different characters give 5.0 (log2 32).
+    Source: Shannon (1948), the usual formula in secret scanners. Sure."""
+    counts = Counter(token)
+    n = len(token)
+    return -sum(c / n * math.log2(c / n) for c in counts.values())
+
+
+def _key_word_before(text: str, start: int) -> bool:
+    """True if a key word ends at most KEY_WORD_GAP characters before `start`.
+    Only a small window before the token is read and folded, never the whole text, so
+    scan() stays linear (as _has_context_word for AFM/AMKA, A115). One extra character
+    on the left lets the whole-word check see what sits just outside the window."""
+    low = max(0, start - KEY_WORD_GAP - _LONGEST_KEY_WORD - 1)
+    window, origin = _fold(text[low:start])
+    for w in KEY_WORDS.finditer(window):
+        word_end = low + origin[w.end() - 1] + 1
+        if start - word_end <= KEY_WORD_GAP and not (w.start() == 0 and low > 0):
+            return True
+    return False
+
+
+def _looks_like_url(text: str, start: int, token: str) -> bool:
+    """True for a URL or path, not a key (T58 fix round): the token starts at the "//"
+    of a "://" ("https://host...": "/" is a key character, so the token takes the "//"
+    and ":" sits just before it), or it has URL_MIN_SLASHES or more "/" (path segments,
+    e.g. "/oauth2/authorize/v2/..." or the "com/api/v2/..." left of a URL once "." has
+    split off the host). Our choice, kept simple. Unverified on real text."""
+    return (text[max(0, start - 1):start + 2] == "://"
+            or token.count("/") >= URL_MIN_SLASHES)
+
+
+def _entropy_key_matches(text: str) -> list[Match]:
+    """Tokens with no known prefix that look like keys (T58, B7). Checks, cheapest
+    first: a key word right before it, at least one digit, not a URL path, not a git
+    hash or UUID, then the entropy."""
+    found = []
+    for m in ENTROPY_KEY_CANDIDATE.finditer(text):
+        if not _key_word_before(text, m.start()):
+            continue
+        token = m.group()
+        if _DIGIT.search(token) is None or _looks_like_url(text, m.start(), token):
+            continue
+        hex_only = _HEX_ONLY.fullmatch(token) is not None
+        if hex_only and len(token) in GIT_HASH_LENGTHS:
+            continue
+        if _UUID.fullmatch(token):
+            continue
+        threshold = ENTROPY_BITS_HEX if hex_only else ENTROPY_BITS
+        if _shannon_entropy(token) > threshold:
+            found.append(Match("api_key", token, m.start(), m.end()))
+    return found
 
 def _email_matches(text: str) -> list[Match]:
     """Email addresses; value in lowercase (A24) so the same address typed twice gives
@@ -897,6 +1011,7 @@ def _tier1(text: str, raw: str | None = None) -> list[Match]:
         + _digit_matches(text, _AFM_SHAPE, afm_ok, "afm", AFM_WORDS, raw)
         + _digit_matches(text, _AMKA_SHAPE, amka_ok, "amka", AMKA_WORDS, raw)
         + _api_key_matches(text)
+        + _entropy_key_matches(text)
         + _email_matches(text)
     )
 
@@ -918,15 +1033,34 @@ def scan(text: str) -> list[Match]:
        at the span of the whole run.
     Every Match keeps raw start/end in the text scan() was given (A114), so masking,
     the snippet and the hash need no change. A match found by two readings at the same
-    place is kept once (the raw pass's copy)."""
+    place is kept once (the raw pass's copy), and an api_key wholly inside another
+    api_key is dropped (T58 fix round, _without_nested_keys)."""
     text = _to_ascii(text)
     matches = _tier1(text)
     matches += _lookalike_matches(text)
     matches += _percent_matches(text)
     matches += _base64_matches(text)
-    matches = _without_repeats(matches)
+    matches = _without_nested_keys(_without_repeats(matches))
     kept = drop_overlaps(matches)
     return _add_back_inside_emails(matches, kept)
+
+
+def _without_nested_keys(matches: list[Match]) -> list[Match]:
+    """The matches without any api_key that lies wholly inside another api_key (T58 fix
+    round), so one key found by two rules counts once: e.g. a known "sk-proj-..." key
+    with a zero-width character inside, which the entropy rule also finds up to that
+    character. The longer key is kept. drop_overlaps still never drops an api_key that
+    lies inside another category (A27); this only compares api_key with api_key.
+    Same span is already removed by _without_repeats. One sort, one pass, as drop_overlaps."""
+    keys = sorted((m for m in matches if m.category == "api_key"),
+                  key=lambda m: (m.start, -(m.end - m.start)))
+    nested = set()
+    largest_end = -1
+    for m in keys:
+        if m.end <= largest_end:
+            nested.add(id(m))
+        largest_end = max(largest_end, m.end)
+    return [m for m in matches if id(m) not in nested]
 
 
 def _without_repeats(matches: list[Match]) -> list[Match]:
