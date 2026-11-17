@@ -37,85 +37,273 @@ class Match:
     end: int        # one past its last character: text[start:end] is the raw match
 
 
-# A digit, then 12-18 more digits, each optionally preceded by a space or dash
-# (?<!\d) and (?!\d) mean not glued to other digits
+# --- What may sit inside a number (T28, A114) ---
+#
+# Separators are allowed by wider candidate patterns, not by scanning a cleaned-up copy
+# of the text: Match.start/end then stay positions in the scanned text, so
+# text[start:end] is the value as typed, and redaction, the snippet and the hash need no
+# change (A13, A114 row 1). Match.value has the separators taken out.
 
-CARD_CANDIDATE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+# Characters that may separate the groups of an IBAN, and AFM / AMKA groups
+# (cards use a narrower set, CARD_SEPARATORS, A117):
+# space, no-break space (U+00A0, pasted from Word or PDFs), narrow no-break space
+# (U+202F), tab, "-", en dash (U+2013), ".".
+# Never a line break: the proxy joins separate JSON fields with "\n", and two numbers
+# from two fields must not become one (A114 row 2).
+# Source: T28 card, A114. Sure (by project decision).
+SEPARATORS = " \u00a0\u202f\t-\u2013."
+
+# Zero-width characters, allowed anywhere inside any number and not counted as
+# separators: zero-width space (U+200B), zero-width non-joiner (U+200C), zero-width
+# joiner (U+200D), byte order mark / zero-width no-break space (U+FEFF).
+# Source: T28 card, A114. Sure (by project decision).
+ZERO_WIDTH = "\u200b\u200c\u200d\ufeff"
+
+# The same two sets as regex character classes. re.escape turns "-" and "." into
+# literal characters inside [...].
+_SEP = "[" + re.escape(SEPARATORS) + "]"
+_ZW = "[" + re.escape(ZERO_WIDTH) + "]"
+
+# The gap between two characters of an IBAN: zero-width characters anywhere, and at
+# most two separators. A third separator in a row does not fit (A114). Cards allow at
+# most one separator (A117, see CARD_CANDIDATE).
+# Linear: _ZW and _SEP share no character and neither holds a letter or digit, so
+# there is only one way to read any gap.
+_GAP = f"{_ZW}*(?:{_SEP}{_ZW}*){{0,2}}"
+
+# Full-width digits and Latin letters (U+FF10-U+FF19, U+FF21-U+FF3A, U+FF41-U+FF5A)
+# mapped one to one to ASCII before the patterns run. Each one sits exactly 0xFEE0
+# above its ASCII twin (U+FF10 - 0xFEE0 = U+0030 "0"). One character stays one
+# character, so positions do not move. NFKC is not used: it can change the length.
+# Source: T28 card, A114; offsets from the Unicode "Halfwidth and Fullwidth Forms"
+# block. Sure.
+_FULLWIDTH_TO_ASCII = {
+    code: code - 0xFEE0
+    for first, last in ((0xFF10, 0xFF19), (0xFF21, 0xFF3A), (0xFF41, 0xFF5A))
+    for code in range(first, last + 1)
+}
+
+
+def _to_ascii(text: str) -> str:
+    """Full-width digits and letters to ASCII; same length as the input (A114)."""
+    return text.translate(_FULLWIDTH_TO_ASCII)
+
+
+def _without_gaps(raw: str) -> str:
+    """The typed value with separators and zero-width characters taken out."""
+    return "".join(ch for ch in raw if ch not in SEPARATORS and ch not in ZERO_WIDTH)
+
+
+# --- Boundaries: a zero-width character next to a digit is part of the number (A117) ---
+#
+# Python's lookbehind must have a fixed width, so "(?<!\d)" cannot look past a run of
+# zero-width characters. These two helpers do it in plain code instead: they step over
+# zero-width characters and return the first visible character, so "123456783\u200b000"
+# is seen as one longer number and not as an AFM (A117 row 2).
+
+
+def _char_before(text: str, start: int, sep: str = "") -> str:
+    """The first character before `start` that is not zero-width; "" at the start of
+    the text. If `sep` is given and that character is `sep`, step over it (and the
+    zero-width characters around it) and return the character before it instead."""
+    i = start - 1
+    while i >= 0 and text[i] in ZERO_WIDTH:
+        i -= 1
+    if sep and i >= 0 and text[i] == sep:
+        i -= 1
+        while i >= 0 and text[i] in ZERO_WIDTH:
+            i -= 1
+    return text[i] if i >= 0 else ""
+
+
+def _char_after(text: str, end: int, sep: str = "") -> str:
+    """Like _char_before, but looking right from `end` (one past the last character)."""
+    i = end
+    while i < len(text) and text[i] in ZERO_WIDTH:
+        i += 1
+    if sep and i < len(text) and text[i] == sep:
+        i += 1
+        while i < len(text) and text[i] in ZERO_WIDTH:
+            i += 1
+    return text[i] if i < len(text) else ""
+
+
+def _is_ascii_digit(ch: str) -> bool:
+    """True for "0"-"9" only; False for "" (no character) and digits of other scripts."""
+    return ch != "" and ch in "0123456789"
+
+
+def _is_ascii_alnum(ch: str) -> bool:
+    """True for an ASCII letter or digit (A21); False for ""."""
+    return ch.isascii() and ch.isalnum()
+
+
+# --- Credit card (A117 narrows A114 for cards) ---
+#
+# Between two digits of a card: zero-width characters anywhere, and at most ONE
+# separator. Two kinds of card:
+#   - spaced: space, U+00A0, U+202F, "-" or en dash (U+2013), mixed freely, as main
+#     already allowed "4111 1111-1111 1111";
+#   - dotted: "." only, and then every separator in the card is "." ("4111.1111.1111.1111").
+# No tab, no two separators in a row, and no "." in a spaced card: the T28 review showed
+# that ". ", "." and tab let a card run into the number before or after it ("1. <card>",
+# "<card>. 123", TSV columns), so 24 cards were missed and 2 came out wrong.
+# Source: A117 (Evgenii, Tue 17 Nov); T28 review. Sure (by project decision).
+CARD_SEPARATORS = " \u00a0\u202f-\u2013"
+
+
+def _card_shape(separator_class: str) -> str:
+    """Regex for 13-19 digits with zero-width characters and at most one separator
+    from `separator_class` between any two of them."""
+    return rf"\d(?:{_ZW}*(?:{separator_class}{_ZW}*)?\d){{12,18}}"
+
+
+# A spaced card or a dotted card. The spaced form is tried first; the dotted form only
+# when the spaced one fails, so "4111111111111111. 42" stays the 16-digit card.
+# (?<!\d): not glued to a digit on the left (the zero-width case is checked in
+# _card_matches). (?!ZW*\d): not glued to a digit on the right, even through zero-width
+# characters; a lookahead may have any width, so this one fits in the regex, and the
+# regex can still step back to an earlier group end ("4111 1111 1111 1111 12345").
+# \d as before T28, so that part of the rule is unchanged.
+# Linear: zero-width characters, separators and digits share no character, so there is
+# one way to read each gap, and a candidate is at most 19 digits long.
+CARD_CANDIDATE = re.compile(
+    rf"(?<!\d)(?:{_card_shape('[' + re.escape(CARD_SEPARATORS) + ']')}"
+    rf"|{_card_shape(re.escape('.'))})"
+    rf"(?!{_ZW}*\d)"
+)
+
 
 def find_cards(text: str) -> list[str]:
-    """Return every valid card number in the text, as digits only"""
-    found = []
-    for m in CARD_CANDIDATE.finditer(text):
-        digits = m.group().replace(" ", "").replace("-","")
-        if card_ok(digits):
-            found.append(digits)
-    return found
+    """Return every valid card number in the text, as digits only. Same rule as scan() (A7)."""
+    return [m.value for m in _card_matches(_to_ascii(text))]
 
 
 # --- scan() and its detectors (T2a) ---
 
 # Start of an IBAN candidate: 2 letters (country code) and 2 digits (check digits),
-# capitals or lowercase, not preceded by an ASCII letter or digit.
-# Source: T2a card ("Second fix round for T2a") and A20 (docs/DECISIONS.md). Sure.
-IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}")
+# capitals or lowercase, not preceded by an ASCII letter or digit, with a gap allowed
+# between any two of the four (T28: "GR 16 ..." with a space after the country code).
+# A digit before it through zero-width characters is checked in _iban_matches (A117).
+# Source: T2a card ("Second fix round for T2a") and A20 (docs/DECISIONS.md); gaps A114. Sure.
+IBAN_START = re.compile(rf"(?<![A-Za-z0-9])[A-Za-z]{_GAP}[A-Za-z]{_GAP}[0-9]{_GAP}[0-9]")
 
-# AFM: exactly 9 digits, AMKA: exactly 11 digits, neither glued to another digit.
-# (?<![0-9]) and (?![0-9]) do the "not glued" part, so a 12-digit number is not an AFM.
-# [0-9] instead of \d: in Python \d also matches digits from other scripts.
-# Source: the T2a card; lengths from the architecture doc's DLP table. Sure.
-AFM_CANDIDATE = re.compile(r"(?<![0-9])[0-9]{9}(?![0-9])")
-AMKA_CANDIDATE = re.compile(r"(?<![0-9])[0-9]{11}(?![0-9])")
+# AFM: 9 digits, or 3-3-3 with the same separator twice ("123 456 783", "123.456.783").
+# AMKA: 11 digits, or 6-5 ("150385-00003": the date of birth, then the rest).
+# Other groupings are not candidates: any separator anywhere would make many phone-like
+# and id-like numbers candidates for a check that about 1 in 11 random numbers passes
+# (A114 row 3). Zero-width characters may sit between any two digits.
+# The group separator is captured as (?P<sep>...) so that (?P=sep) can ask for the same
+# one again (A117: "123 456-783" is not an AFM), and so _digit_matches can check that
+# the same separator plus a digit does not continue the number on either side (A117:
+# "10.123.456.783", an IP address, "123 456 783 001").
+# (?<![0-9]) and (?!ZW*[0-9]) do the "not glued to a digit" part, so a 12-digit number
+# is not an AFM; the left side through zero-width characters is checked in
+# _digit_matches. [0-9] instead of \d: in Python \d also matches digits from other scripts.
+# Source: the T2a card; lengths from the architecture doc's DLP table; groupings A114,
+# narrowed by A117. Sure.
+
+
+def _digits(count: int) -> str:
+    """Regex for `count` ASCII digits with zero-width characters allowed between them."""
+    return f"[0-9](?:{_ZW}*[0-9]){{{count - 1}}}"
+
+
+# The first separator between two groups, captured, with zero-width characters on
+# either side; _SAME_SEP asks for that same character again.
+_FIRST_SEP = f"{_ZW}*(?P<sep>{_SEP}){_ZW}*"
+_SAME_SEP = f"{_ZW}*(?P=sep){_ZW}*"
+_NO_DIGIT_AFTER = f"(?!{_ZW}*[0-9])"
+
+AFM_CANDIDATE = re.compile(
+    rf"(?<![0-9])(?:{_digits(9)}"
+    rf"|{_digits(3)}{_FIRST_SEP}{_digits(3)}{_SAME_SEP}{_digits(3)}){_NO_DIGIT_AFTER}"
+)
+AMKA_CANDIDATE = re.compile(
+    rf"(?<![0-9])(?:{_digits(11)}|{_digits(6)}{_FIRST_SEP}{_digits(5)}){_NO_DIGIT_AFTER}"
+)
 
 
 def _card_matches(text: str) -> list[Match]:
     """Valid card numbers with their positions. Same rule as find_cards (A7)."""
     found = []
     for m in CARD_CANDIDATE.finditer(text):
-        digits = m.group().replace(" ", "").replace("-", "")
+        # A digit before it through zero-width characters: part of a longer number (A117).
+        # isdecimal() is what \d matches in the regex.
+        if _char_before(text, m.start()).isdecimal():
+            continue
+        digits = _without_gaps(m.group())
         if card_ok(digits):
-            # start/end cover the raw text, spaces and dashes included
+            # start/end cover the raw text, separators included
             found.append(Match("credit_card", digits, m.start(), m.end()))
     return found
 
 
-def _take_iban_candidate(text: str, start: int, target_len: int) -> tuple[str, int] | None:
-    """From `start` (where 2 letters + 2 digits begin), take `target_len` letters/digits
-    with at most one space or dash between adjacent characters (A20).
+def _skip_gap(text: str, i: int) -> int | None:
+    """Index of the first character at or after `i` that is not part of a gap: skips
+    zero-width characters and at most two separators (A114). None if a third
+    separator follows, so the IBAN is broken there."""
+    separators = 0
+    while i < len(text):
+        if text[i] in ZERO_WIDTH:
+            i += 1
+        elif text[i] in SEPARATORS:
+            separators += 1
+            if separators > 2:
+                return None
+            i += 1
+        else:
+            break
+    return i
+
+
+def _take_iban_candidate(text: str, start: int, end_of_start: int,
+                         target_len: int) -> tuple[str, int] | None:
+    """From the IBAN start text[start:end_of_start] (2 letters + 2 digits, gaps allowed),
+    take letters/digits up to `target_len` with a gap allowed before each (A20, A114).
 
     Returns (normalised_uppercase_value, end_index) if all `target_len` characters are
-    present and the character right after the last one is not a letter or digit;
-    otherwise None.
+    present, the character right after the last one is not a letter or digit (A20),
+    and no digit follows through zero-width characters (A117); otherwise None.
     """
-    chars = [text[start : start + 4].upper()]
-    i = start + 4
+    chars = [_without_gaps(text[start:end_of_start]).upper()]
+    i = end_of_start
     for _ in range(target_len - 4):
-        if i < len(text) and text[i] in (" ", "-"):
-            i += 1
-        if i >= len(text) or not (text[i].isascii() and text[i].isalnum()):
+        next_char = _skip_gap(text, i)
+        if next_char is None:
+            return None
+        i = next_char
+        if i >= len(text) or not _is_ascii_alnum(text[i]):
             return None
         chars.append(text[i].upper())
         i += 1
 
-    # The character after the last one must not be a letter or digit (A20)
-    if i < len(text) and text[i].isascii() and text[i].isalnum():
+    # The character after the last one must not be a letter or digit (A20), and a
+    # digit after zero-width characters still counts as glued to it (A117)
+    if i < len(text) and _is_ascii_alnum(text[i]):
+        return None
+    if _is_ascii_digit(_char_after(text, i)):
         return None
     return "".join(chars), i
 
 
 def _iban_matches(text: str) -> list[Match]:
-    """Valid IBANs with their positions; value in capitals with no spaces or dashes (A20)."""
+    """Valid IBANs with their positions; value in capitals with no separators (A20, A114)."""
     found = []
     pos = 0
     while m := IBAN_START.search(text, pos):
         start = m.start()
-        country = m.group()[:2].upper()
+        country = _without_gaps(m.group())[:2].upper()
         target_len = IBAN_LENGTHS.get(country)
-        if target_len is None:
+        # Not a registry country, or a digit right before it through zero-width
+        # characters (A117; a letter or digit right next to it is already ruled out
+        # by IBAN_START, A21): try the next place
+        if target_len is None or _is_ascii_digit(_char_before(text, start)):
             pos = start + 1
             continue
 
         # One try at the country's exact length; no retries at shorter lengths (A20)
-        candidate = _take_iban_candidate(text, start, target_len)
+        candidate = _take_iban_candidate(text, start, m.end(), target_len)
         if candidate is not None:
             value, end = candidate
             if iban_ok(value):
@@ -129,12 +317,24 @@ def _iban_matches(text: str) -> list[Match]:
 
 def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bool],
                    category: str) -> list[Match]:
-    """Runs of digits found by `candidate` that pass the checksum `ok` (AFM, AMKA)."""
+    """Digits found by `candidate` that pass the checksum `ok` (AFM, AMKA).
+    The value has separators and zero-width characters taken out."""
     found = []
     for m in candidate.finditer(text):
-        # The regex only matches plain digits, so the value is already normalised
-        if ok(m.group()):
-            found.append(Match(category, m.group(), m.start(), m.end()))
+        # A digit right before it through zero-width characters: part of a longer
+        # number (A117). The right side is in the regex (_NO_DIGIT_AFTER).
+        if _is_ascii_digit(_char_before(text, m.start())):
+            continue
+        # Grouped form: the same separator plus a digit must not continue the number
+        # on either side ("10.123.456.783", "123 456 783 001", "150385-00003-12"; A117).
+        # A plain 9 or 11 digit form has no separator and keeps the rule above.
+        sep = m.group("sep")
+        if sep is not None and (_is_ascii_digit(_char_before(text, m.start(), sep))
+                                or _is_ascii_digit(_char_after(text, m.end(), sep))):
+            continue
+        value = _without_gaps(m.group())
+        if ok(value):
+            found.append(Match(category, value, m.start(), m.end()))
     return found
 
 
@@ -244,7 +444,11 @@ def drop_overlaps(matches: list[Match]) -> list[Match]:
 
 def scan(text: str) -> list[Match]:
     """Every tier 1 detector over the text, then drop_overlaps (A27).
-    Sorted by start, then longer first."""
+    Sorted by start, then longer first.
+
+    Full-width digits and letters are mapped to ASCII first (A114). The mapped text has
+    the same length, so every start/end is also a position in the text as given."""
+    text = _to_ascii(text)
     matches = (
         _card_matches(text)
         + _iban_matches(text)
