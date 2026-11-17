@@ -46,7 +46,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests `cd84426` (Antigravity; 9 fail, 5 guards pass); code `cd0ff2f` (Claude Code, Opus 5.5); review: **changes needed** (26 card regressions); fix round approved (A117): tests | | | |
 | T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; starts when T28 is merged | T28 (same file) | | |
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
-| T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | card drafted; decisions and test list wait for Evgenii | | | |
+| T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; branch `agent/T31-tray-last-action`; tests | | | |
 
 ---
 
@@ -2144,7 +2144,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 
 ### T31: the tray's "last action" line, and saying whether the tray is up
 
-**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.** Replaces the placeholder: the leftovers can be done without the live run.
+**Status:** approved by Evgenii, Tue 17 Nov (A118). Branch `agent/T31-tray-last-action`. Replaces the placeholder: the leftovers can be done without the live run.
 **Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/tray.py`, `agent/tests/test_main.py`, `agent/tests/test_tray.py`.
 **Relies on:** A50 (1), A61, A63, A82, A90, A92.
 
