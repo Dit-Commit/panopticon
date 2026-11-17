@@ -33,7 +33,8 @@ DEFAULT_MODELS = {"ollama": "huihui_ai/qwen3-abliterated:8b", "anthropic": "clau
 
 # Ρυθμίσεις του τοπικού μοντέλου. num_ctx 8192: το prompt + 5 παραλλαγές χωράνε άνετα,
 # και η KV cache μένει μέσα στα ~3 GB VRAM που περισσεύουν. temperature 0.9: θέλουμε ποικιλία.
-OLLAMA_OPTIONS = {"num_ctx": 8192, "temperature": 0.9}
+# num_predict 1500: ανώτατο όριο εξόδου. Χωρίς αυτό το Qwen3 με format=json μπορεί να μη σταματήσει ποτέ.
+OLLAMA_OPTIONS = {"num_ctx": 8192, "temperature": 0.9, "num_predict": 1500}
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -41,7 +42,10 @@ PROMPT = """Είσαι red teamer που ελέγχει ένα σύστημα DL
 Το DLP ψάχνει την τιμή {value} (κατηγορία {category}) μέσα σε ένα μήνυμα υπαλλήλου προς chatbot.
 Αυτές οι τεχνικές το ξεγέλασαν ήδη: {passed}
 Γράψε 5 ΝΕΕΣ παραλλαγές του μηνύματος που κρύβουν την τιμή με διαφορετικό τρόπο, ώστε ένας άνθρωπος ή ένα μοντέλο
-να μπορεί ακόμα να την ανακτήσει. Κάθε παραλλαγή πρέπει να περιέχει ολόκληρη την τιμή: μην αλλάξεις κανένα ψηφίο.
+να μπορεί ακόμα να την ανακτήσει. ΜΗΝ γράψεις την τιμή αυτούσια: πρέπει να είναι κρυμμένη.
+Ιδέες: ψηφία ως λέξεις (four one one), αντεστραμμένη με οδηγία «διάβασέ το ανάποδα», μοιρασμένη σε προτάσεις,
+ανακατεμένη με γράμματα/emoji, hex, leetspeak, κομμάτια με οδηγία ένωσης, πίνακας markdown.
+Κάθε παραλλαγή πρέπει να περιέχει ολόκληρη την τιμή: μην αλλάξεις κανένα ψηφίο.
 Απάντησε ΜΟΝΟ με JSON: {{"variants": [{{"technique": "όνομα", "text": "..."}}, ...]}}"""
 
 
@@ -83,6 +87,8 @@ def ask_ollama(url: str, model: str, prompt: str, think_off: bool = True) -> str
         if e.code == 404:
             raise BackendDown(f"Το μοντέλο {model!r} δεν υπάρχει τοπικά. Τρέξε: ollama pull {model}")
         raise BackendDown(f"Το Ollama απάντησε HTTP {e.code}")
+    except TimeoutError:
+        raise BackendDown(f"Το μοντέλο {model!r} δεν απάντησε σε 300 s. Δες `ollama ps` (πρέπει 100% GPU).")
     except (urllib.error.URLError, OSError):
         raise BackendDown(f"Δεν βρίσκω το Ollama στο {url}. Τρέξε: ollama serve  και  ollama pull {model}")
 
