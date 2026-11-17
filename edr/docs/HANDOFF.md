@@ -2,7 +2,10 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E131**), and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`** (sessions 9-10 archived at its end): open it only to look something up.
 
-## Update 13:41 (read first)
+## Update 14:05 (read first)
+**14:05:** pushed origin/main 28ef4cd (merged team). VM: T39b branch regression (policy monitor) PASSED: default canary +92 s, ebpf taint x2 + agent_detected x2 + canary. Copilot batch 2: 30 runs ok (seeds 3112-3816+, `copilot-tue2.sh`), recordings fetched + labelled runner=copilot-v0 (now 63 Copilot runs). sim-1 stopped; Copilot cleanup still pending (revoke OAuth, roll back to pre-copilot).
+
+## Update 13:41
 All agents idle, results waiting: **T39b review (Gemini): approve** → rebase on main, full suite, VM ebpf + policy block, land. **T26 final review (Opus): code approve, "changes needed before any slide" (data/labelling findings 1-3)** in `../panopticon-T26/edr/docs/REVIEW-latest.md`. **T49 review (Gemini): changes needed** (`../panopticon-T49/edr/docs/REVIEW-latest.md`; impl f1f530e). **T47-C report** ready: `../panopticon-T47/scratch/T47-C-report.md`. VM queue PASSED (main as pushed: default canary +92 s, ebpf taint x2 + agent_detected; T42: default canary, ebpf taint). **T42+T44 landed c729e7c** (test_pipeline.py conflict with T40b: kept both); full suite on main running/ran in background (check). Local main 6 ahead of origin; push on Marios's word.
 
 ## State (Tue 17 Nov 2026, ~13:20, advisor session 12; Claude 5-h window ~90%, resets 15:40)
