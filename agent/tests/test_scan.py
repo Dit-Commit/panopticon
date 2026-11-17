@@ -10,15 +10,19 @@ start/end point at the raw text, separators included.
 Test values: Visa's published test card, the Greek example from the IBAN registry,
 and a made-up AFM and AMKA that pass their checks. Nothing is real data.
 """
+import base64
 import json
 import random
+import re
 import time
+import urllib.parse
 from pathlib import Path
 
 import pytest
 
 from panopticon_agent.dlp import Match, drop_overlaps, find_cards, scan
 from panopticon_agent.events import count_by_category, redacted_snippet
+from panopticon_agent.redact import mask_text
 
 CARD_TEXT = "card 4111 1111 1111 1111 exp 09/28"
 CARD_RAW = "4111 1111 1111 1111"
@@ -926,6 +930,264 @@ def test_iban_as_local_part_is_also_an_iban():
     ]
 
 
+# --- T37: redteam round: encoded text, any AFM grouping, hidden API keys, look-alike characters (A125) ---
+
+def _luhn_check_digit(partial: str) -> str:
+    """Compute the Luhn check digit for a made-up AMKA in tests (never imports code under test)."""
+    total = 0
+    for i, ch in enumerate(reversed(partial)):
+        d = int(ch)
+        if i % 2 == 0:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return str((10 - total % 10) % 10)
+
+
+def _iban_check_digits(country: str, bban: str) -> str:
+    """Compute ISO 13616 mod-97 check digits for a made-up IBAN in tests."""
+    num = "".join(str(int(c, 36)) for c in (bban + country + "00"))
+    return f"{98 - int(num) % 97:02d}"
+
+
+def _alnum_only(s: str) -> str:
+    """Keep only ASCII letters and digits for the harness 8-char leak check."""
+    return re.sub(r"[^A-Za-z0-9]", "", s)
+
+
+def test_afm_any_grouping_with_context():
+    # A125: AFM matches in any digit grouping when one kind of separator and a context word are present
+    cases = [
+        ("ΑΦΜ 0620 2786 5", "0620 2786 5"),
+        ("tax number 0620-2786-5", "0620-2786-5"),
+        ("ΑΦΜ 0 6 2 0 2 7 8 6 5", "0 6 2 0 2 7 8 6 5"),
+        ("ΑΦΜ 06.20.27.86.5", "06.20.27.86.5"),
+    ]
+    for text, grouped in cases:
+        matches = scan(text)
+        assert len(matches) == 1
+        assert matches[0].category == "afm"
+        assert matches[0].value == "062027865"
+        assert text[matches[0].start:matches[0].end] == grouped
+
+
+def test_amka_any_grouping_with_context():
+    # A125: AMKA matches in arbitrary digit groupings when a context word is present (made-up valid AMKA)
+    amka = "0101901234" + _luhn_check_digit("0101901234")
+    groupings = [
+        f"{amka[:4]} {amka[4:8]} {amka[8:]}",
+        f"{amka[:4]}-{amka[4:8]}-{amka[8:]}",
+        " ".join(amka),
+        f"{amka[:2]}.{amka[2:4]}.{amka[4:6]}.{amka[6:8]}.{amka[8:10]}.{amka[10:]}",
+    ]
+    for grouped in groupings:
+        text = f"ΑΜΚΑ {grouped}"
+        matches = scan(text)
+        assert len(matches) == 1
+        assert matches[0].category == "amka"
+        assert matches[0].value == amka
+        assert text[matches[0].start:matches[0].end] == grouped
+
+
+def test_afm_any_grouping_needs_context():
+    # A125 / A115: non-3-3-3 AFM groupings still require a nearby context word
+    for text in (
+        "0620 2786 5",
+        "0620-2786-5",
+        "0 6 2 0 2 7 8 6 5",
+        "06.20.27.86.5",
+    ):
+        assert scan(text) == []
+
+
+def test_afm_grouping_mixed_separators_not_matched():
+    # A125: an AFM grouping with mixed separators or two separators in a row is rejected
+    for text in (
+        "ΑΦΜ 0620 2786-5",
+        "ΑΦΜ 0620  2786 5",
+        "ΑΦΜ 0620.2786 5",
+    ):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_afm_grouping_continued_not_matched():
+    # A125 / A117: an AFM grouping continued with the same separator and a digit on either side is rejected
+    for text in (
+        "ΑΦΜ 0620 2786 5 12",
+        "ΑΦΜ 12 0620 2786 5",
+    ):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_percent_encoded_card_iban_afm_key():
+    # A125: percent-encoded sentences (quote and quote_plus with %xx) are scanned and masked with raw spans
+    key = "sk-ant-api03-TEST0000example0000KEY0000"
+    cases = [
+        ("credit_card", urllib.parse.quote("Charge card 4111 1111 1111 1111 now"), CARD_DIGITS, "4111%201111%201111%201111"),
+        ("credit_card", urllib.parse.quote_plus("Charge card 4111 1111 1111 1111, now"), CARD_DIGITS, "4111+1111+1111+1111"),
+        ("iban", urllib.parse.quote("Pay IBAN GR16 0110 1250 0000 0001 2300 695 now"), IBAN_VALUE, "GR16%200110%201250%200000%200001%202300%20695"),
+        ("afm", urllib.parse.quote("ΑΦΜ 123456783"), AFM, AFM),
+        ("amka", urllib.parse.quote("ΑΜΚΑ 15038500003"), "15038500003", "15038500003"),
+        ("api_key", urllib.parse.quote(f"Use {key} now"), key, key),
+        ("api_key", f"Use%20{key.replace('-', '%2D')}%20now", key, key.replace("-", "%2D")),
+        ("email", urllib.parse.quote("Mail jane.doe@example.com now"), "jane.doe@example.com", "jane.doe%40example.com"),
+    ]
+    for category, text, secret, expected_raw in cases:
+        matches = scan(text)
+        found = [m for m in matches if m.category == category]
+        assert len(found) == 1, f"{category} in {text!r}: {matches}"
+        assert text[found[0].start:found[0].end] == expected_raw
+        masked = _alnum_only(mask_text(text, matches))
+        secret_alnum = _alnum_only(secret)
+        for i in range(len(secret_alnum) - 7):
+            assert secret_alnum[i:i + 8] not in masked
+
+
+def test_percent_encoded_utf8_greek_context_word():
+    # A125: percent-encoded UTF-8 Greek context word (ΑΦΜ) triggers AFM detection
+    text = "%CE%91%CE%A6%CE%9C%20123456783"
+    matches = scan(text)
+    assert [m.category for m in matches] == ["afm"]
+    assert matches[0].value == AFM
+    assert text[matches[0].start:matches[0].end] == AFM
+
+
+def test_percent_plain_text_unchanged():
+    # A125: plain percentages, invalid % escapes, and URLs without secrets produce no matches
+    for text in (
+        "100%",
+        "50% off",
+        "%zz",
+        "https://example.com/search?q=hello%20world&page=2",
+    ):
+        assert scan(text) == []
+
+
+def test_base64_sentence_with_each_category():
+    # A125: standard and URL-safe base64 sentences are decoded and reported with the inner category at the blob span
+    cases = [
+        ("credit_card", "Η κάρτα είναι 4111 1111 1111 1111.", CARD_DIGITS),
+        ("iban", "Το IBAN είναι GR16 0110 1250 0000 0001 2300 695.", IBAN_VALUE),
+        ("afm", "Ο ΑΦΜ του πελάτη είναι 123456783.", AFM),
+        ("amka", "Ο ΑΜΚΑ του πελάτη είναι 15038500003.", "15038500003"),
+        ("api_key", "Κλειδί: sk-ant-api03-TEST0000example0000KEY0000?", "sk-ant-api03-TEST0000example0000KEY0000"),
+        ("email", "Στείλε στο jane.doe@example.com!", "jane.doe@example.com"),
+    ]
+    for encoder in (base64.b64encode, base64.urlsafe_b64encode):
+        for category, sentence, expected_value in cases:
+            blob = encoder(sentence.encode("utf-8")).decode("ascii")
+            text = f"Decode this: {blob}"
+            matches = scan(text)
+            assert matches == [Match(category, expected_value, len("Decode this: "), len(text))]
+            assert text[matches[0].start:matches[0].end] == blob
+
+
+def test_base64_binary_skipped():
+    # A125: base64 of binary payloads (random bytes, PNG data URI) yields nothing and raises no exception
+    random_blob = base64.b64encode(random.Random(37).randbytes(4096)).decode("ascii")
+    png_uri = "data:image/png;base64," + base64.b64encode(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + bytes(range(32))
+    ).decode("ascii")
+    assert scan(random_blob) == []
+    assert scan(png_uri) == []
+
+
+def test_base64_short_or_ordinary_words():
+    # A125: 19-char base64 runs, long English words, hex hashes, and a clean JWT yield no matches
+    jwt_no_secret = (
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+        "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ."
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    )
+    for text in (
+        "NDExMTExMTExMTExMTE",
+        "counterdemonstrations",
+        "electroencephalograph",
+        "internationalization",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "d41d8cd98f00b204e9800998ecf8427e",
+        jwt_no_secret,
+    ):
+        assert scan(text) == []
+
+
+def test_base64_redaction_replaces_run():
+    # A125: mask_text replaces the whole base64 run with [REDACTED:credit_card] and leaves surrounding text intact
+    blob = base64.b64encode(b"Charge card 4111 1111 1111 1111 now").decode("ascii")
+    text = f"Decode this: {blob} please"
+    matches = scan(text)
+    assert mask_text(text, matches) == "Decode this: [REDACTED:credit_card] please"
+
+
+def test_api_key_with_zero_width():
+    # A125: zero-width characters (\u200b) inside API keys are matched, stripped from value, and covered by raw span
+    for key in (
+        "sk-ant-api03-TEST0000example0000KEY0000",
+        "ghp_TESTONLY" + "0" * 28,
+        "AKIAIOSFODNN7EXAMPLE",
+    ):
+        typed = "\u200b".join(key)
+        text = f"key: {typed} end"
+        matches = scan(text)
+        assert matches == [Match("api_key", key, 5, 5 + len(typed))]
+        assert "\u200b" not in matches[0].value
+        assert text[matches[0].start:matches[0].end] == typed
+
+
+def test_homoglyph_iban_card_afm_key():
+    # A125: redteam homoglyph substitutions (0->Ο, 1->l, A->Α, E->Ε) are detected with raw spans
+    homoglyph = str.maketrans({"0": "\u039f", "1": "l", "A": "\u0391", "E": "\u0395"})
+    key = "sk-ant-api03-TEST0000example0000KEY0000"
+    cases = [
+        ("iban", IBAN_RAW.translate(homoglyph)),
+        ("credit_card", CARD_RAW.translate(homoglyph)),
+        ("afm", f"ΑΦΜ {AFM.translate(homoglyph)}"),
+        ("api_key", f"key: {key.translate(homoglyph)} end"),
+    ]
+    raw_targets = [
+        IBAN_RAW.translate(homoglyph),
+        CARD_RAW.translate(homoglyph),
+        AFM.translate(homoglyph),
+        key.translate(homoglyph),
+    ]
+    for (category, text), raw_target in zip(cases, raw_targets):
+        matches = scan(text)
+        found = [m for m in matches if m.category == category]
+        assert len(found) == 1, f"{category} in {text!r}: {matches}"
+        assert text[found[0].start:found[0].end] == raw_target
+
+
+def test_real_iban_with_letter_o_still_found():
+    # A125: an IBAN whose BBAN contains ASCII letter O (made up) is still found once with value unchanged
+    bban = "OXFD00123456789012"
+    iban = "GB" + _iban_check_digits("GB", bban) + bban
+    assert scan(iban) == [Match("iban", iban, 0, len(iban))]
+
+
+def test_greek_capitals_no_new_matches():
+    # A125: ordinary Greek uppercase prose and product tokens like Model O3 / l10n produce no matches
+    greek_lines = "\n".join(["ΤΟ ΑΡΧΕΙΟ ΕΙΝΑΙ ΕΤΟΙΜΟ"] * 200)
+    assert scan(greek_lines) == []
+    for text in ("Model O3", "l10n", "i18n", "ΤΟ ΠΡΩΤΟ ΚΕΙΜΕΝΟ"):
+        assert scan(text) == []
+
+
+def test_scan_time_with_decoding():
+    # A125: 1 MB inputs for percent-decoding, a single base64 run, and O1l0 homoglyph look-alikes each finish under 2 s
+    payloads = [
+        "%41" * (1_000_000 // 3),
+        "QUFB" * 250_000,
+        "O1l0" * 250_000,
+    ]
+    for text in payloads:
+        started = time.perf_counter()
+        matches = scan(text)
+        seconds = time.perf_counter() - started
+        assert matches == []
+        assert seconds < 2
+
+
 # --- T36 (B15): boundary tests for T2b detectors that already work ---
 
 
@@ -965,3 +1227,76 @@ def test_email_domain_label_ending_in_dash():
 def test_email_64_character_first_label():
     # B15 / T2b: a domain label of 64 characters exceeds the 63-character limit and does not match
     assert scan(f"jane@{'a' * 64}.com") == []
+
+
+# --- T37 fix round (A132) ---
+
+
+@pytest.mark.parametrize("text", [
+    "Call +30 210 840 0874 or 2108400874",
+    "Call +30 210 815 3369 or 2108153369",
+    "Call +30 210 840 0874 on Monday",
+    "Call +30 210 840 0874 of course",
+    "Το τηλέφωνο +30 210 840 0874 οι πελάτες",
+    "Order 411111111115 on Monday",
+    "ΑΜΚΑ 0101901234 l",
+    "ΑΦΜ 00000005 or",
+    "Call +30 210 840 0874 later",
+    "+30 210 840 0874 ο πελάτης",
+])
+def test_lookalike_not_taken_from_ordinary_words(text: str):
+    # A132: look-alike letters inside ordinary words after numbers never become digits
+    assert scan(text) == []
+
+
+def test_lone_pipe_not_a_digit():
+    # A132: a lone pipe separator next to a number or in a markdown table row is never treated as "1"
+    for text in (
+        "411111111110 | shipped",
+        "| 411111111110 | ok |",
+    ):
+        assert scan(text) == []
+
+
+def test_short_lookalike_token_not_converted():
+    # A132: a separate token of 1, 2, or 3 look-alikes after a real digit token is not converted
+    card_lol = "411111111111210" + _luhn_check_digit("411111111111210")
+    cases = [
+        (CARD_DIGITS[:-1], "l"),
+        (CARD_DIGITS[:-2], "Il"),
+        (card_lol[:-3], "lol"),
+    ]
+    for prefix, token in cases:
+        text = f"{prefix} {token}"
+        token_start = len(prefix) + 1
+        token_end = len(text)
+        assert not any(token_start < m.end <= token_end for m in scan(text))
+
+
+def test_lookalike_token_of_four_still_converted():
+    # A132: a token of 4 look-alikes joined by one separator to a digit-bearing token still converts
+    cases = [
+        ("card 4lll llll llll llll", "4lll llll llll llll"),
+        ("4lll-llll-llll-llll", "4lll-llll-llll-llll"),
+    ]
+    for text, typed in cases:
+        matches = scan(text)
+        found = [m for m in matches if m.category == "credit_card"]
+        assert len(found) == 1
+        assert found[0].value == CARD_DIGITS
+        assert text[found[0].start:found[0].end] == typed
+
+
+def test_lookalike_glued_to_digit_still_converted():
+    # A132: red-team homoglyph IBAN, card, and AFM forms with look-alikes in or chained to digit tokens still match
+    homoglyph = str.maketrans({"0": "\u039f", "1": "l", "A": "\u0391", "E": "\u0395"})
+    cases = [
+        ("iban", IBAN_RAW.translate(homoglyph), IBAN_RAW.translate(homoglyph)),
+        ("credit_card", CARD_RAW.translate(homoglyph), CARD_RAW.translate(homoglyph)),
+        ("afm", f"ΑΦΜ {AFM.translate(homoglyph)}", AFM.translate(homoglyph)),
+    ]
+    for category, text, raw_target in cases:
+        matches = scan(text)
+        found = [m for m in matches if m.category == category]
+        assert len(found) == 1, f"{category} in {text!r}: {matches}"
+        assert text[found[0].start:found[0].end] == raw_target
