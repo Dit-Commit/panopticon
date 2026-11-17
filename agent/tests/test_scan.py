@@ -1451,3 +1451,32 @@ def test_git_hash_and_uuid_ignored():
 def test_low_entropy_token_ignored():
     # T58 (B7): a 40-char low-entropy token after a key word is ignored
     assert scan("token " + "a" * 40) == []
+
+
+# --- T58 fix round ---
+
+
+def test_entropy_key_needs_a_digit():
+    # T58 fix round: a long camelCase identifier after a key word has no digits, so it is not an api_key
+    text = 'const key=getConfigurationPropertyFromRemoteServerEndpointWithFallback("default");'
+    assert scan(text) == []
+
+
+def test_entropy_key_skips_url_paths():
+    # T58 fix round: URL paths after a key word are not treated as entropy api_keys
+    assert scan(
+        'key = "https://example.com/api/v2/organizations/acme-corp/repositories/panopticon-agent/pull-requests/12345"'
+    ) == []
+    assert scan(
+        "token: /oauth2/authorize/v2/callback/organizations/acme-corp/integrations/github-enterprise"
+    ) == []
+
+
+def test_api_key_inside_api_key_counted_once():
+    # T58 fix round: an entropy api_key wholly inside a longer known api_key is dropped, not counted twice
+    raw = "sk-proj-Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA\u200b8eN2uX4z123"
+    text = f'api_key = "{raw}"'
+    matches = scan(text)
+    start = text.index(raw)
+    assert matches == [Match("api_key", raw.replace("\u200b", ""), start, start + len(raw))]
+
