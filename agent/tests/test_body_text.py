@@ -172,3 +172,56 @@ def test_inner_json_with_leading_space_is_walked():
     start = text.index(key)
     assert scan(text) == [Match("api_key", key, start, start + len(key))]
 
+
+# --- T23: extracted pieces (decision A113) -----------------------------------
+
+
+def test_body_pieces_json_strings_in_order():
+    # A113 / T23: chat JSON with role and content yields each string as its own piece in order
+    from panopticon_agent.extract.body import body_pieces
+
+    raw = json.dumps({"messages": [{"role": "user", "content": "Summarise the Q3 marketing plan."}]})
+    assert body_pieces("application/json", raw) == ["user", "Summarise the Q3 marketing plan."]
+
+
+def test_body_text_is_the_joined_pieces():
+    # A113 / T23: body_text(...) equals "\n".join(body_pieces(...)) across all body shapes
+    from panopticon_agent.extract.body import body_pieces
+
+    cases = [
+        ("application/json", '{"a": "one", "b": {"c": "two"}, "d": ["three"]}'),
+        (
+            "application/json",
+            json.dumps({"messages": [{"content": {"parts": ["my IBAN GR16 0110 1250 0000 0001 2300 695"]}}]}),
+        ),
+        ("application/json", '{"p": "key:\\nsk-proj-TEST0123456789abcdefXYZ"}'),
+        ("application/json", '{"card": 4111111111111111}'),
+        ("application/json", '{"secret_key_name": true, "x": null}'),
+        ("application/x-www-form-urlencoded", "prompt=card+4111+1111+1111+1111&x=%20ok"),
+        (
+            "application/x-www-form-urlencoded",
+            "f.req=" + quote_plus('[null,"[[\\"my afm 123456783\\"]]"]'),
+        ),
+        ("application/x-www-form-urlencoded", "4111+1111+1111+1111"),
+        ("application/x-www-form-urlencoded", '{"prompt": "4111 1111 1111 1111"}'),
+        ("application/json", json.dumps({"p": ' {"k": "key:\\nsk-proj-TEST0123456789abcdefXYZ"}'})),
+        ("application/json", '{"p": "4111 1111 1111 1111"'),
+        ("application/json", "[" * 10_000 + '"x"' + "]" * 10_000),
+        ("text/plain", '{"not": "walked"} and card 4111 1111 1111 1111'),
+        ("multipart/form-data; boundary=x", "plain body"),
+        ("", "plain body"),
+    ]
+    for content_type, body in cases:
+        assert body_text(content_type, body) == "\n".join(body_pieces(content_type, body))
+
+
+def test_body_pieces_plain_text_is_one_piece():
+    # A113 / T23: text/plain and invalid JSON each return the body as a single piece
+    from panopticon_agent.extract.body import body_pieces
+
+    plain = "first line\nsecond line"
+    assert body_pieces("text/plain", plain) == [plain]
+
+    bad_json = '{"p": "4111 1111 1111 1111"'
+    assert body_pieces("application/json", bad_json) == [bad_json]
+

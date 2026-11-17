@@ -1151,3 +1151,75 @@ def test_mcp_events_on_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert parse_args(["--send-mcp-events"]).send_mcp_events is True
 
 
+# --- T23: tier-2 start-up log and presidio logger level (A113) ----------------
+
+
+def test_start_logs_tier2_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A113 / T23: build_agent logs one INFO line stating whether tier 2 is ready or not.
+    _isolate_home(tmp_path, monkeypatch)
+
+    class _ReadyTier2:
+        ready = True
+
+    class _NotReadyTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _ReadyTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _ReadyTier2, raising=False)
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "ready",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+    ready_infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert len(ready_infos) == 1
+    assert "tier 2 ready" in ready_infos[0].lower()
+
+    caplog.clear()
+    monkeypatch.setattr(tier2_mod, "Tier2", _NotReadyTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _NotReadyTier2, raising=False)
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "not-ready",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+    not_ready_infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert len(not_ready_infos) == 1
+    assert "tier 2 not ready" in not_ready_infos[0].lower()
+
+
+def test_presidio_logger_is_quiet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A113 / T23: after build_agent, the presidio-analyzer logger level is ERROR.
+    _isolate_home(tmp_path, monkeypatch)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    presidio_logger = logging.getLogger("presidio-analyzer")
+    old_level = presidio_logger.level
+    presidio_logger.setLevel(logging.NOTSET)
+    try:
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "data",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+        assert presidio_logger.level == logging.ERROR
+    finally:
+        presidio_logger.setLevel(old_level)
+
