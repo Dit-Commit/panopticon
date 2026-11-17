@@ -790,11 +790,16 @@ def _without_repeats(matches: list[Match]) -> list[Match]:
 #   a. Greek and Cyrillic letters that look like a Latin letter become that Latin letter
 #      (Greek "Α" -> "A", Cyrillic "Р" -> "P"), everywhere. Keys and IBAN country codes
 #      typed with them are then found.
-#   b. "O" and "o" become "0", and "l", "I", "|" become "1", but only inside a run of
-#      digits and these characters with at least one real digit in it (separators and
-#      zero-width characters between them allowed, as in an IBAN gap, _GAP). So
-#      "GRl6 ΟllΟ ..." becomes "GR16 0110 ...", while "Model O3" -> "Model 03" and
-#      "Hello" stays "Hello" (no digit). After step a, Greek and Cyrillic O and Greek
+#   b. "O" and "o" become "0", and "l", "I", "|" become "1", but only in a chain that
+#      holds a real digit (A132, narrowing A125 row 6). Inside a token (a run without
+#      whitespace) a chain is digits and these characters joined by zero-width
+#      characters and at most two of the separators "-", "–", "." (_IN_GAP). A chain
+#      crosses one whitespace separator (_WS_GAP) only into a token of 4+ look-alikes
+#      and nothing else ("llll"), or between such a token and a token edge that is a
+#      digit. So "GRl6 ΟllΟ ..." becomes "GR16 0110 ...", "4lll llll llll llll"
+#      becomes a card, "Model O3" -> "Model 03", while "Hello" stays (no digit), and
+#      "0874 or", "4111 lol" and "4111 | ok" stay (an ordinary word, a token of 1-3
+#      look-alikes, a lone "|"). After step a, Greek and Cyrillic O and Greek
 #      Iota are already Latin "O" / "I", so the card's list (O o Ο ο О о, l I Ι |) is
 #      covered by these five.
 # The raw pass still runs on the text as given, so a real IBAN with the letter "O"
@@ -824,22 +829,39 @@ _LOOKALIKE_LETTERS = str.maketrans({
 _DIGIT_LOOKALIKES = "OolI|"
 _LOOKALIKE_DIGITS = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1", "|": "1"})
 
-# Step b works on chains: digits and digit look-alikes joined by gaps (zero-width
-# characters and at most two separators, _GAP, as between two IBAN characters). Every
-# look-alike in a chain that holds at least one real digit becomes a digit.
+# Step b works on chains (A132): digits and digit look-alikes joined inside a token by
+# _IN_GAP, or across one whitespace separator (_WS_GAP) into a whole token of 4+
+# look-alikes (_LOOKALIKE_TOKEN) and, from such a token, on into a token edge that is
+# a digit. Two tokens with no 4+ look-alike token between them are never joined: that
+# would change nothing, and would let a chain run across a whole text of numbers
+# (quadratic time). Every look-alike in a chain that holds at least one real digit
+# becomes a digit.
 # _CHAIN reads a chain going right from a position; the same regex run on the reversed
-# text reads it going left (a gap read backwards is still a gap).
-# _CHAIN_SEED finds the places where a look-alike and a digit touch through a gap,
-# the only places where step b changes anything. Starting from them, and not from
-# every digit or every "l" / "o", keeps the work in Python small on ordinary text,
-# and no regex here can retry from every letter of a long run (no quadratic time).
+# text reads it going left (a gap or a token read backwards is still one).
+# _CHAIN_SEED finds the places where a look-alike and a digit touch through a gap
+# inside a token, where a digit and a 4+ look-alike token touch through one
+# whitespace separator, or where such a token starts before one; the only places where
+# step b changes anything. Starting from them, and not from every digit or every
+# "l" / "o", keeps the work in Python small on ordinary text, and no regex here can
+# retry from every letter of a long run (no quadratic time).
 _LOOKALIKE_CLASS = f"[{re.escape(_DIGIT_LOOKALIKES)}]"
+_IN_GAP = (f"{_ZW}*(?:[{re.escape(''.join(c for c in SEPARATORS if not c.isspace()))}]"
+           f"{_ZW}*){{0,2}}")
+_WS_GAP = f"{_ZW}*[{re.escape(''.join(c for c in SEPARATORS if c.isspace()))}]{_ZW}*"
+_LOOKALIKE_TOKEN = rf"(?:{_ZW}*{_LOOKALIKE_CLASS}){{4,}}{_ZW}*(?!\S)"
+_CHAIN_PIECE = f"[0-9{re.escape(_DIGIT_LOOKALIKES)}]"
 # "*+" is a possessive repeat (Python 3.11+): it never gives back what it took. Nothing
 # follows it in the pattern, so the result is the same as with "*", but re keeps no
 # backtracking state per character: about 4 times faster on a 1 MB chain (measured).
-_CHAIN = re.compile(rf"(?:{_GAP}[0-9{re.escape(_DIGIT_LOOKALIKES)}]+)*+")
+_CHAIN = re.compile(
+    rf"(?:{_IN_GAP}{_CHAIN_PIECE}+"
+    rf"|{_WS_GAP}{_LOOKALIKE_TOKEN}(?:{_WS_GAP}[0-9]{_CHAIN_PIECE}*)?)*+")
+# The last alternative takes a whole 4+ look-alike token, the gap and the digit after
+# it (group "token"), so its chain is read on from the end of that match.
 _CHAIN_SEED = re.compile(
-    rf"{_LOOKALIKE_CLASS}(?={_GAP}[0-9])|[0-9](?={_GAP}{_LOOKALIKE_CLASS})")
+    rf"{_LOOKALIKE_CLASS}(?={_IN_GAP}[0-9])|[0-9](?={_IN_GAP}{_LOOKALIKE_CLASS})"
+    rf"|[0-9](?={_WS_GAP}{_LOOKALIKE_TOKEN})"
+    rf"|(?P<token>(?<!\S){_LOOKALIKE_TOKEN}{_WS_GAP}[0-9])")
 
 
 def _lookalike_copy(text: str) -> tuple[str, list[tuple[int, int]]]:
@@ -857,7 +879,7 @@ def _lookalike_copy(text: str) -> tuple[str, list[tuple[int, int]]]:
         # The character left of `at` is backwards[n - at]; a match there that ends at
         # e covers letters[n - e:at].
         left = max(done, n - _CHAIN.match(backwards, n - at).end())
-        right = _CHAIN.match(letters, at + 1).end()
+        right = _CHAIN.match(letters, seed.end() if seed["token"] else at + 1).end()
         pieces.append(letters[done:left])
         pieces.append(letters[left:right].translate(_LOOKALIKE_DIGITS))
         chains.append((left, right))
