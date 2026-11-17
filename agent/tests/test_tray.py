@@ -69,11 +69,13 @@ def test_command_macos_passes_text_as_arguments() -> None:
 
 
 def test_command_linux() -> None:
+    # B51: Linux notify-send always passes "--" before title and body.
     title = "Panopticon: ChatGPT warning"
     body = "credit_card, iban"
     assert command_for("Linux", title, body) == [
         "notify-send",
         "--app-name=Panopticon",
+        "--",
         title,
         body,
     ]

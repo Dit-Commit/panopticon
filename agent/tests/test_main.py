@@ -808,6 +808,10 @@ def test_main_runs_tray_on_main_thread(tmp_path: Path, monkeypatch: pytest.Monke
         def stop(self) -> None:
             pass
 
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            # B64: TrayIcon always defines record(); main() reads it without getattr.
+            pass
+
     def fake_run_proxy(_agent: Agent) -> None:
         proxy_threads.append(threading.current_thread())
 
@@ -843,6 +847,10 @@ def test_main_headless_when_tray_cannot_start(
             return False
 
         def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            # B64: TrayIcon always defines record(); main() reads it without getattr.
             pass
 
     def fake_run_proxy(_agent: Agent) -> None:
@@ -910,6 +918,10 @@ def test_quit_stops_everything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             return True
 
         def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            # B64: TrayIcon always defines record(); main() reads it without getattr.
             pass
 
     rc = main(
