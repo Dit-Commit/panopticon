@@ -298,3 +298,15 @@ def test_partial_overlap_keeps_both() -> None:
         Match("person_name", text[0:10], 0, 10),
         Match("phone", text[5:12], 5, 12),
     ]
+
+
+# --- T61 ---
+
+
+def test_greek_label_words_not_person() -> None:
+    # T61 (B58): Greek label words such as "Τηλέφωνο" returned as PERSON by Presidio are not reported as person_name
+    text = "Τηλέφωνο: +30 210 1234567"
+    fake = _FakeAnalyzer([_FakeResult("PERSON", 0, len("Τηλέφωνο"), 0.85)])
+    matches = Tier2(analyzer=fake).scan(text)
+    assert [m for m in matches if m.category == "person_name"] == []
+

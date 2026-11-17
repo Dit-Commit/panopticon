@@ -539,6 +539,14 @@ _AMKA_WORDS = [r"α\.?μ\.?κ\.?α\.?", r"a\.?m\.?k\.?a\.?", "ssn", r"social\s+s
 # letter right after it. So SAFMODE and vatican do not count (A115), but "AFM:" and
 # "ΑΦΜ123456783" do. [^\W\d_] is "a letter of any script": a word character (\w)
 # that is not a digit and not "_".
+# Since T61 (B65) two more rules make the end of a context word whole:
+# - a word whose last dot is optional ("α.φ.μ.", "a.m.k.a.") may not be followed by a
+#   dot and a letter, so "α.φ.μ.foo" and "a.f.m.x" do not count as "α.φ.μ";
+# - a digit right after an AFM / AMKA word counts only when it is the first digit of
+#   the number itself ("ΑΦΜ123456783"), so "vat1 123456783" does not count. Checked in
+#   _has_context_word, which knows where the number starts; the key words (KEY_WORDS,
+#   T58) share _word_pattern and keep "key1" as a whole word.
+# Source: T61 card, B65. Sure (by project decision).
 _LETTER = r"[^\W\d_]"
 
 
@@ -546,8 +554,14 @@ def _word_pattern(words: list[str]) -> re.Pattern[str]:
     """One regex for a category's context words, each one a whole word."""
     alternatives = []
     for word in words:
-        # A stem has no right boundary: any ending is allowed
-        right = "" if word == "φορολογικ" else f"(?!{_LETTER})"
+        if word == "φορολογικ":
+            # A stem has no right boundary: any ending is allowed
+            right = ""
+        elif word.endswith(r"\.?"):
+            # Optional last dot: not followed by a dot and a letter either (B65)
+            right = rf"(?!\.?{_LETTER})"
+        else:
+            right = f"(?!{_LETTER})"
         alternatives.append(f"(?<!{_LETTER})(?:{word}){right}")
     return re.compile("|".join(alternatives))
 
@@ -628,8 +642,15 @@ def _has_context_word(text: str, start: int, end: int, words: re.Pattern[str]) -
         # never empty, so w.end() - 1 is its last character)
         word_start = origin[w.start()]
         word_end = origin[w.end() - 1] + 1
-        if first <= word_start and word_end <= last:
-            return True
+        if not (first <= word_start and word_end <= last):
+            continue
+        # A digit glued to the word's end must be the number's own first digit:
+        # "ΑΦΜ123456783" counts, "vat1 123456783" does not (T61, B65). isdecimal()
+        # is what \d (and so _LETTER's "not a digit") means.
+        if (w.end() < len(window) and window[w.end()].isdecimal()
+                and slice_start + origin[w.end()] != start):
+            continue
+        return True
     return False
 
 
@@ -1029,8 +1050,9 @@ def scan(text: str) -> list[Match]:
     2. a look-alike copy, same length (_lookalike_copy), only where it differs;
     3. a percent-decoded copy, when the text holds "%" and two hex digits
        (_percent_decoded); its matches are moved back to raw positions;
-    4. the decoded text of each base64 run (_base64_runs); its matches are reported
-       at the span of the whole run.
+    4. the decoded text of each base64 run (_base64_matches); its matches are
+       reported at the span of the whole run, or from just after a "/" when only
+       the part after it decodes (T61).
     Every Match keeps raw start/end in the text scan() was given (A114), so masking,
     the snippet and the hash need no change. A match found by two readings at the same
     place is kept once (the raw pass's copy), and an api_key wholly inside another
@@ -1094,7 +1116,11 @@ def _without_repeats(matches: list[Match]) -> list[Match]:
 #      digit. So "GRl6 ΟllΟ ..." becomes "GR16 0110 ...", "4lll llll llll llll"
 #      becomes a card, "Model O3" -> "Model 03", while "Hello" stays (no digit), and
 #      "0874 or", "4111 lol" and "4111 | ok" stay (an ordinary word, a token of 1-3
-#      look-alikes, a lone "|"). After step a, Greek and Cyrillic O and Greek
+#      look-alikes, a lone "|"). Since T61 (B73) a run of look-alikes reached across a
+#      "-", "–" or "." must not be glued to another letter, so "0874-or" stays (the
+#      "or" is a word, not part of the number), while "GRl6" (no separator) still
+#      converts; and a 4+ look-alike token may end in punctuation ("llll."), only not
+#      in a letter or digit. After step a, Greek and Cyrillic O and Greek
 #      Iota are already Latin "O" / "I", so the card's list (O o Ο ο О о, l I Ι |) is
 #      covered by these five.
 # The raw pass still runs on the text as given, so a real IBAN with the letter "O"
@@ -1140,21 +1166,48 @@ _LOOKALIKE_DIGITS = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1", "|": 
 # "l" / "o", keeps the work in Python small on ordinary text, and no regex here can
 # retry from every letter of a long run (no quadratic time).
 _LOOKALIKE_CLASS = f"[{re.escape(_DIGIT_LOOKALIKES)}]"
-_IN_GAP = (f"{_ZW}*(?:[{re.escape(''.join(c for c in SEPARATORS if not c.isspace()))}]"
-           f"{_ZW}*){{0,2}}")
+_IN_SEP = f"[{re.escape(''.join(c for c in SEPARATORS if not c.isspace()))}]"
+_IN_GAP = f"{_ZW}*(?:{_IN_SEP}{_ZW}*){{0,2}}"
+# A gap inside a token with at least one separator ("-", "–", "."): what B73 calls a
+# word glued to a number by "-" or "." (T61)
+_IN_SEP_GAP = f"{_ZW}*(?:{_IN_SEP}{_ZW}*){{1,2}}"
 _WS_GAP = f"{_ZW}*[{re.escape(''.join(c for c in SEPARATORS if c.isspace()))}]{_ZW}*"
-_LOOKALIKE_TOKEN = rf"(?:{_ZW}*{_LOOKALIKE_CLASS}){{4,}}{_ZW}*(?!\S)"
+# A 4+ look-alike token ends where no letter or digit follows, even through zero-width
+# characters: whitespace, the end of the text or punctuation ("llll." at a sentence
+# end, T61, B73). Before T61 only whitespace or the end of the text.
+_LOOKALIKE_TOKEN = rf"(?:{_ZW}*{_LOOKALIKE_CLASS}){{4,}}{_ZW}*(?!{_ZW}*[^\W_])"
 _CHAIN_PIECE = f"[0-9{re.escape(_DIGIT_LOOKALIKES)}]"
-# "*+" is a possessive repeat (Python 3.11+): it never gives back what it took. Nothing
-# follows it in the pattern, so the result is the same as with "*", but re keeps no
-# backtracking state per character: about 4 times faster on a 1 MB chain (measured).
+# Not glued to a letter on the far side (T61, B73). The look-alikes are letters too,
+# so this is only checked after a possessive run, which has taken them all.
+_NO_LETTER_AFTER = f"(?!{_LETTER})"
+# "*+" and "++" are possessive repeats (Python 3.11+): they never give back what they
+# took. For the outer "*+" nothing follows it in the pattern, so the result is the
+# same as with "*", but re keeps no backtracking state per character: about 4 times
+# faster on a 1 MB chain (measured). The "++" before _NO_LETTER_AFTER makes the check
+# see the character after the whole run, never a look-alike inside it ("-or" fails as
+# a whole and is not cut to "-o").
+# A piece reached through a separator must not be glued to a letter (the second
+# alternative); a piece with no separator before it keeps the A132 rule ("GRl6").
 _CHAIN = re.compile(
-    rf"(?:{_IN_GAP}{_CHAIN_PIECE}+"
+    rf"(?:{_ZW}*{_CHAIN_PIECE}+"
+    rf"|{_IN_SEP_GAP}{_CHAIN_PIECE}++{_NO_LETTER_AFTER}"
     rf"|{_WS_GAP}{_LOOKALIKE_TOKEN}(?:{_WS_GAP}[0-9]{_CHAIN_PIECE}*)?)*+")
 # The last alternative takes a whole 4+ look-alike token, the gap and the digit after
 # it (group "token"), so its chain is read on from the end of that match.
+# The seeds: a look-alike right before a digit, a digit right before a look-alike or
+# a 4+ look-alike token, a 4+ look-alike token before a digit.
+# A look-alike seed is turned into a digit whatever _CHAIN reads around it, so across
+# a separator it must not be glued to a letter (T61, B73): the whole run of
+# look-alikes, starting after a non-letter ("(?<!...)"), then the gap and a digit. A
+# run of look-alikes holds no _SEED_CUT character, so the _SEED_CUT reasoning below
+# still holds. A digit seed converts nothing itself: _CHAIN decides what follows it,
+# so its lookahead stays as before T61 ("0874-or" gives a seed and a chain of digits
+# only). Checking the letter rule in the digit seed too made this search about 1.5
+# times slower on 10 MB of digits (measured), for no change in the result.
 _CHAIN_SEED = re.compile(
-    rf"{_LOOKALIKE_CLASS}(?={_IN_GAP}[0-9])|[0-9](?={_IN_GAP}{_LOOKALIKE_CLASS})"
+    rf"{_LOOKALIKE_CLASS}(?={_ZW}*[0-9])"
+    rf"|(?<!{_LETTER}){_LOOKALIKE_CLASS}++(?={_IN_SEP_GAP}[0-9])"
+    rf"|[0-9](?={_IN_GAP}{_LOOKALIKE_CLASS})"
     rf"|[0-9](?={_WS_GAP}{_LOOKALIKE_TOKEN})"
     rf"|(?P<token>(?<!\S){_LOOKALIKE_TOKEN}{_WS_GAP}[0-9])")
 
@@ -1167,6 +1220,8 @@ _CHAIN_SEED = re.compile(
 # character never reads past it. Source: _CHAIN_SEED, _IN_GAP, _WS_GAP,
 # _LOOKALIKE_TOKEN above. Sure.
 _SEED_CUT = re.compile("[^" + re.escape(ZERO_WIDTH + SEPARATORS + _DIGIT_LOOKALIKES) + "]")
+# Every seed holds a real digit, and a digit is a _SEED_CUT character (T61, B74).
+_ASCII_DIGIT = re.compile("[0-9]")
 
 
 def _next_seed(letters: str, pos: int) -> re.Match[str] | None:
@@ -1174,12 +1229,19 @@ def _next_seed(letters: str, pos: int) -> re.Match[str] | None:
     SCAN_WINDOW characters, so no one regex call runs long (T38, A127): on 10 MB of
     "1 " the single search took 0.6 s. Each window ends just after a _SEED_CUT
     character; a seed found starting before it read exactly what it reads in the
-    whole text, and one starting at it is looked for again in the next window."""
+    whole text, and one starting at it is looked for again in the next window.
+
+    No cut past the window means no digit past it either (a digit is a cut
+    character), and every seed holds a digit. So when the window itself has no digit
+    there is no seed at all (T61, B74): 10 MB of "llll " has no cut and was one 1.4 s
+    search before. When it has one, what is left is searched at once, as before."""
     n = len(letters)
     while pos < n:
-        cut = _SEED_CUT.search(letters, min(pos + SCAN_WINDOW, n))
+        window_end = min(pos + SCAN_WINDOW, n)
+        cut = _SEED_CUT.search(letters, window_end)
         if cut is None:
-            # No place to cut: what is left is searched at once, as before T38
+            if _ASCII_DIGIT.search(letters, pos, window_end) is None:
+                return None
             return _CHAIN_SEED.search(letters, pos)
         seed = _CHAIN_SEED.search(letters, pos, cut.start() + 1)
         if seed is not None and seed.start() < cut.start():
@@ -1470,6 +1532,16 @@ _BASE64_RUN = re.compile(rf"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{{{BASE64_MIN_RUN
 # tab and line breaks"); the 10^6 estimate is ours, unverified.
 _NOT_TEXT = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
+# A blob right after "/" in a URL path ("https://x.com/<blob>"): "/" is a base64
+# character, so the run starts at "com/" and the blob is misaligned (T61, B73). When
+# the whole run is not base64 text, the part after each of its first
+# BASE64_SLASH_TRIES "/" is tried in turn, and the first that is base64 text is used.
+# A fixed number of tries keeps the work at most that many decodes per run, however
+# many "/" a long blob holds (1 in 64 base64 characters is "/").
+# Source: T61 card, B73 (the rule); 8, about the depth of a URL path, is our choice.
+# Unverified on real URLs.
+BASE64_SLASH_TRIES = 8
+
 
 def _base64_text(run: str) -> str | None:
     """The decoded text of a base64 run, or None when it is not base64 (a character of
@@ -1493,17 +1565,38 @@ def _base64_text(run: str) -> str | None:
     return decoded
 
 
+def _base64_part(run: str) -> tuple[int, str] | None:
+    """Where in the run its base64 text starts, and that text: the whole run, else
+    the part after one of its first BASE64_SLASH_TRIES "/" (see above), at least
+    BASE64_MIN_RUN characters long. None when no part is base64 text."""
+    decoded = _base64_text(run)
+    if decoded is not None:
+        return 0, decoded
+    slash = -1
+    for _ in range(BASE64_SLASH_TRIES):
+        slash = run.find("/", slash + 1)
+        if slash == -1 or len(run) - (slash + 1) < BASE64_MIN_RUN:
+            return None
+        decoded = _base64_text(run[slash + 1:])
+        if decoded is not None:
+            return slash + 1, decoded
+    return None
+
+
 def _base64_matches(text: str) -> list[Match]:
-    """Matches in the decoded text of each base64 run, each at the span of its run.
-    Each run is decoded once; the decoded text is not decoded again (A125: one level).
-    The decoded size is at most 3/4 of the text, which the proxy has already capped."""
+    """Matches in the decoded text of each base64 run, each at the span of its run
+    (from just after the "/" when only the part after one decodes, T61).
+    Each run is decoded at most 1 + BASE64_SLASH_TRIES times, and the decoded text is
+    not decoded again (A125: one level). The decoded size is at most 3/4 of the text,
+    which the proxy has already capped."""
     found = []
     for run in _BASE64_RUN.finditer(text):
-        decoded = _base64_text(run.group())
-        if decoded is None:
+        part = _base64_part(run.group())
+        if part is None:
             continue
+        skip, decoded = part
         for m in _tier1(_to_ascii(decoded)):
-            found.append(Match(m.category, m.value, run.start(), run.end()))
+            found.append(Match(m.category, m.value, run.start() + skip, run.end()))
     return found
 
 

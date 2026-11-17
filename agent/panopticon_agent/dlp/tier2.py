@@ -27,10 +27,15 @@ Fix round (A87, from the T18 review):
   Presidio returned nothing for a 1.2 M character text.
 - Results with impossible positions are dropped; partly overlapping results are both
   kept (as tier 1, A27); nested or identical spans keep the higher score.
+
+T61 (B58): a PERSON result that is a Greek label word (NOT_A_PERSON, e.g. "Τηλέφωνο")
+is dropped. Keeping the English model off mostly-Greek text (A87 (3)) did not stop it:
+the small Greek model can call such a word a person too.
 """
 
 import logging
 import re
+import unicodedata
 from typing import Any
 
 from . import Match
@@ -64,6 +69,27 @@ GREEK = re.compile("[Ͱ-Ͽἀ-῿]")
 # One letter, for the "mostly Greek" count (A87 (3)): any Unicode letter, so not a
 # digit, "_", space or punctuation ("[^\W\d_]" is the usual Python idiom; sure).
 LETTER = re.compile(r"[^\W\d_]")
+
+# Greek label words that a form or a signature puts before a value and that a small
+# model can call a PERSON (T61, B58). Written lowercase without accents, final sigma as
+# "σ", and compared with the result folded the same way (_fold_word), so "Τηλέφωνο",
+# "ΤΗΛΕΦΩΝΟ" and "τηλέφωνο" all match. A result is dropped only when it is exactly one
+# of these words, so a real name next to the word is still reported.
+# Source: "τηλεφωνο" seen as a PERSON in the T18 review (sure for that model version);
+# the other words are label words of the same kind, our choice; whether the model tags
+# them is unverified.
+NOT_A_PERSON = frozenset({
+    "τηλεφωνο", "τηλ", "κινητο", "διευθυνση", "ονομα", "επωνυμο",
+})
+
+
+def _fold_word(word: str) -> str:
+    """The word lowercase, without accents, final sigma as "σ", as NOT_A_PERSON is
+    written: NFD splits an accented letter into the letter and its marks (category
+    Mn), which are left out. Source: Python unicodedata docs. Sure."""
+    letters = unicodedata.normalize("NFD", word.strip().lower())
+    return "".join(c for c in letters if unicodedata.category(c) != "Mn").replace("ς", "σ")
+
 
 # Phone-number filter (A87 (1)). Presidio's phone recognizer (python-phonenumbers) also
 # accepts a bare run of digits, which in a JSON body is usually a timestamp or an ID
@@ -252,6 +278,11 @@ class Tier2:
                         if not (0 <= r.start < r.end <= len(chunk)):
                             continue
                         start, end = offset + r.start, offset + r.end
+                        # A Greek label word, not a name (T61, B58)
+                        if r.entity_type == "PERSON" and _fold_word(
+                            text[start:end]
+                        ) in NOT_A_PERSON:
+                            continue
                         # Checked on the full text, so a phone word just before the
                         # chunk boundary still counts
                         if r.entity_type == "PHONE_NUMBER" and not _looks_like_phone(
