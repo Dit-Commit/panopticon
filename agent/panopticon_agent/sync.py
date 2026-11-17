@@ -275,6 +275,12 @@ def _valid_policy(body: Any) -> bool:
     for tool, hosts in domains.items():
         if not isinstance(tool, str) or not _is_str_list(hosts) or len(hosts) == 0:
             return False
+    # T24 (A95): optional; missing or null = no list, else a list of strings. Its
+    # entries are only compared with names (mcp_scan._is_allowed), so their length
+    # (1-253 in the schema) is not checked here.
+    mcp_list = body.get("allowed_mcp_servers")
+    if mcp_list is not None and not _is_str_list(mcp_list):
+        return False
     return isinstance(body["coach_message"], str)
 
 
