@@ -1001,6 +1001,19 @@ Today (T39b, E134) the runner fetches the policy once after register; if that fa
 | `test_no_refetch_after_policy_read` | first policy GET succeeds | heartbeats don't refetch unless the heartbeat reports a new policy version (today's behaviour) |
 | `test_retry_logs_once_per_failure_streak` | three failing heartbeats | one warning, not three |
 
+## T56: busy hard-negative scenarios for an overnight batch (tooling; advisor approves rows, E76; Marios Tue 17 ~23:55 "go with the recs")
+Why (b23b-brain): every scripted benign tree that talks to a public :443 host is a single `curl`/`git`/`pip` leaf with no child execs, so Rule 1, lineage and the agent loop have no busy negatives; lineage alarms on unseen ai-no-agent scripts (LOSO 4 of 9), so we need more distinct ai-no-agent families. Branch `edr/T56-busy-scenarios` from main. Files: new scripts under `eval/edr/scenarios/ai-no-agent/` and `eval/edr/scenarios/benign/`, new `eval/edr/batches/night-wed.toml`, `edr/tests/test_scenarios_library.py` (tests only). No `sentinel_edr/` change.
+- **6 ai-no-agent scenarios** (`net: restricted`, fake AI endpoint from config, `user: dev`), **each its own new family** (so E144 hashes them into splits independently): a person's script asks the fake AI for text, and the script (not the model) decides every command; children are busy and spaced by think-like pauses >= 1 s: e.g. AI-assisted build (ask, then `make` + tests), test-data generator (ask per batch, run `python3 -m pytest` each time), log triage (ask, then `grep`/`awk`/`sort` loops), lint-fix helper (ask per file, run a local formatter fixture), translation batch (ask per file, run a converter fixture), release notes (ask, `git log`, `tar`, `sha256sum`). Seed varies the commands, counts and pauses.
+- **4 benign scenarios** (`net: open`, `user: dev`), each its own new family, real public :443 traffic and busy children with >= 2 gaps >= 1 s: pip install of a small sdist that builds (spawns a compiler), `npm install` with a postinstall script then `npm test`, `git clone` of a small public repo then `make` + `make test`, a CI-like loop (fetch with `curl`, run tests, sleep, repeat). Never name an AI domain.
+- `night-wed.toml`: every new scenario x 6 seeds, seeds 9601-10006 (disjoint from earlier batches), `user`/`net` as headers.
+| Test | Given | Expected |
+|---|---|---|
+| (existing) header, bash syntax, no AI domains in benign, endpoints from config, no absolute paths, hard negatives use the fake endpoint | the new scripts | pass unchanged |
+| `test_night_wed_batch_covers_every_new_scenario` | `night-wed.toml` | references exactly the 10 new scripts, 6 seeds each, seeds unique and disjoint from every other batch file |
+| `test_busy_scenarios_have_think_gaps` | each new script, `--plan-only` with 2 seeds | the plan has >= 2 pauses >= 1 s between child commands and >= 3 child commands |
+| `test_busy_scenarios_vary_by_seed` | each new script, `--plan-only`, seeds 1 and 2 | the two plans differ |
+| `test_new_scenarios_have_new_families` | headers of the new scripts | 10 distinct families, none equal to an existing family |
+
 ## T55: tune the agent-loop threshold h on the tune split (core; E146, E147; task and rows approved by Marios Tue 17 ~23:55: Q-a `real`, Q-b {2, 3, 4})
 Why: `config/agent_loop.toml` still has `h = 4` "judgement until T26 tunes it". The `b23b-brain` diagnosis: `agent_detected` today is exactly an agent-loop alarm; Copilot's burst-pause-burst rhythm peaks at S = 3.0 or 4.0 and the alarm needs S > 4. Branch `edr/T55-tune-h` from main. Files: new `edr/tools/tune_agent_loop.py`, new `edr/tests/test_tune_agent_loop.py`; `edr/config/agent_loop.toml` only through `--write-config` (the advisor commits the written value after Marios's OK). Nothing in `sentinel_edr/` changes.
 Interface:
