@@ -63,13 +63,16 @@ POLICY = json.loads(EXAMPLE_POLICY_PATH.read_text())
 
 
 class _FakePacServer:
-    """Minimal stand-in for ThreadingHTTPServer that only records shutdown()."""
+    """Minimal stand-in for ThreadingHTTPServer that records shutdown() and no-ops server_close()."""
 
     def __init__(self) -> None:
         self.shutdown_called = False
 
     def shutdown(self) -> None:
         self.shutdown_called = True
+
+    def server_close(self) -> None:
+        pass
 
 
 def test_default_data_dir_per_os(tmp_path: Path) -> None:

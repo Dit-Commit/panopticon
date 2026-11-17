@@ -8,6 +8,7 @@ under pytest's tmp_path, and a real EventQueue. Request bodies sent by Sync are
 validated against contract/schemas/ with jsonschema, and canned server answers
 come from contract/examples/.
 """
+import inspect
 import json
 import logging
 import sys
@@ -161,6 +162,10 @@ def make_sync(
     transport = transport or FakeTransport()
     outbox = outbox or EventQueue(tmp_path / "outbox.db", now=clock)
     state_path = tmp_path / "state.json"
+    # T36 (A123 / B25): existing tests drive scheduling via Clock; pass monotonic=clock once Sync accepts it.
+    extra: dict[str, Any] = {}
+    if "monotonic" in inspect.signature(Sync.__init__).parameters:
+        extra["monotonic"] = clock
     sync = Sync(
         server_url=SERVER_URL_DEFAULT,
         state_path=state_path,
@@ -169,6 +174,7 @@ def make_sync(
         now=clock,
         identity=identity,
         health=health,
+        **extra,
     )
     return sync, transport, clock, outbox, state_path
 
