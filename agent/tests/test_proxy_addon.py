@@ -11,23 +11,41 @@ All test values are published examples or made up.
 import asyncio
 import bz2
 import copy
+import email.policy
 import gzip
 import inspect
 import json
 import logging
 import os
+import ssl
 import sys
 import threading
 import time
 import tracemalloc
 import zlib
 from collections.abc import Callable
+from email.parser import BytesParser
 from pathlib import Path
 
 import brotli
+import mitmproxy.ctx as mitmproxy_ctx
 import pytest
+from mitmproxy.addons.next_layer import NextLayer
+from mitmproxy.master import Master
+from mitmproxy.net import encoding as mitmproxy_encoding
 from mitmproxy.options import Options
+from mitmproxy.proxy import commands, events, layer
 from mitmproxy.proxy.context import Context
+from mitmproxy.proxy.layers.http import HTTPMode, HttpLayer
+from mitmproxy.proxy.layers.modes import HttpProxy
+from mitmproxy.proxy.layers.tcp import TCPLayer
+from mitmproxy.proxy.layers.tls import (
+    ClientTLSLayer,
+    ServerTLSLayer,
+    TlsClienthelloHook,
+    TlsStartClientHook,
+    TlsStartServerHook,
+)
 from mitmproxy.test import tflow, tutils
 from mitmproxy.tls import TlsData
 
@@ -52,6 +70,7 @@ from panopticon_agent.proxy_addon import (  # noqa: E402
     MAX_SCAN_BYTES,
     PanopticonAddon,
     ScanFailed,
+    allow_patterns,
     first_content_type,
     read_body,
     tool_for_host,
@@ -2746,3 +2765,724 @@ def test_tls_failed_client_other_host_ignored(tmp_path: Path):
     addon.tls_failed_client(tls_failed_data("example.org"))
 
     assert outbox.pending_count() == 0
+
+
+# --- T47 ---
+
+
+def test_block_json_error_shape(tmp_path: Path):
+    # T47: a blocked JSON request returns 403 with JSON {"error": {"message": <coach_message>, "type": "panopticon_blocked"}}.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="block")
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    ct = flow.response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    assert ct == "application/json"
+    body = json.loads(flow.response.text)
+    assert isinstance(body.get("error"), dict)
+    assert body["error"].get("message") == policy["coach_message"]
+    assert body["error"].get("type") == "panopticon_blocked"
+
+
+def test_block_plain_when_not_json(tmp_path: Path):
+    # T47: a blocked non-JSON (form) request returns 403 with a plain text body instead of JSON.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="block")
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body="prompt=4111+1111+1111+1111",
+        content_type="application/x-www-form-urlencoded",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    ct = flow.response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    assert ct == "text/plain"
+    assert flow.response.text
+    assert not flow.response.text.lstrip().startswith("{")
+
+
+def test_retry_within_minute_one_event(tmp_path: Path):
+    # T47: blocking the same prompt twice on the same tool within 60 s (at 0 s and 30 s) emits one event.
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+
+    for t in (0.0, 30.0):
+        clock.t = t
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+            content_type="application/json",
+        )
+        run_request(addon, flow)
+        assert flow.response is not None
+        assert flow.response.status_code == 403
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+
+
+def test_retry_after_minute_new_event(tmp_path: Path):
+    # T47: blocking the same prompt again after 60 s (at 61 s) emits a second event.
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+
+    for t in (0.0, 61.0):
+        clock.t = t
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+            content_type="application/json",
+        )
+        run_request(addon, flow)
+        assert flow.response is not None
+        assert flow.response.status_code == 403
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 2
+    assert all(ev["event_type"] == "dlp_match" and ev["action_taken"] == "blocked" for ev in events)
+
+
+# --- T60 ---
+
+
+def test_ext_header_removed_on_get(tmp_path: Path):
+    # T60 / B72: X-Panopticon-Ext on a GET request is stripped before going upstream.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        method="GET",
+        path="/",
+        body="",
+        content_type="",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert outbox.pending_count() == 0
+
+
+def test_redact_text_uses_first_content_type(tmp_path: Path):
+    # T60 / B71: redacting a non-JSON body with two Content-Type headers encodes with the first header's charset and does not 403.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", fail_mode="closed")
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    raw_text = f"Καλημέρα € {CARD_RAW}"
+    flow = tflow.tflow(
+        req=tutils.treq(
+            method=b"POST",
+            host="claude.ai",
+            port=443,
+            path=b"/v1/chat",
+            headers=[
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"content-type", b"text/plain; charset=gzip"),
+            ],
+            content=raw_text.encode("utf-8"),
+        )
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.raw_content is not None
+    assert flow.request.raw_content.decode("utf-8") == "Καλημέρα € [REDACTED:credit_card]"
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+
+
+def test_redacted_body_encoded_by_us(tmp_path: Path, monkeypatch):
+    # T60 / B67: redacting a gzip body sets raw_content directly as valid gzip without using mitmproxy's encode cache.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    plain = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=gzip.compress(plain),
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+
+    sentinel_cache = mitmproxy_encoding.CachedDecode(b"sentinel", "gzip", "strict", b"sentinel")
+    monkeypatch.setattr(mitmproxy_encoding, "_cache", sentinel_cache)
+    real_encode = mitmproxy_encoding.encode
+    encode_calls: list[str] = []
+
+    def recording_encode(decoded, encoding_name, *args, **kwargs):
+        encode_calls.append(encoding_name)
+        return real_encode(decoded, encoding_name, *args, **kwargs)
+
+    monkeypatch.setattr(mitmproxy_encoding, "encode", recording_encode)
+    run_request(addon, flow)
+
+    assert encode_calls == []
+    assert mitmproxy_encoding._cache is sentinel_cache
+    assert flow.response is None
+    assert flow.request.headers.get("content-encoding") == "gzip"
+    assert flow.request.raw_content is not None
+    decompressed = gzip.decompress(flow.request.raw_content).decode("utf-8")
+    assert "4111" not in decompressed
+    assert "[REDACTED:credit_card]" in json.loads(decompressed)["prompt"]
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+
+
+def test_sni_only_ai_host_not_decrypted(tmp_path: Path):
+    # T60 / B61: a CONNECT tunnel to a non-AI host whose TLS ClientHello carries an AI SNI is passed through, not decrypted.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy()
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    ssl_ctx = ssl.create_default_context()
+    bio_in, bio_out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    ssl_obj = ssl_ctx.wrap_bio(bio_in, bio_out, server_hostname="chatgpt.com")
+    try:
+        ssl_obj.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    client_hello_bytes = bio_out.read()
+
+    _missing = object()
+    prev_master = getattr(mitmproxy_ctx, "master", _missing)
+    prev_options = getattr(mitmproxy_ctx, "options", _missing)
+
+    async def run_next_layer() -> None:
+        opts = Options()
+        master = Master(opts)
+        master.addons.add(NextLayer())
+        master.addons.add(addon)
+        opts.update(allow_hosts=allow_patterns(policy))
+
+        client = tflow.tclient_conn()
+        client.tls = False
+        pctx = Context(client, opts)
+        pctx.server.address = ("example.org", 443)
+        pctx.layers = [HttpProxy(pctx), HttpLayer(pctx, HTTPMode.regular)]
+
+        nl = layer.NextLayer(pctx)
+        list(nl.handle_event(events.Start()))
+        for cmd in nl.handle_event(events.DataReceived(client, client_hello_bytes)):
+            if isinstance(cmd, commands.StartHook):
+                await master.addons.trigger_event(cmd)
+
+        if isinstance(nl.layer, TCPLayer) and nl.layer.flow is None:
+            return
+
+        assert isinstance(nl.layer, ServerTLSLayer)
+        client_tls = nl.layer.child_layer
+        assert isinstance(client_tls, ClientTLSLayer)
+
+        ignored = False
+        tls_started = False
+        for ev in (events.Start(), events.DataReceived(client, client_hello_bytes)):
+            for cmd in nl.layer.handle_event(ev):
+                if isinstance(cmd, commands.StartHook):
+                    await master.addons.trigger_event(cmd)
+                if isinstance(cmd, TlsClienthelloHook):
+                    ignored = cmd.data.ignore_connection
+                if isinstance(cmd, (TlsStartClientHook, TlsStartServerHook)):
+                    tls_started = True
+
+        assert ignored
+        assert not tls_started
+        assert isinstance(client_tls.child_layer, TCPLayer)
+        assert client_tls.child_layer.flow is None
+
+    try:
+        asyncio.run(run_next_layer())
+    finally:
+        addon.done()
+        if prev_master is _missing:
+            if hasattr(mitmproxy_ctx, "master"):
+                delattr(mitmproxy_ctx, "master")
+        else:
+            mitmproxy_ctx.master = prev_master
+        if prev_options is _missing:
+            if hasattr(mitmproxy_ctx, "options"):
+                delattr(mitmproxy_ctx, "options")
+        else:
+            mitmproxy_ctx.options = prev_options
+
+
+def test_no_duplicate_mask_entries(tmp_path: Path, monkeypatch):
+    # T60 / B68: a non-policy match found in the first pass is passed only once in also_mask after redaction.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", dlp_categories=["credit_card"])
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    real_dlp_match_event = proxy_addon.dlp_match_event
+    also_masks: list[list[Match]] = []
+
+    def recording_dlp_match_event(*args, **kwargs):
+        also_mask = kwargs.get("also_mask")
+        if also_mask is None and len(args) >= 9:
+            also_mask = args[8]
+        also_masks.append(list(also_mask or []))
+        return real_dlp_match_event(*args, **kwargs)
+
+    monkeypatch.setattr(proxy_addon, "dlp_match_event", recording_dlp_match_event)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"Email {EMAIL} about card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    parsed = json.loads(flow.request.content.decode("utf-8"))
+    assert "[REDACTED:credit_card]" in parsed["prompt"]
+    assert EMAIL in parsed["prompt"]
+    assert len(also_masks) == 1
+    assert len(also_masks[0]) == 1
+    assert also_masks[0][0].category == "email"
+    ev_list = drain_events(outbox, clock)
+    assert len(ev_list) == 1
+    assert EMAIL not in ev_list[0]["redacted_snippet"]
+
+
+# --- T46 ---
+
+
+def _multipart_body(
+    boundary: str,
+    parts: list[tuple[str, str | None, str | None, bytes]],
+) -> bytes:
+    """Build a multipart/form-data body from (name, filename, content_type, data) parts."""
+    chunks: list[bytes] = []
+    b = boundary.encode("ascii")
+    for name, filename, part_ct, data in parts:
+        chunks.append(b"--" + b + b"\r\n")
+        disp = f'Content-Disposition: form-data; name="{name}"'
+        if filename is not None:
+            disp += f'; filename="{filename}"'
+        chunks.append(disp.encode("utf-8") + b"\r\n")
+        if part_ct is not None:
+            chunks.append(f"Content-Type: {part_ct}\r\n".encode("latin-1"))
+        chunks.append(b"\r\n")
+        chunks.append(data)
+        chunks.append(b"\r\n")
+    chunks.append(b"--" + b + b"--\r\n")
+    return b"".join(chunks)
+
+
+def _make_flate_pdf(text: str) -> bytes:
+    """Build a minimal 1-page PDF with a zlib-compressed text stream (no plain ASCII in raw bytes)."""
+    stream = zlib.compress(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1"))
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        (
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
+        ),
+        (
+            b"4 0 obj\n<< /Length "
+            + str(len(stream)).encode("ascii")
+            + b" /Filter /FlateDecode >>\nstream\n"
+            + stream
+            + b"\nendstream\nendobj\n"
+        ),
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "ascii"
+        )
+    )
+    return bytes(buf)
+
+
+def test_multipart_txt_file_with_card_blocked(tmp_path: Path):
+    # T46: a .txt upload with a card in block mode returns 403 and queues an upload event with the card count.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+
+    boundary = "----panopticonUpload1"
+    file_bytes = f"notes: card {CARD_RAW}\n".encode("utf-8")
+    body = _multipart_body(boundary, [("file", "notes.txt", "text/plain", file_bytes)])
+    flow = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    upload_events = [ev for ev in events if ev["event_type"] == "upload"]
+    assert len(upload_events) == 1
+    ev = upload_events[0]
+    assert ev["action_taken"] == "blocked"
+    assert ev["ai_tool"] == "ChatGPT"
+    assert ev["domain"] == "chatgpt.com"
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert ev["upload"]["file_name"] == "notes.txt"
+    assert ev["upload"]["size_bytes"] == len(file_bytes)
+    assert CARD_RAW not in json.dumps(ev)
+    assert CARD_DIGITS not in json.dumps(ev)
+
+
+def test_multipart_pdf_scanned(tmp_path: Path):
+    # T46: a PDF upload with a text layer has its text extracted and scanned for policy matches.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="warn")), outbox=outbox, now=clock)
+
+    boundary = "----panopticonUpload2"
+    pdf_bytes = _make_flate_pdf(f"my card is {CARD_RAW}")
+    assert b"4111" not in pdf_bytes
+    body = _multipart_body(boundary, [("file", "report.pdf", "application/pdf", pdf_bytes)])
+    flow = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    upload_events = [ev for ev in events if ev["event_type"] == "upload"]
+    assert len(upload_events) == 1
+    ev = upload_events[0]
+    assert ev["action_taken"] == "warned"
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert ev["upload"]["file_name"] == "report.pdf"
+    assert ev["upload"]["size_bytes"] == len(pdf_bytes)
+
+
+def test_multipart_txt_file_redacted(tmp_path: Path):
+    # T46: in redact mode, a .txt file part is masked in place while keeping the multipart boundary.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    boundary = "----panopticonUpload3"
+    file_bytes = f"card {CARD_RAW}\n".encode("utf-8")
+    body = _multipart_body(
+        boundary,
+        [
+            ("prompt", None, None, b"please review"),
+            ("file", "notes.txt", "text/plain", file_bytes),
+        ],
+    )
+    flow = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.raw_content is not None
+    ct = first_content_type(flow.request)
+    assert boundary in ct
+    assert f"--{boundary}".encode("ascii") in flow.request.raw_content
+    assert b"4111" not in flow.request.raw_content
+
+    msg = BytesParser(policy=email.policy.default).parsebytes(
+        b"Content-Type: " + ct.encode("latin-1") + b"\r\n\r\n" + flow.request.raw_content
+    )
+    assert msg.is_multipart()
+    file_parts = [p for p in msg.iter_parts() if p.get_filename() == "notes.txt"]
+    assert len(file_parts) == 1
+    payload = file_parts[0].get_payload(decode=True)
+    assert payload is not None
+    assert b"[REDACTED:credit_card]" in payload
+    assert b"4111" not in payload
+
+
+def test_multipart_pdf_redact_blocks(tmp_path: Path):
+    # T46: in redact mode, a PDF upload containing a policy match cannot be redacted in v1 and is blocked.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    boundary = "----panopticonUpload4"
+    pdf_bytes = _make_flate_pdf(f"my card is {CARD_RAW}")
+    assert b"4111" not in pdf_bytes
+    body = _multipart_body(boundary, [("file", "secret.pdf", "application/pdf", pdf_bytes)])
+    flow = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    upload_events = [ev for ev in events if ev["event_type"] == "upload"]
+    assert len(upload_events) == 1
+    assert upload_events[0]["action_taken"] == "blocked"
+    assert upload_events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_multipart_unreadable_file_fail_mode(tmp_path: Path):
+    # T46: an unreadable uploaded file (broken PDF) follows fail_mode: closed returns 403, open allows through.
+    boundary = "----panopticonUpload5"
+    broken_pdf = b"%PDF-1.4\nnot a valid pdf stream"
+    body = _multipart_body(boundary, [("file", "broken.pdf", "application/pdf", broken_pdf)])
+
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="warn", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon_closed, flow_closed)
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    drain_events(outbox_closed, clock_closed)
+
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="warn", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon_open, flow_open)
+
+    assert flow_open.response is None
+    drain_events(outbox_open, clock_open)
+
+
+def test_upload_event_validates(tmp_path: Path):
+    # T46: upload events emitted for clean, blocked, warned, redacted, and unreadable uploads validate against the contract schema.
+    cases = [
+        ("monitor", "closed", "clean.txt", "text/plain", b"hello world", 1),
+        ("block", "closed", "card.txt", "text/plain", f"card {CARD_RAW}".encode("utf-8"), 1),
+        ("warn", "closed", "doc.pdf", "application/pdf", _make_flate_pdf(f"card {CARD_RAW}"), 1),
+        ("redact", "closed", "redact.txt", "text/plain", f"card {CARD_RAW}".encode("utf-8"), 0),
+        ("warn", "closed", "broken.pdf", "application/pdf", b"%PDF-1.4\nbroken", 0),
+    ]
+    for idx, (mode, fail_mode, fname, part_ct, data, min_uploads) in enumerate(cases):
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"outbox-{idx}.db", now=clock)
+        addon = PanopticonAddon(
+            sync=FakeSync(policy=make_policy(mode=mode, fail_mode=fail_mode)),
+            outbox=outbox,
+            now=clock,
+        )
+        boundary = f"----panopticonVal{idx}"
+        body = _multipart_body(boundary, [("file", fname, part_ct, data)])
+        flow = request_flow(
+            "chatgpt.com",
+            body=body,
+            content_type=f"multipart/form-data; boundary={boundary}",
+        )
+        run_request(addon, flow)
+
+        events = drain_events(outbox, clock)
+        assert len(events) >= 1
+        for ev in events:
+            assert list(EVENT_VALIDATOR.iter_errors(ev)) == []
+        upload_events = [ev for ev in events if ev["event_type"] == "upload"]
+        assert len(upload_events) >= min_uploads
+
+
+# --- T46 fix round ---
+
+
+def test_nested_multipart_mixed_scanned(tmp_path: Path):
+    # T46 fix round: a nested multipart/mixed part holding a .txt file with a card is scanned and blocked (403).
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+
+    outer = "----panopticonOuter"
+    inner = "----panopticonInner"
+    inner_body = (
+        f"--{inner}\r\n"
+        'Content-Disposition: attachment; filename="nested.txt"\r\n'
+        "Content-Type: text/plain\r\n"
+        "\r\n"
+        f"my card is {CARD_RAW}\r\n"
+        f"--{inner}--\r\n"
+    ).encode("utf-8")
+    body = _multipart_body(outer, [("files", None, f"multipart/mixed; boundary={inner}", inner_body)])
+    flow = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={outer}",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    upload_events = [ev for ev in events if ev["event_type"] == "upload"]
+    assert len(upload_events) == 1
+    ev = upload_events[0]
+    assert ev["action_taken"] == "blocked"
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert ev["upload"]["file_name"] == "nested.txt"
+    assert CARD_RAW not in json.dumps(ev)
+    assert CARD_DIGITS not in json.dumps(ev)
+
+
+def test_multipart_part_cap_fails_scan(tmp_path: Path):
+    # T46 fix round: a multipart body with more parts than MAX_MULTIPART_PARTS fails scan; fail_mode decides.
+    from panopticon_agent.extract.body import MAX_MULTIPART_PARTS
+
+    boundary = "b"
+    parts: list[tuple[str, str | None, str | None, bytes]] = [
+        ("p", None, None, b"x") for _ in range(MAX_MULTIPART_PARTS + 1)
+    ]
+    body = _multipart_body(boundary, parts)
+
+    # fail_mode="closed" -> 403 + ai_access blocked
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="warn", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon_closed, flow_closed)
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    # fail_mode="open" -> passes + ai_access logged
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="warn", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon_open, flow_open)
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_many_tiny_parts_fast(tmp_path: Path, monkeypatch):
+    # T46 fix round: a 10 MB multipart just under MAX_MULTIPART_PARTS is parsed once and stays within the T38 2 s budget (* slowdown).
+    from panopticon_agent.extract.body import MAX_MULTIPART_PARTS
+
+    boundary = "----panopticonFast"
+    n = max(1, MAX_MULTIPART_PARTS - 1)
+    overhead_per_part = 120
+    target_payload = max(n, 9_500_000 - n * overhead_per_part)
+    per_part = max(1, target_payload // n)
+    parts: list[tuple[str, str | None, str | None, bytes]] = [
+        ("f", None, None, b"a" * per_part) for _ in range(n - 1)
+    ]
+    parts.append(("file", "p.txt", "text/plain", b"a" * per_part))
+    body = _multipart_body(boundary, parts)
+    assert len(body) < MAX_SCAN_BYTES
+
+    parse_calls = 0
+    orig_parsebytes = BytesParser.parsebytes
+
+    def counting_parsebytes(self, text, headersonly=False):
+        nonlocal parse_calls
+        parse_calls += 1
+        return orig_parsebytes(self, text, headersonly=headersonly)
+
+    monkeypatch.setattr(BytesParser, "parsebytes", counting_parsebytes)
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox,
+        now=clock,
+    )
+    flow = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    started = time.perf_counter()
+    run_request(addon, flow)
+    elapsed = time.perf_counter() - started
+
+    assert flow.response is None
+    assert parse_calls == 1
+    slowdown = float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
+    assert elapsed < 2.0 * slowdown
+

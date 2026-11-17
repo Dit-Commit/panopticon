@@ -1419,3 +1419,199 @@ def test_long_digit_run_is_fast():
         seconds = time.perf_counter() - started
         assert matches == []
         assert seconds < budget
+
+
+# --- T58 ---
+
+_T58_RANDOM_TOKEN = "Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA8eN2uX4z"
+
+
+def test_random_secret_after_key_word():
+    # T58 (B7): a 40-char high-entropy token within 20 chars after a key word matches as api_key
+    text = f'api_key = "{_T58_RANDOM_TOKEN}"'
+    matches = scan(text)
+    start = text.index(_T58_RANDOM_TOKEN)
+    assert matches == [Match("api_key", _T58_RANDOM_TOKEN, start, start + len(_T58_RANDOM_TOKEN))]
+
+
+def test_same_token_without_key_word():
+    # T58 (B7): the same 40-char high-entropy token alone (no key word nearby) produces no match
+    assert scan(_T58_RANDOM_TOKEN) == []
+
+
+def test_git_hash_and_uuid_ignored():
+    # T58 (B7): a 40-hex git SHA after a key word and a UUID (with or without a key word) are ignored
+    git_sha = "3f2c9a8b1d4e70f6c2a5b8d9e1f3047a6c8b9d2e"
+    uuid_val = "7e3c91a4-5b8d-4f20-9a6e-0d1c8b3f4275"
+    assert scan(f"secret {git_sha}") == []
+    assert scan(uuid_val) == []
+    assert scan(f"secret {uuid_val}") == []
+
+
+def test_low_entropy_token_ignored():
+    # T58 (B7): a 40-char low-entropy token after a key word is ignored
+    assert scan("token " + "a" * 40) == []
+
+
+# --- T58 fix round ---
+
+
+def test_entropy_key_needs_a_digit():
+    # T58 fix round: a long camelCase identifier after a key word has no digits, so it is not an api_key
+    text = 'const key=getConfigurationPropertyFromRemoteServerEndpointWithFallback("default");'
+    assert scan(text) == []
+
+
+def test_entropy_key_skips_url_paths():
+    # T58 fix round: URL paths after a key word are not treated as entropy api_keys
+    assert scan(
+        'key = "https://example.com/api/v2/organizations/acme-corp/repositories/panopticon-agent/pull-requests/12345"'
+    ) == []
+    assert scan(
+        "token: /oauth2/authorize/v2/callback/organizations/acme-corp/integrations/github-enterprise"
+    ) == []
+
+
+def test_api_key_inside_api_key_counted_once():
+    # T58 fix round: an entropy api_key wholly inside a longer known api_key is dropped, not counted twice
+    raw = "sk-proj-Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA\u200b8eN2uX4z123"
+    text = f'api_key = "{raw}"'
+    matches = scan(text)
+    start = text.index(raw)
+    assert matches == [Match("api_key", raw.replace("\u200b", ""), start, start + len(raw))]
+
+
+# --- T61 ---
+
+
+def test_hyphen_glued_word_not_lookalike():
+    # T61 (B73): an ordinary word glued to a number by a hyphen does not convert its look-alike letters into digits
+    for text in ("30-210-840-0874-or", "ΑΦΜ 00000005-or"):
+        assert scan(text) == []
+
+
+def test_lookalike_group_before_punctuation():
+    # T61 (B73): trailing sentence punctuation after a 4-look-alike group still lets it convert to a credit_card
+    text = "4lll llll llll llll."
+    matches = scan(text)
+    assert matches == [Match("credit_card", CARD_DIGITS, 0, 19)]
+    assert text[matches[0].start:matches[0].end] == "4lll llll llll llll"
+
+
+def test_base64_after_url_slash():
+    # T61 (B73): a base64 sentence right after "/" in a URL path is still decoded and found
+    blob = base64.b64encode(b"Charge card 4111 1111 1111 1111 now").decode("ascii")
+    text = f"https://x.com/{blob}"
+    matches = scan(text)
+    assert matches == [Match("credit_card", CARD_DIGITS, len("https://x.com/"), len(text))]
+
+
+def test_lookalike_only_body_fast(monkeypatch: pytest.MonkeyPatch):
+    # T61 (B74): 10 MB of "llll " scans with no single regex call exceeding 250 ms (T38 budget, A127; Evgenii, Wed 18 Nov) (* slowdown)
+    import panopticon_agent.dlp as dlp_mod
+
+    max_call = 0.0
+
+    def _record(duration: float) -> None:
+        nonlocal max_call
+        if duration > max_call:
+            max_call = duration
+
+    class _TimedIter:
+        def __init__(self, it):
+            self._it = it
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            started = time.perf_counter()
+            try:
+                return next(self._it)
+            finally:
+                _record(time.perf_counter() - started)
+
+    class _TimedPattern:
+        def __init__(self, pat: re.Pattern[str]) -> None:
+            self._pat = pat
+
+        def __getattr__(self, name: str):
+            return getattr(self._pat, name)
+
+        def finditer(self, *args, **kwargs):
+            started = time.perf_counter()
+            it = self._pat.finditer(*args, **kwargs)
+            _record(time.perf_counter() - started)
+            return _TimedIter(it)
+
+        def search(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.search(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def match(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.match(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def fullmatch(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.fullmatch(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def findall(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.findall(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def split(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.split(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def sub(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.sub(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+        def subn(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return self._pat.subn(*args, **kwargs)
+            finally:
+                _record(time.perf_counter() - started)
+
+    for attr, val in list(vars(dlp_mod).items()):
+        if isinstance(val, re.Pattern):
+            monkeypatch.setattr(dlp_mod, attr, _TimedPattern(val))
+        elif isinstance(val, list) and val and all(isinstance(x, re.Pattern) for x in val):
+            monkeypatch.setattr(dlp_mod, attr, [_TimedPattern(x) for x in val])
+        elif hasattr(val, "pattern") and isinstance(val.pattern, re.Pattern):
+            for sub_attr in ("pattern", "long_group", "last_digits"):
+                sub_val = getattr(val, sub_attr, None)
+                if isinstance(sub_val, re.Pattern):
+                    monkeypatch.setattr(val, sub_attr, _TimedPattern(sub_val))
+
+    text = "llll " * 2_000_000
+    assert scan(text) == []
+    assert max_call <= 0.25 * _slowdown()
+
+
+def test_context_word_needs_word_end():
+    # T61 (B65): vat1 and α.φ.μ.foo are not whole context words, so a valid AFM after them does not match
+    for text in (f"vat1 {AFM}", f"α.φ.μ.foo {AFM}"):
+        assert scan(text) == []
+
+

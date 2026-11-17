@@ -21,7 +21,9 @@ and unpack to gigabytes (a "zip bomb"), and an XML file can define entities
 that expand to gigabytes ("billion laughs"), and a small PDF can keep pypdf
 busy for seconds (the T12 review timed a 78 KB PDF at 16 s). Every limit below
 is checked before the expensive step, and reads are capped as well. A file
-over MAX_FILE_BYTES is refused before sniff() even looks at it (A74).
+over MAX_FILE_BYTES is refused before sniff() even looks at it (A74), and
+sniff() refuses one itself when called directly (T64, B56). Text of any kind
+(plain, PDF, Office) longer than MAX_TEXT_CHARS is not scanned (T64, B56).
 
 Why it never raises: it runs inside the proxy on a live request. A broken file
 must cost one "not scanned" result, never the request. Content is never
@@ -98,7 +100,8 @@ PDF_RENDER_DPI = 200
 # is one byte per pixel, so about 25 MB of memory. The figure is A89's
 # choice, not a measured limit.
 MAX_RENDER_PIXELS = 25_000_000
-# Ours (A74): PDF text longer than this many characters is not scanned.
+# Ours (A74): text longer than this many characters is not scanned. PDF
+# since A74; plain text and Office files too since T64 (B56).
 # About 2 MB of text, far more than a normal document; a bound on memory and
 # on the DLP scan that follows, not a measured figure. Read at call time.
 MAX_TEXT_CHARS = 2_000_000
@@ -140,7 +143,14 @@ class _NotScanned(Exception):
 
 
 def sniff(data: bytes) -> str:
-    """The kind of file, from its first bytes only (never from its name)."""
+    """The kind of file, from its first bytes only (never from its name).
+
+    A file over MAX_FILE_BYTES is "unknown" (T64, B56): file_text() refuses it
+    first, but a direct caller would otherwise have it decoded whole as UTF-8 or
+    its zip directory parsed.
+    """
+    if len(data) > MAX_FILE_BYTES:
+        return "unknown"
     # File signatures: PDF 1.7 spec (ISO 32000) "%PDF-"; PNG spec; JPEG SOI
     # marker FF D8 FF; WebP is a RIFF container with "WEBP" at offset 8;
     # zip local file header "PK\x03\x04" (PKWARE APPNOTE). Sure.
@@ -204,11 +214,11 @@ def file_text(
             return FileText("", False, kind)
         kind = sniff(data)
         if kind == "text":
-            return FileText(data.decode("utf-8"), True, kind)
+            return _within_text_limit(data.decode("utf-8"), kind)
         if kind == "pdf":
             return _pdf(data, ocr or _tesseract)
         if kind in ("docx", "xlsx", "pptx"):
-            return FileText(_office(data, kind), True, kind)
+            return _within_text_limit(_office(data, kind), kind)
         if kind == "image":
             text = (ocr or _tesseract)(data)
             if text is None:
@@ -219,6 +229,16 @@ def file_text(
         # Kind and exception class only: an exception message can quote content.
         log.debug("file not scanned: kind=%s error=%s", kind, type(exc).__name__)
         return FileText("", False, kind)
+
+
+def _within_text_limit(text: str, kind: str) -> FileText:
+    """FileText of `text`, or _NotScanned past MAX_TEXT_CHARS (T64, B56; as PDFs, A74).
+
+    MAX_TEXT_CHARS is read here, at call time, so tests can change it.
+    """
+    if len(text) > MAX_TEXT_CHARS:
+        raise _NotScanned("text too long")
+    return FileText(text, True, kind)
 
 
 # --- PDF ---------------------------------------------------------------------

@@ -4,7 +4,8 @@ scan(text) is the entry point (T2a). For the number categories (card, IBAN, AFM,
 AMKA) a regex finds candidates and a checksum validator from validators.py confirms
 them (A6), so a random number that merely looks right is dropped. api_key and email
 (T2b) have no checksum: the regex alone decides, so their rules are strict (known key
-prefixes only, A18; a real-looking domain, A23). Each hit becomes a Match with the
+prefixes, A18; a real-looking domain, A23). A key with no known prefix counts only as a
+long random-looking token right after a word like "key" or "secret" (T58, B7). Each hit becomes a Match with the
 normalised value and the raw position (A13). When a hit lies wholly inside a longer
 one (a card inside a key, an AFM inside an IBAN), drop_overlaps() drops the inner one,
 so it is not counted twice (A27). Hits that only partly overlap are both kept, so both
@@ -21,8 +22,10 @@ switches to scan() (T6).
 import base64
 import binascii
 import bisect
+import math
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
@@ -536,6 +539,14 @@ _AMKA_WORDS = [r"α\.?μ\.?κ\.?α\.?", r"a\.?m\.?k\.?a\.?", "ssn", r"social\s+s
 # letter right after it. So SAFMODE and vatican do not count (A115), but "AFM:" and
 # "ΑΦΜ123456783" do. [^\W\d_] is "a letter of any script": a word character (\w)
 # that is not a digit and not "_".
+# Since T61 (B65) two more rules make the end of a context word whole:
+# - a word whose last dot is optional ("α.φ.μ.", "a.m.k.a.") may not be followed by a
+#   dot and a letter, so "α.φ.μ.foo" and "a.f.m.x" do not count as "α.φ.μ";
+# - a digit right after an AFM / AMKA word counts only when it is the first digit of
+#   the number itself ("ΑΦΜ123456783"), so "vat1 123456783" does not count. Checked in
+#   _has_context_word, which knows where the number starts; the key words (KEY_WORDS,
+#   T58) share _word_pattern and keep "key1" as a whole word.
+# Source: T61 card, B65. Sure (by project decision).
 _LETTER = r"[^\W\d_]"
 
 
@@ -543,8 +554,14 @@ def _word_pattern(words: list[str]) -> re.Pattern[str]:
     """One regex for a category's context words, each one a whole word."""
     alternatives = []
     for word in words:
-        # A stem has no right boundary: any ending is allowed
-        right = "" if word == "φορολογικ" else f"(?!{_LETTER})"
+        if word == "φορολογικ":
+            # A stem has no right boundary: any ending is allowed
+            right = ""
+        elif word.endswith(r"\.?"):
+            # Optional last dot: not followed by a dot and a letter either (B65)
+            right = rf"(?!\.?{_LETTER})"
+        else:
+            right = f"(?!{_LETTER})"
         alternatives.append(f"(?<!{_LETTER})(?:{word}){right}")
     return re.compile("|".join(alternatives))
 
@@ -625,8 +642,15 @@ def _has_context_word(text: str, start: int, end: int, words: re.Pattern[str]) -
         # never empty, so w.end() - 1 is its last character)
         word_start = origin[w.start()]
         word_end = origin[w.end() - 1] + 1
-        if first <= word_start and word_end <= last:
-            return True
+        if not (first <= word_start and word_end <= last):
+            continue
+        # A digit glued to the word's end must be the number's own first digit:
+        # "ΑΦΜ123456783" counts, "vat1 123456783" does not (T61, B65). isdecimal()
+        # is what \d (and so _LETTER's "not a digit") means.
+        if (w.end() < len(window) and window[w.end()].isdecimal()
+                and slice_start + origin[w.end()] != start):
+            continue
+        return True
     return False
 
 
@@ -738,7 +762,8 @@ def _key_body(char_class: str, count: str) -> str:
     return f"(?:{_ZW}*{char_class}){count}"
 
 
-# One regex per known prefix (A18: known prefixes only, no entropy rule).
+# One regex per known prefix (A18). Keys with no known prefix: the entropy rule
+# below (T58, B7).
 # Keys are case-sensitive, so no re.IGNORECASE.
 API_KEY_PATTERNS: list[re.Pattern[str]] = [
     # sk- (OpenAI; also sk-ant- Anthropic and sk-proj-): 20 or more of [A-Za-z0-9_-],
@@ -767,6 +792,10 @@ API_KEY_PATTERNS: list[re.Pattern[str]] = [
     # Source: a common secret-scanner rule. Unverified against Google docs.
     re.compile(_key_prefix("AIza") + _key_body("[A-Za-z0-9_-]", "{35}") + _KEY_AFTER),
 ]
+# The same prefixes as plain text, for events.redacted_snippet: a key whose value starts
+# with one of them may show its first 2 characters (A25); any other api_key (found by
+# the entropy rule, T58) shows none. Keep in step with API_KEY_PATTERNS.
+KNOWN_KEY_PREFIXES: tuple[str, ...] = ("sk-", "AKIA", "ghp_", "github_pat_", "xox", "AIza")
 
 # Email: local part, "@", one or more labels each followed by a dot, then a top-level
 # domain of 2 to 63 letters (A23, no IANA list).
@@ -822,7 +851,7 @@ def _is_email(text: str, local: str, domain: str, end: int) -> bool:
 
 
 def _api_key_matches(text: str) -> list[Match]:
-    """Keys with a known prefix (A18). The value is the key as written, with
+    """Keys with a known prefix (A18); keys without one are _entropy_key_matches (T58). The value is the key as written, with
     zero-width characters taken out (A125 row 4) and full-width letters already mapped
     to ASCII by scan() (A114); keys are case-sensitive, so nothing else changes."""
     found = []
@@ -838,6 +867,112 @@ def _api_key_matches(text: str) -> list[Match]:
             found.append(Match("api_key", value, m.start(), m.end()))
     return found
 
+
+
+# --- api_key without a known prefix: the entropy rule (T58, B7) ---
+#
+# A token of 32 or more key characters counts as an api_key when a key word ends at most
+# KEY_WORD_GAP characters before it and the token looks random: Shannon entropy above
+# 4.0 bits per character, or above 3.0 when it is hex only (hex has 16 symbols, so at most
+# 4.0 bits). Git commit hashes (40 or 64 hex) and UUIDs are never keys.
+# Source: T58 card row 1 (approved Tue 17 Nov). Thresholds unverified on real text (B7).
+# Fix round (T58 card, approved Tue 17 Nov): the token needs at least one digit (a long
+# name like "getConfigurationProperty..." is not a key), and a URL path is not a key
+# (_looks_like_url).
+
+# Key characters: letters, digits and "_", "-" (URL-safe base64), "+", "/" (base64).
+# "=" is left out on purpose: in "api_key=Zx8..." it would join the word and the token
+# into one run, and the word would no longer sit before the token. A base64 "=" pad is
+# then left outside the match. Our choice (T58 card names no character set). Unverified.
+_ENTROPY_KEY_CHARS = "A-Za-z0-9_+/-"
+MIN_ENTROPY_KEY_LENGTH = 32
+# The whole token: no key character right before or after it, so a key is taken whole.
+ENTROPY_KEY_CANDIDATE = re.compile(
+    rf"(?<![{_ENTROPY_KEY_CHARS}])[{_ENTROPY_KEY_CHARS}]{{{MIN_ENTROPY_KEY_LENGTH},}}"
+    rf"(?![{_ENTROPY_KEY_CHARS}])")
+
+# How far after the end of the key word the token may start ("api_key = \"" is 4).
+# Source: T58 card row 1 ("within 20 characters after"). Sure (by project decision).
+KEY_WORD_GAP = 20
+# The key words, folded like the AFM/AMKA words (_fold: lowercase, no accents), each a
+# whole word: no letter right before or after it. "_" and digits are not letters, so
+# "api_key", "SECRET_KEY" and "key1" count; "keyboard", "tokenizer", "monkey" do not.
+# Source: T58 card row 1. Sure (by project decision).
+_KEY_WORDS = ["key", "secret", "token", "password", "κλειδι"]
+KEY_WORDS = _word_pattern(_KEY_WORDS)
+# The longest key word, so the window read before a token always holds a whole word
+_LONGEST_KEY_WORD = max(len(w) for w in _KEY_WORDS)
+
+ENTROPY_BITS = 4.0
+ENTROPY_BITS_HEX = 3.0
+_HEX_ONLY = re.compile(r"[0-9A-Fa-f]+")
+# Git object ids: SHA-1 (40 hex) and SHA-256 (64 hex, git's newer object format).
+# Source: git docs, hash-function-transition. Sure.
+GIT_HASH_LENGTHS = (40, 64)
+# A UUID: 8-4-4-4-12 hex digits (RFC 9562). Sure.
+_UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+_DIGIT = re.compile(r"[0-9]")
+# A token with this many "/" or more is a path, not a key ("com/api/v2/orgs/...").
+# Our choice (T58 fix round: "several / segments"). Unverified: a random standard-base64
+# key also holds "/" (1 in 64 characters), so about 1 in 40 random 40-character keys has
+# 3 or more and is missed (Poisson estimate, not measured). Hex and URL-safe base64 keys
+# have no "/" at all.
+URL_MIN_SLASHES = 3
+
+
+def _shannon_entropy(token: str) -> float:
+    """Bits per character: -sum(p * log2 p) over how often each character occurs.
+    "aaaa" gives 0.0; 32 different characters give 5.0 (log2 32).
+    Source: Shannon (1948), the usual formula in secret scanners. Sure."""
+    counts = Counter(token)
+    n = len(token)
+    return -sum(c / n * math.log2(c / n) for c in counts.values())
+
+
+def _key_word_before(text: str, start: int) -> bool:
+    """True if a key word ends at most KEY_WORD_GAP characters before `start`.
+    Only a small window before the token is read and folded, never the whole text, so
+    scan() stays linear (as _has_context_word for AFM/AMKA, A115). One extra character
+    on the left lets the whole-word check see what sits just outside the window."""
+    low = max(0, start - KEY_WORD_GAP - _LONGEST_KEY_WORD - 1)
+    window, origin = _fold(text[low:start])
+    for w in KEY_WORDS.finditer(window):
+        word_end = low + origin[w.end() - 1] + 1
+        if start - word_end <= KEY_WORD_GAP and not (w.start() == 0 and low > 0):
+            return True
+    return False
+
+
+def _looks_like_url(text: str, start: int, token: str) -> bool:
+    """True for a URL or path, not a key (T58 fix round): the token starts at the "//"
+    of a "://" ("https://host...": "/" is a key character, so the token takes the "//"
+    and ":" sits just before it), or it has URL_MIN_SLASHES or more "/" (path segments,
+    e.g. "/oauth2/authorize/v2/..." or the "com/api/v2/..." left of a URL once "." has
+    split off the host). Our choice, kept simple. Unverified on real text."""
+    return (text[max(0, start - 1):start + 2] == "://"
+            or token.count("/") >= URL_MIN_SLASHES)
+
+
+def _entropy_key_matches(text: str) -> list[Match]:
+    """Tokens with no known prefix that look like keys (T58, B7). Checks, cheapest
+    first: a key word right before it, at least one digit, not a URL path, not a git
+    hash or UUID, then the entropy."""
+    found = []
+    for m in ENTROPY_KEY_CANDIDATE.finditer(text):
+        if not _key_word_before(text, m.start()):
+            continue
+        token = m.group()
+        if _DIGIT.search(token) is None or _looks_like_url(text, m.start(), token):
+            continue
+        hex_only = _HEX_ONLY.fullmatch(token) is not None
+        if hex_only and len(token) in GIT_HASH_LENGTHS:
+            continue
+        if _UUID.fullmatch(token):
+            continue
+        threshold = ENTROPY_BITS_HEX if hex_only else ENTROPY_BITS
+        if _shannon_entropy(token) > threshold:
+            found.append(Match("api_key", token, m.start(), m.end()))
+    return found
 
 def _email_matches(text: str) -> list[Match]:
     """Email addresses; value in lowercase (A24) so the same address typed twice gives
@@ -897,6 +1032,7 @@ def _tier1(text: str, raw: str | None = None) -> list[Match]:
         + _digit_matches(text, _AFM_SHAPE, afm_ok, "afm", AFM_WORDS, raw)
         + _digit_matches(text, _AMKA_SHAPE, amka_ok, "amka", AMKA_WORDS, raw)
         + _api_key_matches(text)
+        + _entropy_key_matches(text)
         + _email_matches(text)
     )
 
@@ -914,19 +1050,39 @@ def scan(text: str) -> list[Match]:
     2. a look-alike copy, same length (_lookalike_copy), only where it differs;
     3. a percent-decoded copy, when the text holds "%" and two hex digits
        (_percent_decoded); its matches are moved back to raw positions;
-    4. the decoded text of each base64 run (_base64_runs); its matches are reported
-       at the span of the whole run.
+    4. the decoded text of each base64 run (_base64_matches); its matches are
+       reported at the span of the whole run, or from just after a "/" when only
+       the part after it decodes (T61).
     Every Match keeps raw start/end in the text scan() was given (A114), so masking,
     the snippet and the hash need no change. A match found by two readings at the same
-    place is kept once (the raw pass's copy)."""
+    place is kept once (the raw pass's copy), and an api_key wholly inside another
+    api_key is dropped (T58 fix round, _without_nested_keys)."""
     text = _to_ascii(text)
     matches = _tier1(text)
     matches += _lookalike_matches(text)
     matches += _percent_matches(text)
     matches += _base64_matches(text)
-    matches = _without_repeats(matches)
+    matches = _without_nested_keys(_without_repeats(matches))
     kept = drop_overlaps(matches)
     return _add_back_inside_emails(matches, kept)
+
+
+def _without_nested_keys(matches: list[Match]) -> list[Match]:
+    """The matches without any api_key that lies wholly inside another api_key (T58 fix
+    round), so one key found by two rules counts once: e.g. a known "sk-proj-..." key
+    with a zero-width character inside, which the entropy rule also finds up to that
+    character. The longer key is kept. drop_overlaps still never drops an api_key that
+    lies inside another category (A27); this only compares api_key with api_key.
+    Same span is already removed by _without_repeats. One sort, one pass, as drop_overlaps."""
+    keys = sorted((m for m in matches if m.category == "api_key"),
+                  key=lambda m: (m.start, -(m.end - m.start)))
+    nested = set()
+    largest_end = -1
+    for m in keys:
+        if m.end <= largest_end:
+            nested.add(id(m))
+        largest_end = max(largest_end, m.end)
+    return [m for m in matches if id(m) not in nested]
 
 
 def _without_repeats(matches: list[Match]) -> list[Match]:
@@ -960,7 +1116,11 @@ def _without_repeats(matches: list[Match]) -> list[Match]:
 #      digit. So "GRl6 ΟllΟ ..." becomes "GR16 0110 ...", "4lll llll llll llll"
 #      becomes a card, "Model O3" -> "Model 03", while "Hello" stays (no digit), and
 #      "0874 or", "4111 lol" and "4111 | ok" stay (an ordinary word, a token of 1-3
-#      look-alikes, a lone "|"). After step a, Greek and Cyrillic O and Greek
+#      look-alikes, a lone "|"). Since T61 (B73) a run of look-alikes reached across a
+#      "-", "–" or "." must not be glued to another letter, so "0874-or" stays (the
+#      "or" is a word, not part of the number), while "GRl6" (no separator) still
+#      converts; and a 4+ look-alike token may end in punctuation ("llll."), only not
+#      in a letter or digit. After step a, Greek and Cyrillic O and Greek
 #      Iota are already Latin "O" / "I", so the card's list (O o Ο ο О о, l I Ι |) is
 #      covered by these five.
 # The raw pass still runs on the text as given, so a real IBAN with the letter "O"
@@ -1006,21 +1166,48 @@ _LOOKALIKE_DIGITS = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1", "|": 
 # "l" / "o", keeps the work in Python small on ordinary text, and no regex here can
 # retry from every letter of a long run (no quadratic time).
 _LOOKALIKE_CLASS = f"[{re.escape(_DIGIT_LOOKALIKES)}]"
-_IN_GAP = (f"{_ZW}*(?:[{re.escape(''.join(c for c in SEPARATORS if not c.isspace()))}]"
-           f"{_ZW}*){{0,2}}")
+_IN_SEP = f"[{re.escape(''.join(c for c in SEPARATORS if not c.isspace()))}]"
+_IN_GAP = f"{_ZW}*(?:{_IN_SEP}{_ZW}*){{0,2}}"
+# A gap inside a token with at least one separator ("-", "–", "."): what B73 calls a
+# word glued to a number by "-" or "." (T61)
+_IN_SEP_GAP = f"{_ZW}*(?:{_IN_SEP}{_ZW}*){{1,2}}"
 _WS_GAP = f"{_ZW}*[{re.escape(''.join(c for c in SEPARATORS if c.isspace()))}]{_ZW}*"
-_LOOKALIKE_TOKEN = rf"(?:{_ZW}*{_LOOKALIKE_CLASS}){{4,}}{_ZW}*(?!\S)"
+# A 4+ look-alike token ends where no letter or digit follows, even through zero-width
+# characters: whitespace, the end of the text or punctuation ("llll." at a sentence
+# end, T61, B73). Before T61 only whitespace or the end of the text.
+_LOOKALIKE_TOKEN = rf"(?:{_ZW}*{_LOOKALIKE_CLASS}){{4,}}{_ZW}*(?!{_ZW}*[^\W_])"
 _CHAIN_PIECE = f"[0-9{re.escape(_DIGIT_LOOKALIKES)}]"
-# "*+" is a possessive repeat (Python 3.11+): it never gives back what it took. Nothing
-# follows it in the pattern, so the result is the same as with "*", but re keeps no
-# backtracking state per character: about 4 times faster on a 1 MB chain (measured).
+# Not glued to a letter on the far side (T61, B73). The look-alikes are letters too,
+# so this is only checked after a possessive run, which has taken them all.
+_NO_LETTER_AFTER = f"(?!{_LETTER})"
+# "*+" and "++" are possessive repeats (Python 3.11+): they never give back what they
+# took. For the outer "*+" nothing follows it in the pattern, so the result is the
+# same as with "*", but re keeps no backtracking state per character: about 4 times
+# faster on a 1 MB chain (measured). The "++" before _NO_LETTER_AFTER makes the check
+# see the character after the whole run, never a look-alike inside it ("-or" fails as
+# a whole and is not cut to "-o").
+# A piece reached through a separator must not be glued to a letter (the second
+# alternative); a piece with no separator before it keeps the A132 rule ("GRl6").
 _CHAIN = re.compile(
-    rf"(?:{_IN_GAP}{_CHAIN_PIECE}+"
+    rf"(?:{_ZW}*{_CHAIN_PIECE}+"
+    rf"|{_IN_SEP_GAP}{_CHAIN_PIECE}++{_NO_LETTER_AFTER}"
     rf"|{_WS_GAP}{_LOOKALIKE_TOKEN}(?:{_WS_GAP}[0-9]{_CHAIN_PIECE}*)?)*+")
 # The last alternative takes a whole 4+ look-alike token, the gap and the digit after
 # it (group "token"), so its chain is read on from the end of that match.
+# The seeds: a look-alike right before a digit, a digit right before a look-alike or
+# a 4+ look-alike token, a 4+ look-alike token before a digit.
+# A look-alike seed is turned into a digit whatever _CHAIN reads around it, so across
+# a separator it must not be glued to a letter (T61, B73): the whole run of
+# look-alikes, starting after a non-letter ("(?<!...)"), then the gap and a digit. A
+# run of look-alikes holds no _SEED_CUT character, so the _SEED_CUT reasoning below
+# still holds. A digit seed converts nothing itself: _CHAIN decides what follows it,
+# so its lookahead stays as before T61 ("0874-or" gives a seed and a chain of digits
+# only). Checking the letter rule in the digit seed too made this search about 1.5
+# times slower on 10 MB of digits (measured), for no change in the result.
 _CHAIN_SEED = re.compile(
-    rf"{_LOOKALIKE_CLASS}(?={_IN_GAP}[0-9])|[0-9](?={_IN_GAP}{_LOOKALIKE_CLASS})"
+    rf"{_LOOKALIKE_CLASS}(?={_ZW}*[0-9])"
+    rf"|(?<!{_LETTER}){_LOOKALIKE_CLASS}++(?={_IN_SEP_GAP}[0-9])"
+    rf"|[0-9](?={_IN_GAP}{_LOOKALIKE_CLASS})"
     rf"|[0-9](?={_WS_GAP}{_LOOKALIKE_TOKEN})"
     rf"|(?P<token>(?<!\S){_LOOKALIKE_TOKEN}{_WS_GAP}[0-9])")
 
@@ -1033,6 +1220,8 @@ _CHAIN_SEED = re.compile(
 # character never reads past it. Source: _CHAIN_SEED, _IN_GAP, _WS_GAP,
 # _LOOKALIKE_TOKEN above. Sure.
 _SEED_CUT = re.compile("[^" + re.escape(ZERO_WIDTH + SEPARATORS + _DIGIT_LOOKALIKES) + "]")
+# Every seed holds a real digit, and a digit is a _SEED_CUT character (T61, B74).
+_ASCII_DIGIT = re.compile("[0-9]")
 
 
 def _next_seed(letters: str, pos: int) -> re.Match[str] | None:
@@ -1040,12 +1229,19 @@ def _next_seed(letters: str, pos: int) -> re.Match[str] | None:
     SCAN_WINDOW characters, so no one regex call runs long (T38, A127): on 10 MB of
     "1 " the single search took 0.6 s. Each window ends just after a _SEED_CUT
     character; a seed found starting before it read exactly what it reads in the
-    whole text, and one starting at it is looked for again in the next window."""
+    whole text, and one starting at it is looked for again in the next window.
+
+    No cut past the window means no digit past it either (a digit is a cut
+    character), and every seed holds a digit. So when the window itself has no digit
+    there is no seed at all (T61, B74): 10 MB of "llll " has no cut and was one 1.4 s
+    search before. When it has one, what is left is searched at once, as before."""
     n = len(letters)
     while pos < n:
-        cut = _SEED_CUT.search(letters, min(pos + SCAN_WINDOW, n))
+        window_end = min(pos + SCAN_WINDOW, n)
+        cut = _SEED_CUT.search(letters, window_end)
         if cut is None:
-            # No place to cut: what is left is searched at once, as before T38
+            if _ASCII_DIGIT.search(letters, pos, window_end) is None:
+                return None
             return _CHAIN_SEED.search(letters, pos)
         seed = _CHAIN_SEED.search(letters, pos, cut.start() + 1)
         if seed is not None and seed.start() < cut.start():
@@ -1336,6 +1532,16 @@ _BASE64_RUN = re.compile(rf"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{{{BASE64_MIN_RUN
 # tab and line breaks"); the 10^6 estimate is ours, unverified.
 _NOT_TEXT = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
+# A blob right after "/" in a URL path ("https://x.com/<blob>"): "/" is a base64
+# character, so the run starts at "com/" and the blob is misaligned (T61, B73). When
+# the whole run is not base64 text, the part after each of its first
+# BASE64_SLASH_TRIES "/" is tried in turn, and the first that is base64 text is used.
+# A fixed number of tries keeps the work at most that many decodes per run, however
+# many "/" a long blob holds (1 in 64 base64 characters is "/").
+# Source: T61 card, B73 (the rule); 8, about the depth of a URL path, is our choice.
+# Unverified on real URLs.
+BASE64_SLASH_TRIES = 8
+
 
 def _base64_text(run: str) -> str | None:
     """The decoded text of a base64 run, or None when it is not base64 (a character of
@@ -1359,17 +1565,38 @@ def _base64_text(run: str) -> str | None:
     return decoded
 
 
+def _base64_part(run: str) -> tuple[int, str] | None:
+    """Where in the run its base64 text starts, and that text: the whole run, else
+    the part after one of its first BASE64_SLASH_TRIES "/" (see above), at least
+    BASE64_MIN_RUN characters long. None when no part is base64 text."""
+    decoded = _base64_text(run)
+    if decoded is not None:
+        return 0, decoded
+    slash = -1
+    for _ in range(BASE64_SLASH_TRIES):
+        slash = run.find("/", slash + 1)
+        if slash == -1 or len(run) - (slash + 1) < BASE64_MIN_RUN:
+            return None
+        decoded = _base64_text(run[slash + 1:])
+        if decoded is not None:
+            return slash + 1, decoded
+    return None
+
+
 def _base64_matches(text: str) -> list[Match]:
-    """Matches in the decoded text of each base64 run, each at the span of its run.
-    Each run is decoded once; the decoded text is not decoded again (A125: one level).
-    The decoded size is at most 3/4 of the text, which the proxy has already capped."""
+    """Matches in the decoded text of each base64 run, each at the span of its run
+    (from just after the "/" when only the part after one decodes, T61).
+    Each run is decoded at most 1 + BASE64_SLASH_TRIES times, and the decoded text is
+    not decoded again (A125: one level). The decoded size is at most 3/4 of the text,
+    which the proxy has already capped."""
     found = []
     for run in _BASE64_RUN.finditer(text):
-        decoded = _base64_text(run.group())
-        if decoded is None:
+        part = _base64_part(run.group())
+        if part is None:
             continue
+        skip, decoded = part
         for m in _tier1(_to_ascii(decoded)):
-            found.append(Match(m.category, m.value, run.start(), run.end()))
+            found.append(Match(m.category, m.value, run.start() + skip, run.end()))
     return found
 
 

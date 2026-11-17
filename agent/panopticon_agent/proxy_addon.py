@@ -1,6 +1,6 @@
 """mitmproxy addon on 127.0.0.1:8899: the proxy pipeline (T6b, T7b).
 
-For every request to an AI tool: body text (extract.body) -> dlp.scan() ->
+For every request to an AI tool: body text and uploaded files (extract) -> dlp.scan() ->
 policy.decide() -> act (pass, warn, redact or 403) -> notify (tray, T8) ->
 event (events.py) -> outbox (SQLite queue).
 Only hosts in policy["ai_tool_domains"] are touched; everything else passes as it came.
@@ -57,6 +57,8 @@ Why it is built this way:
   tool). allow_patterns() turns the same policy list into mitmproxy's `allow_hosts`
   option, so mitmproxy itself passes any other CONNECT through as a plain tunnel,
   never opened. __main__.py sets the option and updates it when the policy changes.
+  mitmproxy also decrypts when only the TLS SNI names an AI domain (T60, B61), so
+  next_layer turns such a tunnel back into a plain one unless its real target is AI.
 
 - One bad request can't stall or exhaust the proxy (T33, A120; B63, B32). mitmproxy
   runs every connection on one asyncio loop, so a scan inside the hook (some built
@@ -73,8 +75,28 @@ Why it is built this way:
   tool, the policy's domain and the process name are used, never anything else of
   the handshake.
 
-Hooks used: client_connected, client_disconnected, http_connect, tls_failed_client,
-request, done. websocket_message (Q-3) is not used.
+- File uploads (T46): a multipart/form-data body is split with the stdlib email
+  parser (extract.body.split_body, once per scan; nested multipart parts are opened,
+  and more than MAX_MULTIPART_PARTS parts is a failed scan, so fail_mode decides):
+  its text fields are scanned like any prompt, and each file
+  part is read with extract.files.file_text (text, PDF, Office, images; within its
+  10 MB cap) and scanned on its own. Each file gives one upload event (name, size,
+  counts, masked snippet, hash; scanned false when it could not be read). The request
+  gets the most severe action of its prompt and its files. In redact mode a text
+  file is masked in place in the body, like the prompt; any other file with a match
+  blocks the request (architecture doc, v1: no redaction inside files). A file that
+  can't be read follows fail_mode. A refused request's events all say "blocked".
+
+- A 403 looks like the provider's own error (T47): a JSON request gets
+  {"error": {"message": ..., "type": "panopticon_blocked"}}, the shape OpenAI,
+  Anthropic and Google errors share, so the app shows the message instead of failing
+  to parse our body; any other request gets the message as plain text. A DLP block's
+  message is the policy's coach_message. Apps retry a refused prompt, so the same
+  content_hash blocked again on the same tool within BLOCK_REPEAT_EVERY gives no new
+  event: the server sees one event per prompt, not one per retry.
+
+Hooks used: client_connected, client_disconnected, http_connect, next_layer,
+tls_failed_client, request, done. websocket_message (Q-3) is not used.
 
 This module reads no file when it is imported (A109): the installed agent has only
 the package, not contract/examples, so an import-time read crashed
@@ -82,6 +104,7 @@ the package, not contract/examples, so an import-time read crashed
 """
 import asyncio
 import codecs
+import gzip
 import json
 import logging
 import re
@@ -90,12 +113,15 @@ import time
 import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import brotli
 from mitmproxy import http
 from mitmproxy.net.http.headers import infer_content_encoding
+from mitmproxy.proxy.layers.tcp import TCPLayer
+from mitmproxy.proxy.layers.tls import ClientTLSLayer, ServerTLSLayer
 
 # The same zstd module mitmproxy imports (net/encoding.py:15-18, venv source, mitmproxy
 # 12.3.1, read): installed with mitmproxy, no new dependency. brotli likewise
@@ -107,8 +133,10 @@ else:  # pragma: no cover
 
 from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.tier2 import Tier2
-from panopticon_agent.events import ai_access_event, dlp_match_event
-from panopticon_agent.extract.body import body_pieces
+from panopticon_agent.events import ai_access_event, content_hash, dlp_match_event
+# is_json_type lives in extract.body (T64, B35): one rule for the proxy and the extractor.
+from panopticon_agent.extract.body import TooManyParts, UploadPart, is_json_type, split_body
+from panopticon_agent.extract.files import file_text
 from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
@@ -122,6 +150,14 @@ MAX_SCAN_BYTES = 10 * 1024 * 1024
 
 # A43: at most one allowed-use ai_access event per tool every 5 minutes. Sure (decided).
 AI_ACCESS_EVERY = 300.0
+
+# T47 card row 2: the same content_hash blocked again by the same tool within this many
+# seconds is the app retrying: no new event. Counted from the last event queued for it,
+# like A43's cap. Sure (decided, card); the value is a choice, not measured.
+BLOCK_REPEAT_EVERY = 60.0
+
+# T47 card row 1: error.type in the JSON body of our 403. Sure (decided, card).
+BLOCK_ERROR_TYPE = "panopticon_blocked"
 
 # A45 / architecture doc ("Working with the agent"): the browser extension sets this
 # header when it has already scanned and reported the prompt. Header names in
@@ -144,6 +180,16 @@ BROWSER_PROCESSES = frozenset(name.lower() for name in (
 # A91: tier 2 runs on at most the last 8 KB (characters) of the extracted text in the
 # proxy; Presidio takes ~20 ms on 1 KB and ~2 s on 64 KB (T18 re-review). Sure (decided).
 PROXY_TIER2_TAIL = 8 * 1024
+
+# T46: the contract's limits on the upload object (agent-event.schema.json, upload:
+# file_name maxLength 255, mime_type maxLength 127). Sure.
+MAX_FILE_NAME = 255
+MAX_MIME_TYPE = 127
+
+# Severity of the request's actions, least to most: the request gets the most severe
+# action of its prompt and its files (T46). Same order as policy.decide's rules
+# (blocked first; MODE_TO_ACTION maps monitor/warn/redact/block in this order). Sure.
+ACTION_ORDER = ("logged", "warned", "redacted", "blocked")
 
 # A9: only these methods carry a prompt body. Sure (decided).
 SCANNED_METHODS = ("POST", "PUT", "PATCH")
@@ -282,12 +328,6 @@ def first_content_type(request: http.Request) -> str:
     return values[0] if values else ""
 
 
-def is_json_type(content_type: str) -> bool:
-    """application/json or any "+json" type (RFC 6839, 3.1). Same rule as extract.body."""
-    media_type = content_type.split(";", 1)[0].strip().lower()
-    return media_type == "application/json" or media_type.endswith("+json")
-
-
 # T33 (A120, B32): read_body undoes Content-Encoding itself, asking each decoder for at
 # most this many bytes per call and stopping once the total passes MAX_SCAN_BYTES. A
 # fixed small step keeps memory near the cap even when a decoder overshoots its limit:
@@ -424,6 +464,47 @@ def decompress_capped(raw: bytes, content_encoding: str) -> bytes:
     raise AssertionError(ce)  # not reached: every name in COMPRESSED returns above
 
 
+def compress(data: bytes, content_encoding: str) -> bytes:
+    """Apply Content-Encoding to a rewritten body ourselves (T60, B67).
+
+    mitmproxy's `.content = ...` compresses through net/encoding.encode, which keeps
+    one module-wide cache (`_cache`) and is not safe to call from our worker thread
+    while the loop thread uses it. So the redacted body is compressed here, with the
+    same settings mitmproxy uses (net/encoding.py:167-220, custom_encode; venv source,
+    mitmproxy 12.3.1, read): gzip level 1 with mtime 0, zlib (with header) level 1 for
+    both deflate and deflateraw, brotli quality 0, zstd level 1. Sure (source read).
+
+    content_encoding is read the same way as in decompress_capped. Only names
+    decompress_capped accepts reach here (the body was read with it first); anything
+    else raises ScanFailed.
+    """
+    ce = content_encoding.strip().lower()
+    if ce in NOT_COMPRESSED:
+        return data
+    if ce == "gzip":
+        return gzip.compress(data, compresslevel=1, mtime=0)
+    if ce in ("deflate", "deflateraw"):
+        return zlib.compress(data, 1)
+    if ce == "br":
+        return brotli.compress(data, quality=0)
+    if ce == "zstd":
+        return zstd.compress(data, level=1)
+    raise ScanFailed()
+
+
+def set_body(request: http.Request, data: bytes) -> None:
+    """Put a rewritten (uncompressed) body back on the request, compressed by us (B67).
+
+    Sets raw_content directly, so nothing of mitmproxy's encode path (or its cache)
+    runs, and updates Content-Length the way mitmproxy's set_content does
+    (http.py:378-383, venv source, mitmproxy 12.3.1, read): not when the request has
+    a Transfer-Encoding header. Sure (source read).
+    """
+    request.raw_content = compress(data, request.headers.get("content-encoding", ""))
+    if "transfer-encoding" not in request.headers:
+        request.headers["content-length"] = str(len(request.raw_content))
+
+
 def read_body(request: http.Request, content_type: str) -> str:
     """The request body as text. Raises ScanFailed when it is too big or can't be decoded.
 
@@ -547,20 +628,101 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
     return drop_overlaps(scan("\n".join(pieces)) + tier2_piece_matches(pieces, tier2))
 
 
-def refuse(flow: http.HTTPFlow, reason: str) -> None:
+def refuse(flow: http.HTTPFlow, message: str) -> None:
     """Answer the request ourselves with a 403, so it never reaches the AI server.
+
+    T47: shaped like the provider's own error, so the app shows `message`. When the
+    request was JSON (its first Content-Type, A50 (6)): {"error": {"message": message,
+    "type": "panopticon_blocked"}}. The OpenAI, Anthropic and Google APIs all answer
+    errors as a JSON object whose "error" holds a "message" (their public API error
+    docs; from memory, not re-checked here, so unverified in detail: Anthropic also
+    puts "type": "error" at the top level). Anything else (a form, a CONNECT with no
+    body) gets the message as text/plain.
 
     Setting flow.response in a request or http_connect hook makes mitmproxy answer
     the client without contacting the server (mitmproxy docs, "Event Hooks"; the
     T1 addon already blocked this way). Not re-checked against a live mitmdump in
     T6b (AGENTS.md: no long-running proxy); the tests only see flow.response set.
-    reason must never contain content from the body.
+    message must never contain content from the body. Never raises on a broken
+    request: _scan_failed's last line of defence calls it, so if the Content-Type
+    can't be read the answer is plain text.
     """
-    flow.response = http.Response.make(
-        403,
-        json.dumps({"error": f"Blocked by Panopticon: {reason}"}),
-        {"Content-Type": "application/json"},
-    )
+    try:
+        as_json = is_json_type(first_content_type(flow.request))
+    except Exception:  # noqa: BLE001 - see docstring; a 403 must still be set
+        as_json = False
+    if as_json:
+        flow.response = http.Response.make(
+            403,
+            json.dumps({"error": {"message": message, "type": BLOCK_ERROR_TYPE}}),
+            {"Content-Type": "application/json"},
+        )
+    else:
+        flow.response = http.Response.make(
+            403, message, {"Content-Type": "text/plain; charset=utf-8"},
+        )
+
+
+def coach_or(policy: dict, fallback: str) -> str:
+    """The policy's coach_message (T47), or fallback when it is missing or empty.
+
+    The schema requires coach_message as a string but allows "" (policy.schema.json);
+    an empty 403 would tell the employee nothing, so the reason is shown instead.
+    """
+    coach = policy.get("coach_message")
+    return coach if isinstance(coach, str) and coach.strip() else fallback
+
+
+@dataclass
+class _Upload:
+    """One uploaded file of a multipart request, as scanned (T46)."""
+    part: UploadPart
+    kind: str  # extract.files kind: "text", "pdf", "docx", ..., "unknown"
+    scanned: bool  # False: file_text could not read it; fail_mode decides
+    text: str  # the text read out of it ("" when not scanned)
+    matches: list[Match]  # the policy's categories (A46)
+    others: list[Match]  # other categories, masked in the snippet only (A50 (4))
+    action: str  # what this file alone would get
+
+
+def text_file_texts(uploads: list[UploadPart]) -> list[str]:
+    """The text of every upload that is a text file, in body order (T46).
+
+    These are the files redaction may mask in place (card row 2). _redact reads them
+    again from the rewritten body's uploads with this same function, so the order and
+    the choice of files match the first scan.
+    """
+    texts: list[str] = []
+    for part in uploads:
+        read = file_text(part.data, part.file_name)
+        if read.scanned and read.kind == "text":
+            texts.append(read.text)
+    return texts
+
+
+def upload_event(event: dict, part: UploadPart, scanned: bool) -> dict:
+    """An ai_access or dlp_match event from events.py turned into an upload event (T46).
+
+    Only event_type changes and the contract's upload object is added (file name,
+    size, the part's media type, scanned), so the DLP fields (counts, masked snippet,
+    keyed hash) are built by the same code as every other event. The name and the
+    media type are cut to the contract's maxLength. The caller never passes a
+    "redacted" event: the contract allows "redacted" on dlp_match only.
+    """
+    upload: dict[str, Any] = {
+        "file_name": part.file_name[:MAX_FILE_NAME],
+        "size_bytes": len(part.data),
+        "scanned": scanned,
+    }
+    if part.content_type:
+        upload["mime_type"] = part.content_type[:MAX_MIME_TYPE]
+    return {**event, "event_type": "upload", "upload": upload}
+
+
+def in_segment(matches: list[Match], start: int, length: int) -> list[Match]:
+    """The matches that start inside text[start:start + length], moved to offsets there."""
+    return [Match(m.category, m.value, m.start - start, m.end - start)
+            for m in matches if start <= m.start < start + length]
 
 
 class PanopticonAddon:
@@ -601,6 +763,9 @@ class PanopticonAddon:
         # a time, as before. The thread starts on the first request (concurrent.futures
         # starts workers on submit); done() shuts it down.
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="panopticon-scan")
+        # (tool, source, content_hash) -> when its last blocked event was queued (T47, T46).
+        # Only touched on the worker thread, so no lock.
+        self._last_block: dict[tuple[str, str, str], float] = {}
 
     # --- helpers ---
 
@@ -677,6 +842,28 @@ class PanopticonAddon:
             logger.info("[%s] %s %s -> logged", tool, what, domain)
             self._queue_access(policy, tool, domain, "logged", process)
 
+    def _is_retry(self, tool: str, matches: list[Match], source: str = "") -> bool:
+        """True if this block repeats one reported within BLOCK_REPEAT_EVERY (T47 row 2).
+
+        The key is the tool, the source ("" for the prompt, the file name for an
+        upload, T46) and the event's own content_hash (events.content_hash, Q-9), so
+        "the same prompt" means the same matched values, as the server sees it, and a
+        file holding the same card as the prompt is still reported once itself. Not registered yet (no hash_key): False; _match_event then skips the event
+        anyway (A42). Entries older than the window are dropped here, so the dict
+        holds at most the prompts blocked in the last minute.
+        """
+        hash_key = self._sync.hash_key if self._sync is not None else None
+        if hash_key is None:
+            return False
+        now = self._now()
+        self._last_block = {k: t for k, t in self._last_block.items()
+                            if now - t < BLOCK_REPEAT_EVERY}
+        key = (tool, source, content_hash(matches, hash_key))
+        if key in self._last_block:
+            return True
+        self._last_block[key] = now
+        return False
+
     def _match_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str, action: str,
                      text: str, matches: list[Match], others: list[Match]) -> None:
         """Queue a dlp_match event: counts, masked snippet, keyed hash (events.py).
@@ -701,6 +888,50 @@ class PanopticonAddon:
             process=self._process_of(flow),
         ))
 
+    def _upload_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str,
+                      action: str, upload: _Upload) -> None:
+        """Queue one upload event for a file (T46): name, size, counts, snippet, hash.
+
+        With matches the DLP fields come from dlp_match_event on the file's own text;
+        without, from ai_access_event (empty counts, no snippet, no hash).
+        """
+        creds = self._credentials("upload", tool)
+        if creds is None or self._outbox is None:
+            return
+        agent_id, hash_key = creds
+        if upload.matches:
+            event = dlp_match_event(
+                agent_id=agent_id, policy_version=policy["policy_version"],
+                hash_key=hash_key, ai_tool=tool, domain=domain, action_taken=action,
+                text=upload.text, matches=upload.matches, also_mask=upload.others,
+                process=self._process_of(flow),
+            )
+        else:
+            event = ai_access_event(
+                agent_id=agent_id, policy_version=policy["policy_version"], ai_tool=tool,
+                domain=domain, action_taken=action, process=self._process_of(flow),
+            )
+        self._outbox.put(upload_event(event, upload.part, upload.scanned))
+
+    def _scan_upload(self, policy: dict, tool: str, part: UploadPart) -> _Upload:
+        """Read one uploaded file with extract.files and scan its text (T46).
+
+        Card row 2: a file that can't be read follows fail_mode (decide's scan_failed
+        rule); in redact mode only a text file can be masked in place, any other file
+        with a match is blocked (architecture doc: no redaction inside files in v1).
+        """
+        read = file_text(part.data, part.file_name)
+        if not read.scanned:
+            return _Upload(part, read.kind, False, "", [], [],
+                           decide(policy, tool, [], scan_failed=True))
+        found = scan_pieces([read.text], self._tier2)
+        matches = [m for m in found if m.category in policy["dlp_categories"]]
+        others = [m for m in found if m.category not in policy["dlp_categories"]]
+        action = decide(policy, tool, sorted({m.category for m in matches}))
+        if action == "redacted" and read.kind != "text":
+            action = "blocked"
+        return _Upload(part, read.kind, True, read.text, matches, others, action)
+
     def _scan_failed(self, flow: http.HTTPFlow, hook: str, why: str) -> None:
         """A50 (1): the scan failed or the hook broke: fail_mode decides (A3 rule 2).
 
@@ -719,13 +950,13 @@ class PanopticonAddon:
             action = decide(policy, tool, [], scan_failed=True)
             logger.info("[%s] %s %s -> %s (scan failed: %s)", tool, hook, domain, action, why)
             if action == "blocked":
-                refuse(flow, "the request could not be scanned")
+                refuse(flow, "Blocked by Panopticon: the request could not be scanned")
             self._tell(tool, action, [])
             self._access_event(flow, policy, tool, domain, action)
         except Exception as exc:  # noqa: BLE001 - last line of defence, see docstring
             logger.error("%s hook: fail_mode handling failed (%s); request refused",
                          hook, type(exc).__name__)
-            refuse(flow, "the request could not be scanned")
+            refuse(flow, "Blocked by Panopticon: the request could not be scanned")
 
     # --- hooks: each one wraps its body so nothing reaches mitmproxy's error handler ---
 
@@ -762,6 +993,46 @@ class PanopticonAddon:
         except Exception as exc:  # noqa: BLE001 - A50 (1); only the class is logged
             logger.error("http_connect hook failed (%s)", type(exc).__name__)
             self._scan_failed(flow, "CONNECT", type(exc).__name__)
+
+    def next_layer(self, nextlayer: Any) -> None:
+        """Decrypt a tunnel only when its real target is an AI host (T60, B61).
+
+        mitmproxy's own NextLayer addon matches allow_hosts against every name of the
+        connection, the TLS SNI included (addons/next_layer.py:219-252), so a CONNECT
+        to example.org whose ClientHello says SNI chatgpt.com got TLS layers, i.e. was
+        decrypted. The addon decides by the real target, so the SNI alone must not
+        widen what is decrypted (AGENTS.md, "Only AI domains are decrypted").
+
+        How it works (venv source, mitmproxy 12.3.1, read; driven in memory by
+        test_sni_only_ai_host_not_decrypted, not run live):
+        - next_layer is called on every addon in turn; mitmproxy's NextLayer is a
+          default addon, so it runs before ours (__main__.py adds ours to DumpMaster
+          after its defaults) and has already set nextlayer.layer. NextLayer itself
+          never overrides a layer that is set (next_layer.py:101-103).
+        - When it chose TLS interception (a ServerTLSLayer or ClientTLSLayer) and the
+          CONNECT target (context.server.address, as in tls_failed_client) is not an
+          AI host, we replace it with TCPLayer(ignore=True): the same plain tunnel
+          NextLayer builds for a host outside allow_hosts (next_layer.py:127-132).
+        - Any other layer (HTTP inside an AI tunnel, a tunnel already ignored, no
+          decision yet) is left as it is.
+
+        No policy or no target known: nothing is changed (with no policy allow_hosts
+        is NO_HOST_PATTERN, so nothing is decrypted anyway). An error is logged by
+        class name and leaves mitmproxy's own decision (allow_hosts) as it was.
+        """
+        try:
+            if not isinstance(nextlayer.layer, (ServerTLSLayer, ClientTLSLayer)):
+                return
+            policy = self._policy()
+            if policy is None:
+                return
+            address = nextlayer.context.server.address
+            if not address or not address[0]:
+                return
+            if match_host(address[0], policy) is None:
+                nextlayer.layer = TCPLayer(nextlayer.context, ignore=True)
+        except Exception as exc:  # noqa: BLE001 - a hook never raises to mitmproxy (A50 (1))
+            logger.error("next_layer hook failed (%s)", type(exc).__name__)
 
     def tls_failed_client(self, data: Any) -> None:
         """The TLS handshake with the client failed (T45, B2): report AI use, no content.
@@ -876,7 +1147,7 @@ class PanopticonAddon:
 
         action = decide(policy, tool, [])
         if action == "blocked":
-            refuse(flow, f"{tool} is not allowed")
+            refuse(flow, f"Blocked by Panopticon: {tool} is not allowed")
             logger.info("[%s] CONNECT %s -> blocked", tool, domain)
             self._tell(tool, "blocked", [])
             self._access_event(flow, policy, tool, domain, "blocked")  # every time (A43)
@@ -898,24 +1169,29 @@ class PanopticonAddon:
         # A50 (5): the tool may have been blocked after its tunnel opened (a new
         # policy mid-session). Refuse anything on it: any method, header or not.
         if decide(policy, tool, []) == "blocked":
-            refuse(flow, f"{tool} is not allowed")
+            refuse(flow, f"Blocked by Panopticon: {tool} is not allowed")
             logger.info("[%s] %s %s -> blocked (tool)", tool, req.method, domain)
             self._tell(tool, "blocked", [])
             self._access_event(flow, policy, tool, domain, "blocked")
             return
 
+        # A45: the extension sets this header on a prompt it already scanned and
+        # reported. It is removed from every request, any method (T60, B72: a GET used
+        # to return before this line), so the AI server never sees it.
+        ext_header = EXT_HEADER in req.headers
+        if ext_header:
+            del req.headers[EXT_HEADER]
+
         if req.method not in SCANNED_METHODS:
             return  # A9: a GET loads a page, no prompt
 
-        # A45: the extension already scanned and reported this one. The header is
-        # always removed so the AI server never sees it. A128: it only skips the scan
-        # when the connection's process is a browser; any other program, or an unknown
-        # process (no lookup, or the lookup failed), is scanned as usual (T40 card
-        # row 2: the safe side, at worst a double report). The process name is read
-        # from the per-connection cache, as the event code does (_process_of): it was
-        # written in client_connected before this request's hook ran.
-        if EXT_HEADER in req.headers:
-            del req.headers[EXT_HEADER]
+        # A128: the header only skips the scan when the connection's process is a
+        # browser; any other program, or an unknown process (no lookup, or the lookup
+        # failed), is scanned as usual (T40 card row 2: the safe side, at worst a
+        # double report). The process name is read from the per-connection cache, as
+        # the event code does (_process_of): it was written in client_connected before
+        # this request's hook ran.
+        if ext_header:
             process = self._process_of(flow)
             if process is not None and process.lower() in BROWSER_PROCESSES:
                 logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
@@ -933,41 +1209,117 @@ class PanopticonAddon:
 
         # A113: tier 2 reads each extracted string on its own; tier 1, the snippet,
         # the hash and redaction read the joined text, the same text as before T23.
-        pieces = body_pieces(content_type, body)
+        # T46: for multipart/form-data the pieces are the text fields; each file part
+        # is read with extract.files and scanned on its own (_scan_upload). The body is
+        # parsed once for both (split_body); past MAX_MULTIPART_PARTS parts it is a
+        # failed scan, and fail_mode decides (T46 fix round).
+        try:
+            pieces, parts = split_body(content_type, body)
+        except TooManyParts:
+            self._scan_failed(flow, req.method, "too many multipart parts")
+            return
         text = "\n".join(pieces)
         found_matches = scan_pieces(pieces, self._tier2)
         # A46: only categories the policy lists are counted and decide the action.
         # A50 (4): the rest are still masked in the snippet.
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
         others = [m for m in found_matches if m.category not in policy["dlp_categories"]]
-        categories = sorted({m.category for m in matches})
+        prompt_action = decide(policy, tool, sorted({m.category for m in matches}))
+        uploads = [self._scan_upload(policy, tool, part) for part in parts]
 
-        action = decide(policy, tool, categories)
+        # T46: the request gets the most severe action of its prompt and its files.
+        action = max([prompt_action] + [u.action for u in uploads], key=ACTION_ORDER.index)
 
         if action == "redacted":
-            redacted = self._redact(flow, policy, content_type, body, text, matches,
-                                    has_bom)
+            # The prompt and the text files are redacted together: their texts are
+            # joined (as text_file_texts gives them, so _redact's re-scan reads the
+            # same) and every match moved to its place in the joined text.
+            segments = [(text, matches, others)] + [
+                (u.text, u.matches, u.others) for u in uploads if u.scanned and u.kind == "text"]
+            all_matches: list[Match] = []
+            all_others: list[Match] = []
+            starts: list[int] = []
+            position = 0
+            for seg_text, seg_matches, seg_others in segments:
+                starts.append(position)
+                all_matches += [Match(m.category, m.value, m.start + position, m.end + position)
+                                for m in seg_matches]
+                all_others += [Match(m.category, m.value, m.start + position, m.end + position)
+                               for m in seg_others]
+                position += len(seg_text) + 1
+            joined = "\n".join(seg[0] for seg in segments)
+            redacted = self._redact(flow, policy, content_type, body, joined, all_matches,
+                                    all_others, has_bom)
             if redacted is None:
                 return  # could not redact: _scan_failed already acted (A62)
             # A113: the event counts every match redacted, in either pass. A121: the
             # other categories the re-scans found are masked in the snippet too.
-            matches, found_later = redacted
-            others = others + found_later
-            categories = sorted({m.category for m in matches})
+            # Each segment takes back the matches that start inside it.
+            done, found_later = redacted
+            text_uploads = [u for u in uploads if u.scanned and u.kind == "text"]
+            for index, (seg_text, _m, seg_others) in enumerate(segments):
+                seg_done = in_segment(done, starts[index], len(seg_text))
+                seg_later = in_segment(found_later, starts[index], len(seg_text))
+                # A segment with anything redacted says "redacted", even when only the
+                # second pass (A113) found something in it.
+                if index == 0:
+                    matches, others = seg_done, seg_others + seg_later
+                    if seg_done:
+                        prompt_action = "redacted"
+                else:
+                    upload = text_uploads[index - 1]
+                    upload.matches, upload.others = seg_done, seg_others + seg_later
+                    if seg_done:
+                        upload.action = "redacted"
 
-        counts = {c: sum(1 for m in matches if m.category == c) for c in categories}
-        logger.info("[%s] %s %s -> %s %s", tool, req.method, domain, action, counts)
+        categories = sorted({m.category for m in matches}
+                            | {m.category for u in uploads for m in u.matches})
+        counts = {c: sum(1 for m in matches if m.category == c)
+                  + sum(1 for u in uploads for m in u.matches if m.category == c)
+                  for c in categories}
+        logger.info("[%s] %s %s -> %s %s (%d file(s))", tool, req.method, domain, action,
+                    counts, len(uploads))
 
         if action == "blocked":
-            refuse(flow, f"{tool} / {', '.join(categories)}")
+            if matches or any(u.matches for u in uploads):
+                # T47: the coach message, so the app shows the company's advice.
+                refuse(flow, coach_or(policy, f"Blocked by Panopticon: {tool} / {', '.join(categories)}"))
+            else:
+                # T46: only a file that could not be read blocked it (fail_mode closed).
+                refuse(flow, "Blocked by Panopticon: the request could not be scanned")
         # "warned", "redacted" and "logged" pass (A61, A62).
 
         self._tell(tool, action, categories)
 
-        if matches:
+        # Each event says what happened to the request when it was refused (nothing
+        # went upstream), else what its own content got.
+        def taken(own: str) -> str:
+            return "blocked" if action == "blocked" else own
+
+        if matches and taken(prompt_action) == "blocked" and self._is_retry(tool, matches):
+            # T47: the app retried a refused prompt; it was reported already.
+            logger.info("[%s] %s %s -> blocked again within %ds: no new event",
+                        tool, req.method, domain, int(BLOCK_REPEAT_EVERY))
+        elif matches:
             # Built from the original text and matches: the event describes what was
             # found, the snippet masks it (events.py). The rewritten body is not used.
-            self._match_event(flow, policy, tool, domain, action, text, matches, others)
+            self._match_event(flow, policy, tool, domain, taken(prompt_action), text,
+                              matches, others)
+
+        for upload in uploads:
+            upload_action = taken(upload.action)
+            if upload.matches and upload_action == "blocked" and \
+                    self._is_retry(tool, upload.matches, upload.part.file_name):
+                logger.info("[%s] %s %s -> file blocked again within %ds: no new event",
+                            tool, req.method, domain, int(BLOCK_REPEAT_EVERY))
+            elif upload_action == "redacted":
+                # The contract allows "redacted" on dlp_match events only
+                # (agent-event.schema.json, last allOf rule), so a file masked in place
+                # is reported as one, built from its own text.
+                self._match_event(flow, policy, tool, domain, "redacted", upload.text,
+                                  upload.matches, upload.others)
+            else:
+                self._upload_event(flow, policy, tool, domain, upload_action, upload)
 
     def _tier2_on(self) -> bool:
         """True if tier 2 is there and ready. Reading .ready may raise: then False (A93)."""
@@ -977,13 +1329,16 @@ class PanopticonAddon:
             return False
 
     def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
-                body: str, text: str, matches: list[Match],
+                body: str, text: str, matches: list[Match], others: list[Match],
                 keep_bom: bool) -> tuple[list[Match], list[Match]] | None:
         """A62 + A113: rewrite the body with each policy match replaced, then scan it again.
 
-        Returns (every match redacted, other-category matches the re-scans found), both
-        with offsets in the original text (for the event: counts, and the snippet's
-        masking, A121), or None: it could not be done (RedactFailed, ScanFailed on the
+        others: the first scan's other-category matches, already masked in the snippet;
+        a re-scan finding them again does not add them a second time (T60, B68).
+
+        Returns (every match redacted, other-category matches the re-scans newly
+        found), both with offsets in the original text (for the event: counts, and the
+        snippet's masking, A121), or None: it could not be done (RedactFailed, ScanFailed on the
         re-read, or a policy-category match left); _scan_failed has already applied
         fail_mode, and the caller must stop.
 
@@ -993,6 +1348,10 @@ class PanopticonAddon:
         what is left after that counts as scan failed. With tier 1 alone there is one
         pass, as before: tier 1's regexes don't depend on the words around a value, so
         a match left after redaction means the redaction itself went wrong.
+
+        T46: for a multipart body, `text` is the prompt's text and every text file's
+        text joined with "\n" (in _request); the re-scan reads them back the same way
+        (split_body's text fields + text_file_texts).
 
         Only the policy's matches are replaced (A46): other categories stay as sent.
         A121: a re-scan's results are placed in the original text only on a pass that
@@ -1017,16 +1376,21 @@ class PanopticonAddon:
                 self._scan_failed(flow, req.method, "value not found for redaction")
                 return None
 
-            # Setting the body back (checked in the venv, mitmproxy 12.3.1, on tutils.treq
-            # requests): .content = bytes re-applies Content-Encoding (a gzip body stays
-            # gzip, header kept) and updates Content-Length; .text = str encodes with the
-            # Content-Type charset (latin-1 stayed latin-1) and then does the same. JSON
-            # is UTF-8 whatever charset says (A50 (2)), so it is encoded here, as read_body
-            # decoded it.
+            # Setting the body back, encoded and compressed by us (T60): set_body applies
+            # Content-Encoding itself and updates Content-Length (B67: mitmproxy's
+            # .content would go through its shared encode cache from this thread).
+            # JSON is UTF-8 whatever charset says (A50 (2)), so it is encoded as
+            # read_body decoded it. Other text is encoded with the FIRST Content-Type's
+            # charset (A50 (6), B71: mitmproxy's .text read all the headers joined and
+            # raised TypeError on two conflicting ones), inferred the way mitmproxy's
+            # set_text does (infer_content_encoding of the header alone; http.py:411,
+            # venv source, mitmproxy 12.3.1, read). An unencodable body raises
+            # ValueError/LookupError: the hook's except makes it scan failed (A50 (1)).
             if is_json_type(content_type):
-                req.content = (codecs.BOM_UTF8 if keep_bom else b"") + new_body.encode("utf-8")
+                data = (codecs.BOM_UTF8 if keep_bom else b"") + new_body.encode("utf-8")
             else:
-                req.text = new_body
+                data = new_body.encode(infer_content_encoding(content_type))
+            set_body(req, data)
 
             # Scan what will actually go upstream, read back the same way as the first time.
             try:
@@ -1034,7 +1398,16 @@ class PanopticonAddon:
             except ScanFailed:
                 self._scan_failed(flow, req.method, "rewritten body not readable")
                 return None
-            pieces = body_pieces(content_type, current_body)
+            # T46: the text files of a multipart body are read again too, in the order
+            # _request joined them.
+            # One parse of the rewritten body, as in _request. It has as many parts as
+            # the body _request parsed, so TooManyParts is not expected; caught anyway.
+            try:
+                fields, files = split_body(content_type, current_body)
+            except TooManyParts:
+                self._scan_failed(flow, req.method, "rewritten body not readable")
+                return None
+            pieces = fields + text_file_texts(files)
             current_text = "\n".join(pieces)
             rescan = scan_pieces(pieces, self._tier2)
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
@@ -1045,9 +1418,10 @@ class PanopticonAddon:
             redacted += in_original_text(text, current_text, left, redacted)
             # A121: other categories (A46: not redacted, not counted) still get masked
             # in the snippet. Ones already masked are skipped by in_original_text.
-            others = [m for m in rescan if m.category not in policy["dlp_categories"]]
-            found_later += in_original_text(text, current_text, others,
-                                            redacted + found_later)
+            new_others = [m for m in rescan if m.category not in policy["dlp_categories"]]
+            # B68: the first scan's `others` are taken too, so they are not listed twice.
+            found_later += in_original_text(text, current_text, new_others,
+                                            redacted + others + found_later)
             if not left:
                 return redacted, found_later
 
@@ -1084,6 +1458,7 @@ def in_original_text(text: str, rewritten: str, found: list[Match],
                 placed.append(Match(m.category, m.value, start, end))
             start = text.find(value, end)
     if missing:
-        logger.warning("redaction: %d match(es) not in the original text; not counted", missing)
+        logger.warning("redaction: %d match(es) not in the original text; left out of the event",
+                       missing)
     return placed
 

@@ -1,5 +1,6 @@
 """Tests for pac.build_pac(): the PAC text that sends only AI domains to the proxy (T1, A1, A5)."""
 import json
+import subprocess
 from pathlib import Path
 
 from panopticon_agent.pac import build_pac
@@ -49,3 +50,31 @@ def test_pac_domain_listed_twice_appears_once():
     p["ai_tool_domains"]["ChatGPT"] = POLICY["ai_tool_domains"]["ChatGPT"] + ["claude.ai"]
     pac = build_pac(p)
     assert pac.count('"claude.ai"') == 1
+
+
+# --- T60 ---
+
+
+def test_pac_matches_trailing_dot_host():
+    # T60 / B61: FindProxyForURL routes a trailing-dot AI host (and its subdomains) through the proxy, not DIRECT.
+    pac = build_pac(POLICY)
+    js = (
+        "function dnsDomainIs(host, domain) {\n"
+        "  return host.length >= domain.length && "
+        "host.substring(host.length - domain.length) === domain;\n"
+        "}\n"
+        + pac
+        + "\n"
+        'console.log(JSON.stringify({\n'
+        '  exact: FindProxyForURL("https://chatgpt.com./", "chatgpt.com."),\n'
+        '  sub: FindProxyForURL("https://api.chatgpt.com./", "api.chatgpt.com."),\n'
+        '  lookalike: FindProxyForURL("https://notchatgpt.com./", "notchatgpt.com."),\n'
+        '  suffix: FindProxyForURL("https://chatgpt.com.evil.com./", "chatgpt.com.evil.com.")\n'
+        '}));\n'
+    )
+    res = subprocess.run(["node", "-e", js], check=True, capture_output=True, text=True)
+    outcomes = json.loads(res.stdout)
+    assert outcomes["exact"] == "PROXY 127.0.0.1:8899"
+    assert outcomes["sub"] == "PROXY 127.0.0.1:8899"
+    assert outcomes["lookalike"] == "DIRECT"
+    assert outcomes["suffix"] == "DIRECT"

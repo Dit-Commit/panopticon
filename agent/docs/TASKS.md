@@ -2594,7 +2594,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T46: file uploads scanned in the proxy (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (nested multipart, parse once, part cap); re-review approve with leftovers (B84); merged Wed 18 Nov. Answers: masked text file → one `dlp_match` `redacted`; refused request → every event `blocked`; nested flood stall accepted for now (B84).
 **Files:** `proxy_addon.py`, `extract/body.py`, `test_proxy_addon.py`, `test_body_text.py`.
 **Relies on:** A66, A74, A81, A85, A120.
 
@@ -2613,11 +2613,20 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_multipart_unreadable_file_fail_mode` | a broken PDF, `fail_mode` closed | 403 |
 | `test_upload_event_validates` | any of the above | validates against the contract |
 
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** Answers: a masked text file gives one `dlp_match` `redacted` event (no `upload` `redacted`, the contract forbids it); in a refused request every event says `blocked`. Non-ASCII values and base64/quoted-printable parts that can't be masked in place: `fail_mode` decides (backlog).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_nested_multipart_mixed_scanned` | a `multipart/form-data` body with a nested `multipart/mixed` part holding a `.txt` file with a card, mode block | 403; the card is found |
+| `test_multipart_part_cap_fails_scan` | a body with more parts than the cap (the implementer names the cap, like `MAX_ZIP_ENTRIES`) | scan failed: `fail_mode` decides (closed → 403) |
+| `test_many_tiny_parts_fast` | a 10 MB multipart just under the cap | scanned once; total time within the T38 budget (× slowdown) |
+| (comment fix) `test_plain_and_multipart_unchanged` | | comment says multipart is unchanged only when no part parses |
 ---
 
 ### T47: blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B77); merged Wed 18 Nov. Answers: tool blocks keep '<tool> is not allowed'; retry window starts at the last event sent; the tray notifies on every block.
 **Files:** `proxy_addon.py`, `test_proxy_addon.py`.
 
 | # | Question | Proposal |
@@ -2814,7 +2823,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T58: unknown API keys by entropy (B7)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; one fix round (below), second review approve; merged Wed 18 Nov. Answers: URL paths = 3+ slashes or after '://'; KNOWN_KEY_PREFIXES merged with API_KEY_PATTERNS later (B76).
 **Files:** `dlp/__init__.py`, `test_scan.py`.
 
 | # | Question | Proposal |
@@ -2828,11 +2837,21 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_git_hash_and_uuid_ignored` | `secret 3f2c…` (40 hex git sha), a UUID | nothing |
 | `test_low_entropy_token_ignored` | `token aaaaaaaa…` | nothing |
 
+**Fix round (review of Tue 17 Nov; approved by Evgenii, Tue 17 Nov).**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_entropy_key_needs_a_digit` | `const key=getConfigurationPropertyFromRemoteServerEndpointWithFallback("default");` | nothing (a token with no digit is a name, not a key) |
+| `test_entropy_key_skips_url_paths` | `key = "https://example.com/api/v2/organizations/acme-corp/repositories/panopticon-agent/pull-requests/12345"`; `token: /oauth2/authorize/v2/callback/organizations/acme-corp/integrations/github-enterprise` | nothing |
+| `test_api_key_inside_api_key_counted_once` | `api_key = "sk-proj-Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA\u200b8eN2uX4z123"` | one `api_key` match (an `api_key` wholly inside another `api_key` is dropped) |
+| `test_unknown_key_snippet_shows_last_four_only` | `redacted_snippet` for a T58 key with no known prefix | no leading character of the key visible; last 4 visible. Known prefixed keys keep (2, 4) (A25) |
+| `test_random_secret_after_key_word` (existing) | | still `api_key` (its token has digits) |
+
 ---
 
 ### T59: the local scan API for local tools such as `clipctl`
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (Host check), re-review approve with leftovers (B80); merged Wed 18 Nov (A133). Privacy row 2 still open: `clipctl watch` reads every copy. A teammate's `clipctl` is waiting on Evgenii for `:8897` access and a privacy sign-off.
 **Files:** `localscan.py`, `__main__.py`, `test_localscan.py`.
 
 | # | Question | Proposal |
@@ -2846,11 +2865,22 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_no_origin_refused_by_default` | flag off | 403 |
 | `test_web_origin_still_refused` | flag on, `Origin: https://evil.example` | 403 |
 
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov). Merge when the re-review passes.**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_host_not_local_refused` | `--local-clients` on, no Origin, `Host: evil.example:8897` (DNS rebinding), on `/scan` and `/scan-file` | 403 |
+| `test_local_hosts_allowed` | `Host` `127.0.0.1:8897`, `localhost:8897`, `[::1]:8897`, no Origin, flag on | 200 |
+| `test_host_checked_for_extension_too` | allowed extension Origin, `Host: evil.example:8897` | 403 |
+| `test_main_local_clients_without_extension_id` | `main(["--local-clients", ...])`, no `--extension-id` | the scan API starts with no extension ids and local clients on |
+| `test_repeated_or_empty_origin_refused` | two Origin headers; `Origin: ""`; `Origin: null` (flag on) | 403 |
+
 ---
 
 ### T60: proxy cleanups (B61, B67, B68, B71, B72)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B78); merged Wed 18 Nov. Accepted: a CONNECT to an IP with an AI SNI is now a plain tunnel (B61), so T45 no longer sees pinned apps that connect by IP.
 **Files:** `proxy_addon.py`, `pac.py`, `redact.py`, tests.
 
 | Test | Given | Expected |
@@ -2866,7 +2896,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T61: DLP cleanups (B65, B73, B74, B58)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; look-alike budget raised to T38's 250 ms per call (Evgenii, Wed 18 Nov); merged Wed 18 Nov. Leftovers B79.
 **Files:** `dlp/__init__.py`, `dlp/tier2.py`, tests.
 
 | Test | Given | Expected |
@@ -2882,7 +2912,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T62: start-up, sync and tray cleanups (B51, B55, B64, B69, B70)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (1a no-op `record` on the test fakes, 2a always `--` for notify-send); re-review approve with leftovers (B83); merged Wed 18 Nov.
 **Files:** `__main__.py`, `sync.py`, `outbox.py`, `tray.py`, `events.py`, `local_ai.py`, tests.
 
 | Test | Given | Expected |
@@ -2896,11 +2926,15 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_lm_studio_detected` | process `lm-studio` (B55) | reported |
 | `test_policy_401_and_invalid_retry` | pull 401 / invalid then OK (B70) | retried, tried-version not set |
 
+
+**Fix round (the implementer's questions, Wed 18 Nov; Evgenii chose 1a and 2a).** Test changes only, then the implementer builds the whole card:
+1. B64: the three older fakes in `tests/test_main.py` (`_FakeTray`, `_UnavailableTray`, `_FakeQuitTray`) get a no-op `record(self, tool, action, categories)`; `main()` then calls `tray_icon.record` directly, with no `getattr` fallback.
+2. B51: on Linux `notify-send` always gets `--` before the title and body; `test_command_linux` expects `--` in the argv.
 ---
 
 ### T63: OS setup cleanups before the first real run (B41, B42, B43, B70)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (T10 test gets `-t`, B43), re-review approve with leftovers (B81); merged Wed 18 Nov.
 **Files:** `osconf/*`, `test_osconf.py`.
 
 | Test | Given | Expected |
@@ -2910,11 +2944,14 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_macos_uninstall_removes_trust_setting` | (B43) | `delete-certificate` with `-t` |
 | `test_cert9_folder_not_file` | `cert9.db` is a folder (B70) | `-N` runs |
 
+
+**Fix round (Wed 18 Nov; approved by Evgenii).** B43's test change: in `test_uninstall_removes_the_ca_by_hash` (T10) the expected argv becomes `["security", "delete-certificate", "-Z", sha1, "-t", keychain]`. No other test changes.
+
 ---
 
 ### T64: file extraction cleanups (B33, B35, B56)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve); merged Wed 18 Nov. Kept: text files over MAX_TEXT_CHARS are `scanned False` (fail_mode decides); form-typed JSON decodes `+` to a space. Leftovers B85.
 **Files:** `extract/body.py`, `extract/files.py`, `proxy_addon.py`, tests.
 
 | Test | Given | Expected |
@@ -2928,7 +2965,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T65: MCP scan cleanups (B52, B57, B60)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; three fix rounds (Windows target leak, secret names); fourth review approve with leftovers (B82); merged Wed 18 Nov (A134, A135).
 **Files:** `mcp_scan.py`, `test_mcp_scan.py`.
 
 | Test | Given | Expected |
@@ -2940,6 +2977,32 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_whitespace_server_name_skipped` | name `"  "` (B57) | skipped |
 | `test_windows_command_path_with_spaces` | `C:\Program Files\node\npx.cmd` (B52) | target = package |
 
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** Secret key names (replaces A97 "contains"): a name is secret when any of its words is `KEY`, `TOKEN`, `SECRET` or `PASSWORD` (words split on `_`, `-`, `.`, lower→upper and acronym→TitleCase, so `APIKey` is `API_Key`), unless it is `PUBLIC_KEY` or its last word is `FILE`, `PATH`, `EXPIRY`, `URL`, `ID`, `NAME` or `TYPE`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_command_argument_never_target` | `C:\node\python.exe C:\Users\alice\secret.py`; `C:\Program Files\nodejs\node.exe C:\srv\index.js` | target is the executable's name (`python.exe`, `node.exe`), never from an argument |
+| `test_windows_quoted_and_forward_slash_paths` | `"C:\Program Files\nodejs\node.exe" server.js`; `C:/Program Files/nodejs/node.exe` | target `node.exe` |
+| `test_secret_key_names_with_qualifiers` | `AUTH_TOKEN_V2`, `KEY_1`, `APIKey`, `apiKey`, `API_KEY` with a literal value | secret |
+| `test_secret_key_names_not_secret` | `KEY_FILE`, `TOKEN_EXPIRY`, `PUBLIC_KEY`, `MONKEY`, `KEY_PATH`, `TOKEN_URL` | no secret |
+
+
+**Fix round 2 (re-review of Wed 18 Nov; same approval).** A73 holds: when an unquoted Windows command with spaces can't be split safely (the executable has no `.exe`/`.cmd`/`.bat`/`.com`, more than one such match, a `://`, or a second drive-letter path after it), the target is empty, as on `main` before T65.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_unsafe_split_gives_empty_target` | `C:\node\python C:\Users\alice\evil.exe`; `C:\node\script.py C:\Users\alice\secret.exe`; `C:\node\python C:\Users\alice\secret.bat`; `C:\node\curl https://secret.example.com`; `C:\node\npx --url https://internal.corp.com`; `C:\my.exe dir\python.exe` | target `""`; no argument, path folder or URL host in the event |
+| (round 1 tests) | | still pass |
+
+**Fix round 3 (re-review 3 of Wed 18 Nov; Evgenii chose option B).** An unquoted Windows command with spaces keeps a name only when it starts with a known install folder (`C:\Program Files\` or `C:\Program Files (x86)\`, any drive letter, any case); every other unquoted Windows command with spaces gives an empty target (as on `main` before T65). Quoted paths and paths without spaces are unchanged.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_relative_or_unc_argument_not_target` | `C:\node\python foo\evil.exe`; `C:\node\python \\server\share\evil.exe` | target `""` |
+| `test_windows_program_files_keeps_name` | `C:\Program Files\nodejs\node.exe server.js`; `D:\PROGRAM FILES (X86)\tool\run.exe -x` | target `node.exe`, `run.exe` |
+| `test_windows_other_folder_with_space_empty` | `C:\Users\Jane Doe\AppData\npx.cmd -y pkg` | target `""` |
+| (round 1 and 2 tests) | | still pass |
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
