@@ -462,13 +462,34 @@ def test_localscan_started_with_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert localscan_server.shutdown_called is True
 
 
-def test_addon_gets_notifier(tmp_path: Path) -> None:
-    # A61 / A63 / T15: build_agent wires a tray.Notifier using agent.current_policy into the addon.
+def test_addon_gets_notifier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A61 / A63 / T15 / A118: build_agent wires a tray.Notifier using agent.current_policy into the addon.
+    import panopticon_agent.tray as tray_mod
+
+    calls: list[tuple[str, str, list[str]]] = []
+    built: list["_FakeNotifier"] = []
+
+    class _FakeNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            self.get_policy = get_policy
+            built.append(self)
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            calls.append((tool, action, list(categories)))
+
+    monkeypatch.setattr(tray_mod, "Notifier", _FakeNotifier)
+
     cfg = Config(server_url="http://localhost:3000", data_dir=tmp_path / "data", fallback_policy_path=EXAMPLE_POLICY_PATH)
     agent = build_agent(cfg)
 
-    assert isinstance(agent.addon._notify, Notifier)
-    assert agent.addon._notify._get_policy() == POLICY
+    assert len(built) == 1
+    assert built[0].get_policy is not None
+    assert built[0].get_policy() == POLICY
+
+    agent.addon._notify("Claude", "blocked", ["credit_card"])
+    assert calls == [("Claude", "blocked", ["credit_card"])]
 
 
 def test_scanner_tick_queues_local_ai_events() -> None:
