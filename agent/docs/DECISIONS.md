@@ -140,6 +140,7 @@ A1–A10 were written down on Sun 15 Nov from what the code on `main` and the ar
 | A128 | B31: the proxy honours `X-Panopticon-Ext` only when `proc.py` says the client connection belongs to a known browser process; otherwise it removes the header and scans as usual. No extension change | Any program could send the header; a shared secret can't be kept from a local program (Evgenii, Tue 17 Nov) |
 | A129 | B24: the agent pulls the policy when the version the heartbeat announces is **different** from the cached one, and does not pull again for the same announced version after a pull that returned something else. Contract: the heartbeat schema's description changes "higher" to "different" (contract rule 1, started by Evgenii; Dimitris told) | A database reset to v1 left agents on a cached v5 forever (Evgenii, Tue 17 Nov) |
 | A130 | B37: the advisor edits the agent sections of `docs/Panopticon_Architecture.html` directly on main; Marios reviews | The doc is shown to judges (Evgenii, Tue 17 Nov) |
+| A131 | T37 questions: the look-alike pass's cost (2.5× main on 1 MB of `"O1l0 "`, about 2× on number-dense Greek prose) is accepted, T38 being the fix for stalls; tab stays allowed in 3-3-3 ΑΦΜ and 6-5 ΑΜΚΑ only (A114), not in the new groupings; lowercase Greek/Cyrillic look-alike letters stay, checked by the reviewer against Unicode confusables | Implementer's questions in T37-code-report.md: (a), keep, keep (Evgenii, Tue 17 Nov) |
 
 ## Open
 
