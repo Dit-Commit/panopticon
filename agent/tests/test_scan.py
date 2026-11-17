@@ -11,6 +11,7 @@ Test values: Visa's published test card, the Greek example from the IBAN registr
 and a made-up AFM and AMKA that pass their checks. Nothing is real data.
 """
 import json
+import random
 import time
 from pathlib import Path
 
@@ -746,3 +747,111 @@ def test_traffic_gen_prompts_still_labelled_right():
     for idx, row in enumerate(rows, start=1):
         found = {m.category for m in scan(row["text"])}
         assert found == set(row["expect"]), f"row {idx}: got {sorted(found)}, expected {row['expect']}"
+
+
+# --- T32: more AFM/AMKA context words and linear-time drop_overlaps (T32 card in docs/TASKS.md; decision A119) ---
+
+_CONTRACT_CATEGORIES = (
+    "iban",
+    "credit_card",
+    "afm",
+    "amka",
+    "api_key",
+    "email",
+    "source_code",
+    "person_name",
+    "phone",
+)
+
+
+def _drop_overlaps_before_t32(matches: list[Match]) -> list[Match]:
+    """Reference copy of today's (pre-T32, A27) drop_overlaps() body for comparison."""
+    best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start))
+
+    kept: list[Match] = []
+    for match in best_first:
+        if match.category == "api_key":
+            kept.append(match)
+            continue
+        inside = any(k.start <= match.start and match.end <= k.end for k in kept)
+        if not inside:
+            kept.append(match)
+
+    return sorted(kept, key=lambda m: (m.start, -(m.end - m.start)))
+
+
+def test_latin_dotted_afm_and_amka_words():
+    # A119: Latin dotted A.F.M. and A.M.K.A. (dots optional) trigger AFM and AMKA
+    for text in ("To A.F.M. mou einai 123456783", "A.F.M: 123456783"):
+        start = text.index(AFM)
+        assert scan(text) == [Match("afm", AFM, start, start + len(AFM))]
+
+    amka_text = "A.M.K.A.: 15038500003"
+    assert scan(amka_text) == [Match("amka", "15038500003", 10, 21)]
+
+
+def test_tax_id_with_a_hyphen():
+    # A119: Tax-ID with a hyphen triggers AFM
+    text = "Tax-ID: 123456783"
+    assert scan(text) == [Match("afm", AFM, 8, 17)]
+
+
+def test_amka_nominative_and_ssn():
+    # A119: nominative/accusative "κοινωνική ασφάλιση" and "SSN" trigger AMKA
+    amka = "15038500003"
+    for text in (
+        "Κοινωνική Ασφάλιση: 15038500003",
+        "Για την κοινωνική ασφάλιση δώσε το 15038500003",
+        "SSN: 15038500003",
+    ):
+        start = text.index(amka)
+        assert scan(text) == [Match("amka", amka, start, start + len(amka))]
+
+
+def test_combining_accent_in_a_word():
+    # A119: \u0301 (COMBINING ACUTE ACCENT) inside a context word does not break matching or shift spans
+    text = "α\u0301φμ 123456783"
+    matches = scan(text)
+    assert matches == [Match("afm", AFM, 5, 14)]
+    assert text[matches[0].start:matches[0].end] == AFM
+
+
+def test_new_words_are_whole_words():
+    # A119: new context words stay whole words; adjacent letters block matching
+    assert scan("ssnx 15038500003") == []
+    assert scan("xa.f.m. 123456783") == []
+
+
+def test_drop_overlaps_same_result_as_before():
+    # A119: O(n log n) drop_overlaps must match the pre-T32 quadratic version on 2,000 random lists
+    rng = random.Random(119)
+    for case_idx in range(2000):
+        count = rng.randint(0, 30)
+        matches = []
+        for item_idx in range(count):
+            start = rng.randint(0, 20)
+            end = start + rng.randint(1, 15)
+            category = rng.choice(_CONTRACT_CATEGORIES)
+            matches.append(Match(category, f"v{item_idx}", start, end))
+        assert drop_overlaps(list(matches)) == _drop_overlaps_before_t32(list(matches)), f"case {case_idx}"
+
+
+def test_drop_overlaps_is_fast():
+    # A119: drop_overlaps handles 100,000 non-overlapping matches in under 1 second
+    matches = [Match("afm", AFM, i * 10, i * 10 + 9) for i in range(100_000)]
+    started = time.perf_counter()
+    kept = drop_overlaps(matches)
+    seconds = time.perf_counter() - started
+    assert len(kept) == 100_000
+    assert seconds < 1
+
+
+def test_scan_of_many_matches_is_fast():
+    # A119: scanning a body packed with 20,000 AFM matches completes in under 2 seconds
+    text = "ΑΦΜ 123456783 " * 20_000
+    started = time.perf_counter()
+    matches = scan(text)
+    seconds = time.perf_counter() - started
+    assert len(matches) == 20_000
+    assert all(m.category == "afm" for m in matches)
+    assert seconds < 2
