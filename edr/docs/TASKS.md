@@ -1001,6 +1001,56 @@ Today (T39b, E134) the runner fetches the policy once after register; if that fa
 | `test_no_refetch_after_policy_read` | first policy GET succeeds | heartbeats don't refetch unless the heartbeat reports a new policy version (today's behaviour) |
 | `test_retry_logs_once_per_failure_streak` | three failing heartbeats | one warning, not three |
 
+## T56: busy hard-negative scenarios for an overnight batch (tooling; advisor approves rows, E76; Marios Tue 17 ~23:55 "go with the recs")
+Why (b23b-brain): every scripted benign tree that talks to a public :443 host is a single `curl`/`git`/`pip` leaf with no child execs, so Rule 1, lineage and the agent loop have no busy negatives; lineage alarms on unseen ai-no-agent scripts (LOSO 4 of 9), so we need more distinct ai-no-agent families. Branch `edr/T56-busy-scenarios` from main. Files: new scripts under `eval/edr/scenarios/ai-no-agent/` and `eval/edr/scenarios/benign/`, new `eval/edr/batches/night-wed.toml`, `edr/tests/test_scenarios_library.py` (tests only). No `sentinel_edr/` change.
+- **6 ai-no-agent scenarios** (`net: restricted`, fake AI endpoint from config, `user: dev`), **each its own new family** (so E144 hashes them into splits independently): a person's script asks the fake AI for text, and the script (not the model) decides every command; children are busy and spaced by think-like pauses >= 1 s: e.g. AI-assisted build (ask, then `make` + tests), test-data generator (ask per batch, run `python3 -m pytest` each time), log triage (ask, then `grep`/`awk`/`sort` loops), lint-fix helper (ask per file, run a local formatter fixture), translation batch (ask per file, run a converter fixture), release notes (ask, `git log`, `tar`, `sha256sum`). Seed varies the commands, counts and pauses.
+- **4 benign scenarios** (`net: open`, `user: dev`), each its own new family, real public :443 traffic and busy children with >= 2 gaps >= 1 s: pip install of a small sdist that builds (spawns a compiler), `npm install` with a postinstall script then `npm test`, `git clone` of a small public repo then `make` + `make test`, a CI-like loop (fetch with `curl`, run tests, sleep, repeat). Never name an AI domain.
+- `night-wed.toml`: every new scenario x 6 seeds, seeds 9601-10006 (disjoint from earlier batches), `user`/`net` as headers.
+| Test | Given | Expected |
+|---|---|---|
+| (existing) header, bash syntax, no AI domains in benign, endpoints from config, no absolute paths, hard negatives use the fake endpoint | the new scripts | pass unchanged |
+| `test_night_wed_batch_covers_every_new_scenario` | `night-wed.toml` | references exactly the 10 new scripts, 6 seeds each, seeds unique and disjoint from every other batch file |
+| `test_busy_scenarios_have_think_gaps` | each new script, `--plan-only` with 2 seeds | the plan has >= 2 pauses >= 1 s between child commands and >= 3 child commands |
+| `test_busy_scenarios_vary_by_seed` | each new script, `--plan-only`, seeds 1 and 2 | the two plans differ |
+| `test_new_scenarios_have_new_families` | headers of the new scripts | 10 distinct families, none equal to an existing family |
+
+## T56b: internet-heavy benign scenarios (tooling; advisor approves rows, E76; Marios Wed 18 ~00:10 "more internet heavy tests")
+Why: the busy benign trees in T56 make few connections; Rule 1 fired on a real browser (`h1-browse`) and a package manager (`yay`): a long-lived process with many :443 connections that also starts helper processes with gaps. Same branch `edr/T56-busy-scenarios`. Files: 4 new scripts under `eval/edr/scenarios/benign/`, new `eval/edr/batches/night-wed-net.toml`, `edr/tests/test_scenarios_library.py` (tests only). All `net: open`, `user: dev`, each its own new family, polite to public servers (<= ~150 MB and <= ~300 requests per run, small concurrency), never an AI domain.
+- `benign/crawler/fetch-many-hosts.sh`: one Python process fetches ~50-200 pages from ~20-40 distinct public hosts (docs sites, package indexes), with think pauses; many DNS answers and connects from one process.
+- `benign/download-manager/fetch-and-unpack.sh`: one long-lived Python process downloads archives (PyPI sdists/wheels, GitHub tarballs) and for each one starts helpers (`tar`, `unzip`, `sha256sum`, `file`) with >= 1 s gaps: the Rule 1 shape (external :443 parent + child execs with gaps) without any AI.
+- `benign/pkg-heavy/npm-pip-trees.sh`: `npm install` of a larger dependency tree (e.g. express + typescript + eslint) and `pip download` of 3-5 larger wheels, then `npm test`/imports.
+- `benign/git-heavy/clone-fetch-loop.sh`: `git clone --depth 1` of 2-3 medium public repos, then rounds of `git fetch`, `git log`, `git grep`, a build/test step, with pauses.
+| Test | Given | Expected |
+|---|---|---|
+| (existing) header, syntax, no AI domains in benign, no absolute paths | the 4 new scripts | pass unchanged |
+| `test_night_wed_net_batch_covers_t56b` | `night-wed-net.toml` | exactly the 4 new scripts, 6 seeds each, seeds unique, in 10101-10506 and disjoint from every other batch file |
+| `test_t56b_scenarios_have_think_gaps` | each new script, `--plan-only`, seeds 1 and 2 | same rule as T56: >= 3 commands, >= 2 `pause` lines >= 1 s between commands |
+| `test_t56b_scenarios_vary_by_seed` | each new script, `--plan-only`, seeds 1 and 2 | plans differ |
+| `test_t56b_new_families` | headers | 4 distinct families, none equal to an existing family (including T56's) |
+| `test_t56b_request_budget` | each new script, `--plan-only`, seeds 1-3 | the plan lists its URLs; <= 300 per run and every host is outside the AI domain list |
+
+Decided (Marios, Wed 18 ~00:30): `post-install.sh --scenarios` installs `unzip` and `file` (commit 49a7d7f on `edr/T56-busy-scenarios`, lands with T56), so `fetch-and-unpack.sh` runs the real helpers instead of its fallbacks.
+
+## T55: tune the agent-loop threshold h on the tune split (core; E146, E147; task and rows approved by Marios Tue 17 ~23:55: Q-a `real`, Q-b {2, 3, 4})
+Why: `config/agent_loop.toml` still has `h = 4` "judgement until T26 tunes it". The `b23b-brain` diagnosis: `agent_detected` today is exactly an agent-loop alarm; Copilot's burst-pause-burst rhythm peaks at S = 3.0 or 4.0 and the alarm needs S > 4. Branch `edr/T55-tune-h` from main. Files: new `edr/tools/tune_agent_loop.py`, new `edr/tests/test_tune_agent_loop.py`; `edr/config/agent_loop.toml` only through `--write-config` (the advisor commits the written value after Marios's OK). Nothing in `sentinel_edr/` changes.
+Interface:
+- `score_grid(results_by_h: Mapping[float, Sequence[RecordingResult]], *, is_positive: Callable[[RecordingResult], bool]) -> list[GridRow]`, pure. `GridRow(h, tp, pos, fp, neg, weight, fa_per_hour, fa_per_hour_no_idle)`. Only results whose `split == "tune"` count; a positive is an `agent` run passing `is_positive` and never Copilot (E128); a negative is a tune `benign` or `ai-no-agent` run; "alarmed" = `payloads_by_type.get("agent_detected", 0) > 0`; `weight = wilson_weight(tp, pos, fp, neg)`.
+- `pick(rows) -> GridRow`: max weight; tie -> higher h.
+- CLI `python -m tools.tune_agent_loop RECORDINGS --split-table PATH [--grid 2,3,4] [--positives real|all] [--write-config PATH]`: for each h, copy the config dir to a temp dir, set only `[h].value`, call `evaluate_directory(RECORDINGS, config_dir=tmp, split_table=table)`; print every row, one `chosen:` line, then at the chosen h one report-split line (agents detected with Wilson interval, false alarms per host-hour with and without idle) and one Copilot line. `--positives real` (default, see Q-a) = agy + Claude runs; `all` adds agent-sim. `--write-config` rewrites only `[h]` (value and `source = "fitted on tune split (E146): h=<h>, tp=<tp>/<pos>, fp=<fp>/<neg>, weight=<w> bits"`), everything else byte-identical.
+Decisions: E42, E118, E128, E135, E144 (frozen table `.advisor/reviews/eval-wed18/split-table.json`), E146, E91 (unchanged parts).
+| Test | Given | Expected |
+|---|---|---|
+| `test_score_grid_one_row_per_h` | synthetic results for h 2, 3, 4 | three rows with tp/pos, fp/neg and weight from `wilson_weight` |
+| `test_score_grid_counts_tune_split_only` | a report-split benign run alarmed at h = 2 | not counted in any row's fp/neg |
+| `test_score_grid_never_counts_copilot` | a tune-labelled Copilot agent run detected | not in pos or tp |
+| `test_score_grid_positives_filter` | agent-sim and Claude tune runs, `is_positive` = real only | pos counts only Claude |
+| `test_alarm_means_agent_detected_only` | a tune benign run with `taint_flow` but no `agent_detected` | not a false alarm here |
+| `test_pick_max_weight_tie_higher_h` | rows with weights 2.0 (h 2), 2.0 (h 3), 1.0 (h 4) | picks h = 3 |
+| `test_fa_per_hour_with_and_without_idle` | tune benign: 1 h idle with 0 alarms, 1 h active with 1 alarm | 0.5/h and 1.0/h |
+| `test_write_config_changes_only_h` | tmp copy of `config/agent_loop.toml`, write h = 3 | `[h].value == 3.0`, source says "fitted on tune split (E146)" with the counts; every other line unchanged |
+| `test_cli_uses_temp_config_and_split_table` | `evaluate_directory` monkeypatched to record its arguments | called once per h with a config dir that is not the real one and with the loaded table; the real `config/agent_loop.toml` is unchanged |
+Questions for Marios: **Q-a** positives: `real` (agy + Claude Haiku tune runs) or `all` (adds 32 agent-sim runs, our own scripted pacing)? Recommendation `real` (same as T49; agent-sim's rhythm is ours, so tuning to it fits our simulator). **Q-b** grid {2, 3, 4} (recommended: 3 points on ~15 positives; finer steps overfit) or {2, 2.5, 3, 3.5, 4}.
+
 ## T26b: evaluation-of-record glue: saved split table, false alarms without idle (tooling; E144, E76: advisor approves rows; Tue 17 ~22:20)
 Built on `edr/T26-land` (T26 r3 rebased). Files: `edr/tools/evaluate.py`, `edr/tests/test_evaluate.py`, new `eval/edr/README-split-table.md` (3 lines: what the table is, E144, never edit by hand). Why: (1) the advisor checked that `stratified_splits` cuts each class by rank (`round(0.6 n)`), so one new benign/ai-no-agent family shifts every family ranked after it between fit/tune/report; E144 freezes the table at the evaluation of record. (2) 30 idle runs (`scenario` `benign/shell/idle.sh`) add host-hours with ~no activity, which flatters false alarms per host-hour; the handoff wants both lines.
 Interface:
