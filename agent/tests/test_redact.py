@@ -120,3 +120,24 @@ def test_redact_separated_value():
     result = redact_body(body, text, matches)
     assert json.loads(result)["prompt"] == "send [REDACTED:iban] now"
     assert "GR16" not in result
+
+
+# --- T34: redaction digit boundaries (B54, A121) ----------------------------
+
+
+def test_redact_does_not_cut_a_longer_number():
+    # T34 / B54: redact_body replaces a digit value only where it is not glued to another digit.
+    body = "4111111111111111 and 41111111111111112"
+    matches = scan(body)
+    assert len(matches) == 1
+    assert redact_body(body, body, matches) == "[REDACTED:credit_card] and 41111111111111112"
+
+
+def test_redact_glued_value_only_fails():
+    # T34 / B54: if the matched digit value appears only glued to digits in the body, raise RedactFailed.
+    text = "4111111111111111"
+    matches = scan(text)
+    assert len(matches) == 1
+    for glued_body in ("41111111111111112", "9411111111111111"):
+        with pytest.raises(RedactFailed):
+            redact_body(glued_body, text, matches)
