@@ -27,6 +27,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | **Marios (EDR)** | review `edr/d3-enroll-code` (noted in `edr/docs/HANDOFF.md` as a task to card) | branch |
 | **DB team** | `docs/DATABASE.md` (compose points to it, missing); migration 003's comment lists `mcp` fields that aren't in the contract | `docs/SERVER_CHANGES_2026-11-16.md` |
 | **Everyone, Thu** | `scripts/fresh-clone-check.sh` on a clean Linux VM with Docker | P4 |
+| **Evgenii (agent)** | clipctl: how a local CLI may call `:8897` (403 today, A67), and privacy sign-off on reading every copy | "clipctl" below |
 
 ### Decisions still to take together
 - When to set `ENROLL_CODE` (after the sensors send it) and `DASHBOARD_LOGIN=on` (after the login page).
@@ -231,3 +232,33 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [ ] Run it on a clean Linux VM with Docker (Thu)
 - [x] Server README (`server/README.md`; the root README links to it): run, settings, endpoints, scoring table,
       privacy and retention, jobs
+
+## clipctl · clipboard checker (to ship; added Tue 17)
+
+A Go CLI in `clipctl/` (own module, not part of the server) that watches the system clipboard and asks the
+desktop agent's local scan API (`127.0.0.1:8897`, `POST /scan`, `agent/panopticon_agent/localscan.py`)
+whether the copied text holds sensitive data. No detection of its own: the agent's DLP and policy decide.
+What it adds over today: the extension checks pastes into AI sites (`extension/content.js`) and the proxy checks
+what is sent to AI domains; nothing checks text at copy time. Code done (below); waits on the two decisions.
+
+**Blocked on Evgenii (agent):**
+- [ ] Access to `:8897`: the agent answers 403 unless `Origin: chrome-extension://<allowed id>` (A67), so clipctl
+      can't call it. Needs a decision on how a local CLI is allowed in. Faking the extension's Origin would work
+      but defeats A67. Note for that talk: A67 stops web pages, not local programs, which can set any Origin
+- [ ] Privacy sign-off: clipctl reads every copy (passwords, private messages, things that never reach an AI
+      tool), a bigger step than checking only what goes to AI tools. Decide what may be read, what is
+      shown, and whether anything is reported to the server (today: nothing; no contract event for it)
+
+**Code (`clipctl/`):**
+- [x] `internal/scan`: `Client.Scan` posts `{"text": ...}`, returns matches; non-200 is a `*StatusError` naming the
+      status; text never in errors or logs; 30 s timeout → `clipctl/internal/scan/scan_test.go`
+- [x] `internal/clip`: `New`, `Read`, `Watch` over `golang.design/x/clipboard` v0.11 (cgo + X11; Wayland via XWayland).
+      Thin wrapper, no unit tests (needs a display); checked by hand with `wl-copy`
+- [x] `main.go`: `check` (exit 0 clean or empty / 1 found / 2 error) and `watch`; prints categories and counts only
+      → `clipctl/main_test.go` (fake clipboard and agent; every test checks the text never reaches the output)
+- [x] Texts over 1 MiB (the agent's limit, 413): not sent, "not checked" message, exit 2 → `TestScanTooLargeIsNotSent`
+- [x] Agent not running, 403 or no policy yet (503): clear message, `watch` keeps going
+      → `TestCheckAgentErrors`, `TestWatchReportsFindingsAndSurvivesErrors`
+- [ ] Use the clipboard's `Sensitive` flag (set by password managers): skip those copies or report them
+- [ ] Packaging and start on login (systemd user unit / LaunchAgent), next to the agent's install
+- [x] README (`clipctl/README.md`): what it does, what it reads, how to run it
