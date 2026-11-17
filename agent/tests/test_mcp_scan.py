@@ -649,3 +649,165 @@ def test_scheme_word_with_a_literal_is_a_secret():
         servers = parse_config("VS Code", data)
         assert len(servers) == 1
         assert servers[0].has_secret is True, f"missed secret for header={value!r}"
+
+
+# --- T65 ---
+
+
+def test_runner_name_any_case():
+    # B60 / T65: runner command matching is case-insensitive so NPX reads the package from args.
+    data = {"mcpServers": {"fs": {"command": "NPX", "args": ["-y", "pkg"]}}}
+    assert parse_config("Claude Desktop", data, allowed=["pkg"])[0].allowed is True
+    assert parse_config("Claude Desktop", data, allowed=["other"])[0].allowed is False
+
+
+def test_runner_flag_values_skipped():
+    # B60 / T65: runner flags that take a value do not get mistaken for the package name.
+    cases = [
+        ("npx", ["-p", "other", "pkg"], "pkg", "other"),
+        ("uvx", ["--from", "x", "y"], "y", "x"),
+        ("pipx", ["run", "--spec", "x", "y"], "y", "x"),
+    ]
+    for command, args, expected_pkg, flag_val in cases:
+        data = {"mcpServers": {"srv": {"command": command, "args": args}}}
+        assert parse_config("Claude Desktop", data, allowed=[expected_pkg])[0].allowed is True, (
+            f"{command} {args} did not allow {expected_pkg}"
+        )
+        assert parse_config("Claude Desktop", data, allowed=[flag_val])[0].allowed is False, (
+            f"{command} {args} wrongly matched flag value {flag_val}"
+        )
+
+
+def test_secret_key_names_whole_word():
+    # B60 / T65: non-secret key names containing KEY or TOKEN substrings do not trigger has_secret.
+    for key in ("PUBLIC_KEY", "KEY_FILE", "MONKEY", "TOKEN_EXPIRY"):
+        data = {"mcpServers": {"srv": {"command": "npx", "env": {key: "abc123"}}}}
+        servers = parse_config("Claude Desktop", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for env key {key!r}"
+
+
+def test_policy_entry_with_version():
+    # B60 / T65: an allow-list entry with a trailing @version matches the unversioned package.
+    data = {"mcpServers": {"srv": {"command": "npx", "args": ["pkg"]}}}
+    servers = parse_config("Claude Desktop", data, allowed=["pkg@1.2"])
+    assert len(servers) == 1
+    assert servers[0].allowed is True
+
+
+def test_whitespace_server_name_skipped():
+    # B57 / T65: a server entry whose name is only whitespace is skipped.
+    data = {"mcpServers": {"  ": {"command": "npx"}}}
+    assert parse_config("Claude Desktop", data) == []
+
+
+def test_windows_command_path_with_spaces():
+    # B52 / T65: a Windows command path containing spaces still keeps the executable name as target.
+    data = {"mcpServers": {"fs": {"command": r"C:\Program Files\node\npx.cmd"}}}
+    servers = parse_config("Claude Desktop", data)
+    assert servers == [McpServer("Claude Desktop", "fs", "stdio", "npx.cmd")]
+
+
+# --- T65 fix round ---
+
+
+def test_windows_command_argument_never_target():
+    # T65 fix round: Windows commands with positional path arguments keep the executable name as target.
+    cases = [
+        (r"C:\node\python.exe C:\Users\alice\secret.py", "python.exe"),
+        (r"C:\Program Files\nodejs\node.exe C:\srv\index.js", "node.exe"),
+    ]
+    for command, expected_target in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", expected_target)]
+
+
+def test_windows_quoted_and_forward_slash_paths():
+    # T65 fix round: quoted Windows drive paths and forward-slash drive paths extract the executable name.
+    cases = [
+        r'"C:\Program Files\nodejs\node.exe" server.js',
+        r"C:/Program Files/nodejs/node.exe",
+    ]
+    for command in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", "node.exe")]
+
+
+def test_secret_key_names_with_qualifiers():
+    # T65 fix round: secret key words with qualifiers, numbers, or acronym/camelCase splits flag has_secret.
+    for key in ("AUTH_TOKEN_V2", "KEY_1", "APIKey", "apiKey", "API_KEY"):
+        data = {"mcpServers": {"srv": {"command": "npx", "env": {key: "abc123"}}}}
+        servers = parse_config("Claude Desktop", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is True, f"missed secret for env key {key!r}"
+
+
+def test_secret_key_names_not_secret():
+    # T65 fix round: non-secret suffixes, PUBLIC_KEY, and substrings inside other words do not flag has_secret.
+    for key in ("KEY_FILE", "TOKEN_EXPIRY", "PUBLIC_KEY", "MONKEY", "KEY_PATH", "TOKEN_URL"):
+        data = {"mcpServers": {"srv": {"command": "npx", "env": {key: "abc123"}}}}
+        servers = parse_config("Claude Desktop", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for env key {key!r}"
+
+
+# --- T65 fix round 2 ---
+
+
+def test_windows_unsafe_split_gives_empty_target():
+    # A73 / T65 fix round 2: unquoted Windows commands with spaces that cannot be split safely yield target "" and leak no argument, folder, or URL host.
+    cases = [
+        (r"C:\node\python C:\Users\alice\evil.exe", ("evil.exe", "alice", "Users", "node", "python")),
+        (r"C:\node\script.py C:\Users\alice\secret.exe", ("secret.exe", "alice", "Users", "script.py", "node")),
+        (r"C:\node\python C:\Users\alice\secret.bat", ("secret.bat", "alice", "Users", "node", "python")),
+        (r"C:\node\curl https://secret.example.com", ("secret.example.com", "curl", "node")),
+        (r"C:\node\npx --url https://internal.corp.com", ("internal.corp.com", "npx", "node")),
+        (r"C:\my.exe dir\python.exe", ("my.exe", "python.exe", "dir")),
+    ]
+    for command, forbidden_parts in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", "")], (
+            f"expected empty target for {command!r}, got {servers!r}"
+        )
+        event = mcp_event(agent_id=AGENT_ID, policy_version=1, server=servers[0])
+        event_json = json.dumps(event)
+        for forbidden in forbidden_parts:
+            assert forbidden not in repr(servers[0])
+            assert forbidden not in event_json
+
+
+# --- T65 fix round 3 ---
+
+
+def test_windows_relative_or_unc_argument_not_target():
+    # A73 / T65 fix round 3: unquoted Windows commands outside Program Files with spaces (including relative or UNC exe args) give empty target.
+    cases = [
+        r"C:\node\python foo\evil.exe",
+        r"C:\node\python \\server\share\evil.exe",
+    ]
+    for command in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", "")]
+
+
+def test_windows_program_files_keeps_name():
+    # A73 / T65 fix round 3: unquoted Windows commands under Program Files or Program Files (x86) keep the executable name regardless of drive letter or case.
+    cases = [
+        (r"C:\Program Files\nodejs\node.exe server.js", "node.exe"),
+        (r"D:\PROGRAM FILES (X86)\tool\run.exe -x", "run.exe"),
+    ]
+    for command, expected_target in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", expected_target)]
+
+
+def test_windows_other_folder_with_space_empty():
+    # A73 / T65 fix round 3: unquoted Windows commands with spaces outside Program Files yield empty target.
+    data = {"mcpServers": {"srv": {"command": r"C:\Users\Jane Doe\AppData\npx.cmd -y pkg"}}}
+    servers = parse_config("Claude Desktop", data)
+    assert servers == [McpServer("Claude Desktop", "srv", "stdio", "")]
