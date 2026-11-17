@@ -820,7 +820,7 @@ Marios asked for a second look at T47-A and T47-B before choosing. Worktree `../
 3. For each viable option: what it detects live in the default stack (counts over ≥ 3 runs per plan), CPU, privileges (must be none, E88), how honest it is in front of a judge, effort in hours, and the files it would touch.
 Output `scratch/T47-C-report.md`, ending with options for Marios and a recommendation. Marios decides.
 
-## T40b fix round 2: tty and device opens (core; **rows DRAFT, need Marios's approval**; review `t40bf-rev` (Opus) of 7705d94, findings 2a, 2b)
+## T40b fix round 2: tty and device opens (core; rows approved by Marios Tue 17 ~13:00; review `t40bf-rev` (Opus) of 7705d94, findings 2a, 2b)
 The FIFO fix is right, but `read_file_head` still `open`s whatever the path names before checking its type. (2a, verified by the reviewer) A `*.gguf` symlink to a pty makes it the sensor's **controlling terminal** when the sensor is a session leader without one (systemd, container init); closing the pty master then kills the sensor with SIGHUP. Fix: add `os.O_NOCTTY` (`open(2)`). (2b, unverified risk) opening a device runs its driver's `open` (e.g. `/dev/watchdog` arms a hardware watchdog). Fix: `os.stat(path)` and return `None` unless `S_ISREG` **before** `os.open`; keep the `fstat` check after (the race only helps an attacker who wins it, and `fstat` still blocks the read). Branch `edr/T40b-gguf`. Files: `sentinel_edr/enroll.py` (`read_file_head` only), `tests/test_enroll.py`.
 
 | Test | Given | Expected |
@@ -828,7 +828,7 @@ The FIFO fix is right, but `read_file_head` still `open`s whatever the path name
 | `test_read_file_head_tty_does_not_become_ctty` | in a `start_new_session=True` subprocess: `m.gguf` → symlink to a fresh pty (`os.openpty`) | `None`; the subprocess's `/proc/self/stat` `tty_nr` stays 0 |
 | `test_read_file_head_never_opens_non_regular` | `m.gguf` → symlink to `/dev/null`; `os.open` wrapped by a spy (monkeypatch) | `None`; the spy saw no `open` of that path |
 
-## T49: B23 offline behavioural-enrollment experiment (core: changes what enrollment means; **rows DRAFT, need Marios's approval**; E128, E129, E46)
+## T49: B23 offline behavioural-enrollment experiment (core: changes what enrollment means; rows approved by Marios Tue 17 ~13:00; E128, E129, E46)
 Question: with **zero vendor knowledge**, would a behaviour rule enroll Copilot CLI, and what does it cost in false alarms on benign machines? Replay-only: **no change to `sentinel_edr/`** (shipped code stays as it is in freeze week).
 Files: `edr/tools/behav_enroll.py` (new), `edr/tests/test_behav_enroll.py` (new). Reads recordings through the public reader, tree and pipeline APIs.
 **Rule (candidate root):** a process tree whose root makes **≥ `n_conn` outbound connects to one non-loopback host on port 443 over ≥ `span_s` seconds**, with **≥ `n_children` child execs started between its first and last such connect** (ask → act → ask). Starting values `n_conn = 3`, `span_s = 20`, `n_children = 2`: guesses (unverified) until the grid; tuned only on the tune split (Claude Haiku tune half and agy, E132, E118), **never on Copilot** (E128).
