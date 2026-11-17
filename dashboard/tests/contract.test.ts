@@ -51,6 +51,9 @@ describe('GET endpoints match the contract', () => {
     ['/analytics/breakdown?by=dlp_category', 'breakdown'],
     ['/analytics/breakdown?by=employee', 'breakdown'],
     ['/analytics/breakdown?by=action_taken', 'breakdown'],
+    ['/analytics/breakdown?by=account', 'breakdown'],
+    ['/events?account=personal', 'event_page'],
+    ['/events?event_type=mcp_server', 'event_page'],
     ['/departments', 'department_list'],
   ])('%s → %s', async (path, shape) => {
     const r = await get(path);
@@ -62,6 +65,7 @@ describe('GET endpoints match the contract', () => {
     ['/agents', 'endpoint'],
     ['/employees', 'employee'],
     ['/ai-tools', 'ai_tool'],
+    ['/mcp-servers', 'mcp_server'],
     ['/policies', 'policy_record'],
   ])('%s → %s[]', async (path, shape) => {
     const r = await get(path);
@@ -125,10 +129,16 @@ describe('writes match the contract', () => {
   });
 
   it('PATCH an AI tool, with validation', async () => {
-    const r = await call('PATCH', `/ai-tools/${encodeURIComponent('Microsoft Copilot')}`, { risk_rating: 'medium' });
+    // The rating is computed from the attributes: data outside the EEA adds 10 → medium.
+    const r = await call('PATCH', `/ai-tools/${encodeURIComponent('Microsoft Copilot')}`, { data_region: 'us' });
     expect(r.status).toBe(200);
     expectShape('ai_tool', r.json);
     expect(r.json.risk_rating).toBe('medium');
+    expect(r.json.rating_reasons).toContainEqual({ reason: 'outside_eea', points: 10 });
+
+    // risk_rating is not settable (additionalProperties: false in the contract).
+    const notSettable = await call('PATCH', '/ai-tools/ChatGPT', { risk_rating: 'low' });
+    expect(notSettable.status).toBe(400);
 
     const bad = await call('PATCH', '/ai-tools/ChatGPT', { domains: ['https://chatgpt.com/'] });
     expect(bad.status).toBe(400);
@@ -159,6 +169,41 @@ describe('writes match the contract', () => {
 
     expect((await call('DELETE', `/policies/${p.id}`)).status).toBe(204);
     expect((await call('DELETE', `/policies/${p.id}`)).status).toBe(404);
+  });
+
+  it('filters: account and MCP servers per employee', async () => {
+    const personal = (await get('/events?account=personal&limit=200')).json.items;
+    expect(personal.length).toBeGreaterThan(0);
+    expect(personal.every((e: { account: string }) => e.account === 'personal')).toBe(true);
+
+    const mcpEvent = (await get('/events?event_type=mcp_server&limit=1')).json.items[0];
+    expect(mcpEvent.mcp).toBeTruthy();
+    const mine = await get(`/mcp-servers?employee_id=${mcpEvent.employee_id}`);
+    expectShape('mcp_server', mine.json, true);
+    expect(mine.json.some((s: { name: string }) => s.name === mcpEvent.mcp.name)).toBe(true);
+    expect((await get('/mcp-servers?employee_id=not-a-uuid')).status).toBe(400);
+  });
+
+  it('MCP allow list: saved, kept when left out, cleared with null', async () => {
+    const def = (await get('/policies')).json.find((p: { scope: string }) => p.scope === 'default');
+    const base = {
+      mode: def.mode, fail_mode: def.fail_mode, allowed_ai_tools: def.allowed_ai_tools, blocked_ai_tools: def.blocked_ai_tools,
+      dlp_categories: def.dlp_categories, coach_message: def.coach_message, approved_alternative: def.approved_alternative,
+    };
+    const a = await call('PUT', `/policies/${def.id}`, { ...base, expected_version: def.version, allowed_mcp_servers: ['filesystem', 'github'] });
+    expect(a.status).toBe(200);
+    expectShape('policy_record', a.json);
+    expect(a.json.allowed_mcp_servers).toEqual(['filesystem', 'github']);
+
+    const kept = await call('PUT', `/policies/${def.id}`, { ...base, expected_version: a.json.version }); // list left out
+    expect(kept.json.allowed_mcp_servers).toEqual(['filesystem', 'github']);
+
+    const dup = await call('PUT', `/policies/${def.id}`, { ...base, expected_version: kept.json.version, allowed_mcp_servers: ['x', 'x'] });
+    expect(dup.status).toBe(400);
+
+    const cleared = await call('PUT', `/policies/${def.id}`, { ...base, expected_version: kept.json.version, allowed_mcp_servers: null });
+    expect(cleared.status).toBe(200);
+    expect(cleared.json.allowed_mcp_servers).toBeNull();
   });
 
   it("the default policy can't be deleted or left to inherit", async () => {

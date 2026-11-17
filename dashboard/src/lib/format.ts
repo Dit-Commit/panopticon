@@ -143,6 +143,7 @@ const LABELS: Record<string, string> = {
   canary_touch: 'Canary touched',
   local_model: 'Local model',
   mcp_server: 'MCP server',
+  sensor_silent: 'Sensor went silent',
   // dlp categories
   iban: 'IBAN',
   credit_card: 'Credit card',

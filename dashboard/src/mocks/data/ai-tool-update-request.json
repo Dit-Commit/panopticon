@@ -1,3 +1,5 @@
 {
-  "sanctioned": true
+  "sanctioned": true,
+  "data_region": "eea",
+  "retention_days": 30
 }

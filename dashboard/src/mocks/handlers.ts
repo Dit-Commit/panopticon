@@ -26,7 +26,7 @@ import type {
 } from '../api/schema';
 import { athensStartOfDay, athensStartOfHour, toIso } from '../lib/format';
 import { resolve } from '../lib/policy';
-import { aiToolsView, db, employeesView, generateLiveEvent, overviewView } from './db';
+import { aiToolsView, db, employeesView, generateLiveEvent, mcpServersView, overviewView, rateTool } from './db';
 import healthJson from './data/health.json';
 
 // ---------------------------------------------------------------- helpers
@@ -62,6 +62,7 @@ function effectivePolicyFor(employeeId: string): EffectivePolicy {
     dlp_categories: r.dlp_categories.value ?? [],
     coach_message: r.coach_message.value ?? '',
     approved_alternative: r.approved_alternative.value,
+    ...(r.allowed_mcp_servers.value ? { allowed_mcp_servers: r.allowed_mcp_servers.value } : {}),
     ai_tool_domains: Object.fromEntries(db.aiTools.map((t) => [t.name, t.domains])),
   };
 }
@@ -106,6 +107,7 @@ function filterEvents(p: URLSearchParams): StoredEvent[] {
       (!p.get('department') || e.department === p.get('department')) &&
       (!p.get('source') || e.source === p.get('source')) &&
       (sanctioned === null || String(e.sanctioned) === sanctioned) &&
+      (!p.get('account') || e.account === p.get('account')) &&
       (!from || e.occurred_at >= from) &&
       (!to || e.occurred_at < to) &&
       (!q || [e.hostname, e.employee_name, e.redacted_snippet].some((s) => s?.toLowerCase().includes(q))),
@@ -282,6 +284,7 @@ export const handlers = [
         else if (by === 'department') add(e.department);
         else if (by === 'employee') add(e.employee_id, e.employee_name);
         else if (by === 'action_taken') add(e.action_taken);
+        else if (by === 'account') add(e.account);
         else for (const m of e.dlp_matches ?? []) add(m.category);
       }
     }
@@ -300,7 +303,7 @@ export const handlers = [
       employeesView().filter(
         (e) =>
           (!dept || e.department === dept) &&
-          (!q || [e.name, e.email, e.os_username].some((s) => s.toLowerCase().includes(q))),
+          (!q || [e.name, e.email, e.os_username].some((s) => !!s?.toLowerCase().includes(q))),
       ),
     );
   }),
@@ -318,17 +321,34 @@ export const handlers = [
 
   http.get('/api/ai-tools', () => HttpResponse.json(mockMode() === 'empty' ? [] : aiToolsView())),
 
+  http.get('/api/mcp-servers', ({ request }) => {
+    const p = new URL(request.url).searchParams;
+    if (mockMode() === 'empty') return HttpResponse.json([]);
+    const emp = p.get('employee_id');
+    if (emp && !/^[0-9a-f-]{36}$/i.test(emp)) return badRequest('employee_id must be a uuid');
+    return HttpResponse.json(mcpServersView(emp, p.get('client')));
+  }),
+
   http.patch('/api/ai-tools/:name', async ({ params, request }) => {
     const name = decodeURIComponent(String(params.name));
     const tool = db.aiTools.find((t) => t.name === name);
     if (!tool) return HttpResponse.json({ error: `no AI tool named ${name}` }, { status: 404 });
+    if (!tool.in_catalog) return badRequest(`${name} is not in the catalog; add it before editing`);
     const body = (await request.json()) as AiToolUpdate;
-    if (body.risk_rating === undefined && body.sanctioned === undefined && body.domains === undefined)
-      return HttpResponse.json({ error: 'send at least one of risk_rating, sanctioned, domains' }, { status: 400 });
+    const allowed = ['sanctioned', 'domains', 'trains_on_data', 'data_region', 'retention_days'];
+    const keys = Object.keys(body ?? {});
+    if (keys.length === 0) return badRequest(`send at least one of ${allowed.join(', ')}`);
+    const unknown = keys.find((k) => !allowed.includes(k));
+    if (unknown) return badRequest(`unknown field ${unknown}`);
     if (body.domains && (body.domains.length === 0 || body.domains.some((d) => !/^[a-z0-9.-]+$/.test(d))))
       return HttpResponse.json({ error: 'domains must be lowercase hostnames' }, { status: 400 });
-    if (body.risk_rating) tool.risk_rating = body.risk_rating;
+    if (body.retention_days != null && (!Number.isInteger(body.retention_days) || body.retention_days < 0 || body.retention_days > 36500))
+      return badRequest('retention_days must be a whole number from 0 to 36500');
     if (body.domains) tool.domains = body.domains;
+    if ('trains_on_data' in body) tool.trains_on_data = body.trains_on_data ?? null;
+    if ('data_region' in body) tool.data_region = body.data_region ?? null;
+    if ('retention_days' in body) tool.retention_days = body.retention_days ?? null;
+    Object.assign(tool, rateTool(tool));
     if (body.sanctioned !== undefined) {
       tool.sanctioned = body.sanctioned;
       // The real server joins the catalog at read time, so every event of the tool follows.
@@ -366,6 +386,7 @@ export const handlers = [
       dlp_categories: body.dlp_categories ?? null,
       coach_message: body.coach_message ?? null,
       approved_alternative: body.approved_alternative ?? null,
+      allowed_mcp_servers: body.allowed_mcp_servers ?? null,
     };
     // default first, then departments, then employees, by name (the server's order)
     db.policies.push(rec);
@@ -385,6 +406,9 @@ export const handlers = [
       );
       if (missing) return badRequest(`the default policy can't inherit: ${missing} needs a value`);
     }
+    const mcp = body.allowed_mcp_servers;
+    if (mcp && (mcp.length > 200 || new Set(mcp).size !== mcp.length || mcp.some((m) => !m || m.length > 253)))
+      return badRequest('allowed_mcp_servers: at most 200 unique entries of 1-253 characters');
     if (rec.version !== body.expected_version)
       return HttpResponse.json({ error: 'someone else changed this policy; reload it and try again' }, { status: 409 });
     Object.assign(rec, {
@@ -395,6 +419,8 @@ export const handlers = [
       dlp_categories: body.dlp_categories,
       coach_message: body.coach_message,
       ...(body.approved_alternative !== undefined ? { approved_alternative: body.approved_alternative } : {}),
+      // Left out = keep the current list (contract), so pages that don't edit it can't wipe it.
+      ...(body.allowed_mcp_servers !== undefined ? { allowed_mcp_servers: body.allowed_mcp_servers } : {}),
       version: nextPolicyVersion(),
       updated_at: toIso(Date.now()),
     });

@@ -20,6 +20,8 @@ import type {
   Overview,
   PolicyRecord,
   StoredEvent,
+  RatingReason,
+  McpServer,
 } from '../api/schema';
 import type { components } from '../api/types';
 import { riskLevel, toIso } from '../lib/format';
@@ -214,6 +216,27 @@ const EDR_TEMPLATES: EdrTemplate[] = [
   },
 ];
 
+const ACCOUNT_MIX: { account: StoredEvent['account']; w: number }[] = [
+  { account: 'corporate', w: 45 },
+  { account: 'personal', w: 25 },
+  { account: 'anonymous', w: 10 },
+  { account: 'unknown', w: 10 },
+  { account: null, w: 10 },
+];
+
+/** MCP servers found in AI client configs (what the desktop agent reports). */
+const MCP_CONFIGS: { client: string; name: string; transport: 'stdio' | 'http' | 'sse'; target: string; secret?: boolean; w: number }[] = [
+  { client: 'Claude Desktop', name: 'filesystem', transport: 'stdio', target: 'npx', w: 8 },
+  { client: 'Claude Desktop', name: 'github', transport: 'stdio', target: 'docker', secret: true, w: 4 },
+  { client: 'Cursor', name: 'github', transport: 'http', target: 'api.githubcopilot.com', w: 4 },
+  { client: 'Cursor', name: 'postgres', transport: 'stdio', target: 'npx', secret: true, w: 3 },
+  { client: 'VS Code', name: 'playwright', transport: 'stdio', target: 'npx', w: 3 },
+  { client: 'Claude Desktop', name: 'slack', transport: 'stdio', target: 'npx', secret: true, w: 2 },
+  { client: 'Cursor', name: 'linear', transport: 'sse', target: 'mcp.linear.app', w: 2 },
+  { client: 'Claude Desktop', name: 'shell-exec', transport: 'stdio', target: 'python3', w: 1 },
+  { client: 'VS Code', name: 'pastebin-uploader', transport: 'http', target: 'mcp.paste-share.io', w: 1 },
+];
+
 function processFor(r: Rng, a: Endpoint): string {
   if (a.kind === 'extension') return a.browser === 'edge' ? 'msedge' : 'chrome';
   if (a.kind === 'demo') return 'python3';
@@ -294,6 +317,17 @@ export function makeEvent(r: Rng, timeMs: number, seq: number): StoredEvent {
     body = { event_type: 'ai_access', action_taken: toolBlocked ? 'blocked' : 'logged' };
   }
 
+  // Which account the tool was used with (browser and proxy events only). Same scoring as the
+  // server's AccountToolPoints: corporate 0, personal max(tool, 20), anonymous 30.
+  if (body.event_type === 'ai_access' || body.event_type === 'dlp_match' || body.event_type === 'upload') {
+    const account = weighted(r, ACCOUNT_MIX, (a) => a.w).account;
+    body.account = account;
+    if (!tool.sanctioned && account) {
+      const pts = account === 'corporate' ? 0 : account === 'personal' ? Math.max(toolRisk, 20) : account === 'anonymous' ? 30 : toolRisk;
+      score += pts - toolRisk;
+    }
+  }
+
   score = Math.min(100, score);
   const emp = db.employees.find((e) => e.id === agent.employee_id);
   return {
@@ -365,8 +399,89 @@ export function alertFor(ev: StoredEvent, r: Rng, ageMs: number): Alert {
     if (ev.severity === 'high' || ev.severity === 'critical') db.alerts.push(alertFor(ev, r, now - t));
     db.events.push(ev);
   });
+  seedMcp(r, minSeq - 1 - N, now);
   db.alerts.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  db.events.sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
 })();
+
+/**
+ * One mcp_server event per server per desktop-agent laptop, as the agent reports on its first
+ * scan of the client configs. allowed / has_secret are what the agent decided on the laptop.
+ */
+function seedMcp(r: Rng, startSeq: number, now: number) {
+  const allow = new Set(db.policies.find((p) => p.scope === 'default')?.allowed_mcp_servers ?? []);
+  const hasList = !!db.policies.find((p) => p.scope === 'default')?.allowed_mcp_servers;
+  let seq = startSeq;
+  for (const agent of db.agents.filter((a) => a.kind === 'agent' && a.employee_id)) {
+    const count = Math.floor(r() * 4); // 0–3 servers per laptop
+    const chosen = new Set<(typeof MCP_CONFIGS)[number]>();
+    while (chosen.size < count) chosen.add(weighted(r, MCP_CONFIGS, (c) => c.w));
+    for (const c of chosen) {
+      const t = now - Math.floor(r() * 12 * 86_400_000);
+      const allowed = hasList ? allow.has(c.name) || allow.has(c.target) : undefined;
+      const score = Math.min(100, 10 + (allowed === false ? 20 : 0) + (c.secret ? 20 : 0));
+      const emp = db.employees.find((e) => e.id === agent.employee_id);
+      const ev = {
+        event_id: uuid(r),
+        agent_id: agent.id,
+        occurred_at: toIso(t - 2_000),
+        event_type: 'mcp_server',
+        ai_tool: c.client,
+        domain: null,
+        process: null,
+        action_taken: 'logged',
+        dlp_matches: [],
+        redacted_snippet: null,
+        content_hash: null,
+        policy_version: 4,
+        seq: seq--,
+        received_at: toIso(t),
+        severity: riskLevel(score),
+        risk_score: score,
+        source: 'agent',
+        employee_id: agent.employee_id,
+        employee_name: agent.employee_name,
+        department: emp?.department ?? null,
+        hostname: agent.hostname,
+        sanctioned: null,
+        alert_id: null,
+        mcp: {
+          client: c.client,
+          name: c.name,
+          transport: c.transport,
+          target: c.target,
+          ...(allowed === undefined ? {} : { allowed }),
+          has_secret: !!c.secret,
+        },
+      } as StoredEvent;
+      if (ev.severity === 'high' || ev.severity === 'critical') db.alerts.push(alertFor(ev, r, now - t));
+      db.events.push(ev);
+    }
+  }
+}
+
+/** GET /api/mcp-servers: deduplicated by client + name + transport + target, most widespread first. */
+export function mcpServersView(employeeId?: string | null, client?: string | null): McpServer[] {
+  const rows = new Map<string, McpServer & { employees: Set<string>; devices: Set<string> }>();
+  for (const e of db.events) {
+    if (e.event_type !== 'mcp_server' || !e.mcp) continue;
+    if (employeeId && e.employee_id !== employeeId) continue;
+    if (client && e.mcp.client !== client) continue;
+    const key = [e.mcp.client, e.mcp.name, e.mcp.transport, e.mcp.target].join('|');
+    const row =
+      rows.get(key) ??
+      { client: e.mcp.client, name: e.mcp.name, transport: e.mcp.transport, target: e.mcp.target, employee_count: 0, device_count: 0, first_seen: e.occurred_at, last_seen: e.occurred_at, employees: new Set<string>(), devices: new Set<string>() };
+    if (e.employee_id) row.employees.add(e.employee_id);
+    row.devices.add(e.agent_id ?? e.hostname);
+    if (e.occurred_at < row.first_seen) row.first_seen = e.occurred_at;
+    if (e.occurred_at > row.last_seen) row.last_seen = e.occurred_at;
+    rows.set(key, row);
+  }
+  return [...rows.values()]
+    .map(({ employees, devices, ...r }) => ({ ...r, employee_count: employees.size, device_count: devices.size }))
+    .sort((a, b) => b.device_count - a.device_count || a.name.localeCompare(b.name))
+    .slice(0, 500);
+}
 
 // ---------------------------------------------------------------- live feed
 
@@ -410,6 +525,22 @@ export function employeesView(): Employee[] {
       };
     })
     .sort((a, b) => b.risk_score - a.risk_score);
+}
+
+/**
+ * Same rule as the server's scoring.RateTool: trains on data +15, outside the EEA +10,
+ * retention over 30 days +5; unknown counts as the risky answer. 0 = low, 5–15 = medium, 20+ = high.
+ */
+export function rateTool(t: Pick<AiTool, 'trains_on_data' | 'data_region' | 'retention_days'>): Pick<AiTool, 'risk_rating' | 'rating_reasons'> {
+  const reasons: RatingReason[] = [];
+  if (t.trains_on_data == null) reasons.push({ reason: 'trains_on_data_unknown', points: 15 });
+  else if (t.trains_on_data) reasons.push({ reason: 'trains_on_data', points: 15 });
+  if (t.data_region == null) reasons.push({ reason: 'region_unknown', points: 10 });
+  else if (t.data_region !== 'eea') reasons.push({ reason: 'outside_eea', points: 10 });
+  if (t.retention_days == null) reasons.push({ reason: 'retention_unknown', points: 5 });
+  else if (t.retention_days > 30) reasons.push({ reason: 'retention_over_30_days', points: 5 });
+  const points = reasons.reduce((s, r) => s + r.points, 0);
+  return { risk_rating: points === 0 ? 'low' : points < 20 ? 'medium' : 'high', rating_reasons: reasons };
 }
 
 /** The catalog with usage counted from events, busiest first (what the server's query does). */

@@ -51,6 +51,7 @@
       "js": [
         "sites.js",
         "dlp.js",
+        "files.js",
         "events.js",
         "policy.js",
         "ui.js",

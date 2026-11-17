@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useEvent } from '../api/hooks';
 import type { StoredEvent } from '../api/schema';
 import { employeeLabel, formatBytes, formatDateTime, label } from '../lib/format';
-import { ActionBadge, SanctionedTag, SeverityBadge, SourceBadge } from './Badges';
+import { AccountTag, ActionBadge, SanctionedTag, SeverityBadge, SourceBadge } from './Badges';
 import { Drawer } from './Drawer';
 import { eventSummary, mcpOf } from './EventRow';
 import { ErrorState, SkeletonRows } from './States';
@@ -71,16 +71,28 @@ export function EventDetail({ event: e, showAlertLink = true }: { event: StoredE
       <Section title="What">
         <dl className="divide-y divide-line">
           <Field name="Type">{label(e.event_type)}</Field>
-          <Field name="AI tool">
-            {e.ai_tool ? (
-              <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {e.ai_tool} <SanctionedTag sanctioned={e.sanctioned} />
-              </span>
-            ) : (
-              '—'
-            )}
-          </Field>
-          <Field name="Domain">{e.domain ?? '—'}</Field>
+          {mcp ? (
+            // For an MCP server the "tool" is the AI client whose config file lists it; the catalog doesn't apply.
+            <Field name="AI client">{mcp.client}</Field>
+          ) : (
+            <>
+              <Field name="AI tool">
+                {e.ai_tool ? (
+                  <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {e.ai_tool} <SanctionedTag sanctioned={e.sanctioned} />
+                  </span>
+                ) : (
+                  '—'
+                )}
+              </Field>
+              <Field name="Domain">{e.domain ?? '—'}</Field>
+            </>
+          )}
+          {e.event_type !== 'mcp_server' && (
+            <Field name="Account">
+              <AccountTag account={e.account} />
+            </Field>
+          )}
           {!!e.dlp_matches?.length && (
             <Field name="Data found">
               <ul className="flex flex-wrap gap-1.5">
@@ -109,11 +121,34 @@ export function EventDetail({ event: e, showAlertLink = true }: { event: StoredE
           )}
           {mcp && (
             <Field name="MCP server">
-              {mcp.name} in {mcp.client}
+              <span className="font-mono">{mcp.name}</span>
               <span className="block text-xs text-ink-3">
                 {mcp.transport}
                 {mcp.target ? ` · ${mcp.target}` : ''} · found in the client’s config file
               </span>
+            </Field>
+          )}
+          {mcp && (
+            <Field name="Allow list">
+              {mcp.allowed === undefined ? (
+                <span className="text-ink-3">The policy keeps no allow list</span>
+              ) : mcp.allowed ? (
+                <span>
+                  <span aria-hidden className="text-ok">✓</span> On the allow list
+                </span>
+              ) : (
+                <span>
+                  <span aria-hidden className="text-sev-critical">✕</span> Not on the allow list (+20 risk)
+                </span>
+              )}
+              {mcp.has_secret && (
+                <span className="block text-xs text-ink">
+                  ⚠ Its config entry holds a secret (key, token or password). Only this flag was sent, never the value.
+                </span>
+              )}
+              <Link to={`/mcp-servers?q=${encodeURIComponent(mcp.name)}`} className="mt-1 block text-xs font-medium text-accent hover:underline">
+                See every device with this server →
+              </Link>
             </Field>
           )}
           {e.process_chain && (

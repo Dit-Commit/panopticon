@@ -2,16 +2,29 @@ import { useState } from 'react';
 import { ScrollBox } from '../components/ScrollBox';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAiTools, useUpdateAiTool } from '../api/hooks';
-import type { AiTool, RiskRating } from '../api/schema';
+import type { AiTool, AiToolUpdate, DataRegion, RatingReason, RiskRating } from '../api/schema';
 import { Card, PageHeader } from '../components/Card';
 import { btn, btnPrimary, input, Select, TextField } from '../components/Controls';
 import { Drawer } from '../components/Drawer';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { formatDateTime, formatNumber, label, timeAgo, useNow } from '../lib/format';
 
-const RATINGS: RiskRating[] = ['low', 'medium', 'high'];
 const RATING_DOT: Record<RiskRating, string> = { low: 'bg-sev-low', medium: 'bg-sev-medium', high: 'bg-sev-critical' };
 const DOMAIN = /^[a-z0-9.-]+$/;
+const REASON_TEXT: Record<RatingReason['reason'], string> = {
+  trains_on_data: 'Trains on your data',
+  trains_on_data_unknown: 'Training on data unknown',
+  outside_eea: 'Stores data outside the EEA',
+  region_unknown: 'Data region unknown',
+  retention_over_30_days: 'Keeps prompts over 30 days',
+  retention_unknown: 'Retention unknown',
+};
+const REGIONS: { value: DataRegion; label: string }[] = [
+  { value: 'eea', label: 'EEA' },
+  { value: 'us', label: 'United States' },
+  { value: 'cn', label: 'China' },
+  { value: 'other', label: 'Other' },
+];
 
 export default function AiTools() {
   const [params, setParams] = useSearchParams();
@@ -35,6 +48,7 @@ export default function AiTools() {
       (!needle || t.name.toLowerCase().includes(needle) || t.domains.some((d) => d.includes(needle))) &&
       (!approval || String(t.sanctioned) === approval),
   );
+  const catalog = all.filter((t) => t.in_catalog).length;
   const sanctioned = all.filter((t) => t.sanctioned).length;
   const shadow = all.filter((t) => !t.sanctioned && t.events_30d > 0).length;
   const editTool = editing ? all.find((t) => t.name === editing) : undefined;
@@ -45,7 +59,12 @@ export default function AiTools() {
 
       {query.data && (
         <p className="mb-4 text-sm text-ink-2">
-          <span className="font-semibold text-ink">{all.length}</span> tools in the catalog ·{' '}
+          <span className="font-semibold text-ink">{catalog}</span> tools in the catalog ·{' '}
+          {all.length > catalog && (
+            <>
+              <span className="font-semibold text-ink">{all.length - catalog}</span> seen but not in the catalog ·{' '}
+            </>
+          )}
           <span className="font-semibold text-ink">{sanctioned}</span> sanctioned ·{' '}
           <span className="font-semibold text-ink">{shadow}</span> unsanctioned and in use
         </p>
@@ -142,27 +161,30 @@ function ToolRow({ tool: t, now, onEditDomains }: { tool: AiTool; now: number; o
             </li>
           ))}
         </ul>
-        <button type="button" onClick={onEditDomains} className="mt-1 text-xs font-medium text-accent hover:underline">
-          Edit domains<span className="sr-only"> of {t.name}</span>
-        </button>
+        {t.in_catalog ? (
+          <button type="button" onClick={onEditDomains} className="mt-1 text-xs font-medium text-accent hover:underline">
+            Edit details<span className="sr-only"> of {t.name}</span>
+          </button>
+        ) : (
+          <span className="mt-1 block text-xs text-ink-3">Shadow AI: not in the catalog</span>
+        )}
       </td>
       <td className="px-4 py-3">
-        <span className="flex items-center gap-2">
+        <span className="flex items-center gap-2 font-medium text-ink">
           <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${RATING_DOT[t.risk_rating]}`} />
-          <select
-            aria-label={`Risk rating of ${t.name}`}
-            value={t.risk_rating}
-            disabled={busy}
-            onChange={(e) => update.mutate({ name: t.name, risk_rating: e.target.value as RiskRating })}
-            className={input}
-          >
-            {RATINGS.map((r) => (
-              <option key={r} value={r}>
-                {label(r)}
-              </option>
-            ))}
-          </select>
+          {label(t.risk_rating)}
         </span>
+        {t.rating_reasons.length > 0 ? (
+          <ul className="mt-1 space-y-0.5 text-xs text-ink-3">
+            {t.rating_reasons.map((r) => (
+              <li key={r.reason}>
+                {REASON_TEXT[r.reason] ?? label(r.reason)} <span className="tabular-nums">+{r.points}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <span className="mt-1 block text-xs text-ink-3">No risky attributes</span>
+        )}
       </td>
       <td className="px-4 py-3">
         <span className="flex items-center gap-2">
@@ -172,7 +194,8 @@ function ToolRow({ tool: t, now, onEditDomains }: { tool: AiTool; now: number; o
             role="switch"
             aria-checked={t.sanctioned}
             aria-label={`${t.name} is sanctioned`}
-            disabled={busy}
+            disabled={busy || !t.in_catalog}
+            title={t.in_catalog ? undefined : 'Not in the catalog yet, so it cannot be sanctioned'}
             onClick={() => update.mutate({ name: t.name, sanctioned: !t.sanctioned })}
             className={`relative h-5 w-9 shrink-0 rounded-full border border-line transition-colors disabled:opacity-50 ${
               t.sanctioned ? 'bg-ok' : 'bg-surface-2'
@@ -208,24 +231,45 @@ function ToolRow({ tool: t, now, onEditDomains }: { tool: AiTool; now: number; o
   );
 }
 
-/** Domains decide which sites the sensors treat as this tool (PAC file, extension rules). */
+const triToString = (v: boolean | null) => (v === null ? '' : String(v));
+
+/**
+ * Domains decide which sites the sensors treat as this tool (PAC file, extension rules).
+ * The three attributes decide its risk rating, which the server computes.
+ */
 function DomainsDrawer({ tool, onClose }: { tool: AiTool; onClose: () => void }) {
   const [text, setText] = useState(tool.domains.join('\n'));
+  const [trains, setTrains] = useState(triToString(tool.trains_on_data));
+  const [region, setRegion] = useState<string>(tool.data_region ?? '');
+  const [retention, setRetention] = useState(tool.retention_days === null ? '' : String(tool.retention_days));
   const update = useUpdateAiTool();
 
   const domains = [...new Set(text.split(/[\s,]+/).map((d) => d.trim().toLowerCase()).filter(Boolean))];
   const invalid = domains.filter((d) => !DOMAIN.test(d) || !d.includes('.') || d.length > 253);
-  const unchanged = domains.join('\n') === tool.domains.join('\n');
+  const retentionDays = retention.trim() === '' ? null : Number(retention);
+  const retentionBad = retentionDays !== null && (!Number.isInteger(retentionDays) || retentionDays < 0 || retentionDays > 36500);
   const problem =
     domains.length === 0
       ? 'Enter at least one domain.'
       : invalid.length
         ? `Not a hostname: ${invalid.join(', ')}. Use names like chat.example.com, without https:// or a path.`
-        : null;
+        : retentionBad
+          ? 'Retention must be a whole number of days from 0 to 36500, or empty for unknown.'
+          : null;
+
+  // Send only what changed: every PATCH bumps the policy version.
+  const changes: AiToolUpdate = {};
+  if (domains.join('\n') !== tool.domains.join('\n')) changes.domains = domains;
+  const trainsValue = trains === '' ? null : trains === 'true';
+  if (trainsValue !== tool.trains_on_data) changes.trains_on_data = trainsValue;
+  const regionValue = region === '' ? null : (region as DataRegion);
+  if (regionValue !== tool.data_region) changes.data_region = regionValue;
+  if (!retentionBad && retentionDays !== tool.retention_days) changes.retention_days = retentionDays;
+  const unchanged = Object.keys(changes).length === 0;
 
   return (
     <Drawer
-      title={`Domains of ${tool.name}`}
+      title={`Edit ${tool.name}`}
       onClose={onClose}
       footer={
         <div className="flex flex-wrap items-center gap-2">
@@ -233,9 +277,9 @@ function DomainsDrawer({ tool, onClose }: { tool: AiTool; onClose: () => void })
             type="button"
             className={btnPrimary}
             disabled={!!problem || unchanged || update.isPending}
-            onClick={() => update.mutate({ name: tool.name, domains }, { onSuccess: onClose })}
+            onClick={() => update.mutate({ name: tool.name, ...changes }, { onSuccess: onClose })}
           >
-            {update.isPending ? 'Saving…' : 'Save domains'}
+            {update.isPending ? 'Saving…' : 'Save changes'}
           </button>
           <button type="button" className={btn} onClick={onClose}>
             Cancel
@@ -264,6 +308,27 @@ function DomainsDrawer({ tool, onClose }: { tool: AiTool; onClose: () => void })
       <p id="tool-domains-help" className={`mt-2 text-xs ${problem ? 'text-ink' : 'text-ink-3'}`}>
         {problem ? `⚠ ${problem}` : 'Sensors watch these sites as this tool. Subdomains are matched too.'}
       </p>
+
+      <h3 className="mt-6 mb-1 text-xs font-semibold tracking-wide text-ink-3 uppercase">Risk rating</h3>
+      <p className="mb-3 text-xs text-ink-3">
+        The server rates the tool from these answers: trains on your data +15, data outside the EEA +10, keeps
+        prompts over 30 days +5. Unknown counts as the risky answer. 0 is low, 5–15 medium, 20+ high.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Select
+          id="trains"
+          label="Trains on your data"
+          value={trains}
+          onChange={setTrains}
+          allLabel="Unknown"
+          options={[
+            { value: 'true', label: 'Yes' },
+            { value: 'false', label: 'No' },
+          ]}
+        />
+        <Select id="region" label="Data region" value={region} onChange={setRegion} allLabel="Unknown" options={REGIONS} />
+        <TextField id="retention" label="Retention (days)" placeholder="Unknown" value={retention} onChange={setRetention} />
+      </div>
     </Drawer>
   );
 }

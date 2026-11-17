@@ -155,10 +155,222 @@
     return { matches, listed, other, action };
   }
 
+  // ---------------------------------------------------------------- files
+
+  // A file is checked when the employee attaches it (file picker, drag and drop, paste),
+  // whatever host the site later uploads it to. The attach event is held: stopped before the
+  // site's own handlers see it, the file is read (files.js, ≤ 3 s) and then the event is
+  // replayed with the files that may pass, or dropped. Sites read the files from the replayed
+  // event like from the original (React, ProseMirror and drop zones don't check isTrusted).
+  //
+  // Every decision is remembered by the file's SHA-256 for ten minutes, so the request hook
+  // (hook.js) lets the same file through without a second check or a second event.
+  const replaying = new WeakSet(); // events we dispatched ourselves
+  const decidedFiles = new Map(); // sha256 hex → { action, expires }
+  const FILE_DECISION_MS = 10 * 60_000;
+
+  async function sha256Hex(blob) {
+    const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function remember(blob, action) {
+    try {
+      decidedFiles.set(await sha256Hex(blob), { action, expires: Date.now() + FILE_DECISION_MS });
+    } catch {
+      /* hashing failed: the hook simply checks the file again */
+    }
+  }
+  async function decidedBefore(blob) {
+    try {
+      const d = decidedFiles.get(await sha256Hex(blob));
+      return d && d.expires > Date.now() ? d.action : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const fileLabel = (files) => (files.length === 1 ? `“${files[0].name || 'file'}”` : `${files.length} files`);
+
+  /** Read, scan and decide one file. `action` may be 'redacted' only for files files.js can rewrite. */
+  async function checkFile(file) {
+    const ft = await fileText(file);
+    const matches = ft.scanned ? scan(ft.text) : [];
+    const { listed, other } = splitByPolicy(state.policy, matches);
+    let action = decide(state.policy, toolName(), listed.map((m) => m.category), !ft.scanned);
+    let masked = null;
+    let unmaskable = false;
+    if (action === 'redacted') {
+      if (MASKABLE_KINDS.includes(ft.kind)) {
+        masked = new File([maskText(ft.text, matches)], file.name || 'file.txt', { type: file.type || 'text/plain', lastModified: file.lastModified || Date.now() });
+      } else {
+        action = 'blocked'; // a PDF or Office file can't be rewritten here, so it can't go out masked
+        unmaskable = true;
+      }
+    }
+    debug(`file ${ft.kind}, ${file.size} bytes: ${ft.scanned ? (listed.length ? describe(listed) : 'nothing protected') : `not scanned (${ft.reason})`} → ${action}`);
+    return { file, ft, matches, listed, other, action, masked, unmaskable };
+  }
+
+  function reportUpload(r, action) {
+    if (!state.enrolled) return;
+    uploadEvent({
+      tool: toolName(), domain, action, file: r.file, scanned: r.ft.scanned,
+      text: r.ft.text, matches: r.listed, alsoMask: r.other, hashKey: state.hashKey,
+    }).then(report, () => {});
+  }
+
+  /** Why a file was stopped, in one line. */
+  function blockReason(r) {
+    if (state.policy.blocked_ai_tools.includes(toolName())) return `${toolName()} is blocked by your company’s policy.`;
+    if (!r.ft.scanned) {
+      return `It couldn’t be checked (${r.ft.reason}), and your company’s policy blocks files that can’t be checked.`;
+    }
+    if (r.unmaskable) return `It contains ${describe(r.listed)}, and this kind of file can’t be masked.`;
+    return `It contains ${describe(r.listed)}.`;
+  }
+
+  /**
+   * Decide a batch of files. Resolves to the files allowed through (masked copies for redact),
+   * possibly empty. Shows one banner, asks first for warned files, reports one upload event per
+   * file the employee didn't cancel, and remembers every decision for the request hook.
+   */
+  async function decideFiles(files) {
+    const slow = setTimeout(() => PanopticonUI.show({
+      kind: 'info', title: `Checking ${fileLabel(files)}…`,
+      text: 'Panopticon reads the file for sensitive data before it’s attached. The file stays on this computer.', sticky: true,
+    }), 300);
+    let results;
+    try {
+      results = await Promise.all(files.map(checkFile));
+    } finally {
+      clearTimeout(slow);
+    }
+
+    const warned = results.filter((r) => r.action === 'warned');
+    let sendWarned = false;
+    if (warned.length) {
+      sendWarned = await new Promise((resolve) => {
+        const blockedToo = results.filter((r) => r.action === 'blocked');
+        PanopticonUI.show({
+          kind: 'warn',
+          title: `${fileLabel(warned.map((r) => r.file))} ${warned.length === 1 ? 'contains' : 'contain'} ${describe(warned.flatMap((r) => r.listed))}.`,
+          text: `${state.policy.coach_message}${alternative()}${blockedToo.length ? `\n${fileLabel(blockedToo.map((r) => r.file))} won’t be attached.` : ''}`,
+          sticky: true,
+          actions: [
+            { label: 'Attach anyway', primary: true, onClick: () => resolve(true) },
+            { label: 'Cancel', onClick: () => resolve(false) },
+          ],
+          onDismiss: () => resolve(false),
+        });
+      });
+    }
+
+    const pass = [];
+    for (const r of results) {
+      if (r.action === 'logged') pass.push(r.file);
+      else if (r.action === 'redacted') pass.push(r.masked);
+      else if (r.action === 'warned' && sendWarned) pass.push(r.file);
+      if (r.action !== 'warned' || sendWarned) reportUpload(r, r.action);
+      await remember(r.file, r.action === 'warned' && !sendWarned ? 'cancelled' : r.action);
+      if (r.masked) await remember(r.masked, 'logged'); // the hook will see the masked copy
+    }
+
+    const blocked = results.filter((r) => r.action === 'blocked');
+    const redacted = results.filter((r) => r.action === 'redacted');
+    if (blocked.length) {
+      PanopticonUI.show({
+        kind: 'block',
+        title: `Not attached: ${fileLabel(blocked.map((r) => r.file))}`,
+        text: `${blocked.map(blockReason).filter((v, i, a) => a.indexOf(v) === i).join(' ')}\n${state.policy.coach_message}${alternative()}`,
+        sticky: true,
+      });
+    } else if (redacted.length) {
+      PanopticonUI.show({
+        kind: 'redact',
+        title: `Attached ${fileLabel(redacted.map((r) => r.file))} with ${describe(redacted.flatMap((r) => r.listed))} masked.`,
+        text: state.policy.coach_message,
+      });
+    } else if (!warned.length) {
+      PanopticonUI.hide(); // the "Checking…" banner, if it showed
+    }
+    return pass;
+  }
+
+  const filesOf = (list) => (list ? [...list].filter((f) => f instanceof File) : []);
+  const realTarget = (e) => (e.composedPath && e.composedPath()[0]) || e.target;
+
+  // File picker: browsers fire `input` then `change` on <input type="file">. Both are held;
+  // the decision runs once, on `change`, and both are replayed.
+  function onFileInput(e) {
+    const input = realTarget(e);
+    if (replaying.has(e) || !state.policy || !(input instanceof HTMLInputElement) || input.type !== 'file') return;
+    const files = filesOf(input.files);
+    if (!files.length) return;
+    e.stopImmediatePropagation();
+    if (e.type !== 'change') return;
+    decideFiles(files).then((pass) => {
+      if (!pass.length) {
+        input.value = '';
+        return;
+      }
+      const dt = new DataTransfer();
+      for (const f of pass) dt.items.add(f);
+      input.files = dt.files;
+      for (const type of ['input', 'change']) {
+        const ev = new Event(type, { bubbles: true, composed: true });
+        replaying.add(ev);
+        input.dispatchEvent(ev);
+      }
+    });
+  }
+  window.addEventListener('input', onFileInput, true);
+  window.addEventListener('change', onFileInput, true);
+
+  // Drag and drop anywhere on the page.
+  window.addEventListener('drop', (e) => {
+    if (replaying.has(e) || !state.policy || !e.dataTransfer) return;
+    const files = filesOf(e.dataTransfer.files);
+    if (!files.length) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const target = realTarget(e);
+    const pos = { clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY };
+    decideFiles(files).then((pass) => {
+      if (!target.isConnected) return;
+      const dt = new DataTransfer();
+      for (const f of pass) dt.items.add(f);
+      // Nothing allowed: still end the drag, so the site's "drop files here" overlay goes away.
+      const ev = new DragEvent(pass.length ? 'drop' : 'dragleave', { bubbles: true, cancelable: true, composed: true, dataTransfer: dt, ...pos });
+      replaying.add(ev);
+      target.dispatchEvent(ev);
+    });
+  }, true);
+
+  /** Pasted files (screenshots, files copied in Explorer/Finder). Text pasted with them goes along. */
+  function onPasteFiles(e, files) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const target = realTarget(e);
+    const text = e.clipboardData.getData('text/plain');
+    const html = e.clipboardData.getData('text/html');
+    decideFiles(files).then((pass) => {
+      if (!pass.length || !target.isConnected) return;
+      const dt = new DataTransfer();
+      for (const f of pass) dt.items.add(f);
+      if (text) dt.setData('text/plain', text);
+      if (html) dt.setData('text/html', html);
+      const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+      replaying.add(ev);
+      target.dispatchEvent(ev);
+    });
+  }
+
   // ---------------------------------------------------------------- paste
 
   window.addEventListener('paste', (e) => {
-    if (!state.policy) return;
+    if (replaying.has(e) || !state.policy) return;
+    const pastedFiles = filesOf(e.clipboardData && e.clipboardData.files);
+    if (pastedFiles.length) return onPasteFiles(e, pastedFiles);
     const el = composerFor(e.target);
     if (!isEditable(el)) return;
     const text = e.clipboardData && e.clipboardData.getData('text/plain');
@@ -262,7 +474,11 @@
     // "We're here": the hook waits for our verdict (up to 2 minutes for a warn banner)
     // instead of giving up after 3 s.
     window.postMessage({ source: 'panopticon-ack', id }, '*');
-    if (!state.policy || typeof body !== 'string') return reply({ action: 'allow' });
+    if (!state.policy) return reply({ action: 'allow' });
+    if (e.data.parts || e.data.blob) {
+      return onHookBinary(e.data, reply).catch(() => reply({ action: 'allow' }));
+    }
+    if (typeof body !== 'string') return reply({ action: 'allow' });
 
     const text = bodyText(body, contentType);
     const { listed, other, action } = check(text);
@@ -299,6 +515,121 @@
         { label: 'Send anyway', primary: true, onClick: () => { approve(listed); reportDlp('warned', text, listed, other); reply({ action: 'allow' }); } },
         { label: 'Cancel', onClick: () => reply({ action: 'block' }) },
       ],
+      onDismiss: () => reply({ action: 'block' }),
     });
   });
+
+  /**
+   * hook.js holds a request whose body is FormData or binary: { parts: [{ name, value }] } or
+   * { blob }. One verdict for the whole request (it can't be half sent):
+   *   - text parts get the same check as a text body (form fields often carry the prompt);
+   *   - a file decided when it was attached passes, or is refused, without a second event;
+   *   - any other named file is read and decided now, like an attachment;
+   *   - anonymous bytes (protobuf, a JSON blob, one chunk of an upload) are checked as text
+   *     when they are text, and otherwise pass: they aren't a file the employee chose.
+   */
+  async function onHookBinary({ url, kind, parts, blob, contentType }, reply) {
+    const entries = parts || [{ name: null, value: blob }];
+    const path = (() => { try { return new URL(url, location.href).pathname; } catch { return '?'; } })();
+    const texts = []; // { i, text, raw, asBlob, listed, other, action, matches }
+    const files = []; // { i, r }
+    for (let i = 0; i < entries.length; i++) {
+      const v = entries[i].value;
+      if (typeof v === 'string') {
+        const text = bodyText(v, '');
+        const c = check(text);
+        if (c.action !== 'clean' && !isApproved(c.listed)) texts.push({ i, text, raw: v, ...c });
+        continue;
+      }
+      if (!(v instanceof Blob)) continue;
+      const prior = await decidedBefore(v);
+      if (prior) {
+        if (prior === 'blocked' || prior === 'cancelled') {
+          debug(`${kind} ${path}: a file refused when it was attached → block`);
+          return reply({ action: 'block' });
+        }
+        continue;
+      }
+      const named = v instanceof File && !!v.name;
+      if (!named) {
+        const k = sniffBytes(new Uint8Array(await v.slice(0, 8192).arrayBuffer()));
+        if (k === 'text' && v.size <= 1_000_000) {
+          const raw = await v.text();
+          const text = bodyText(raw, contentType);
+          const c = check(text);
+          if (c.action !== 'clean' && !isApproved(c.listed)) texts.push({ i, text, raw, asBlob: true, ...c });
+          continue;
+        }
+        if (k !== 'pdf' && k !== 'zip') continue;
+        const r = await checkFile(new File([v], 'upload', { type: v.type }));
+        if (r.ft.scanned) files.push({ i, r }); // an unreadable chunk of something isn't a decision
+        continue;
+      }
+      files.push({ i, r: await checkFile(v) });
+    }
+    if (!texts.length && !files.length) return reply({ action: 'allow' });
+
+    const all = [...texts.map((t) => t.action), ...files.map((f) => f.r.action)];
+    debug(`${kind} ${path}: ${texts.length} text part(s), ${files.length} file(s) → ${all.join(', ')} (skipped the attach check or the composer)`);
+    // Report each part with its own decision; when the request is blocked, nothing in it went out.
+    const done = (wholeBlocked) => {
+      for (const t of texts) {
+        const action = wholeBlocked ? 'blocked' : t.action;
+        if (action !== 'blocked') approve(t.listed);
+        reportDlp(action, t.text, t.listed, t.other);
+      }
+      for (const f of files) {
+        const action = wholeBlocked ? 'blocked' : f.r.action;
+        reportUpload(f.r, action);
+        remember(f.r.file, action);
+        if (f.r.masked) remember(f.r.masked, 'logged');
+      }
+    };
+
+    if (all.includes('blocked')) {
+      const stopped = files.filter((f) => f.r.action === 'blocked').map((f) => f.r);
+      PanopticonUI.show({
+        kind: 'block',
+        title: stopped.length ? `Not sent: ${fileLabel(stopped.map((r) => r.file))}` : `Blocked: the message contains ${describe(texts.flatMap((t) => t.listed))}.`,
+        text: `${stopped.map(blockReason).filter((v, j, a) => a.indexOf(v) === j).join(' ')}${stopped.length ? '\n' : ''}${state.policy.coach_message}${alternative()}`,
+        sticky: true,
+      });
+      done(true);
+      return reply({ action: 'block' });
+    }
+
+    const masked = () => {
+      const out = entries.map((p) => ({ name: p.name, value: p.value }));
+      for (const t of texts) {
+        if (t.action !== 'redacted') continue;
+        const m = maskBody(t.raw, t.asBlob ? contentType : '');
+        out[t.i].value = t.asBlob ? new Blob([m], { type: entries[t.i].value.type }) : m;
+      }
+      for (const f of files) if (f.r.action === 'redacted') out[f.i].value = f.r.masked;
+      return parts ? { action: 'redact', parts: out } : { action: 'redact', blob: out[0].value };
+    };
+    const anyRedacted = all.includes('redacted');
+    const send = () => reply(anyRedacted ? masked() : { action: 'allow' });
+
+    if (all.includes('warned')) {
+      const listed = [...texts.flatMap((t) => t.listed), ...files.flatMap((f) => f.r.listed)];
+      PanopticonUI.show({
+        kind: 'warn',
+        title: `This ${files.length ? 'upload' : 'message'} contains ${describe(listed)}.`,
+        text: `${state.policy.coach_message}${alternative()}`,
+        sticky: true,
+        actions: [
+          { label: 'Send anyway', primary: true, onClick: () => { done(false); send(); } },
+          { label: 'Cancel', onClick: () => reply({ action: 'block' }) },
+        ],
+        onDismiss: () => reply({ action: 'block' }),
+      });
+      return;
+    }
+    if (anyRedacted) {
+      PanopticonUI.show({ kind: 'redact', title: 'Sent with the sensitive values masked.', text: state.policy.coach_message });
+    }
+    done(false);
+    send();
+  }
 })();

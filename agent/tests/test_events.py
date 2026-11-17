@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "contract"))
 from validate import validator_for  # noqa: E402
 
-from panopticon_agent.dlp import Match  # noqa: E402
+from panopticon_agent.dlp import Match, scan  # noqa: E402
 from panopticon_agent.events import (  # noqa: E402
     ai_access_event,
     content_hash,
@@ -419,5 +419,16 @@ def test_person_name_snippet_fully_masked():
         [Match(category="phone", value=phone, start=5, end=5 + len(phone))],
     )
     assert phone_snippet == "Call +* *** *** **00 now"
+
+
+# --- T28 fix round: card followed by ". <number>" must not absorb the number (A117) ---
+
+
+def test_snippet_of_a_card_before_a_number():
+    # A117: scan() + redacted_snippet() on "Card 4111111111111111. 42 items." masks the
+    # whole 16-digit card and leaves ". 42 items." unchanged.
+    text = "Card 4111111111111111. 42 items."
+    matches = scan(text)
+    assert redacted_snippet(text, matches) == "Card ************1111. 42 items."
 
 

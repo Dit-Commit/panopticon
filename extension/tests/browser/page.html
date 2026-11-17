@@ -1,0 +1,38 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Upload harness</title></head>
+<body>
+<h1>Upload harness</h1>
+<input type="file" id="f" multiple style="display:none">
+<div id="zone" style="width:300px;height:120px;border:2px dashed #888">Drop files here</div>
+<div id="composer" contenteditable="true" style="border:1px solid #ccc;min-height:40px">type here</div>
+<script>
+  // Like React: listeners delegated on the document, not on the elements.
+  window.got = { change: [], input: [], drop: [], dragleave: 0, paste: [], uploads: [] };
+  const names = (files) => [...files].map((f) => f.name + ':' + f.size);
+  document.addEventListener('input', (e) => { if (e.target.id === 'f') got.input.push(names(e.target.files)); });
+  document.addEventListener('change', (e) => { if (e.target.id === 'f') got.change.push(names(e.target.files)); });
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => { e.preventDefault(); got.drop.push(names(e.dataTransfer.files)); });
+  document.addEventListener('dragleave', () => { got.dragleave++; });
+  document.addEventListener('paste', (e) => { if (e.clipboardData.files.length) { e.preventDefault(); got.paste.push(names(e.clipboardData.files)); } });
+  // Uploads: same origin with FormData, and a raw File PUT to another host (like ChatGPT's blob storage).
+  window.uploadForm = async (file) => {
+    const fd = new FormData(); fd.append('note', 'hello'); fd.append('file', file, file.name);
+    const r = await fetch('/upload', { method: 'POST', body: fd });
+    const text = await r.text();
+    got.uploads.push({ kind: 'form', status: r.status, body: text });
+    return r.status;
+  };
+  window.uploadPut = async (file) => {
+    const r = await fetch('http://127.0.0.1:3101/blob', { method: 'PUT', body: file });
+    const text = await r.text();
+    got.uploads.push({ kind: 'put', status: r.status, body: text });
+    return r.status;
+  };
+  window.uploadBytes = async (bytes) => {
+    const r = await fetch('/rpc', { method: 'POST', body: bytes });
+    got.uploads.push({ kind: 'bytes', status: r.status });
+    return r.status;
+  };
+</script>
+</body></html>

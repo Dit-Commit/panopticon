@@ -14,7 +14,12 @@ export const POLICY_FIELDS = [
   'blocked_ai_tools',
   'coach_message',
   'approved_alternative',
+  'allowed_mcp_servers',
 ] as const;
+/** Fields the default policy may leave empty: no suggested tool, and no MCP allow list. */
+const OPTIONAL_ON_DEFAULT: readonly PolicyField[] = ['approved_alternative', 'allowed_mcp_servers'];
+export const MCP_LIST_MAX = 200;
+export const MCP_ENTRY_MAX = 253;
 export type PolicyField = (typeof POLICY_FIELDS)[number];
 
 /** The editable part of a policy record. */
@@ -31,8 +36,12 @@ export function draftOf(p: PolicyRecord): PolicyDraft {
     blocked_ai_tools: p.blocked_ai_tools ?? null,
     coach_message: p.coach_message ?? null,
     approved_alternative: p.approved_alternative ?? null,
+    allowed_mcp_servers: p.allowed_mcp_servers ?? null,
   };
 }
+
+/** An allow-list entry as the sensors compare it: trimmed, lower case. */
+export const normalizeMcpEntry = (s: string) => s.trim().toLowerCase();
 
 /** The records that feed a scope, most specific first, ending with the default. */
 export function chainFor(
@@ -65,9 +74,13 @@ export function validateDraft(d: PolicyDraft, isDefault: boolean): string[] {
   const errors: string[] = [];
   if (isDefault) {
     for (const f of POLICY_FIELDS) {
-      if (f !== 'approved_alternative' && d[f] === null) errors.push(`The default policy needs a value for every setting (${f}).`);
+      if (!OPTIONAL_ON_DEFAULT.includes(f) && d[f] === null) errors.push(`The default policy needs a value for every setting (${f}).`);
     }
   }
+  const mcp = d.allowed_mcp_servers ?? [];
+  if (mcp.length > MCP_LIST_MAX) errors.push(`The MCP allow list can hold at most ${MCP_LIST_MAX} entries.`);
+  if (mcp.some((m) => !m || m.length > MCP_ENTRY_MAX)) errors.push(`MCP allow list entries must be 1–${MCP_ENTRY_MAX} characters.`);
+  if (new Set(mcp).size !== mcp.length) errors.push('The MCP allow list has the same entry twice.');
   const both = (d.allowed_ai_tools ?? []).filter((t) => (d.blocked_ai_tools ?? []).includes(t));
   if (both.length) errors.push(`A tool can't be both allowed and blocked: ${both.join(', ')}.`);
   if ((d.coach_message ?? '').length > 280) errors.push('The message can be at most 280 characters.');
