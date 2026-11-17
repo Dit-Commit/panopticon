@@ -649,3 +649,60 @@ def test_scheme_word_with_a_literal_is_a_secret():
         servers = parse_config("VS Code", data)
         assert len(servers) == 1
         assert servers[0].has_secret is True, f"missed secret for header={value!r}"
+
+
+# --- T65 ---
+
+
+def test_runner_name_any_case():
+    # B60 / T65: runner command matching is case-insensitive so NPX reads the package from args.
+    data = {"mcpServers": {"fs": {"command": "NPX", "args": ["-y", "pkg"]}}}
+    assert parse_config("Claude Desktop", data, allowed=["pkg"])[0].allowed is True
+    assert parse_config("Claude Desktop", data, allowed=["other"])[0].allowed is False
+
+
+def test_runner_flag_values_skipped():
+    # B60 / T65: runner flags that take a value do not get mistaken for the package name.
+    cases = [
+        ("npx", ["-p", "other", "pkg"], "pkg", "other"),
+        ("uvx", ["--from", "x", "y"], "y", "x"),
+        ("pipx", ["run", "--spec", "x", "y"], "y", "x"),
+    ]
+    for command, args, expected_pkg, flag_val in cases:
+        data = {"mcpServers": {"srv": {"command": command, "args": args}}}
+        assert parse_config("Claude Desktop", data, allowed=[expected_pkg])[0].allowed is True, (
+            f"{command} {args} did not allow {expected_pkg}"
+        )
+        assert parse_config("Claude Desktop", data, allowed=[flag_val])[0].allowed is False, (
+            f"{command} {args} wrongly matched flag value {flag_val}"
+        )
+
+
+def test_secret_key_names_whole_word():
+    # B60 / T65: non-secret key names containing KEY or TOKEN substrings do not trigger has_secret.
+    for key in ("PUBLIC_KEY", "KEY_FILE", "MONKEY", "TOKEN_EXPIRY"):
+        data = {"mcpServers": {"srv": {"command": "npx", "env": {key: "abc123"}}}}
+        servers = parse_config("Claude Desktop", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for env key {key!r}"
+
+
+def test_policy_entry_with_version():
+    # B60 / T65: an allow-list entry with a trailing @version matches the unversioned package.
+    data = {"mcpServers": {"srv": {"command": "npx", "args": ["pkg"]}}}
+    servers = parse_config("Claude Desktop", data, allowed=["pkg@1.2"])
+    assert len(servers) == 1
+    assert servers[0].allowed is True
+
+
+def test_whitespace_server_name_skipped():
+    # B57 / T65: a server entry whose name is only whitespace is skipped.
+    data = {"mcpServers": {"  ": {"command": "npx"}}}
+    assert parse_config("Claude Desktop", data) == []
+
+
+def test_windows_command_path_with_spaces():
+    # B52 / T65: a Windows command path containing spaces still keeps the executable name as target.
+    data = {"mcpServers": {"fs": {"command": r"C:\Program Files\node\npx.cmd"}}}
+    servers = parse_config("Claude Desktop", data)
+    assert servers == [McpServer("Claude Desktop", "fs", "stdio", "npx.cmd")]
