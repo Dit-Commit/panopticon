@@ -122,7 +122,8 @@ agent's (`agent/panopticon_agent/events.py`), so repeats match across sensors.
 | `hook.js` | MAIN-world fetch / XHR / WebSocket wrapper (the backstop): text, FormData and binary bodies |
 | `options.html/js` | Enrollment and status |
 | `blocked.html/js` | Shown for a blocked tool; names the approved alternative |
-| `tests/` | `node --test tests/` — validators, the shared prompt set, masking, hash, policy rules, file reading |
+| `tests/` | `node --test tests/` — validators, the shared prompt set, agent parity, masking, hash, policy rules, file reading |
+| `tests/parity/` | Rebuilds `tests/agent-parity.json` from the agent's own `scan()` |
 | `tests/browser/` | The real extension in Chromium: file picker, drop, paste, the request hook, text prompts |
 
 ## Tests
@@ -142,6 +143,22 @@ files the way the AI sites do, reading the events back from the extension's queu
 `tests/prompts.jsonl` is the shared detection set: one line per prompt with the expected
 categories. The agent team can run the same file through their `dlp/` so both sensors stay in
 step; a detector change that breaks one side fails a test instead of the demo.
+
+**Same answers as the agent.** `tests/agent-parity.json` holds about 3,200 texts with the matches
+the agent's own `scan()` returned for them (category, value, start, end): every text the agent's
+DLP tests use, plus seeded random texts mixing numbers, separators, zero-width and full-width
+characters and context words. `node --test` checks `dlp.js` gives exactly the same. When the agent
+team changes a DLP rule, rebuild the file and port the change until the test passes again:
+
+```bash
+bash extension/tests/parity/refresh.sh   # from the repo root; needs python3 + pytest and node (Linux, macOS, WSL)
+```
+
+Rules in force (agent T28, T29, T32; `agent/docs/DLP-CHANGES-FOR-EXTENSION.md`): full-width
+digits count as digits; cards, IBANs, ΑΦΜ and ΑΜΚΑ may contain the separators listed there and
+zero-width characters; **ΑΦΜ and ΑΜΚΑ count only with one of their own words nearby** ("ΑΦΜ",
+"VAT", "Tax ID", "ΑΜΚΑ", "SSN", …, within 40 characters before or 20 after), so a bare 9-digit number
+is not flagged.
 
 ## What is verified and what isn't
 

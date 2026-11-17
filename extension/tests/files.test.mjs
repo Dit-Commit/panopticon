@@ -141,12 +141,18 @@ test('DOCX: runs are joined inside a paragraph, so a split card number is still 
 test('XLSX: shared strings and numeric cells; PPTX: slide text in order', async () => {
   const xlsx = zip({
     'xl/workbook.xml': '<workbook/>',
-    'xl/sharedStrings.xml': `<sst><si><t>IBAN</t></si><si><t>${IBAN}</t></si></sst>`,
+    'xl/sharedStrings.xml': `<sst><si><t>IBAN</t></si><si><t>${IBAN}</t></si><si><t>ΑΦΜ</t></si></sst>`,
     'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>123456783</v></c></row></sheetData></worksheet>',
   });
   const x = await fileText(blob(xlsx));
   assert.equal(x.kind, 'xlsx');
   assert.deepEqual(cats(x.text), ['afm', 'iban']);
+  // A bare 9-digit number with no ΑΦΜ word near it is not an ΑΦΜ (agent A115).
+  const bare = zip({
+    'xl/workbook.xml': '<workbook/>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="B1"><v>123456783</v></c></row></sheetData></worksheet>',
+  });
+  assert.deepEqual(cats((await fileText(blob(bare))).text), []);
 
   const pptx = zip({
     'ppt/presentation.xml': '<presentation/>',
