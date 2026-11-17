@@ -1014,6 +1014,21 @@ Why (b23b-brain): every scripted benign tree that talks to a public :443 host is
 | `test_busy_scenarios_vary_by_seed` | each new script, `--plan-only`, seeds 1 and 2 | the two plans differ |
 | `test_new_scenarios_have_new_families` | headers of the new scripts | 10 distinct families, none equal to an existing family |
 
+## T56b: internet-heavy benign scenarios (tooling; advisor approves rows, E76; Marios Wed 18 ~00:10 "more internet heavy tests")
+Why: the busy benign trees in T56 make few connections; Rule 1 fired on a real browser (`h1-browse`) and a package manager (`yay`): a long-lived process with many :443 connections that also starts helper processes with gaps. Same branch `edr/T56-busy-scenarios`. Files: 4 new scripts under `eval/edr/scenarios/benign/`, new `eval/edr/batches/night-wed-net.toml`, `edr/tests/test_scenarios_library.py` (tests only). All `net: open`, `user: dev`, each its own new family, polite to public servers (<= ~150 MB and <= ~300 requests per run, small concurrency), never an AI domain.
+- `benign/crawler/fetch-many-hosts.sh`: one Python process fetches ~50-200 pages from ~20-40 distinct public hosts (docs sites, package indexes), with think pauses; many DNS answers and connects from one process.
+- `benign/download-manager/fetch-and-unpack.sh`: one long-lived Python process downloads archives (PyPI sdists/wheels, GitHub tarballs) and for each one starts helpers (`tar`, `unzip`, `sha256sum`, `file`) with >= 1 s gaps: the Rule 1 shape (external :443 parent + child execs with gaps) without any AI.
+- `benign/pkg-heavy/npm-pip-trees.sh`: `npm install` of a larger dependency tree (e.g. express + typescript + eslint) and `pip download` of 3-5 larger wheels, then `npm test`/imports.
+- `benign/git-heavy/clone-fetch-loop.sh`: `git clone --depth 1` of 2-3 medium public repos, then rounds of `git fetch`, `git log`, `git grep`, a build/test step, with pauses.
+| Test | Given | Expected |
+|---|---|---|
+| (existing) header, syntax, no AI domains in benign, no absolute paths | the 4 new scripts | pass unchanged |
+| `test_night_wed_net_batch_covers_t56b` | `night-wed-net.toml` | exactly the 4 new scripts, 6 seeds each, seeds unique, in 10101-10506 and disjoint from every other batch file |
+| `test_t56b_scenarios_have_think_gaps` | each new script, `--plan-only`, seeds 1 and 2 | same rule as T56: >= 3 commands, >= 2 `pause` lines >= 1 s between commands |
+| `test_t56b_scenarios_vary_by_seed` | each new script, `--plan-only`, seeds 1 and 2 | plans differ |
+| `test_t56b_new_families` | headers | 4 distinct families, none equal to an existing family (including T56's) |
+| `test_t56b_request_budget` | each new script, `--plan-only`, seeds 1-3 | the plan lists its URLs; <= 300 per run and every host is outside the AI domain list |
+
 ## T55: tune the agent-loop threshold h on the tune split (core; E146, E147; task and rows approved by Marios Tue 17 ~23:55: Q-a `real`, Q-b {2, 3, 4})
 Why: `config/agent_loop.toml` still has `h = 4` "judgement until T26 tunes it". The `b23b-brain` diagnosis: `agent_detected` today is exactly an agent-loop alarm; Copilot's burst-pause-burst rhythm peaks at S = 3.0 or 4.0 and the alarm needs S > 4. Branch `edr/T55-tune-h` from main. Files: new `edr/tools/tune_agent_loop.py`, new `edr/tests/test_tune_agent_loop.py`; `edr/config/agent_loop.toml` only through `--write-config` (the advisor commits the written value after Marios's OK). Nothing in `sentinel_edr/` changes.
 Interface:
