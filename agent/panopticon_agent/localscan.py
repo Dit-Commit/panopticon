@@ -22,6 +22,12 @@ Why it is built this way:
   too. Browsers always send Origin on these requests, so that means a local
   program (such as clipctl), not a web page; web pages stay refused. Its answers
   carry no Access-Control-Allow-Origin: there is no browser to read them.
+- T59 fix round: every request, whatever its Origin, must name a loopback Host
+  (127.0.0.1, localhost or [::1], any port, case ignored); anything else is 403
+  before the body is read. This stops DNS rebinding: a page on evil.example whose
+  name now points at 127.0.0.1 still sends "Host: evil.example", and a page can't
+  set Host. handle() checks a Host that is there; the socket layer also refuses a
+  missing or repeated Host (every browser, curl and Go's client send one).
 - Only the policy's dlp_categories are counted and masked (A46), the same filter as
   the proxy.
 - Nothing is kept, logged or sent (A68): no event, no queue. Error bodies are fixed
@@ -78,6 +84,12 @@ SCAN_FILE_PATH = "/scan-file"
 # no trailing slash for requests from an extension page or service worker
 # (unverified against a live Chrome: Evgenii checks in the live run).
 EXTENSION_ORIGIN = "chrome-extension://{id}"
+
+# T59 fix round: the only host names a request may carry in its Host header
+# (DNS-rebinding guard). Any port, or none, is accepted: the listener is bound to
+# 127.0.0.1:8897 anyway, so the port adds nothing. Compared in lower case.
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+_PORT = re.compile(r"[0-9]*")
 
 # CORS answers for the preflight (T9 card). The extension sends JSON (Content-Type)
 # and, for files, the file name (X-File-Name).
@@ -152,6 +164,24 @@ def _origin_allowed(origin: str | None, extension_ids: set[str],
         return local_clients
     allowed = {EXTENSION_ORIGIN.format(id=ext_id) for ext_id in extension_ids}
     return origin in allowed
+
+
+def _host_allowed(host: str) -> bool:
+    """T59 fix round: the Host header names 127.0.0.1, localhost or [::1], any port.
+
+    "localhost", "LOCALHOST:8897" and "[::1]:8897" pass; "evil.example:8897",
+    "localhost.evil.example" and "127.0.0.1:x" don't.
+    """
+    host = host.strip().lower()
+    if host.startswith("["):
+        name, bracket, port = host.partition("]")
+        name += bracket
+        if port and not port.startswith(":"):
+            return False
+        port = port[1:]
+    else:
+        name, _, port = host.partition(":")
+    return name in LOCAL_HOSTS and _PORT.fullmatch(port) is not None
 
 
 def single_header(headers: email.message.Message, name: str) -> str | None:
@@ -292,9 +322,11 @@ def handle(
 ) -> Response:
     """Everything the HTTP handler does, minus the socket. Returns (status, headers, body).
 
-    Checks in the order of the T9 card: Origin (403) -> path (404) -> method (405)
-    -> policy (503) -> size (413) -> parse (400) -> scan.
+    Checks in the order of the T9 card: Host and Origin (403) -> path (404) ->
+    method (405) -> policy (503) -> size (413) -> parse (400) -> scan.
     local_clients (T59, --local-clients): a request with no Origin is allowed too.
+    A Host header that is there must be a loopback name (T59 fix round); a missing
+    Host is refused by the socket layer, not here.
     """
     # Header names are case-insensitive in HTTP; compare them in lower case.
     lower = {name.lower(): value for name, value in headers.items()}
@@ -302,7 +334,11 @@ def handle(
     # 1. Origin (A67): exactly "chrome-extension://<id>" for one of the given ids,
     # or no Origin at all when local_clients is on (T59). A 403 carries no CORS
     # header (A76).
+    # The Host must be loopback whatever the Origin (T59 fix round, DNS rebinding).
     origin = lower.get("origin")
+    host = lower.get("host")
+    if host is not None and not _host_allowed(host):
+        return _error(403, "forbidden")
     if not _origin_allowed(origin, extension_ids, local_clients):
         return _error(403, "forbidden")
     # Every 2xx answer, and the 400/413/503 errors (A76), tell the browser this
@@ -400,13 +436,17 @@ class LocalScanHandler(BaseHTTPRequestHandler):
         if origin is not None:
             req_headers["Origin"] = origin
 
-        # A refused origin gets its 403 before the body is read (T9 review, T22a):
+        # A refused host or origin gets its 403 before the body is read (T9 review, T22a):
         # we read nothing a caller we refuse sends. Its body is still on the socket,
         # so the connection is closed instead of reused. A repeated Origin is
-        # refused even with local_clients (T59): it is not "no Origin".
+        # refused even with local_clients (T59): it is not "no Origin". The Host
+        # must appear exactly once and be loopback (T59 fix round, DNS rebinding);
+        # handle() checks it again.
         repeated_origin = origin is None and self.headers.get_all("Origin") is not None
-        if repeated_origin or not _origin_allowed(origin, set(self.extension_ids),
-                                                  self.local_clients):
+        host = single_header(self.headers, "Host")
+        if (host is None or not _host_allowed(host) or repeated_origin
+                or not _origin_allowed(origin, set(self.extension_ids),
+                                       self.local_clients)):
             self.close_connection = True
             self._send(_error(403, "forbidden"))
             return
