@@ -269,3 +269,35 @@ def test_multipart_text_part_scanned():
     start = text.index("4111 1111 1111 1111")
     assert scan(text) == [Match("credit_card", "4111111111111111", start, start + 19)]
 
+
+# --- T64 ---
+
+
+def test_one_is_json_rule(monkeypatch):
+    # B35: extract.body and proxy_addon share the same is_json_type function.
+    from panopticon_agent import proxy_addon
+    from panopticon_agent.extract import body
+
+    assert proxy_addon.is_json_type is body.is_json_type
+    assert body.is_json_type("application/json; charset=utf-8") is True
+    assert body.is_json_type("application/vnd.api+json") is True
+    assert body.is_json_type("text/plain") is False
+
+    seen = []
+    real = body.is_json_type
+
+    def _spy(content_type):
+        seen.append(content_type)
+        return real(content_type)
+
+    monkeypatch.setattr(body, "is_json_type", _spy)
+    assert body.body_pieces("application/json; charset=utf-8", '{"a": "b"}') == ["b"]
+    assert len(seen) == 1
+
+
+def test_form_json_strings_decoded():
+    # B33: a form-typed JSON body URL-decodes "+" and "%0A" inside its string values.
+    raw = '{"prompt": "card+4111+1111+1111+1111%0Anext+line"}'
+    text = body_text("application/x-www-form-urlencoded", raw)
+    assert text == "card 4111 1111 1111 1111\nnext line"
+
