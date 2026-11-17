@@ -2435,3 +2435,189 @@ def test_redact_keeps_bom_without_get_content(tmp_path: Path, monkeypatch):
     assert events[0]["event_type"] == "dlp_match"
     assert events[0]["action_taken"] == "redacted"
     assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+# --- T40 ---
+
+
+def test_ext_header_from_browser_skips_scan(tmp_path: Path):
+    # A128 / B31: X-Panopticon-Ext from a browser process (Google Chrome Helper) is stripped and skips scanning.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert outbox.pending_count() == 0
+
+
+def test_ext_header_browser_name_any_case(tmp_path: Path):
+    # A128: browser process names match case-insensitively when checking X-Panopticon-Ext.
+    for proc_name in ("google chrome helper", "MSEDGE.EXE"):
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"outbox-{proc_name}.db", now=clock)
+        sync = FakeSync(policy=make_policy(mode="block"))
+        addon = PanopticonAddon(
+            sync=sync,
+            outbox=outbox,
+            now=clock,
+            process_for_port=lambda _port, name=proc_name: name,
+        )
+
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+            content_type="application/json",
+            extra_headers={"X-Panopticon-Ext": "1"},
+        )
+        flow.client_conn.peername = ("127.0.0.1", 50123)
+        addon.client_connected(flow.client_conn)
+        run_request(addon, flow)
+
+        assert flow.response is None
+        assert "X-Panopticon-Ext" not in flow.request.headers
+        assert outbox.pending_count() == 0
+
+
+def test_ext_header_from_other_process_is_scanned(tmp_path: Path, caplog):
+    # A128: X-Panopticon-Ext from a non-browser (python3, curl) is stripped, scanned, logged without content, and blocked.
+    for proc_name in ("python3", "curl"):
+        caplog.clear()
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"outbox-{proc_name}.db", now=clock)
+        sync = FakeSync(policy=make_policy(mode="block"))
+        addon = PanopticonAddon(
+            sync=sync,
+            outbox=outbox,
+            now=clock,
+            process_for_port=lambda _port, name=proc_name: name,
+        )
+
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"secret prompt card {CARD_RAW}"}),
+            content_type="application/json",
+            extra_headers={"X-Panopticon-Ext": "1"},
+        )
+        flow.client_conn.peername = ("127.0.0.1", 50123)
+        addon.client_connected(flow.client_conn)
+        with caplog.at_level(logging.INFO):
+            run_request(addon, flow)
+
+        assert "X-Panopticon-Ext" not in flow.request.headers
+        assert flow.response is not None
+        assert flow.response.status_code == 403
+        events = drain_events(outbox, clock)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "dlp_match"
+        assert events[0]["action_taken"] == "blocked"
+        assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+        assert events[0]["process"] == proc_name
+        assert any(proc_name in r.message for r in caplog.records)
+        assert CARD_RAW not in caplog.text
+        assert CARD_DIGITS not in caplog.text
+        assert "secret prompt" not in caplog.text
+
+
+def test_ext_header_unknown_process_is_scanned(tmp_path: Path):
+    # A128: when process lookup returns None, X-Panopticon-Ext is not trusted and the request is scanned.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: None,
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+    assert events[0]["process"] is None
+
+
+def test_ext_header_without_lookup_is_scanned(tmp_path: Path):
+    # A128: when the addon has no process_for_port lookup, X-Panopticon-Ext is not trusted and the request is scanned.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    run_request(addon, flow)
+
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+    assert events[0]["process"] is None
+
+
+def test_no_ext_header_from_browser_is_scanned(tmp_path: Path):
+    # A128: requests from a browser process without X-Panopticon-Ext are still scanned as today.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert events[0]["process"] == "Google Chrome Helper"
