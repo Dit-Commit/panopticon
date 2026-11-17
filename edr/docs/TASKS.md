@@ -976,6 +976,18 @@ Goal: any teammate with a **Linux laptop and Docker** records 30-60 min of their
 | `test_notes_are_json_safe` | `--notes 'fixed "auth" bug, 2 files'` | `META_EXTRA` parses as JSON; `notes` equals the input exactly |
 | `test_pack_dry_run_agent_name` | `pack --dry-run` with fake `desktop-ana-agent-2026-11-17-1830.ndjson` + meta | prints that archive name and both members |
 
+## T53b: kit fixes from the first field report (tooling; advisor approves rows, E76; Tue 17 ~22:00)
+Dimitris's first `start` announced "Recording..." with no Docker daemon running, and his first real session (CachyOS 7.3.1, Tracee 0.24.1) has **0 `security_file_open`** of 74,407 events (cause unverified, likely the probe didn't attach on that kernel; B27). Goal: the kit fails early and loudly instead of after 30 min. Files: `dev/record/desktop-session.sh`, `dev/record/README.md`, `edr/tests/test_desktop_session.py`. Test seam: `TRACEE_SH` may be overridden by the environment (`TRACEE_SH="${TRACEE_SH:-$HERE/../vm/tracee.sh}"`); tests put a fake `docker` first on `PATH` and a fake `tracee.sh` that appends its arguments to a log file. New command `verify [NAME]` (newest `desktop-*.ndjson` if no NAME): counts events per type for the six types in `edr/tracee/policy.yaml`, prints one line per type, then `missing: <types>` and exits 3 if any is 0, else `all six event types present` and exit 0. `pack` runs `verify` first and prints its result but still packs. `start` prints "after a minute, run `desktop-session.sh verify` in another terminal" once recording begins. README: a "Before you start" box (Docker daemon running, `check`, `verify` after one minute) and the Docker Desktop / rootless caveat (unverified).
+| Test | Given | Expected |
+|---|---|---|
+| `test_start_refuses_without_docker_daemon` | fake `docker` whose `info` exits 1; `start --who ana --apps vscode` without `--dry-run`, stdin "yes" | exits non-zero before the consent text; stderr names the Docker daemon (e.g. `systemctl start docker`); fake `tracee.sh` never called |
+| `test_check_warns_docker_desktop_context` | fake `docker`: `context show` prints `desktop-linux` | `check` prints the context name and a warning that Docker Desktop runs Tracee in its own VM, not on this kernel |
+| `test_verify_reports_missing_event_type` | `REC_DIR` with `desktop-ana-...ndjson` holding 5 of the 6 types (no `security_file_open`) | `verify` prints a count line per type, `missing: security_file_open`, exit 3 |
+| `test_verify_all_types_present` | same file with all six types | `all six event types present`, exit 0 |
+| `test_pack_dry_run_shows_verify_result` | `pack --dry-run` on the 5-of-6 file | output has the `missing:` line and still the archive name and "send to Marios directly" line; exit 0 |
+| `test_stop_dry_run_with_name_does_not_stop` | `stop desktop-ana-... --dry-run` (flag after the name) | fake `tracee.sh` never called; prints the dry-run line (BACKLOG T53 kit item 2) |
+Not in this card: the Ctrl-C trap (BACKLOG): a signal test of a script that runs Docker is fragile; the README says "use `stop`, not Ctrl-C" already.
+
 ## T47b follow-up rows (core; E140; Marios Tue 17 ~18:15)
 | Test | Given | Expected |
 |---|---|---|
