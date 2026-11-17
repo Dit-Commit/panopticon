@@ -2,6 +2,27 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E141**), and only the `TASKS.md` cards you need. Older handoffs are in `HANDOFF-history.md` (session 12 up to 16:25 archived at its end).
 
+## START HERE: end of session 13 (Tue 17 ~19:40; Claude usage ran out, resets 21:19)
+**Git:** everything on local `main` is docs only and pushed at the end of the session (see `git log origin/main -1`). Decisions now go up to **E144**.
+
+**Decided this session:** E142 (desktop sessions: benign + agent; IDE completion/chat = benign), E143 (Rule 1 3x3 tune-split grid after T26 r3), E144 (family->split table append-only from eval-wed18; new families assigned once on arrival; retune allowed, say so on the slide). Approved: T47b fix-round row (same-poll attribution, card in TASKS.md "T47b fix round"). Answered T38w's question: `()` default kept (advisor, E76).
+
+**Next, in order (after 21:19):**
+1. **T47b fix round** (card "T47b fix round: same-poll attribution"): test writer + implementer (Sonnet pair; branch edr/T47b-agent-root), then land. t47b-rev (Gemini) found it; review `.advisor/reviews/T47b-review.md` = approve otherwise.
+2. **T50:** `t50-impl` was on its full suite at 19:00; read its report, then Gemini review.
+3. **VM acceptance T39b + T39c** (`accept-block.sh` copy, ebpf part with `EDR_PID_MODE=host`, default part too; snapshot first). T39c: impl c79ebf4, Gemini review approve (`.advisor/reviews/T39c-review.md`).
+4. **Land in order:** T39b+T39c -> T26 r3 (Opus final review approve code; judge notes `panopticon-T26/edr/docs/REVIEW-latest.md`) -> T47b (+fix) -> T50 -> T51 -> T38 wiring (`.advisor/reviews/T38w-review.md`) -> T49.
+5. **E144 card** (glue): check if T26 r3's split reshuffles when a family is added; if so save/load the table, assign only unknown families. Before the evaluation of record.
+6. Fit lineage model + tau on the final split (Wed 15:00 go/cut); Rule 1 grid (E143) + `t49-rev`; evaluation of record into `.advisor/reviews/eval-wed18/`, with and without idle runs.
+
+**Agents (herdr w7):** all idle/done or stopped except `t50-impl` (suite). Approve loops and the watcher died with this session: restart `tools/watch-agents.sh` (background) and `tools/rearm-approve.sh` per active agent. Approve loops stop on "cd + relative read" prompts by design: approve those one at a time.
+
+**Usage (measured):** old Gemini account (Hydrogen High) ~1% weekly per review, 13% left until Sat 21 -> ~13 reviews: **use it for all reviews**. New Gemini account (Flash 3.8, also Claude 4.6 + GPT-OSS; resets Tue 24): Flash High review = **~15% weekly**, ~5 left: overflow only. Flash High calibration on T53's first commit found all 4 known bugs + 3 more (`.advisor/reviews/calib-flash-T53.md`): fine as different-model reviewer. Never use either account for implementers. Keep review prompts tight (diff only, touched tests only).
+
+**VMs:** soak-4 done 19:25 (sim-1). **Sonnet batch cancelled by Marios** (no usage): one partial run `claude-sonnet-add-feature-sonnet-s2504` is in sim-1, not fetched: discard. sim-1 stopped. soak-3 on sim-2 until ~01:30. Relabel loop runs until 03:00. Disk ~10 GB free.
+
+**Waiting on Marios:** `vm.sh fetch` meta fix approval; desktop session Wed morning (now two sessions, E142); send teammates the kit (`dev/record/README.md`, landed + pushed); revoke Copilot OAuth; Sonnet batch rerun or skip.
+
 ## Update Tue 17 ~19:00 (session 13, short; usage limit)
 - **Landed + pushed:** T53 (a503d6b, desktop kit incl. E142 agent session), E142, E143, card T39c. Teammates can use `dev/record/desktop-session.sh` now (two sessions each).
 - **E142:** desktop sessions benign + agent; IDE completion/chat = benign. **E143:** Rule 1 3x3 tune-split grid after T26 r3.
@@ -10,6 +31,9 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - **T49:** Rule 1 done 7940626, suite 664 green; waits for T26 r3, then E143 grid + `t49-rev`.
 - **T47b, T50:** follow-up implementations were running full suites (~19:00); read their reports.
 - **T26 r3:** `t26f2-rev` rerunning evaluate on restored labels.
+- **19:10:** T39c Gemini review **approve** (`.advisor/reviews/T39c-review.md`; ~1% Gemini weekly per review, 13% left until Sat 21). T26 r3 Opus final review **approve (code)**, judge notes in `panopticon-T26/edr/docs/REVIEW-latest.md`. T47b Gemini review (`t47b-rev`) running -> `.advisor/reviews/T47b-review.md`. T50 impl still on its full suite.
+- **E144** (append-only family->split table): **next card**: check whether T26 r3's split reshuffles when a family is added; if so, a small glue card (save table at eval-wed18, load it, assign only unknown families). Do before the evaluation of record.
+- **19:30:** Sonnet night batch **cancelled** by Marios (no Claude usage left). One run had started: `claude-sonnet-add-feature-sonnet-s2504` is a PARTIAL recording, left in sim-1 (not fetched): discard it. sim-1 stopped. soak-3 on sim-2 continues. Rerun `night-sonnet.sh` later if wanted (snapshot `pre-sonnet-tue`).
 - Approve loops stop on "cd + relative read" prompts by design; run `tools/watch-agents.sh` in background and approve one at a time.
 
 ## State (Tue 17 Nov 2026, ~18:35, end of advisor session 12)

@@ -983,6 +983,13 @@ Goal: any teammate with a **Linux laptop and Docker** records 30-60 min of their
 | `test_literal_home_sensitive_patterns_resolved` | tmp home with `.ssh/id_ed25519` and `.aws/credentials`; `sensitive.toml` literal `~/` patterns | both paths in the watch, though the walk skips dot directories |
 | `test_sensitive_walk_warns_once_per_process` | two bounded walks over tmp `homes=[...]` (new parameter) | one warning in total; no access to the real `/home` |
 
+## T47b fix round: same-poll attribution (core; Gemini review t47b-rev edge case 1; row approved by Marios Tue 17 ~19:15)
+`proc_source` attributes a poll's inotify hits before the pipeline has seen that poll's Exec/Connect/EnvKey, so an agent that starts, enrolls and opens a watched file within one poll is blamed on PID 1. Fix: per poll, feed process/connect/env events first, then pick inotify owners. Files: `sentinel_edr/procsource.py` (+ `__main__.py` only if the holder needs it), `tests/test_procsource.py`. Lands before T47b.
+| Test | Given | Expected |
+|---|---|---|
+| `test_same_poll_enroll_then_hit_attributes_to_agent` | one poll: exec, AI connect, inotify open of `customers.csv` by that process | hit attributed to the new agent tree, not PID 1; `taint_flow` follows the next AI connect |
+Backlog (no fix now): rename-replace leaves a file unwatched up to 30 s; `$HOME` outside /home or /root not mapped to `~/` (E58/B16).
+
 ## T50 follow-up row (core; E141; Marios Tue 17 ~18:15)
 | Test | Given | Expected |
 |---|---|---|
