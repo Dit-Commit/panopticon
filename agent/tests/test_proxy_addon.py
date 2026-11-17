@@ -16,6 +16,7 @@ import inspect
 import json
 import logging
 import os
+import ssl
 import sys
 import threading
 import time
@@ -25,9 +26,24 @@ from collections.abc import Callable
 from pathlib import Path
 
 import brotli
+import mitmproxy.ctx as mitmproxy_ctx
 import pytest
+from mitmproxy.addons.next_layer import NextLayer
+from mitmproxy.master import Master
+from mitmproxy.net import encoding as mitmproxy_encoding
 from mitmproxy.options import Options
+from mitmproxy.proxy import commands, events, layer
 from mitmproxy.proxy.context import Context
+from mitmproxy.proxy.layers.http import HTTPMode, HttpLayer
+from mitmproxy.proxy.layers.modes import HttpProxy
+from mitmproxy.proxy.layers.tcp import TCPLayer
+from mitmproxy.proxy.layers.tls import (
+    ClientTLSLayer,
+    ServerTLSLayer,
+    TlsClienthelloHook,
+    TlsStartClientHook,
+    TlsStartServerHook,
+)
 from mitmproxy.test import tflow, tutils
 from mitmproxy.tls import TlsData
 
@@ -52,6 +68,7 @@ from panopticon_agent.proxy_addon import (  # noqa: E402
     MAX_SCAN_BYTES,
     PanopticonAddon,
     ScanFailed,
+    allow_patterns,
     first_content_type,
     read_body,
     tool_for_host,
@@ -2840,3 +2857,223 @@ def test_retry_after_minute_new_event(tmp_path: Path):
     events = drain_events(outbox, clock)
     assert len(events) == 2
     assert all(ev["event_type"] == "dlp_match" and ev["action_taken"] == "blocked" for ev in events)
+
+
+# --- T60 ---
+
+
+def test_ext_header_removed_on_get(tmp_path: Path):
+    # T60 / B72: X-Panopticon-Ext on a GET request is stripped before going upstream.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        method="GET",
+        path="/",
+        body="",
+        content_type="",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert outbox.pending_count() == 0
+
+
+def test_redact_text_uses_first_content_type(tmp_path: Path):
+    # T60 / B71: redacting a non-JSON body with two Content-Type headers encodes with the first header's charset and does not 403.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", fail_mode="closed")
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    raw_text = f"Καλημέρα € {CARD_RAW}"
+    flow = tflow.tflow(
+        req=tutils.treq(
+            method=b"POST",
+            host="claude.ai",
+            port=443,
+            path=b"/v1/chat",
+            headers=[
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"content-type", b"text/plain; charset=gzip"),
+            ],
+            content=raw_text.encode("utf-8"),
+        )
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.raw_content is not None
+    assert flow.request.raw_content.decode("utf-8") == "Καλημέρα € [REDACTED:credit_card]"
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+
+
+def test_redacted_body_encoded_by_us(tmp_path: Path, monkeypatch):
+    # T60 / B67: redacting a gzip body sets raw_content directly as valid gzip without using mitmproxy's encode cache.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    plain = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=gzip.compress(plain),
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+
+    sentinel_cache = mitmproxy_encoding.CachedDecode(b"sentinel", "gzip", "strict", b"sentinel")
+    monkeypatch.setattr(mitmproxy_encoding, "_cache", sentinel_cache)
+    real_encode = mitmproxy_encoding.encode
+    encode_calls: list[str] = []
+
+    def recording_encode(decoded, encoding_name, *args, **kwargs):
+        encode_calls.append(encoding_name)
+        return real_encode(decoded, encoding_name, *args, **kwargs)
+
+    monkeypatch.setattr(mitmproxy_encoding, "encode", recording_encode)
+    run_request(addon, flow)
+
+    assert encode_calls == []
+    assert mitmproxy_encoding._cache is sentinel_cache
+    assert flow.response is None
+    assert flow.request.headers.get("content-encoding") == "gzip"
+    assert flow.request.raw_content is not None
+    decompressed = gzip.decompress(flow.request.raw_content).decode("utf-8")
+    assert "4111" not in decompressed
+    assert "[REDACTED:credit_card]" in json.loads(decompressed)["prompt"]
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+
+
+def test_sni_only_ai_host_not_decrypted(tmp_path: Path):
+    # T60 / B61: a CONNECT tunnel to a non-AI host whose TLS ClientHello carries an AI SNI is passed through, not decrypted.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy()
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    ssl_ctx = ssl.create_default_context()
+    bio_in, bio_out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    ssl_obj = ssl_ctx.wrap_bio(bio_in, bio_out, server_hostname="chatgpt.com")
+    try:
+        ssl_obj.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    client_hello_bytes = bio_out.read()
+
+    _missing = object()
+    prev_master = getattr(mitmproxy_ctx, "master", _missing)
+    prev_options = getattr(mitmproxy_ctx, "options", _missing)
+
+    async def run_next_layer() -> None:
+        opts = Options()
+        master = Master(opts)
+        master.addons.add(NextLayer())
+        master.addons.add(addon)
+        opts.update(allow_hosts=allow_patterns(policy))
+
+        client = tflow.tclient_conn()
+        client.tls = False
+        pctx = Context(client, opts)
+        pctx.server.address = ("example.org", 443)
+        pctx.layers = [HttpProxy(pctx), HttpLayer(pctx, HTTPMode.regular)]
+
+        nl = layer.NextLayer(pctx)
+        list(nl.handle_event(events.Start()))
+        for cmd in nl.handle_event(events.DataReceived(client, client_hello_bytes)):
+            if isinstance(cmd, commands.StartHook):
+                await master.addons.trigger_event(cmd)
+
+        if isinstance(nl.layer, TCPLayer) and nl.layer.flow is None:
+            return
+
+        assert isinstance(nl.layer, ServerTLSLayer)
+        client_tls = nl.layer.child_layer
+        assert isinstance(client_tls, ClientTLSLayer)
+
+        ignored = False
+        tls_started = False
+        for ev in (events.Start(), events.DataReceived(client, client_hello_bytes)):
+            for cmd in nl.layer.handle_event(ev):
+                if isinstance(cmd, commands.StartHook):
+                    await master.addons.trigger_event(cmd)
+                if isinstance(cmd, TlsClienthelloHook):
+                    ignored = cmd.data.ignore_connection
+                if isinstance(cmd, (TlsStartClientHook, TlsStartServerHook)):
+                    tls_started = True
+
+        assert ignored
+        assert not tls_started
+        assert isinstance(client_tls.child_layer, TCPLayer)
+        assert client_tls.child_layer.flow is None
+
+    try:
+        asyncio.run(run_next_layer())
+    finally:
+        addon.done()
+        if prev_master is _missing:
+            if hasattr(mitmproxy_ctx, "master"):
+                delattr(mitmproxy_ctx, "master")
+        else:
+            mitmproxy_ctx.master = prev_master
+        if prev_options is _missing:
+            if hasattr(mitmproxy_ctx, "options"):
+                delattr(mitmproxy_ctx, "options")
+        else:
+            mitmproxy_ctx.options = prev_options
+
+
+def test_no_duplicate_mask_entries(tmp_path: Path, monkeypatch):
+    # T60 / B68: a non-policy match found in the first pass is passed only once in also_mask after redaction.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", dlp_categories=["credit_card"])
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    real_dlp_match_event = proxy_addon.dlp_match_event
+    also_masks: list[list[Match]] = []
+
+    def recording_dlp_match_event(*args, **kwargs):
+        also_mask = kwargs.get("also_mask")
+        if also_mask is None and len(args) >= 9:
+            also_mask = args[8]
+        also_masks.append(list(also_mask or []))
+        return real_dlp_match_event(*args, **kwargs)
+
+    monkeypatch.setattr(proxy_addon, "dlp_match_event", recording_dlp_match_event)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"Email {EMAIL} about card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    parsed = json.loads(flow.request.content.decode("utf-8"))
+    assert "[REDACTED:credit_card]" in parsed["prompt"]
+    assert EMAIL in parsed["prompt"]
+    assert len(also_masks) == 1
+    assert len(also_masks[0]) == 1
+    assert also_masks[0][0].category == "email"
+    ev_list = drain_events(outbox, clock)
+    assert len(ev_list) == 1
+    assert EMAIL not in ev_list[0]["redacted_snippet"]
