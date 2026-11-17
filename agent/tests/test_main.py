@@ -1673,3 +1673,72 @@ def test_main_logs_headless(
     ]
     assert headless_infos == ["no tray icon: running headless"]
 
+
+# --- T36: fallback policy validation and server_close() on exit (B39, A123) ---
+
+
+def test_fallback_policy_not_an_object_is_ignored(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A123 / B39: a fallback policy file with JSON that is not an object ([], 123) is ignored with one warning naming the type only.
+    for i, (raw, type_name) in enumerate([("[]", "list"), ("123", "int")]):
+        path = tmp_path / f"bad_fallback_{i}.json"
+        path.write_text(raw, encoding="utf-8")
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=main_mod.__name__):
+            policy = load_fallback_policy(path)
+
+        assert policy is None
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        msg = warnings[0].getMessage()
+        assert type_name in msg
+        assert raw not in msg
+        assert str(path) not in msg
+        assert path.name not in msg
+
+
+def test_servers_closed_on_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A123 / B39: main() calls server_close() after shutdown() on both the PAC server and the local scan server.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _ClosingFakeServer:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def shutdown(self) -> None:
+            self.calls.append("shutdown")
+
+        def server_close(self) -> None:
+            self.calls.append("server_close")
+
+    pac_server = _ClosingFakeServer()
+    localscan_server = _ClosingFakeServer()
+    monkeypatch.setattr(main_mod, "serve_localscan", lambda **_kwargs: localscan_server)
+
+    rc = main(
+        [
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+            "--extension-id",
+            "abcdefghijklmnopabcdefghijklmnop",
+        ],
+        serve_pac=lambda _get_policy: pac_server,
+        run_proxy=lambda _agent: None,
+    )
+
+    assert rc == 0
+    assert pac_server.calls == ["shutdown", "server_close"]
+    assert localscan_server.calls == ["shutdown", "server_close"]
+
