@@ -86,7 +86,8 @@ const PanopticonUI = (() => {
 
   /**
    * show({ kind: 'block'|'warn'|'redact'|'info', title, text, actions: [{ label, primary, onClick }], sticky, onDismiss })
-   * Non-sticky banners hide after 15 s. Escape hides too. onDismiss runs when the banner goes
+   * Non-sticky banners hide after 15 s. Escape hides too. The banner never takes focus (see
+   * the end of show()). onDismiss runs when the banner goes
    * away without a button press (×, Escape, or another banner taking its place), so a held
    * request or file is never left waiting.
    */
@@ -118,8 +119,11 @@ const PanopticonUI = (() => {
     el.hidden = false;
     clearTimeout(hideTimer);
     if (!sticky) hideTimer = setTimeout(hide, 15_000);
-    const first = box.querySelector('button');
-    if (first) first.focus();
+    // Focus stays where the employee is typing. Moving it into the banner broke "press Enter
+    // again to send anyway" (the second Enter pressed Cancel), and a banner that appears
+    // mid-typing could catch a stray Enter on "Send anyway" / "Attach anyway". Screen readers
+    // still announce the banner (role alertdialog, aria-live); its buttons are reachable with
+    // Tab or the mouse, and Escape dismisses it.
   }
 
   /** Run (once) the dismiss callback of the banner that is going away. */

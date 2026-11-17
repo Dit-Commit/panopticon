@@ -1,6 +1,7 @@
-// Browser check of the extension's file paths, with the real extension loaded in Chromium:
-// file picker, drag and drop, paste, the request hook (FormData, cross-host PUT, raw bytes) and
-// text prompts, in block / redact / warn modes and with fail_mode open and closed.
+// Browser check of the extension, loaded for real in Chromium: file picker, drag and drop,
+// paste, the request hook (FormData, cross-host PUT, raw bytes, fetch(new Request), XHR) and
+// text prompts, in block / redact / warn modes and with fail_mode open and closed, plus the
+// service worker's event queue under load.
 // No server needed: a policy is written into the extension's storage, and the events it would
 // send are read back from its queue.
 //
@@ -34,8 +35,23 @@ const echo = (req, res) => {
     res.end(JSON.stringify(info));
   });
 };
+// The server's POST /api/events for the queue checks: answers like the real one, but slowly
+// (600 ms), so new events can arrive while a batch is on its way.
+const serverEvents = [];
+const eventsApi = (req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const batch = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    setTimeout(() => {
+      serverEvents.push(...batch.map((e) => e.event_id));
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ accepted: batch.length, rejected: [] }));
+    }, 600);
+  });
+};
 const s1 = createServer((req, res) => {
   if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(page_html);
+  if (req.url === '/api/events') return eventsApi(req, res);
   echo(req, res);
 }).listen(3100);
 const s2 = createServer((req, res) => {
@@ -123,7 +139,11 @@ await page.evaluate(() => {
 await page.waitForTimeout(600);
 g = await got();
 check('warn: paste held until the employee decides', g.paste.length === 0, g);
-await page.keyboard.press('Enter'); // the banner focuses "Attach anyway"
+const focusAfterBanner = await page.evaluate(() => document.activeElement && document.activeElement.id);
+check('warn: the banner leaves focus where the employee was typing', focusAfterBanner === 'composer', focusAfterBanner);
+// Keyboard path to the banner: Tab reaches its first button ("Attach anyway"), Enter presses it.
+await page.keyboard.press('Tab');
+await page.keyboard.press('Enter');
 await page.waitForTimeout(400);
 g = await got();
 check('warn: "Attach anyway" replays the paste', g.paste.length === 1 && g.paste[0][0].startsWith('pasted.txt'), g);
@@ -176,6 +196,91 @@ const textStatus = await page.evaluate(async () => {
 check('text: secret JSON prompt blocked (403), clean prompt + telemetry float pass, other hosts untouched', textStatus.join() === '403,200,200', textStatus);
 q = await queue();
 check('text: one dlp_match event, blocked', q.length === 1 && q[0].event_type === 'dlp_match' && q[0].action_taken === 'blocked', q);
+
+// 9. warn mode, typed text: Enter → held with a banner, focus stays in the composer;
+//    Enter again → sent ("send anyway"), one warned event.
+await fresh(policy('warn'));
+await page.click('#composer');
+await page.evaluate(() => { document.getElementById('composer').textContent = 'Pay GR16 0110 1250 0000 0001 2300 695 today'; });
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+g = await got();
+const focusAfterWarn = await page.evaluate(() => document.activeElement && document.activeElement.id);
+check('warn text: first Enter is held, focus stays in the composer', g.sends.length === 0 && focusAfterWarn === 'composer', { sends: g.sends, focusAfterWarn });
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+g = await got();
+check('warn text: second Enter sends anyway', g.sends.length === 1 && g.sends[0].includes('GR16'), g.sends);
+q = await queue();
+check('warn text: one dlp_match event, warned', q.length === 1 && q[0].event_type === 'dlp_match' && q[0].action_taken === 'warned', q);
+
+// 10. fetch(new Request(...)) with a body: works when clean, blocked or masked when not.
+await fresh(policy('block'));
+let fr = await page.evaluate(async () => [await window.fetchRequest('hello'), await window.fetchRequest('my card 4111 1111 1111 1111')]);
+check('fetch(new Request): clean prompt goes through (200)', fr[0].status === 200, fr[0]);
+check('fetch(new Request): secret prompt blocked (403)', fr[1].status === 403 && /Blocked by Panopticon/.test(fr[1].body), fr[1]);
+await fresh(policy('redact'));
+const sentBefore = received.length;
+fr = await page.evaluate(() => window.fetchRequest('my card 4111 1111 1111 1111'));
+const chatSent = received.slice(sentBefore).find((r) => r.path === '/api/chat');
+check('fetch(new Request): redact sends the masked body', fr.status === 200 && chatSent && chatSent.masked && !chatSent.rawCard, { fr, chatSent });
+
+// 11. XMLHttpRequest: a blocked request settles like a 403 from the server (it used to hang);
+//     clean and synchronous requests are untouched.
+await fresh(policy('block'));
+const xb = await page.evaluate(() => window.xhrPost('my card 4111 1111 1111 1111'));
+check('xhr: blocked request settles as 403 (readystatechange, load, loadend; onload runs)',
+  !xb.hang && xb.status === 403 && xb.readyState === 4 && xb.events.slice(-3).join() === 'readystatechange,load,loadend' &&
+  !xb.events.includes('error') && xb.viaProperty && /Blocked by Panopticon/.test(xb.text) && xb.contentType === 'application/json', xb);
+const xj = await page.evaluate(() => window.xhrPost('my card 4111 1111 1111 1111', { responseType: 'json' }));
+check('xhr: blocked request with responseType json gets the error object', !xj.hang && xj.status === 403 && xj.json && /Blocked by Panopticon/.test(xj.json.error), xj);
+const xc = await page.evaluate(() => window.xhrPost('hello'));
+check('xhr: clean request goes through (200)', !xc.hang && xc.status === 200, xc);
+const xs = await page.evaluate(() => window.xhrPost('hello', { sync: true }));
+check('xhr: synchronous request still answers when send() returns', xs.status === 200 && xs.readyState === 4, xs);
+q = await queue();
+check('xhr: two blocked dlp_match events', q.length === 2 && q.every((e) => e.event_type === 'dlp_match' && e.action_taken === 'blocked'), q);
+
+// 12. Event queue (sw.js): many events at once are all kept; events queued while a batch is
+//     on its way survive; nothing is sent twice. Driven the way content.js drives it: an
+//     extension page sends {type:'event'} messages; {type:'tick'} makes the worker send.
+await setPolicy(policy('block'));
+const extId = new URL(sw.url()).host;
+const extPage = await ctx.newPage();
+await extPage.goto(`chrome-extension://${extId}/options.html`);
+const burst = await extPage.evaluate(async () => {
+  await Promise.all(Array.from({ length: 30 }, (_, i) => chrome.runtime.sendMessage({ type: 'event', event: { event_type: 'dlp_match', n: i } })));
+  const q = (await chrome.storage.local.get('queue')).queue || [];
+  return { length: q.length, distinct: new Set(q.map((e) => e.n)).size };
+});
+check('queue: 30 events reported at once are all kept', burst.length === 30 && burst.distinct === 30, burst);
+
+// Enrolled against the fake server on :3100 (its /api/events answers after 600 ms).
+await sw.evaluate(() => chrome.storage.local.set({
+  queue: [], token: 't'.repeat(40), employee_email: 'test@example.com', server_url: 'http://localhost:3100', queue_next_try: 0, queue_attempts: 0,
+}));
+serverEvents.length = 0;
+const leftover = await extPage.evaluate(async () => {
+  const send = (n) => chrome.runtime.sendMessage({ type: 'event', event: { event_type: 'dlp_match', n } });
+  for (let n = 0; n < 49; n++) await send(n);
+  const sending = send(49); // the 50th starts a batch; its answer comes once the batch is sent
+  await new Promise((r) => setTimeout(r, 150)); // the batch is on its way now
+  await Promise.all([100, 101, 102, 103, 104].map(send));
+  // Two more sends while one is going (a timer and a heartbeat tick, say): they must not resend.
+  await Promise.all([chrome.runtime.sendMessage({ type: 'tick' }), chrome.runtime.sendMessage({ type: 'tick' })]);
+  await sending;
+  return ((await chrome.storage.local.get('queue')).queue || []).map((e) => e.n).sort((a, b) => a - b);
+});
+// Whether the ticks sent the 5 newer events already depends on timing; either way each of the
+// 55 is either at the server once or still queued. (Before the fix, the batch's write-back
+// wiped the 5: 50 sent, 0 left.)
+check('queue: events queued while a batch is on its way are not lost', serverEvents.length >= 50 && new Set(serverEvents).size === serverEvents.length &&
+  serverEvents.length + leftover.length === 55 && leftover.every((n) => n >= 100), { leftover, sent: serverEvents.length });
+await extPage.evaluate(() => chrome.runtime.sendMessage({ type: 'tick' }));
+check('queue: every event reaches the server exactly once', serverEvents.length === 55 && new Set(serverEvents).size === 55, { sent: serverEvents.length, distinct: new Set(serverEvents).size });
+const after = await extPage.evaluate(async () => ((await chrome.storage.local.get('queue')).queue || []).length);
+check('queue: empty after the last batch', after === 0, after);
+await sw.evaluate(() => chrome.storage.local.set({ token: null, employee_email: null })); // nothing more to send
 
 console.log(results.join('\n'));
 process.exitCode = results.some((r) => r.startsWith('FAIL')) ? 1 : 0;

@@ -11,7 +11,7 @@
 // For each such request: hold it, hand the body to content.js (postMessage; the two scripts
 // share the page but not a scope), wait for a verdict:
 //   allow  → send it unchanged
-//   block  → fetch: a 403 answer without touching the network; XHR: abort; WebSocket: drop
+//   block  → fetch and XHR: a 403 answer made here, without touching the network; WebSocket: drop
 //   redact → send it with the masked body (content.js re-encodes form bodies)
 // content.js acknowledges every request at once; no acknowledgement in 3 s (extension
 // reloaded, content script missing) → allow, so a bug here can never freeze the site.
@@ -123,23 +123,34 @@
     }
   });
 
+  // What a blocked request answers, for fetch and XHR alike: a 403 with a JSON error, made
+  // here without touching the network. Sites already handle a 403 from their own server.
+  const BLOCKED_STATUS = 403;
+  const BLOCKED_BODY = '{"error":"Blocked by Panopticon: the message contains sensitive data."}';
   const blocked = () =>
-    new Response('{"error":"Blocked by Panopticon: the message contains sensitive data."}', {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    new Response(BLOCKED_BODY, { status: BLOCKED_STATUS, headers: { 'Content-Type': 'application/json' } });
 
   // ---------------------------------------------------------------- fetch
 
   const nativeFetch = window.fetch;
   window.fetch = async function (input, init) {
+    // Build the Request once and send that same object on every path. new Request(input)
+    // takes over the body of a Request passed as `input` (input.bodyUsed becomes true), so
+    // sending the original afterwards fails with "already been used" and breaks the site's
+    // fetch(new Request(...)) calls. fetch(input, init) does exactly this construction itself.
+    let req;
     try {
-      const req = new Request(input, init);
-      if (!INSPECT.includes(req.method)) return nativeFetch.call(this, input, init);
+      req = new Request(input, init);
+    } catch {
+      return nativeFetch.call(this, input, init); // invalid arguments: let the browser give its own error
+    }
+    let decided = false; // a block or redact verdict is in: from here on, never send the raw body
+    try {
+      if (!INSPECT.includes(req.method)) return nativeFetch.call(this, req);
       let c;
       if (init && 'body' in init) c = classify(init.body);
       else if (input instanceof Request && sameOrigin(req.url)) c = classify(await req.clone().text());
-      if (!worthChecking(c, req.url)) return nativeFetch.call(this, input, init);
+      if (!worthChecking(c, req.url)) return nativeFetch.call(this, req);
 
       const contentType = req.headers.get('content-type');
       const v = c.text !== undefined
@@ -147,15 +158,18 @@
         : await ask('fetch', req.url, null, contentType, c.parts ? { parts: c.parts } : { blob: c.blob });
       if (v.action === 'block') return blocked();
       if (v.action === 'redact') {
+        decided = true;
         const headers = new Headers(req.headers);
         // A rebuilt FormData gets a new multipart boundary; let the browser write the header.
         if (c.parts) headers.delete('content-type');
         return nativeFetch.call(this, new Request(req, { body: rebuild(c, v), headers }));
       }
     } catch {
-      /* anything unexpected: send the original request */
+      // Something unexpected. Before a verdict: send the request as the page made it (a bug
+      // here must never break the site). After a redact verdict: refuse it, never the raw body.
+      if (decided) return blocked();
     }
-    return nativeFetch.call(this, input, init);
+    return nativeFetch.call(this, req);
   };
 
   // ---------------------------------------------------------------- XMLHttpRequest
@@ -164,29 +178,90 @@
   const nativeOpen = XHR.open;
   const nativeSetHeader = XHR.setRequestHeader;
   const nativeSend = XHR.send;
-  XHR.open = function (method, url, ...rest) {
-    this.__panopticon = { method: String(method).toUpperCase(), url: String(url), contentType: '' };
-    return nativeOpen.call(this, method, url, ...rest);
+
+  // A blocked XHR is finished as if the server had answered 403 with BLOCKED_BODY, so the
+  // site's onload / onreadystatechange / onloadend run and its request settles. (abort() on a
+  // request whose native send() never ran fires no events at all, so the site would wait
+  // forever.) The answer is set on this one object's own properties; open() removes them, so
+  // a reused XHR behaves normally again.
+  const FAKED = ['readyState', 'status', 'statusText', 'responseText', 'response', 'responseURL', 'responseXML', 'getResponseHeader', 'getAllResponseHeaders'];
+  function finishBlocked(xhr, url) {
+    const type = xhr.responseType;
+    const response = type === 'json' ? JSON.parse(BLOCKED_BODY)
+      : type === 'arraybuffer' ? new TextEncoder().encode(BLOCKED_BODY).buffer
+      : type === 'blob' ? new Blob([BLOCKED_BODY], { type: 'application/json' })
+      : type === 'document' ? null
+      : BLOCKED_BODY;
+    const values = {
+      readyState: XMLHttpRequest.DONE, status: BLOCKED_STATUS, statusText: 'Forbidden', responseText: BLOCKED_BODY,
+      response, responseURL: (() => { try { return new URL(url, location.href).href; } catch { return ''; } })(), responseXML: null,
+    };
+    for (const [name, value] of Object.entries(values)) Object.defineProperty(xhr, name, { configurable: true, get: () => value });
+    Object.defineProperty(xhr, 'getResponseHeader', { configurable: true, value: (n) => (/^content-type$/i.test(String(n)) ? 'application/json' : null) });
+    Object.defineProperty(xhr, 'getAllResponseHeaders', { configurable: true, value: () => 'content-type: application/json\r\n' });
+    // A finished request fires readystatechange (DONE), then load, then loadend.
+    const size = BLOCKED_BODY.length;
+    xhr.dispatchEvent(new Event('readystatechange'));
+    xhr.dispatchEvent(new ProgressEvent('load', { lengthComputable: true, loaded: size, total: size }));
+    xhr.dispatchEvent(new ProgressEvent('loadend', { lengthComputable: true, loaded: size, total: size }));
+  }
+
+  XHR.open = function (method, url, async) {
+    for (const name of FAKED) delete this[name]; // a blocked answer from an earlier use of this object
+    this.__panopticon = {
+      method: String(method).toUpperCase(),
+      url: String(url),
+      contentType: '',
+      // open(m, u, false) is synchronous. WebIDL turns an explicit undefined into false too,
+      // so "given and falsy" is the browser's own rule.
+      sync: arguments.length >= 3 && !async,
+    };
+    return nativeOpen.apply(this, arguments); // same arguments, same count: open(m, u) ≠ open(m, u, undefined)
   };
   XHR.setRequestHeader = function (name, value) {
     if (this.__panopticon && /^content-type$/i.test(name)) this.__panopticon.contentType = String(value);
     return nativeSetHeader.call(this, name, value);
   };
+  // The site may give up on a request while it waits for our verdict; then the verdict must
+  // neither send it nor fake an answer for it.
+  const nativeAbort = XHR.abort;
+  XHR.abort = function () {
+    if (this.__panopticon) this.__panopticon.abandoned = true;
+    return nativeAbort.apply(this, arguments);
+  };
   XHR.send = function (body) {
     const meta = this.__panopticon;
+    // A synchronous request must have its answer when send() returns, so it can't wait for a
+    // verdict; holding it would silently turn it asynchronous and break the caller. Sites
+    // don't send prompts this way (sync XHR is deprecated on the main thread); the composer
+    // check still covers typed text.
+    if (!meta || meta.sync) return nativeSend.apply(this, arguments);
     let c = null;
     try {
-      c = meta && INSPECT.includes(meta.method) ? classify(body) : null;
+      c = INSPECT.includes(meta.method) ? classify(body) : null;
     } catch {
       c = null;
     }
-    if (!worthChecking(c, meta && meta.url)) return nativeSend.call(this, body);
+    if (!worthChecking(c, meta.url)) return nativeSend.apply(this, arguments);
     const asked = c.text !== undefined
       ? ask('xhr', meta.url, c.text, meta.contentType)
       : ask('xhr', meta.url, null, meta.contentType, c.parts ? { parts: c.parts } : { blob: c.blob });
     asked.then((v) => {
-      if (v.action === 'block') return this.abort();
-      nativeSend.call(this, v.action === 'redact' ? rebuild(c, v) : body);
+      if (meta.abandoned || this.__panopticon !== meta) return; // aborted, or re-opened as a new request
+      if (v.action === 'block') return finishBlocked(this, meta.url);
+      let out = body;
+      if (v.action === 'redact') {
+        try {
+          out = rebuild(c, v);
+        } catch {
+          return finishBlocked(this, meta.url); // never send the raw body after a redact verdict
+        }
+      }
+      try {
+        nativeSend.call(this, out);
+      } catch {
+        /* the site aborted or re-opened this request while it waited: nothing to send */
+      }
     });
   };
 

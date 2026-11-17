@@ -457,3 +457,21 @@ def test_snippet_centres_on_the_first_policy_match():
     assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
 
 
+# --- T58 fix round ---
+
+
+def test_unknown_key_snippet_shows_last_four_only():
+    # T58 fix round (A25): an unknown api_key (no known prefix) hides all leading characters
+    # and keeps only the last 4; known prefixed keys still keep (2, 4).
+    unknown = "Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA8eN2uX4z"
+    unknown_text = f"api_key = {unknown} ok"
+    unknown_match = Match(category="api_key", value=unknown, start=10, end=10 + len(unknown))
+    assert redacted_snippet(unknown_text, [unknown_match]) == f"api_key = {'*' * (len(unknown) - 4)}uX4z ok"
+
+    known = "sk-proj-TEST0123456789abcdefXYZ"
+    known_text = f"key {known} ok"
+    known_match = Match(category="api_key", value=known, start=4, end=4 + len(known))
+    assert redacted_snippet(known_text, [known_match]) == "key sk-****-*******************fXYZ ok"
+
+
+
