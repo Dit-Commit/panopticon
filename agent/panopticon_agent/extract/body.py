@@ -4,9 +4,10 @@ What it does: JSON bodies are walked and every string value and number is
 collected; form bodies (application/x-www-form-urlencoded) are URL-decoded
 field by field; a string that is itself JSON (Gemini's f.req is JSON inside a
 string inside a form) is walked too. multipart/form-data bodies (T46) are
-split into their parts: the text fields are the strings, and the file parts
-are handed out separately by upload_parts() (the proxy reads each file with
-extract.files). Everything else is returned as it is.
+split into their parts, nested multipart parts included: the text fields are the
+strings, and the file parts are handed out separately (the proxy reads each file
+with extract.files). split_body() gives both from one parse; body_pieces() and
+upload_parts() are each half of it. Everything else is returned as it is.
 body_pieces() returns those strings one by one (tier 2 reads each on its own,
 A113); body_text() is the same strings joined with "\\n" (tier 1 and redaction).
 
@@ -21,6 +22,12 @@ Why the depth limit: json.loads and a recursive walk both hit Python's
 recursion limit on deeply nested input (10,000 "[" raise RecursionError).
 The nesting is measured first without recursion, and a body deeper than
 MAX_JSON_DEPTH is scanned as raw text: safer than scanning nothing.
+
+Why the part limit (T46 fix round): the email parser costs about 35 us per part
+(measured in the venv, Python 3.14: 90,000 empty-ish parts in 4.7 MB took 3.1 s),
+and each part is then scanned on its own. A body with more than MAX_MULTIPART_PARTS
+parts, counted at every depth, raises TooManyParts, and the proxy treats it as a
+failed scan (fail_mode decides), as files.py does with MAX_ZIP_ENTRIES.
 
 Pure and standard library only. The body is never logged (AGENTS.md: raw
 content never leaves the machine).
@@ -37,6 +44,17 @@ from urllib.parse import unquote_plus
 # Real chat payloads nest well under 20 (ChatGPT: messages -> [] -> {} ->
 # content -> parts -> [], about 5); unverified for every provider.
 MAX_JSON_DEPTH = 20
+
+# Ours (T46 fix round): a multipart body with more parts than this, every depth
+# counted, is not scanned (TooManyParts). A browser form sends one part per field
+# and per file, so real uploads stay far below it (unverified for every site). At
+# this limit a 10 MB body of 999 parts scans within the T38 budget
+# (test_many_tiny_parts_fast). Same order as files.MAX_ZIP_ENTRIES (2000).
+MAX_MULTIPART_PARTS = 1000
+
+
+class TooManyParts(Exception):
+    """A multipart body has more than MAX_MULTIPART_PARTS parts: it is not scanned."""
 
 
 def _media_type(content_type: str) -> str:
@@ -196,8 +214,49 @@ def _as_bytes(body: str) -> bytes:
         return body.encode("utf-8")
 
 
+def _outer_delimiters(content_type: str, data: bytes) -> int:
+    """How many delimiter lines of the outer boundary the body holds (cheap, no parse).
+
+    RFC 2046, 5.1.1: a delimiter is "--" + boundary at the start of a line, and the
+    boundary must not occur inside the parts, so this counts the top-level parts
+    (plus the closing delimiter). Sure. It lets a flat flood of tiny parts be turned
+    away before the parser spends seconds on it; nested parts are counted after the
+    parse (_leaf_parts).
+    """
+    header = Message()
+    header["Content-Type"] = content_type
+    boundary = header.get_boundary()
+    if not boundary:
+        return 0
+    delimiter = b"--" + boundary.encode("latin-1", "replace")
+    return data.count(b"\n" + delimiter) + (1 if data.startswith(delimiter) else 0)
+
+
+def _leaf_parts(message: Message) -> list[Message]:
+    """The parts of `message` that hold bytes, in body order, nested multiparts opened.
+
+    A form-data part may itself be multipart/mixed (RFC 7578, 4.3; RFC 2388 used it
+    for several files in one field); its files are parts like any other. Every part
+    counts toward MAX_MULTIPART_PARTS, the containers too, at every depth. A stack
+    instead of recursion: the nesting is as deep as the client makes it.
+    """
+    leaves: list[Message] = []
+    count = 0
+    stack = list(reversed(list(message.iter_parts())))
+    while stack:
+        part = stack.pop()
+        count += 1
+        if count > MAX_MULTIPART_PARTS:
+            raise TooManyParts()
+        if part.is_multipart():
+            stack.extend(reversed(list(part.iter_parts())))
+        else:
+            leaves.append(part)
+    return leaves
+
+
 def _multipart(content_type: str, body: str) -> list[Message] | None:
-    """The parts of a multipart/form-data body, or None if it doesn't parse as one.
+    """The leaf parts of a multipart/form-data body, or None if it doesn't parse as one.
 
     The stdlib email parser does the splitting (T46 card row 1): it is given the
     request's Content-Type as the one header, then the body. RFC 7578 (form-data)
@@ -205,15 +264,21 @@ def _multipart(content_type: str, body: str) -> list[Message] | None:
     policy.HTTP: no line-length limit when headers are written back (Python docs,
     email.policy); we only read. A body with no part at all (no boundary line, or no
     boundary parameter) is None, and the caller scans it as raw text, as before T46.
+    Nested multipart parts are opened (_leaf_parts). Raises TooManyParts past
+    MAX_MULTIPART_PARTS parts.
     """
     try:
         header = b"Content-Type: " + content_type.encode("latin-1") + b"\r\n\r\n"
     except UnicodeEncodeError:
         return None  # a header with characters no HTTP header holds: not ours to parse
-    message = BytesParser(policy=email.policy.HTTP).parsebytes(header + _as_bytes(body))
+    data = _as_bytes(body)
+    # +1: the closing delimiter "--boundary--" is counted too.
+    if _outer_delimiters(content_type, data) > MAX_MULTIPART_PARTS + 1:
+        raise TooManyParts()
+    message = BytesParser(policy=email.policy.HTTP).parsebytes(header + data)
     if not message.is_multipart():
         return None
-    parts = list(message.iter_parts())
+    parts = _leaf_parts(message)
     return parts or None
 
 
@@ -232,7 +297,7 @@ def _file_name(part: Message) -> str | None:
 
 
 def _payload(part: Message) -> bytes:
-    """The part's bytes; b"" for a part that holds no bytes (a nested multipart)."""
+    """The part's bytes; b"" for a part that holds none (get_payload gave no bytes)."""
     data = part.get_payload(decode=True)
     return data if isinstance(data, bytes) else b""
 
@@ -245,18 +310,8 @@ def _field_text(data: bytes) -> str:
         return data.decode("latin-1")
 
 
-def upload_parts(content_type: str, body: str) -> list[UploadPart]:
-    """The file parts of a multipart/form-data body (T46); [] for any other body.
-
-    A part is a file when its Content-Disposition has a filename. An empty part with
-    an empty name is what a browser sends for a file input left empty (WHATWG HTML,
-    form-data: filename "" and no content); it is skipped. Unverified for every browser.
-    """
-    if _media_type(content_type) != "multipart/form-data":
-        return []
-    parts = _multipart(content_type, body)
-    if parts is None:
-        return []
+def _uploads(parts: list[Message]) -> list[UploadPart]:
+    """The file parts among `parts`, as UploadPart (see upload_parts)."""
     uploads: list[UploadPart] = []
     for part in parts:
         name = _file_name(part)
@@ -272,6 +327,33 @@ def upload_parts(content_type: str, body: str) -> list[UploadPart]:
     return uploads
 
 
+def split_body(content_type: str, body: str) -> tuple[list[str], list[UploadPart]]:
+    """(body_pieces, upload_parts) of a body, with a multipart body parsed once (T46).
+
+    The proxy calls this once per scan: parsing is the costly step on a body of many
+    parts (module docstring). Raises TooManyParts past MAX_MULTIPART_PARTS parts.
+    """
+    if _media_type(content_type) != "multipart/form-data":
+        return body_pieces(content_type, body), []
+    parts = _multipart(content_type, body)
+    if parts is None:
+        return [body], []
+    fields = [_field_text(_payload(p)) for p in parts if _file_name(p) is None]
+    return fields, _uploads(parts)
+
+
+def upload_parts(content_type: str, body: str) -> list[UploadPart]:
+    """The file parts of a multipart/form-data body (T46); [] for any other body.
+
+    A part is a file when its Content-Disposition has a filename; files inside a
+    nested multipart part count too. An empty part with an empty name is what a
+    browser sends for a file input left empty (WHATWG HTML, form-data: filename ""
+    and no content); it is skipped. Unverified for every browser.
+    Raises TooManyParts past MAX_MULTIPART_PARTS parts.
+    """
+    return split_body(content_type, body)[1]
+
+
 def body_pieces(content_type: str, body: str) -> list[str]:
     """Return the strings to scan from a request body with this Content-Type, one by one.
 
@@ -280,7 +362,8 @@ def body_pieces(content_type: str, body: str) -> list[str]:
     Form: every decoded value (or segment without "="); a form body that is JSON
     is walked as JSON.
     Multipart form-data (T46): the value of every part that is not a file, one piece
-    each; file parts are left to upload_parts(). [body] if it has no parts.
+    each, nested parts included; file parts are left to upload_parts(). [body] if it
+    has no parts. Raises TooManyParts past MAX_MULTIPART_PARTS parts.
     Anything else (text/plain, no type): [body].
 
     Why the pieces are kept apart (T23, A113): tier 2 (Presidio) reads the words
@@ -302,10 +385,7 @@ def body_pieces(content_type: str, body: str) -> list[str]:
     if media_type == "application/x-www-form-urlencoded":
         return _form_pieces(body)
     if media_type == "multipart/form-data":
-        parts = _multipart(content_type, body)
-        if parts is None:
-            return [body]
-        return [_field_text(_payload(p)) for p in parts if _file_name(p) is None]
+        return split_body(content_type, body)[0]
     return [body]
 
 

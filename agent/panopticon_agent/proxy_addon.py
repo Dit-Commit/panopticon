@@ -76,7 +76,9 @@ Why it is built this way:
   the handshake.
 
 - File uploads (T46): a multipart/form-data body is split with the stdlib email
-  parser (extract.body): its text fields are scanned like any prompt, and each file
+  parser (extract.body.split_body, once per scan; nested multipart parts are opened,
+  and more than MAX_MULTIPART_PARTS parts is a failed scan, so fail_mode decides):
+  its text fields are scanned like any prompt, and each file
   part is read with extract.files.file_text (text, PDF, Office, images; within its
   10 MB cap) and scanned on its own. Each file gives one upload event (name, size,
   counts, masked snippet, hash; scanned false when it could not be read). The request
@@ -132,7 +134,7 @@ else:  # pragma: no cover
 from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.tier2 import Tier2
 from panopticon_agent.events import ai_access_event, content_hash, dlp_match_event
-from panopticon_agent.extract.body import UploadPart, body_pieces, upload_parts
+from panopticon_agent.extract.body import TooManyParts, UploadPart, split_body
 from panopticon_agent.extract.files import file_text
 from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
@@ -688,15 +690,15 @@ class _Upload:
     action: str  # what this file alone would get
 
 
-def text_file_texts(content_type: str, body: str) -> list[str]:
+def text_file_texts(uploads: list[UploadPart]) -> list[str]:
     """The text of every upload that is a text file, in body order (T46).
 
     These are the files redaction may mask in place (card row 2). _redact reads them
-    again from the rewritten body with this same function, so the order and the
-    choice of files match the first scan.
+    again from the rewritten body's uploads with this same function, so the order and
+    the choice of files match the first scan.
     """
     texts: list[str] = []
-    for part in upload_parts(content_type, body):
+    for part in uploads:
         read = file_text(part.data, part.file_name)
         if read.scanned and read.kind == "text":
             texts.append(read.text)
@@ -1213,8 +1215,14 @@ class PanopticonAddon:
         # A113: tier 2 reads each extracted string on its own; tier 1, the snippet,
         # the hash and redaction read the joined text, the same text as before T23.
         # T46: for multipart/form-data the pieces are the text fields; each file part
-        # is read with extract.files and scanned on its own (_scan_upload).
-        pieces = body_pieces(content_type, body)
+        # is read with extract.files and scanned on its own (_scan_upload). The body is
+        # parsed once for both (split_body); past MAX_MULTIPART_PARTS parts it is a
+        # failed scan, and fail_mode decides (T46 fix round).
+        try:
+            pieces, parts = split_body(content_type, body)
+        except TooManyParts:
+            self._scan_failed(flow, req.method, "too many multipart parts")
+            return
         text = "\n".join(pieces)
         found_matches = scan_pieces(pieces, self._tier2)
         # A46: only categories the policy lists are counted and decide the action.
@@ -1222,8 +1230,7 @@ class PanopticonAddon:
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
         others = [m for m in found_matches if m.category not in policy["dlp_categories"]]
         prompt_action = decide(policy, tool, sorted({m.category for m in matches}))
-        uploads = [self._scan_upload(policy, tool, part)
-                   for part in upload_parts(content_type, body)]
+        uploads = [self._scan_upload(policy, tool, part) for part in parts]
 
         # T46: the request gets the most severe action of its prompt and its files.
         action = max([prompt_action] + [u.action for u in uploads], key=ACTION_ORDER.index)
@@ -1349,7 +1356,7 @@ class PanopticonAddon:
 
         T46: for a multipart body, `text` is the prompt's text and every text file's
         text joined with "\n" (in _request); the re-scan reads them back the same way
-        (body_pieces + text_file_texts).
+        (split_body's text fields + text_file_texts).
 
         Only the policy's matches are replaced (A46): other categories stay as sent.
         A121: a re-scan's results are placed in the original text only on a pass that
@@ -1398,8 +1405,14 @@ class PanopticonAddon:
                 return None
             # T46: the text files of a multipart body are read again too, in the order
             # _request joined them.
-            pieces = body_pieces(content_type, current_body) + \
-                text_file_texts(content_type, current_body)
+            # One parse of the rewritten body, as in _request. It has as many parts as
+            # the body _request parsed, so TooManyParts is not expected; caught anyway.
+            try:
+                fields, files = split_body(content_type, current_body)
+            except TooManyParts:
+                self._scan_failed(flow, req.method, "rewritten body not readable")
+                return None
+            pieces = fields + text_file_texts(files)
             current_text = "\n".join(pieces)
             rescan = scan_pieces(pieces, self._tier2)
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
