@@ -9,7 +9,7 @@
 | `mutators.py` | 12 τεχνικές παράκαμψης (8 στην τιμή, 4 σε όλο το κείμενο) |
 | `target_adapter.py` | Το μόνο αρχείο που αγγίζει το DLP. Targets: `team` (default), `reference`, `reference-v0` |
 | `run.py` | Παράγει περιπτώσεις, τρέχει, κρίνει, γράφει `report.md`, `failures.jsonl`, `regression.jsonl`, `rounds.md` |
-| `attacker.py` | Προαιρετικό: LLM εφευρίσκει νέες τεχνικές (`pip install anthropic`, `ANTHROPIC_API_KEY`) |
+| `attacker.py` | Προαιρετικό: LLM εφευρίσκει νέες τεχνικές. Default δωρεάν τοπικά με Ollama (`ollama serve`, `ollama pull qwen2.5:7b`). `--backend anthropic` για Claude (πληρωμένο) |
 | `regression.jsonl` | Κάθε failure που βρέθηκε ποτέ. Μόνο μεγαλώνει. Committed |
 | `rounds.md` | Ένας πίνακας ανά γύρο fix: το slide του pitch. Committed |
 
