@@ -2828,6 +2828,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_git_hash_and_uuid_ignored` | `secret 3f2c…` (40 hex git sha), a UUID | nothing |
 | `test_low_entropy_token_ignored` | `token aaaaaaaa…` | nothing |
 
+**Fix round (review of Tue 17 Nov; approved by Evgenii, Tue 17 Nov).**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_entropy_key_needs_a_digit` | `const key=getConfigurationPropertyFromRemoteServerEndpointWithFallback("default");` | nothing (a token with no digit is a name, not a key) |
+| `test_entropy_key_skips_url_paths` | `key = "https://example.com/api/v2/organizations/acme-corp/repositories/panopticon-agent/pull-requests/12345"`; `token: /oauth2/authorize/v2/callback/organizations/acme-corp/integrations/github-enterprise` | nothing |
+| `test_api_key_inside_api_key_counted_once` | `api_key = "sk-proj-Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA\u200b8eN2uX4z123"` | one `api_key` match (an `api_key` wholly inside another `api_key` is dropped) |
+| `test_unknown_key_snippet_shows_last_four_only` | `redacted_snippet` for a T58 key with no known prefix | no leading character of the key visible; last 4 visible. Known prefixed keys keep (2, 4) (A25) |
+| `test_random_secret_after_key_word` (existing) | | still `api_key` (its token has digits) |
+
 ---
 
 ### T59: the local scan API for local tools such as `clipctl`
