@@ -2,7 +2,10 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E131**), and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`** (sessions 9-10 archived at its end): open it only to look something up.
 
-## Update 14:05 (read first)
+## Update 16:25 (read first)
+VM results: **edr CPU/memory** (`.advisor/reviews/perf-main/`, judge-like main, 45 min each, laptop running 4 VMs): default edr CPU mean 0.21% p95 0.75% max 0.96%, RSS 22 MiB; ebpf edr mean 4.2% p95 12.3% max 19.1%, RSS 24-26 MiB; tracee mean 6.4% p95 11.5%, RSS 211-233 MiB. ebpf sent >= 100 events in 44 min (API limit=100 capped the count); default 4 canary_touch. **Copilot batch 3**: 30 ok (now 93 Copilot runs). Still running: soak-2 (base VM, ~21:30) + hardneg-tue2 (sim-2), `vm-queue3.sh`.
+
+## Update 14:05
 **14:05:** pushed origin/main 28ef4cd (merged team). VM: T39b branch regression (policy monitor) PASSED: default canary +92 s, ebpf taint x2 + agent_detected x2 + canary. Copilot batch 2: 30 runs ok (seeds 3112-3816+, `copilot-tue2.sh`), recordings fetched + labelled runner=copilot-v0 (now 63 Copilot runs). sim-1 stopped; Copilot cleanup still pending (revoke OAuth, roll back to pre-copilot).
 
 ## Update 13:41
