@@ -946,6 +946,15 @@ Goal: any teammate with a **Linux laptop and Docker** records 30-60 min of their
 | `test_start_requires_consent` | `start --dry-run` without `--yes`, stdin "n" | exits non-zero, records nothing |
 | `test_pack_dry_run` | `pack --dry-run` with a fake `NAME.ndjson` + meta in a tmp `REC_DIR` | prints the archive name, both member files, and the "send to Marios directly" line |
 
+**T53 extension: agent session (E142; Marios Tue 17 ~18:45; tooling, advisor approves rows).** `start` takes optional `--agent NAME` (same rule as `--who`: `[a-z0-9-]`, 1-20 chars). With it: `class` `agent`, `ai_agent` NAME, `driver` `human`, `scenario` `hand/desktop-agent`, name `desktop-<who>-agent-<UTC date-HHMM>`; `pack` accepts that name. Without it nothing changes. README: two sessions of 30 min each (first without an active agent, then with their usual one); inline completion and chat panels in the IDE are fine in both (E142); an active agent = runs commands or edits files by itself; for the agent session write the agent's version and a one-line description of the task in `--notes "..."` (stored as `notes`; never prompts or code). Files: same three.
+| Test | Given | Expected |
+|---|---|---|
+| `test_agent_flag_sets_agent_class` | `start --dry-run --yes --who ana --apps vscode --agent cursor` | `META_EXTRA` has `class` `agent`, `ai_agent` `cursor`, `driver` `human`; record name contains `-agent-` |
+| `test_no_agent_flag_stays_benign` | same without `--agent` | `class` `benign`, `ai_agent` `none`; name has no `-agent-` |
+| `test_agent_name_is_safe` | `--agent "Cursor IDE/.."` | refused, no `META_EXTRA` printed |
+| `test_notes_are_json_safe` | `--notes 'fixed "auth" bug, 2 files'` | `META_EXTRA` parses as JSON; `notes` equals the input exactly |
+| `test_pack_dry_run_agent_name` | `pack --dry-run` with fake `desktop-ana-agent-2026-11-17-1830.ndjson` + meta | prints that archive name and both members |
+
 ## T47b follow-up rows (core; E140; Marios Tue 17 ~18:15)
 | Test | Given | Expected |
 |---|---|---|
