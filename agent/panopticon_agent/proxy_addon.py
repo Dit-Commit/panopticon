@@ -87,7 +87,6 @@ from typing import Any
 
 import brotli
 from mitmproxy import http
-from mitmproxy.net import encoding as mitmproxy_encoding
 from mitmproxy.net.http.headers import infer_content_encoding
 
 # The same zstd module mitmproxy imports (net/encoding.py:15-18, venv source, mitmproxy
@@ -280,6 +279,7 @@ DECOMPRESS_STEP = 64 * 1024
 # venv source, mitmproxy 12.3.1, read). "none" and "identity" mean "not compressed".
 # mitmproxy reads "deflateraw" with the same function as "deflate". Sure (source read).
 NOT_COMPRESSED = ("", "identity", "none")
+COMPRESSED = ("gzip", "deflate", "deflateraw", "br", "zstd")
 
 
 class _TooBig(Exception):
@@ -371,13 +371,18 @@ def decompress_capped(raw: bytes, content_encoding: str) -> bytes:
     lowercased, is the key into custom_decode (net/encoding.py:54, 67). Sure (read).
     The same rules for each encoding as mitmproxy's decoders (net/encoding.py:152-212):
     gzip with wbits 47 (gzip or zlib header), deflate with a zlib header first and
-    raw deflate (-15) if that fails. An empty body is b"" whatever the encoding.
+    raw deflate (-15) if that fails. An empty body is b"" for a known encoding;
+    with an unknown one it is ScanFailed like any other body (A127; mitmproxy's
+    get_content(strict=True) raises on it too, checked in the venv by the T33 review).
     """
     ce = content_encoding.strip().lower()
     if ce in NOT_COMPRESSED:
         if len(raw) > MAX_SCAN_BYTES:
             raise ScanFailed()
         return raw
+    if ce not in COMPRESSED:
+        # Unknown, or several encodings in a row: we can't read it, so it isn't scanned.
+        raise ScanFailed()
     if not raw:
         return b""
     try:
@@ -396,12 +401,21 @@ def decompress_capped(raw: bytes, content_encoding: str) -> bytes:
         raise ScanFailed() from exc
     except (zlib.error, brotli.error, zstd.ZstdError, EOFError) as exc:
         raise ScanFailed() from exc
-    # Unknown, or several encodings in a row: we can't read it, so it isn't scanned.
-    raise ScanFailed()
+    raise AssertionError(ce)  # not reached: every name in COMPRESSED returns above
 
 
 def read_body(request: http.Request, content_type: str) -> str:
     """The request body as text. Raises ScanFailed when it is too big or can't be decoded.
+
+    See read_body_and_bom; this is the same without the BOM flag.
+    """
+    return read_body_and_bom(request, content_type)[0]
+
+
+def read_body_and_bom(request: http.Request, content_type: str) -> tuple[str, bool]:
+    """The request body as text, and whether a JSON body started with a UTF-8 BOM.
+
+    Raises ScanFailed when the body is too big or can't be decoded.
 
     How mitmproxy holds the body (checked in the venv, mitmproxy 12.3.1, by running
     tutils.treq flows and reading mitmproxy/http.py, net/http/headers.py and
@@ -409,19 +423,29 @@ def read_body(request: http.Request, content_type: str) -> str:
     - raw_content is the bytes as sent; None when the body was streamed and never
       held, so there is nothing to scan.
     - Content-Encoding is undone here by decompress_capped (T33, A120), not by
-      mitmproxy's get_content, which has no size limit (B32).
-    - The charset is decoded with the same two steps as mitmproxy's get_text
-      (http.py:435-437): infer_content_encoding (a BOM first, then the Content-Type
-      charset, then utf-8 for json/html/xml/js/css, else latin-1), then
-      encoding.decode. That raises ValueError when the bytes don't fit, and returns
-      *bytes* for a bytes-to-bytes "charset" such as identity or quoted-printable.
-    - Its ValueError message contains the first bytes of the body
-      (net/encoding.py:76-83: repr(encoded)[:10]), so the exception is never logged.
+      mitmproxy's get_content, which has no size limit (B32). Nothing here calls
+      get_content, get_text, .content or .text: they would decompress again, uncapped.
+    - The charset is chosen by mitmproxy's infer_content_encoding (a BOM first, then
+      the Content-Type charset, then utf-8 for json/html/xml/js/css, else latin-1;
+      net/http/headers.py, venv source read), given the FIRST Content-Type header
+      only (content_type, A50 (6)): headers.get() would join a second header in.
+    - A127 (B32): the bytes are then decoded with bytes.decode(charset), never with
+      mitmproxy's encoding.decode. encoding.decode also runs compressions (gzip,
+      deflate, br, zstd: custom_decode) and Python's bytes-to-bytes codecs (bz2_codec,
+      zlib_codec, hex_codec, ...) with no size cap, so "charset=gzip" on a small bomb
+      expanded it to 25 MB (T33 review, measured). bytes.decode accepts text encodings
+      only: run in the venv (Python 3.14.7), gzip, br, zstd, deflate, deflateraw,
+      identity and none raise LookupError "unknown encoding"; bz2_codec, zlib_codec,
+      hex_codec, base64_codec, quopri_codec, uu_codec, rot_13 (and the aliases bz2,
+      zlib, hex, base64, ...) raise LookupError "not a text encoding". None of them
+      gets through, so no name list is needed. Sure (measured). LookupError is not a
+      ValueError (checked), so both are caught. Neither message is logged.
 
     A50 (2): JSON is always UTF-8 (RFC 8259, 8.1), whatever charset says; the AI
     server reads it as UTF-8, so we decode the bytes as UTF-8 ourselves (utf-8-sig:
-    a leading BOM is dropped, A121). Other types go through mitmproxy's charset rules,
-    and anything that isn't a str comes back as ScanFailed.
+    a leading BOM is dropped, A121). A127: whether there was one is read from these
+    same capped bytes and returned, so _redact can put it back without reading the
+    body through mitmproxy.
     """
     raw = request.raw_content
     if raw is None or len(raw) > MAX_SCAN_BYTES:
@@ -431,14 +455,11 @@ def read_body(request: http.Request, content_type: str) -> str:
         if is_json_type(content_type):
             # A121 (B36): utf-8-sig drops a leading BOM (EF BB BF), which json.loads
             # rejects; without a BOM it is plain utf-8. Sure (Python codecs docs).
-            return content.decode("utf-8-sig")
-        charset = infer_content_encoding(request.headers.get("content-type", ""), content)
-        text = mitmproxy_encoding.decode(content, charset)
-    except ValueError as exc:  # mitmproxy's decode errors, and UnicodeDecodeError (a ValueError)
+            return content.decode("utf-8-sig"), content.startswith(codecs.BOM_UTF8)
+        charset = infer_content_encoding(content_type, content)
+        return content.decode(charset), False
+    except (ValueError, LookupError) as exc:  # UnicodeDecodeError is a ValueError
         raise ScanFailed() from exc
-    if not isinstance(text, str):
-        raise ScanFailed()
-    return text
 
 
 def has_two_words(text: str) -> bool:
@@ -822,7 +843,7 @@ class PanopticonAddon:
 
         content_type = first_content_type(req)
         try:
-            body = read_body(req, content_type)
+            body, has_bom = read_body_and_bom(req, content_type)
         except ScanFailed:
             self._scan_failed(flow, req.method, "body too big or not decodable")
             return
@@ -841,7 +862,8 @@ class PanopticonAddon:
         action = decide(policy, tool, categories)
 
         if action == "redacted":
-            redacted = self._redact(flow, policy, content_type, body, text, matches)
+            redacted = self._redact(flow, policy, content_type, body, text, matches,
+                                    has_bom)
             if redacted is None:
                 return  # could not redact: _scan_failed already acted (A62)
             # A113: the event counts every match redacted, in either pass. A121: the
@@ -872,8 +894,8 @@ class PanopticonAddon:
             return False
 
     def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
-                body: str, text: str,
-                matches: list[Match]) -> tuple[list[Match], list[Match]] | None:
+                body: str, text: str, matches: list[Match],
+                keep_bom: bool) -> tuple[list[Match], list[Match]] | None:
         """A62 + A113: rewrite the body with each policy match replaced, then scan it again.
 
         Returns (every match redacted, other-category matches the re-scans found), both
@@ -900,11 +922,9 @@ class PanopticonAddon:
         redacted = list(matches)  # every match redacted so far, offsets in `text`
         found_later: list[Match] = []  # other categories first found by a re-scan
         # A121 (B36): read_body drops a JSON body's UTF-8 BOM (utf-8-sig); put it back
-        # so the body goes upstream as it came, only the values changed. get_content
-        # is the decoded body read_body already checked (size and encoding), so it
-        # can't fail here; strict=False only to be sure it never raises.
-        keep_bom = is_json_type(content_type) and \
-            (req.get_content(strict=False) or b"").startswith(codecs.BOM_UTF8)
+        # so the body goes upstream as it came, only the values changed. A127: keep_bom
+        # comes from read_body_and_bom, i.e. from our own capped bytes, never from
+        # get_content (which would decompress the body again with no cap).
         for pass_number in range(1, passes + 1):
             try:
                 new_body = redact_body(current_body, current_text, to_redact)
