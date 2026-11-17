@@ -2,7 +2,12 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E141**), and only the `TASKS.md` cards you need. Older handoffs are in `HANDOFF-history.md` (session 12 up to 16:25 archived at its end).
 
-## START HERE: end of session 15 (Wed 18 ~00:20)
+## Update Wed 18 ~01:10 (session 16)
+- **Landed and pushed:** T50 + T54 (`land/t50-t54`, suite 743 passed, 7 skipped) merged into main (f438239); T56b decision (unzip/file, Marios) in its card. Acceptance `accept-main-3` on e32619b **green** (default ACCEPTED 61 s, ebpf picked tracee, BLOCKED/STOPPED/THAWED; 3 "error" lines = register retries, same as Tue). Merged origin/main (agent/ only) and **pushed `origin/main` = e9b49db** (Marios "go ahead and push").
+- Night wave 1 running, all ok so far; sim VMs have `/usr/bin/unzip` and `/usr/bin/file` (checked). Preview replays A-D finished (`night-replays/eval-*.txt`), read in the morning with the night data.
+- Still to land: T55 (`edr/T55-tune-h`, tools), T49 grid (tools), T56/T56b (after the night).
+
+## End of session 15 (Wed 18 ~00:20)
 **Pushed:** `origin/main` = 7720550 (T26b, T47b, Steve's lock fix). Acceptance green (`.advisor/reviews/accept-main-2/run.log`). Local main ahead by docs only (E146-E149, cards T55/T56/T56b, this handoff).
 
 **Decided:** E146 (T55 tune h), E147 (tuning positives = real agents only), E148 (15:00 lineage go/cut includes `lineage` in `fusion.toml` counts; eval with lineage off and on), E149 (split table frozen Tue 23:10, `.advisor/reviews/eval-wed18/split-table.json`).
