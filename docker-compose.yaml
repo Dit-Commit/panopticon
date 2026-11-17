@@ -1,5 +1,6 @@
 # Panopticon stack: PostgreSQL + Go server + dashboard. One command:  docker compose up --build
-# Beginner guide (start, stop, reset, psql, backups): docs/DATABASE.md
+# Only port 3000 is published. For host access to Postgres (5432) or the Go server (8080) while
+# developing, add docker-compose.dev.yaml (instructions inside it).
 #
 # Settings come from two places:
 #   * .env.example (public demo values) and then .env (yours, git-ignored) are passed to the server.
@@ -31,8 +32,9 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
-    ports:
-      - "127.0.0.1:5432:5432"   # this machine only: psql and the server team's DB tests. Not reachable from the LAN
+    # No host port (architecture doc: only 3000 is published), so `up` still works on a machine
+    # that already runs Postgres. psql: `docker compose exec db psql -U sentinel`; DB tests:
+    # docker-compose.dev.yaml.
     networks: [panopticon-net]
 
   server:
@@ -46,8 +48,8 @@ services:
         required: false
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-sentinel}:${POSTGRES_PASSWORD:-sentinel}@db:5432/${POSTGRES_DB:-sentinel}?sslmode=disable
-    ports:
-      - "127.0.0.1:8080:8080"   # this machine only (go run / curl). Every client uses :3000
+    # No host port: every client goes through :3000 (nginx → server:8080). To curl :8080
+    # directly while developing: docker-compose.dev.yaml.
     depends_on:
       db:
         condition: service_healthy
@@ -106,6 +108,9 @@ services:
       # addon at import) at /contract/... from /src; the image is built from ./agent only, so
       # mount it read-only. z: SELinux label for podman on Fedora (Docker accepts it too).
       - ./contract/examples:/contract/examples:ro,z
+      # Demo Cursor MCP config (T42): agent-headless runs as root, so Path.home() is /root
+      # and mcp_scan.config_paths() reads /root/.cursor/mcp.json.
+      - ./demo/mcp-configs/cursor-mcp.json:/root/.cursor/mcp.json:ro,z
     depends_on:
       - server
       - mock-ai

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "postgres-prod": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres"
+      ],
+      "env": {
+        "API_KEY": "sk-demo-NOT-A-REAL-KEY-0000000000000000"
+      }
+    }
+  }
+}

@@ -1,12 +1,13 @@
-"""Talking to the server: register once, heartbeat, pull a newer policy, send event batches.
+"""Talking to the server: register once, heartbeat, pull a changed policy, send event batches.
 
 What it does, in the order one tick() runs:
 1. Register (POST /api/agents/register) if there is no token yet. The answer (agent_id,
    token, hash_key, policy_version) is saved to one state file.
 2. Heartbeat (POST /api/agents/{agent_id}/heartbeat) when one is due: right after a
    start or a register, then every heartbeat_seconds of the cached policy (else 30).
-3. Policy pull (GET /api/agents/{agent_id}/policy) when the heartbeat answer names a
-   newer policy_version than the cached one, or there is no cached policy yet.
+3. Policy pull (GET /api/agents/{agent_id}/policy) when there is no cached policy yet,
+   or the heartbeat answer names a policy_version different from the cached one that
+   was not already tried (A129, below).
 4. outbox.flush(self.send): the outbox (outbox.py, T4) sends one batch if one is due,
    through send() below.
 
@@ -23,6 +24,21 @@ Why it is built this way:
 - Everything from the server or the state file is checked before it is used (A40):
   register answer and state file (one check for both), heartbeat answer, policy
   (A37, A40), and the 200 answer to an event batch (B20).
+- Two clocks (B25, A123): `now` (wall-clock time) for sent_at in the heartbeat;
+  `monotonic` (time.monotonic) for every "when is the next attempt due". A wall clock
+  can step back (NTP, a manual change); with it, a step back of an hour would pause
+  heartbeats, policy pulls and register retries for an hour. A monotonic clock never
+  goes back. The outbox keeps its own wall clock (outbox.py).
+- The policy is pulled when the announced version is *different*, not only higher
+  (A129, B24): after a server database reset to v1, an agent with a cached v5 must
+  take v1. Each announced version is pulled for once: a successful pull (a 200 with a
+  policy that passes A37/A40) marks the announced version tried, whatever version the
+  answer carried, so a server that announces 6 but serves 5 is not asked again on
+  every heartbeat. A failed pull (no answer, 401, 5xx, an invalid policy) marks
+  nothing, so the next heartbeat tries again. The tried version lives only in memory:
+  forgotten on register and on restart, never saved to the state file.
+  The contract (heartbeat.schema.json) still says "higher" until Evgenii's contract
+  change ("higher" -> "different", A129) lands.
 - On a 401 the token is dropped and the agent registers again REGISTER_RETRY
   seconds later (A36, A40).
 - Privacy (AGENTS.md): no log line holds the token, the hash_key, a response body or
@@ -284,6 +300,22 @@ def _valid_policy(body: Any) -> bool:
     return isinstance(body["coach_message"], str)
 
 
+def _clean_approved_alternative(policy: dict) -> dict:
+    """B29 (A123): approved_alternative is optional and must be a string (a tool name)
+    or null (policy.schema.json). Anything else becomes None with one warning, and the
+    rest of the policy is still used: refusing the whole policy over an optional
+    display field would stop every policy update. The value is never logged.
+    Returns the policy itself when it is fine, else a copy with the field set to None."""
+    if "approved_alternative" not in policy:
+        return policy
+    value = policy["approved_alternative"]
+    if value is None or isinstance(value, str):
+        return policy
+    logger.warning("policy: approved_alternative is a %s, not a string or null; using null",
+                   type(value).__name__)
+    return dict(policy, approved_alternative=None)
+
+
 def _valid_batch_answer(body: Any) -> bool:
     """B20: the 200 body to POST /api/events, checked before the outbox deletes the batch.
     Shape from events-batch.schema.json, $defs/response."""
@@ -308,6 +340,7 @@ class Sync:
         outbox: EventQueue,
         transport: Transport = http_transport,
         now: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
         identity: dict | None = None,
         health: Callable[[], tuple[str, str | None]] = lambda: ("ok", None),
         enroll_code: str | None = None,
@@ -316,7 +349,9 @@ class Sync:
         self._state_path = Path(state_path)
         self._outbox = outbox
         self._transport = transport
-        self._now = now  # the clock; tests pass a fake one
+        self._now = now  # wall clock, only for sent_at; tests pass a fake one
+        # B25 (A123): the clock for scheduling; never steps back. Tests pass a fake one.
+        self._monotonic = monotonic
         # The register body. Built lazily from this machine only when not given.
         self._identity = identity
         self._health = health  # () -> ("ok" | "degraded", detail or None)
@@ -329,10 +364,15 @@ class Sync:
         self._policy: dict | None = None
         # The version of the cached policy; before the first pull, the one register named.
         self._policy_version: int | None = None
+        # A129: the last announced policy_version a pull succeeded for, whatever version
+        # that pull returned. Memory only: forgotten on register and on restart.
+        self._tried_version: int | None = None
 
-        # Earliest times for the next register and heartbeat attempt. 0: due at once.
-        self._next_register = 0.0
-        self._next_heartbeat = 0.0
+        # Earliest times (on the monotonic clock) for the next register and heartbeat
+        # attempt. 0.0 here would not mean "at once" on a monotonic clock, whose start
+        # point is undefined (Python docs, time.monotonic); so both start at -inf.
+        self._next_register = float("-inf")
+        self._next_heartbeat = float("-inf")
 
         self._load_state()
 
@@ -356,7 +396,7 @@ class Sync:
 
     def tick(self) -> None:
         """Do whatever is due: register, heartbeat (+ policy), then one outbox flush."""
-        now = self._now()
+        now = self._monotonic()  # scheduling only (B25); sent_at reads self._now
 
         if self._token is None:
             if now < self._next_register:
@@ -367,9 +407,9 @@ class Sync:
             self._next_heartbeat = now
 
         if now >= self._next_heartbeat:
-            newer_version = self._heartbeat()
-            if newer_version is not None:
-                self._pull_policy()
+            announced = self._heartbeat()
+            if announced is not None:
+                self._pull_policy(announced)
             # Scheduled after the pull (A40), so a new heartbeat_seconds applies at once.
             self._next_heartbeat = now + self._heartbeat_interval()
 
@@ -404,6 +444,9 @@ class Sync:
         self._agent_id = answer["agent_id"]
         self._token = answer["token"]
         self._hash_key = answer["hash_key"]
+        # A129: a new registration starts with no version tried, so the next heartbeat
+        # pulls again for an announced version that differs from the cached one.
+        self._tried_version = None
         if self._policy is None:
             # No policy yet: remember the server's version; the heartbeat pulls the policy.
             self._policy_version = answer["policy_version"]
@@ -449,16 +492,23 @@ class Sync:
             return None
 
         server_version = answer["policy_version"]
-        # A37 / heartbeat.schema.json: pull when the server's version is higher than
-        # ours, or when we have no policy at all yet.
-        if self._policy is None or self._policy_version is None or server_version > self._policy_version:
+        # No policy at all yet: always pull.
+        if self._policy is None or self._policy_version is None:
+            return server_version
+        # A129 (B24): pull when the announced version is different from ours (lower too,
+        # after a server database reset), unless a pull already succeeded for this
+        # announced version. heartbeat.schema.json still says "higher" until the
+        # contract change from A129 lands.
+        if server_version != self._policy_version and server_version != self._tried_version:
             return server_version
         return None
 
     # --- policy pull (contract only, unverified against the server) ---
 
-    def _pull_policy(self) -> None:
-        """GET /api/agents/{agent_id}/policy; use it only if it passes A37."""
+    def _pull_policy(self, announced: int) -> None:
+        """GET /api/agents/{agent_id}/policy; use it only if it passes A37.
+        `announced` is the version the heartbeat named. A successful pull marks it tried
+        (A129), whatever version the answer carries; every failure below returns first."""
         url = f"{self._server}/api/agents/{self._agent_id}/policy"
         try:
             status, answer = self._transport("GET", url, None, self._token)
@@ -477,8 +527,9 @@ class Sync:
             logger.warning("policy pull: answer is not a valid effective policy; keeping the old one")
             return
 
-        self._policy = answer
+        self._policy = _clean_approved_alternative(answer)
         self._policy_version = answer["policy_version"]
+        self._tried_version = announced
         self._save_state()
         logger.info("policy version %d in use", self._policy_version)
 
@@ -516,7 +567,7 @@ class Sync:
         A40: wait REGISTER_RETRY first. Without the wait, a server that always answers
         401 would get a register and a heartbeat every second, and events would never go."""
         self._token = None
-        self._next_register = self._now() + REGISTER_RETRY
+        self._next_register = self._monotonic() + REGISTER_RETRY
         logger.warning("%s: 401, registering again in %.0f s", where, REGISTER_RETRY)
 
     def _load_state(self) -> None:
@@ -545,7 +596,7 @@ class Sync:
         # left out; the first heartbeat then pulls a fresh one.
         policy = state.get("policy")
         if _valid_policy(policy):
-            self._policy = policy
+            self._policy = _clean_approved_alternative(policy)
             self._policy_version = policy["policy_version"]
         elif policy is not None:
             logger.warning("cached policy in the state file is invalid; pulling a new one")

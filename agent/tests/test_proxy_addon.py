@@ -8,15 +8,30 @@ EventQueue in pytest's tmp_path, a controllable fake clock, and validates every
 queued event against contract/schemas/agent-event.schema.json.
 All test values are published examples or made up.
 """
+import asyncio
+import bz2
 import copy
 import gzip
+import inspect
 import json
 import logging
+import os
 import sys
+import threading
+import time
+import tracemalloc
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
+import brotli
+import pytest
 from mitmproxy.test import tflow, tutils
+
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:  # pragma: no cover
+    from backports import zstd
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -33,6 +48,9 @@ from panopticon_agent.proxy_addon import (  # noqa: E402
     AI_ACCESS_EVERY,
     MAX_SCAN_BYTES,
     PanopticonAddon,
+    ScanFailed,
+    first_content_type,
+    read_body,
     tool_for_host,
 )
 
@@ -149,6 +167,13 @@ def drain_events(outbox: EventQueue, clock: Clock) -> list[dict]:
     return collected
 
 
+def run_request(addon: PanopticonAddon, flow) -> None:
+    """Run addon.request(flow) whether the hook is synchronous or a coroutine (T33, A120)."""
+    result = addon.request(flow)
+    if inspect.isawaitable(result):
+        asyncio.run(result)
+
+
 # --- Host matching and CONNECT handling (A41, A43, A47, B28) -----------------
 
 
@@ -239,7 +264,7 @@ def test_get_is_not_scanned(tmp_path: Path):
         body="",
         content_type="",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert outbox.pending_count() == 0
@@ -256,7 +281,7 @@ def test_monitor_mode_passes_and_reports(tmp_path: Path):
         body=json.dumps({"prompt": f"send to {IBAN_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -283,7 +308,7 @@ def test_block_mode_refuses_and_reports(tmp_path: Path):
         body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -306,7 +331,7 @@ def test_warn_mode_passes_and_reports_warned(tmp_path: Path):
         body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -330,7 +355,7 @@ def test_category_not_in_policy_is_not_reported(tmp_path: Path):
         body=json.dumps({"prompt": f"contact {EMAIL}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert outbox.pending_count() == 0
@@ -348,7 +373,7 @@ def test_only_policy_categories_are_counted(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW} and email {EMAIL}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -370,7 +395,7 @@ def test_json_body_is_walked(tmp_path: Path):
         body=raw_json,
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -390,7 +415,7 @@ def test_form_body_is_decoded(tmp_path: Path):
         body="prompt=4111+1111+1111+1111",
         content_type="application/x-www-form-urlencoded",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -400,11 +425,16 @@ def test_form_body_is_decoded(tmp_path: Path):
 
 
 def test_extension_header_skips_scan(tmp_path: Path):
-    # A45: X-Panopticon-Ext: 1 is stripped and the request is neither scanned nor blocked
+    # A45 / A128: X-Panopticon-Ext: 1 from a browser is stripped and the request is neither scanned nor blocked
     clock = Clock()
     outbox = EventQueue(tmp_path / "outbox.db", now=clock)
     sync = FakeSync(policy=make_policy(mode="block"))
-    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
 
     flow = request_flow(
         "chatgpt.com",
@@ -412,7 +442,9 @@ def test_extension_header_skips_scan(tmp_path: Path):
         content_type="application/json",
         extra_headers={"X-Panopticon-Ext": "1"},
     )
-    addon.request(flow)
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert "X-Panopticon-Ext" not in flow.request.headers
@@ -433,7 +465,7 @@ def test_oversized_body_follows_fail_mode(tmp_path: Path, monkeypatch):
         now=clock_closed,
     )
     flow_closed = request_flow("chatgpt.com", body=oversized, content_type="text/plain")
-    addon_closed.request(flow_closed)
+    run_request(addon_closed, flow_closed)
 
     assert flow_closed.response is not None
     assert flow_closed.response.status_code == 403
@@ -451,7 +483,7 @@ def test_oversized_body_follows_fail_mode(tmp_path: Path, monkeypatch):
         now=clock_open,
     )
     flow_open = request_flow("chatgpt.com", body=oversized, content_type="text/plain")
-    addon_open.request(flow_open)
+    run_request(addon_open, flow_open)
 
     assert flow_open.response is None
     events_open = drain_events(outbox_open, clock_open)
@@ -472,7 +504,7 @@ def test_no_events_before_register_but_block_still_works(tmp_path: Path, caplog)
             body=json.dumps({"prompt": f"card {CARD_RAW}"}),
             content_type="application/json",
         )
-        addon.request(flow)
+        run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -533,7 +565,7 @@ def test_event_carries_policy_version_and_agent(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -570,7 +602,7 @@ def test_nothing_sensitive_in_logs(tmp_path: Path, caplog):
                 body=payload,
                 content_type="application/json",
             )
-            addon.request(flow)
+            run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 3
@@ -607,7 +639,7 @@ def test_snippet_masks_categories_outside_the_policy(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW} email {EMAIL}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -639,7 +671,7 @@ def test_hook_error_follows_fail_mode(tmp_path: Path, monkeypatch):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon_closed.request(flow_closed)
+    run_request(addon_closed, flow_closed)
 
     assert flow_closed.response is not None
     assert flow_closed.response.status_code == 403
@@ -661,7 +693,7 @@ def test_hook_error_follows_fail_mode(tmp_path: Path, monkeypatch):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon_open.request(flow_open)
+    run_request(addon_open, flow_open)
 
     assert flow_open.response is None
     events_open = drain_events(outbox_open, clock_open)
@@ -682,7 +714,7 @@ def test_bytes_charset_does_not_fail_open(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json; charset=identity",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -700,7 +732,7 @@ def test_json_is_read_as_utf8_whatever_the_charset(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json; charset=utf-16le",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -724,7 +756,7 @@ def test_undecodable_json_is_scan_failed(tmp_path: Path):
         body=b'{"p": "\xff\xfe"}',
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -748,7 +780,7 @@ def test_faked_host_header_does_not_skip_the_check(tmp_path: Path):
         content_type="application/json",
         extra_headers={"Host": "example.org"},
     )
-    addon.request(flow_req)
+    run_request(addon, flow_req)
     assert flow_req.response is not None
     assert flow_req.response.status_code == 403
 
@@ -780,7 +812,7 @@ def test_event_domain_is_the_policy_domain(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -802,7 +834,7 @@ def test_tool_blocked_mid_session_refuses_everything(tmp_path: Path):
         body="",
         content_type="",
     )
-    addon.request(flow_get)
+    run_request(addon, flow_get)
     assert flow_get.response is not None
     assert flow_get.response.status_code == 403
 
@@ -813,7 +845,7 @@ def test_tool_blocked_mid_session_refuses_everything(tmp_path: Path):
         content_type="application/json",
         extra_headers={"X-Panopticon-Ext": "1"},
     )
-    addon.request(flow_ext)
+    run_request(addon, flow_ext)
     assert flow_ext.response is not None
     assert flow_ext.response.status_code == 403
 
@@ -845,7 +877,7 @@ def test_first_content_type_is_used(tmp_path: Path):
             content=raw_json.encode("utf-8"),
         )
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -867,7 +899,7 @@ def test_redact_mode_rewrites_json_body(tmp_path: Path):
         body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     raw_text = flow.request.content.decode("utf-8")
@@ -897,7 +929,7 @@ def test_redact_mode_keeps_gzip(tmp_path: Path):
         content_type="application/json",
         extra_headers={"Content-Encoding": "gzip"},
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert flow.request.headers.get("content-encoding") == "gzip"
@@ -918,7 +950,7 @@ def test_redact_mode_rewrites_form_body(tmp_path: Path):
         body="q=card+4111+1111+1111+1111",
         content_type="application/x-www-form-urlencoded",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert flow.request.text == "q=card+[REDACTED:credit_card]"
@@ -937,7 +969,7 @@ def test_redact_leaves_other_categories(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW} email {EMAIL}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
@@ -958,7 +990,7 @@ def test_redact_mode_clean_body_untouched(tmp_path: Path):
         body=raw_body,
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert flow.request.raw_content == raw_body
@@ -978,7 +1010,7 @@ def test_redact_not_possible_fail_closed_refuses(tmp_path: Path):
         body=body,
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is not None
     assert flow.response.status_code == 403
@@ -1002,7 +1034,7 @@ def test_redact_not_possible_fail_open_passes(tmp_path: Path):
         body=raw_bytes,
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert flow.request.raw_content == raw_bytes
@@ -1029,7 +1061,7 @@ def test_notify_on_warn(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert calls == [("Claude", "warned", ["credit_card"])]
 
@@ -1046,7 +1078,7 @@ def test_notify_on_block_and_redact(tmp_path: Path):
         notify=lambda tool, action, cats: calls.append((tool, action, cats)),
     )
 
-    addon.request(
+    run_request(addon, 
         request_flow(
             "claude.ai",
             body=json.dumps({"prompt": f"card {CARD_RAW}"}),
@@ -1054,7 +1086,7 @@ def test_notify_on_block_and_redact(tmp_path: Path):
         )
     )
     sync.policy = make_policy(mode="redact")
-    addon.request(
+    run_request(addon, 
         request_flow(
             "claude.ai",
             body=json.dumps({"prompt": f"card {CARD_RAW}"}),
@@ -1103,7 +1135,7 @@ def test_no_notify_on_logged(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert calls == []
 
@@ -1124,7 +1156,7 @@ def test_notify_error_changes_nothing(tmp_path: Path, caplog):
             body=json.dumps({"prompt": f"secret prompt card {CARD_RAW}"}),
             content_type="application/json",
         )
-        addon.request(flow)
+        run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1159,7 +1191,7 @@ def test_event_carries_process_name(tmp_path: Path):
     )
     flow.client_conn.peername = ("127.0.0.1", 50123)
     addon.client_connected(flow.client_conn)
-    addon.request(flow)
+    run_request(addon, flow)
     addon.client_disconnected(flow.client_conn)
 
     assert flow.response is None
@@ -1189,7 +1221,7 @@ def test_process_unknown_is_null(tmp_path: Path):
     )
     flow.client_conn.peername = ("127.0.0.1", 50123)
     addon.client_connected(flow.client_conn)
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1216,7 +1248,7 @@ def test_process_lookup_error_is_null(tmp_path: Path):
     )
     flow.client_conn.peername = ("127.0.0.1", 50123)
     addon.client_connected(flow.client_conn)
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1280,7 +1312,7 @@ def test_proxy_tier2_adds_matches(tmp_path: Path):
         body=json.dumps({"prompt": "Send this to John Smith today"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert calls == [("ChatGPT", "warned", ["person_name"])]
@@ -1311,7 +1343,7 @@ def test_proxy_tier2_scans_only_the_tail(tmp_path: Path):
         body=json.dumps({"prompt": prompt}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert len(tier2.seen) == 1
@@ -1349,7 +1381,7 @@ def test_proxy_tier2_category_not_in_policy_ignored(tmp_path: Path):
         body=json.dumps({"prompt": "Hello John Smith"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert calls == []
@@ -1392,7 +1424,7 @@ def test_proxy_tier2_bad_offsets_ignored(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1418,7 +1450,7 @@ def test_proxy_tier2_scan_returning_none_ignored(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1444,7 +1476,7 @@ def test_tier2_ready_raising_ignored(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1494,7 +1526,7 @@ def test_tier2_error_mid_iteration_ignored(tmp_path: Path):
         body=json.dumps({"prompt": f"John Smith card {CARD_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     events = drain_events(outbox, clock)
@@ -1642,7 +1674,7 @@ def test_request_scans_per_piece(tmp_path: Path):
         ),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     assert calls == []
@@ -1680,7 +1712,7 @@ def test_redact_second_pass_takes_a_new_match(tmp_path: Path):
         body=json.dumps({"prompt": f"Please call {name} on {phone} about her loan."}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
@@ -1724,7 +1756,7 @@ def test_redact_still_fails_after_the_second_pass(tmp_path: Path):
         body=json.dumps({"prompt": "alpha bravo charlie delta"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert len(tier2.seen) == 3  # initial scan + two redaction passes
     assert flow.response is not None
@@ -1748,7 +1780,7 @@ def test_redact_tier1_path_unchanged(tmp_path: Path):
         body=json.dumps({"prompt": f"card {CARD_RAW} iban {IBAN_RAW}"}),
         content_type="application/json",
     )
-    addon.request(flow)
+    run_request(addon, flow)
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
@@ -1764,4 +1796,880 @@ def test_redact_tier1_path_unchanged(tmp_path: Path):
     ]
 
 
+# --- T33: one bad request can't stall or exhaust the proxy (A120) ------------
 
+
+def test_request_hook_is_a_coroutine(tmp_path: Path):
+    # A120 / T33: addon.request is a coroutine so mitmproxy awaits it without blocking the loop
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy()), outbox=outbox, now=clock)
+
+    assert inspect.iscoroutinefunction(addon.request)
+
+
+def test_scan_runs_off_the_event_loop_thread(tmp_path: Path, monkeypatch):
+    # A120 / T33: scan runs in a worker thread off the event loop and ends blocked/warned per policy
+    real_scan = proxy_addon.scan
+    scan_threads: list[int] = []
+
+    def recording_scan(text: str):
+        scan_threads.append(threading.get_ident())
+        return real_scan(text)
+
+    monkeypatch.setattr(proxy_addon, "scan", recording_scan)
+
+    for mode, expected_action, expected_status in (("block", "blocked", 403), ("warn", "warned", None)):
+        scan_threads.clear()
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"{mode}.db", now=clock)
+        addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode=mode)), outbox=outbox, now=clock)
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+            content_type="application/json",
+        )
+
+        loop_thread: int | None = None
+
+        async def run() -> None:
+            nonlocal loop_thread
+            loop_thread = threading.get_ident()
+            await addon.request(flow)
+
+        asyncio.run(run())
+
+        assert loop_thread is not None
+        assert scan_threads
+        assert all(tid != loop_thread for tid in scan_threads)
+        if expected_status is None:
+            assert flow.response is None
+        else:
+            assert flow.response is not None
+            assert flow.response.status_code == expected_status
+        events = drain_events(outbox, clock)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "dlp_match"
+        assert events[0]["action_taken"] == expected_action
+        assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_slow_scan_does_not_block_the_loop(tmp_path: Path, monkeypatch):
+    # A120 / T33: a 0.5 s scan on the worker thread leaves the event loop free for a 50 ms ticker
+    scan_started = threading.Event()
+    scan_finished = threading.Event()
+
+    def slow_scan(_text: str):
+        scan_started.set()
+        try:
+            time.sleep(0.5)
+            return []
+        finally:
+            scan_finished.set()
+
+    monkeypatch.setattr(proxy_addon, "scan", slow_scan)
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="warn")), outbox=outbox, now=clock)
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": "slow request"}),
+        content_type="application/json",
+    )
+
+    ticks = 0
+
+    async def run() -> None:
+        nonlocal ticks
+        scan_task = asyncio.create_task(addon.request(flow))
+
+        async def ticker() -> None:
+            nonlocal ticks
+            while not scan_task.done():
+                await asyncio.sleep(0.05)
+                if scan_started.is_set() and not scan_finished.is_set():
+                    ticks += 1
+
+        await asyncio.gather(scan_task, ticker())
+
+    asyncio.run(run())
+
+    assert ticks >= 5
+
+
+def test_scans_run_one_at_a_time(tmp_path: Path, monkeypatch):
+    # A120 / T33: concurrent AI requests queue on the single-worker executor and never scan together
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+    calls = 0
+
+    def slow_scan(_text: str):
+        nonlocal active, max_active, calls
+        with lock:
+            active += 1
+            calls += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.1)
+            return []
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(proxy_addon, "scan", slow_scan)
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="warn")), outbox=outbox, now=clock)
+    flow1 = request_flow("chatgpt.com", body=json.dumps({"prompt": "first"}), content_type="application/json")
+    flow2 = request_flow("chatgpt.com", body=json.dumps({"prompt": "second"}), content_type="application/json")
+
+    async def run() -> None:
+        await asyncio.gather(addon.request(flow1), addon.request(flow2))
+
+    asyncio.run(run())
+
+    assert calls == 2
+    assert max_active == 1
+
+
+def test_worker_exception_is_scan_failed(tmp_path: Path, monkeypatch):
+    # A120 / A50 (1) / T33: an exception raised in the worker becomes scan_failed under closed and open
+    def boom(_text: str):
+        raise RuntimeError("worker boom")
+
+    monkeypatch.setattr(proxy_addon, "scan", boom)
+
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    asyncio.run(addon_closed.request(flow_closed))
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    assert "could not be scanned" in flow_closed.response.text
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    asyncio.run(addon_open.request(flow_open))
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_gzip_bomb_is_scan_failed_quickly(tmp_path: Path):
+    # A120 / B32 / T33: a small gzip body expanding past 10 MB triggers ScanFailed quickly under closed and open.
+    # DEFLATE's max ratio is 1032:1, so ~11 KB is the smallest gzip stream that expands past 10 MB.
+    bomb = gzip.compress(b"\x00" * (MAX_SCAN_BYTES + 1024 * 1024), compresslevel=9)
+
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=bomb,
+        content_type="text/plain",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    t0 = time.monotonic()
+    asyncio.run(addon_closed.request(flow_closed))
+    assert time.monotonic() - t0 < 1.0
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    assert "could not be scanned" in flow_closed.response.text
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=bomb,
+        content_type="text/plain",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    t1 = time.monotonic()
+    asyncio.run(addon_open.request(flow_open))
+    assert time.monotonic() - t1 < 1.0
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_compressed_bodies_still_scanned(tmp_path: Path):
+    # A120 / T33: gzip, deflate, br and zstd bodies are decompressed and scanned for DLP matches
+    plain = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+    encoded_bodies = (
+        ("gzip", gzip.compress(plain)),
+        ("deflate", zlib.compress(plain)),
+        ("br", brotli.compress(plain)),
+        ("zstd", zstd.compress(plain)),
+    )
+
+    for encoding, compressed in encoded_bodies:
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"{encoding}.db", now=clock)
+        addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+        flow = request_flow(
+            "chatgpt.com",
+            body=compressed,
+            content_type="application/json",
+            extra_headers={"Content-Encoding": encoding},
+        )
+        asyncio.run(addon.request(flow))
+
+        assert flow.response is not None
+        assert flow.response.status_code == 403
+        events = drain_events(outbox, clock)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "dlp_match"
+        assert events[0]["action_taken"] == "blocked"
+        assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_unknown_encoding_is_scan_failed(tmp_path: Path):
+    # A120 / T33: an unknown Content-Encoding becomes ScanFailed and follows fail_mode
+    payload = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=payload,
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "x-made-up"},
+    )
+    asyncio.run(addon_closed.request(flow_closed))
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    assert "could not be scanned" in flow_closed.response.text
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=payload,
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "x-made-up"},
+    )
+    asyncio.run(addon_open.request(flow_open))
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_redacted_gzip_body_stays_gzip(tmp_path: Path):
+    # A120 / A62 / T33: redacting a gzip body keeps Content-Encoding: gzip and sends valid gzip upstream
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    plain = json.dumps({"prompt": f"my card is {CARD_RAW}"}).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=gzip.compress(plain),
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    asyncio.run(addon.request(flow))
+
+    assert flow.response is None
+    assert flow.request.headers.get("content-encoding") == "gzip"
+    assert flow.request.raw_content is not None
+    decompressed = gzip.decompress(flow.request.raw_content).decode("utf-8")
+    assert "4111" not in decompressed
+    assert "[REDACTED:credit_card]" in json.loads(decompressed)["prompt"]
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+# --- T34: second-pass redaction edges and JSON BOM (B62, B36, A121) ----------
+
+
+def test_no_original_text_warning_on_the_failing_pass(tmp_path: Path, caplog):
+    # T34 / B62: in_original_text does not run or warn on the final failing redaction pass.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="redact",
+        fail_mode="closed",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name", "phone"],
+    )
+    sync = FakeSync(policy=policy)
+    phone = "+30 694 123 4567"
+    name = "Maria Papadopoulou"
+
+    def two_passes_then_cross_token(t: str) -> list[Match]:
+        if phone in t:
+            return _match_for_substring(t, "phone", phone)
+        if "[REDACTED:phone]" in t and name in t:
+            return _match_for_substring(t, "person_name", name)
+        if "[REDACTED:person_name]" in t:
+            return _match_for_substring(t, "person_name", "Call [REDACTED:person_name]")
+        return []
+
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        tier2=FakeTier2(two_passes_then_cross_token),
+    )
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"Call {name} on {phone}"}),
+        content_type="application/json",
+    )
+    with caplog.at_level(logging.WARNING):
+        run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    assert "not in the original text" not in caplog.text
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "blocked"
+
+
+def test_second_pass_non_policy_category_masked_in_snippet(tmp_path: Path):
+    # T34 / B62: a non-policy category first found by the second pass is still masked in redacted_snippet.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", dlp_categories=["phone"])
+    sync = FakeSync(policy=policy)
+    name = "Maria Papadopoulou"
+    phone = "+30 694 123 4567"
+
+    def phone_then_name(t: str) -> list[Match]:
+        if phone in t:
+            return _match_for_substring(t, "phone", phone)
+        if "[REDACTED:phone]" in t and name in t:
+            return _match_for_substring(t, "person_name", name)
+        return []
+
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        tier2=FakeTier2(phone_then_name),
+    )
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"Please call {name} on {phone} today."}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    parsed = json.loads(flow.request.content.decode("utf-8"))
+    assert "[REDACTED:phone]" in parsed["prompt"]
+    assert phone not in parsed["prompt"]
+    assert name in parsed["prompt"]
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["action_taken"] == "redacted"
+    assert ev["dlp_matches"] == [{"category": "phone", "count": 1}]
+    assert phone not in ev["redacted_snippet"]
+    assert name not in ev["redacted_snippet"]
+    assert "Maria" not in ev["redacted_snippet"]
+    assert "Papadopoulou" not in ev["redacted_snippet"]
+
+
+def test_redacted_json_keeps_its_bom(tmp_path: Path):
+    # T34 / B36: redacting a JSON body with a UTF-8 BOM preserves the BOM in the upstream body.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="redact"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    payload = {"messages": [{"role": "user", "content": f"my card is {CARD_RAW}"}]}
+    raw_bytes = b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=raw_bytes,
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.content is not None
+    assert flow.request.content.startswith(b"\xef\xbb\xbf")
+    assert b"[REDACTED:credit_card]" in flow.request.content
+    assert b"4111" not in flow.request.content
+    parsed = json.loads(flow.request.content.decode("utf-8-sig"))
+    assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card]"
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+# --- T33 fix round (A127) ---
+
+
+def _make_bomb(codec: str) -> bytes:
+    """Return a small compressed payload that expands past MAX_SCAN_BYTES under codec."""
+    payload = b"\x00" * (MAX_SCAN_BYTES + 1024 * 1024)
+    if codec == "gzip":
+        return gzip.compress(payload, compresslevel=9)
+    if codec in ("deflate", "zlib_codec"):
+        return zlib.compress(payload, level=9)
+    if codec == "br":
+        return brotli.compress(payload)
+    if codec == "zstd":
+        return zstd.compress(payload)
+    if codec == "bz2_codec":
+        return bz2.compress(payload)
+    raise AssertionError(f"unexpected codec: {codec}")
+
+
+@pytest.mark.parametrize(
+    "codec",
+    ("gzip", "deflate", "br", "zstd", "bz2_codec", "zlib_codec"),
+)
+def test_charset_naming_a_compression_is_scan_failed(codec: str):
+    # A127 / B32: a Content-Type charset naming a compression codec must fail immediately without decompressing.
+    bomb = _make_bomb(codec)
+    flow = request_flow(
+        "chatgpt.com",
+        body=bomb,
+        content_type=f"text/plain; charset={codec}",
+    )
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(ScanFailed):
+            read_body(flow.request, first_content_type(flow.request))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 2 * 1024 * 1024
+
+
+def test_charset_naming_a_bytes_codec_is_scan_failed():
+    # A127: bytes-to-bytes charsets like hex_codec and identity are not text encodings and must raise ScanFailed.
+    for charset in ("hex_codec", "identity"):
+        flow = request_flow(
+            "chatgpt.com",
+            body=b"68656c6c6f",
+            content_type=f"text/plain; charset={charset}",
+        )
+        with pytest.raises(ScanFailed):
+            read_body(flow.request, first_content_type(flow.request))
+
+
+def test_second_content_type_does_not_change_charset():
+    # A127 / A50 (6): only the first Content-Type header determines charset; a second header's charset=gzip is ignored.
+    bomb = _make_bomb("gzip")
+    flow = tflow.tflow(
+        req=tutils.treq(
+            method=b"POST",
+            host="chatgpt.com",
+            port=443,
+            path=b"/v1/chat",
+            headers=[
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"content-type", b"text/plain; charset=gzip"),
+            ],
+            content=bomb,
+        )
+    )
+
+    tracemalloc.start()
+    try:
+        try:
+            text = read_body(flow.request, first_content_type(flow.request))
+        except ScanFailed:
+            pass
+        else:
+            assert text == bomb.decode("utf-8")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 2 * 1024 * 1024
+
+
+def test_ordinary_charsets_still_read():
+    # A127: plain text bodies with ordinary charsets (or none, defaulting to latin-1) still decode accurately.
+    cases = (
+        ("text/plain; charset=utf-8", "utf-8", f"Καλημέρα € {CARD_RAW}"),
+        ("text/plain; charset=latin-1", "latin-1", f"café naïve £ {CARD_RAW}"),
+        ("text/plain; charset=iso-8859-7", "iso-8859-7", f"Καλημέρα Ελλάδα {CARD_RAW}"),
+        ("text/plain", "latin-1", f"café naïve £ {CARD_RAW}"),
+    )
+    for content_type, encoding, expected in cases:
+        flow = request_flow(
+            "chatgpt.com",
+            body=expected.encode(encoding),
+            content_type=content_type,
+        )
+        assert read_body(flow.request, first_content_type(flow.request)) == expected
+
+
+def test_empty_body_unknown_encoding_is_scan_failed():
+    # A127: an empty body with an unknown Content-Encoding must raise ScanFailed rather than returning "".
+    flow = request_flow(
+        "chatgpt.com",
+        body=b"",
+        content_type="text/plain",
+        extra_headers={"Content-Encoding": "x-made-up"},
+    )
+    with pytest.raises(ScanFailed):
+        read_body(flow.request, first_content_type(flow.request))
+
+
+def test_empty_body_known_or_no_encoding_is_empty():
+    # A127: an empty body with no Content-Encoding is ""; with gzip, current code also returns ""
+    # (decompress_capped short-circuits `if not raw: return b""` rather than raising ScanFailed).
+    flow_none = request_flow("chatgpt.com", body=b"", content_type="text/plain")
+    assert read_body(flow_none.request, first_content_type(flow_none.request)) == ""
+
+    flow_gzip = request_flow(
+        "chatgpt.com",
+        body=b"",
+        content_type="text/plain",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+    assert read_body(flow_gzip.request, first_content_type(flow_gzip.request)) == ""
+
+
+def test_redact_keeps_bom_without_get_content(tmp_path: Path, monkeypatch):
+    # A127 / A121 / B36: redacting a gzip JSON body with a UTF-8 BOM preserves the BOM without calling get_content.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    payload = {"messages": [{"role": "user", "content": f"my card is {CARD_RAW}"}]}
+    raw_bytes = b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8")
+    flow = request_flow(
+        "claude.ai",
+        body=gzip.compress(raw_bytes),
+        content_type="application/json",
+        extra_headers={"Content-Encoding": "gzip"},
+    )
+
+    get_content_called = False
+
+    def fail_get_content(*_args, **_kwargs):
+        nonlocal get_content_called
+        get_content_called = True
+        raise AssertionError("get_content must not be called")
+
+    monkeypatch.setattr(flow.request, "get_content", fail_get_content)
+    run_request(addon, flow)
+
+    assert not get_content_called
+    assert flow.response is None
+    assert flow.request.headers.get("content-encoding") == "gzip"
+    assert flow.request.raw_content is not None
+    decompressed = gzip.decompress(flow.request.raw_content)
+    assert decompressed.startswith(b"\xef\xbb\xbf")
+    assert b"[REDACTED:credit_card]" in decompressed
+    assert b"4111" not in decompressed
+    parsed = json.loads(decompressed.decode("utf-8-sig"))
+    assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card]"
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "redacted"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+# --- T40 ---
+
+
+def test_ext_header_from_browser_skips_scan(tmp_path: Path):
+    # A128 / B31: X-Panopticon-Ext from a browser process (Google Chrome Helper) is stripped and skips scanning.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert outbox.pending_count() == 0
+
+
+def test_ext_header_browser_name_any_case(tmp_path: Path):
+    # A128: browser process names match case-insensitively when checking X-Panopticon-Ext.
+    for proc_name in ("google chrome helper", "MSEDGE.EXE"):
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"outbox-{proc_name}.db", now=clock)
+        sync = FakeSync(policy=make_policy(mode="block"))
+        addon = PanopticonAddon(
+            sync=sync,
+            outbox=outbox,
+            now=clock,
+            process_for_port=lambda _port, name=proc_name: name,
+        )
+
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+            content_type="application/json",
+            extra_headers={"X-Panopticon-Ext": "1"},
+        )
+        flow.client_conn.peername = ("127.0.0.1", 50123)
+        addon.client_connected(flow.client_conn)
+        run_request(addon, flow)
+
+        assert flow.response is None
+        assert "X-Panopticon-Ext" not in flow.request.headers
+        assert outbox.pending_count() == 0
+
+
+def test_ext_header_from_other_process_is_scanned(tmp_path: Path, caplog):
+    # A128: X-Panopticon-Ext from a non-browser (python3, curl) is stripped, scanned, logged without content, and blocked.
+    for proc_name in ("python3", "curl"):
+        caplog.clear()
+        clock = Clock()
+        outbox = EventQueue(tmp_path / f"outbox-{proc_name}.db", now=clock)
+        sync = FakeSync(policy=make_policy(mode="block"))
+        addon = PanopticonAddon(
+            sync=sync,
+            outbox=outbox,
+            now=clock,
+            process_for_port=lambda _port, name=proc_name: name,
+        )
+
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"secret prompt card {CARD_RAW}"}),
+            content_type="application/json",
+            extra_headers={"X-Panopticon-Ext": "1"},
+        )
+        flow.client_conn.peername = ("127.0.0.1", 50123)
+        addon.client_connected(flow.client_conn)
+        with caplog.at_level(logging.INFO):
+            run_request(addon, flow)
+
+        assert "X-Panopticon-Ext" not in flow.request.headers
+        assert flow.response is not None
+        assert flow.response.status_code == 403
+        events = drain_events(outbox, clock)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "dlp_match"
+        assert events[0]["action_taken"] == "blocked"
+        assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+        assert events[0]["process"] == proc_name
+        assert any(proc_name in r.message for r in caplog.records)
+        assert CARD_RAW not in caplog.text
+        assert CARD_DIGITS not in caplog.text
+        assert "secret prompt" not in caplog.text
+
+
+def test_ext_header_unknown_process_is_scanned(tmp_path: Path):
+    # A128: when process lookup returns None, X-Panopticon-Ext is not trusted and the request is scanned.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: None,
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+    assert events[0]["process"] is None
+
+
+def test_ext_header_without_lookup_is_scanned(tmp_path: Path):
+    # A128: when the addon has no process_for_port lookup, X-Panopticon-Ext is not trusted and the request is scanned.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    run_request(addon, flow)
+
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+    assert events[0]["process"] is None
+
+
+def test_no_ext_header_from_browser_is_scanned(tmp_path: Path):
+    # A128: requests from a browser process without X-Panopticon-Ext are still scanned as today.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(policy=make_policy(mode="block"))
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert events[0]["process"] == "Google Chrome Helper"
+
+
+# --- T38 ---
+
+
+def test_event_loop_keeps_ticking_during_scan(tmp_path: Path):
+    # T38 / B63 / A127: scanning a 9.6 MB "4\u200b" JSON body must not stall the asyncio event loop for >= 250 ms
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox,
+        now=clock,
+    )
+    payload = json.dumps({"prompt": "4\u200b" * 2_400_000}, ensure_ascii=False)
+    assert len(payload.encode("utf-8")) < MAX_SCAN_BYTES
+    flow = request_flow(
+        "chatgpt.com",
+        body=payload,
+        content_type="application/json",
+    )
+
+    async def run() -> list[float]:
+        gaps: list[float] = []
+        scan_task = asyncio.create_task(addon.request(flow))
+
+        async def ticker() -> None:
+            last = time.perf_counter()
+            while not scan_task.done():
+                await asyncio.sleep(0.01)
+                now = time.perf_counter()
+                gaps.append(now - last)
+                last = now
+
+        await asyncio.gather(scan_task, ticker())
+        return gaps
+
+    gaps = asyncio.run(run())
+    assert flow.response is None
+    assert outbox.pending_count() == 0
+    assert gaps
+    # B74: scale the 250 ms event-loop budget by PANOPTICON_TEST_SLOWDOWN (default 1).
+    slowdown = float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
+    assert max(gaps) < 0.25 * slowdown

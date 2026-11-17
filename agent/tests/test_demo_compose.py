@@ -72,3 +72,75 @@ def test_compose_passes_enroll_code_to_agent() -> None:
     for peer in ("mock-ai", "traffic-gen"):
         peer_env = _parse_env(services[peer].get("environment"))
         assert "PANOPTICON_ENROLL_CODE" not in peer_env
+
+
+# --- T42 ---
+
+import json  # noqa: E402
+import sys  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+sys.path.insert(0, str(REPO / "contract"))
+from validate import validator_for  # noqa: E402
+
+from panopticon_agent import mcp_scan  # noqa: E402
+
+DEMO_MCP_CONFIG = REPO / "demo" / "mcp-configs" / "cursor-mcp.json"
+POLICY_PATH = REPO / "contract" / "examples" / "policy-effective.json"
+
+
+def test_demo_mcp_config_is_flagged() -> None:
+    # T42: mcp_scan on the demo file finds one disallowed server with a secret, and the event validates.
+    policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+    servers = mcp_scan.scan([("Cursor", DEMO_MCP_CONFIG)], allowed=policy["allowed_mcp_servers"])
+
+    assert len(servers) == 1
+    server = servers[0]
+    assert server.has_secret is True
+    assert server.allowed is False
+
+    event = mcp_scan.mcp_event(
+        agent_id="00000000-0000-4000-8000-000000000001",
+        policy_version=policy["policy_version"],
+        server=server,
+        event_id="11111111-2222-4333-8444-555555555555",
+        occurred_at=datetime(2026, 11, 17, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    validator_for("agent-event.schema.json").validate(event)
+
+
+def test_demo_mcp_config_mounted() -> None:
+    # T42: docker-compose.yaml mounts ./demo/mcp-configs/cursor-mcp.json at /root/.cursor/mcp.json read-only.
+    yaml = YAML(typ="safe")
+    compose = yaml.load(COMPOSE_PATH.read_text(encoding="utf-8"))
+    volumes = compose["services"]["agent-headless"].get("volumes", [])
+
+    def _is_ro_mcp_mount(vol: object) -> bool:
+        if isinstance(vol, str):
+            parts = vol.split(":")
+            return (
+                len(parts) >= 3
+                and parts[0] == "./demo/mcp-configs/cursor-mcp.json"
+                and parts[1] == "/root/.cursor/mcp.json"
+                and "ro" in parts[2].split(",")
+            )
+        if isinstance(vol, dict):
+            return (
+                vol.get("source") == "./demo/mcp-configs/cursor-mcp.json"
+                and vol.get("target") == "/root/.cursor/mcp.json"
+                and vol.get("read_only") is True
+            )
+        return False
+
+    assert any(_is_ro_mcp_mount(vol) for vol in volumes)
+
+
+def test_demo_key_is_not_real() -> None:
+    # T42: the fake key in the demo file contains NOT-A-REAL-KEY.
+    data = json.loads(DEMO_MCP_CONFIG.read_text(encoding="utf-8"))
+    servers = data["mcpServers"]
+    assert len(servers) == 1
+    entry = next(iter(servers.values()))
+    env_values = [v for v in entry.get("env", {}).values() if isinstance(v, str)]
+    assert any("NOT-A-REAL-KEY" in v for v in env_values)
+

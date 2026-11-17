@@ -61,7 +61,8 @@ TEST_DATABASE_URL=postgres://sentinel:sentinel@localhost:5432/sentinel?sslmode=d
 go test ./tests/ -run TestScore -v              # one test
 
 # whole stack from the repo root (this machine has podman, not docker)
-podman compose up --build -d db server
+# docker-compose.dev.yaml publishes 5432 (DB tests) and 8080 (curl); the default file publishes only 3000
+podman compose -f docker-compose.yaml -f docker-compose.dev.yaml up --build -d db server
 curl -s localhost:8080/api/health
 podman compose logs -f server
 ```

@@ -58,22 +58,44 @@ Why it is built this way:
   option, so mitmproxy itself passes any other CONNECT through as a plain tunnel,
   never opened. __main__.py sets the option and updates it when the policy changes.
 
-Hooks used: client_connected, client_disconnected, http_connect, request.
+- One bad request can't stall or exhaust the proxy (T33, A120; B63, B32). mitmproxy
+  runs every connection on one asyncio loop, so a scan inside the hook (some built
+  bodies take 6-19 s) froze them all. `request` is a coroutine that waits for the
+  work done in the addon's one worker thread; the loop stays free. read_body
+  undoes gzip/deflate/br/zstd itself in steps and stops past MAX_SCAN_BYTES, so a
+  small compressed body can't expand to gigabytes in memory.
+
+Hooks used: client_connected, client_disconnected, http_connect, request, done.
 websocket_message (Q-3) and tls_failed_client (B2) are not used.
 
 This module reads no file when it is imported (A109): the installed agent has only
 the package, not contract/examples, so an import-time read crashed
 `python -m panopticon_agent` there. The `mitmdump -s` dev run lives in dev_addon.py.
 """
+import asyncio
+import codecs
 import json
 import logging
 import re
+import sys
 import time
+import zlib
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import brotli
 from mitmproxy import http
+from mitmproxy.net.http.headers import infer_content_encoding
+
+# The same zstd module mitmproxy imports (net/encoding.py:15-18, venv source, mitmproxy
+# 12.3.1, read): installed with mitmproxy, no new dependency. brotli likewise
+# (net/encoding.py:13; "Brotli" in mitmproxy's Requires). Sure.
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:  # pragma: no cover
+    from backports import zstd
 
 from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.tier2 import Tier2
@@ -98,6 +120,18 @@ AI_ACCESS_EVERY = 300.0
 # mitmproxy's Headers are case-insensitive (checked in the venv, mitmproxy 12.3.1:
 # "x-panopticon-ext" in headers is True for "X-Panopticon-Ext"). Sure.
 EXT_HEADER = "X-Panopticon-Ext"
+
+# A128 (B31, T40 card row 1): EXT_HEADER is honoured only when the client connection's
+# process (client_connected -> proc.process_for_port) has one of these names, compared
+# case-insensitively (stored lower-case). Chromium-family browsers the extension runs in.
+# Unverified until the live run: on macOS Chrome's requests come from the
+# "... Helper" process; the advisor checks the real names with proc.py on the Mac.
+BROWSER_PROCESSES = frozenset(name.lower() for name in (
+    "Google Chrome", "Google Chrome Helper", "chrome", "chrome.exe",
+    "Microsoft Edge", "Microsoft Edge Helper", "msedge", "msedge.exe",
+    "Brave Browser", "Brave Browser Helper", "brave", "brave.exe",
+    "chromium", "Chromium Helper",
+))
 
 # A91: tier 2 runs on at most the last 8 KB (characters) of the extracted text in the
 # proxy; Presidio takes ~20 ms on 1 KB and ~2 s on 64 KB (T18 re-review). Sure (decided).
@@ -246,47 +280,198 @@ def is_json_type(content_type: str) -> bool:
     return media_type == "application/json" or media_type.endswith("+json")
 
 
+# T33 (A120, B32): read_body undoes Content-Encoding itself, asking each decoder for at
+# most this many bytes per call and stopping once the total passes MAX_SCAN_BYTES. A
+# fixed small step keeps memory near the cap even when a decoder overshoots its limit:
+# brotli 1.2.1's Decompressor.process(..., output_buffer_limit=1000) returned 32,752
+# bytes (run in the venv). Sure (measured); the value itself is a choice, not a limit.
+DECOMPRESS_STEP = 64 * 1024
+
+# The Content-Encoding values mitmproxy decodes (net/encoding.py:223-231, custom_decode;
+# venv source, mitmproxy 12.3.1, read). "none" and "identity" mean "not compressed".
+# mitmproxy reads "deflateraw" with the same function as "deflate". Sure (source read).
+NOT_COMPRESSED = ("", "identity", "none")
+COMPRESSED = ("gzip", "deflate", "deflateraw", "br", "zstd")
+
+
+class _TooBig(Exception):
+    """Internal: the decompressed body passed MAX_SCAN_BYTES."""
+
+
+def _add(out: bytearray, chunk: bytes) -> None:
+    """Append chunk, stopping as soon as the output passes MAX_SCAN_BYTES."""
+    out += chunk
+    if len(out) > MAX_SCAN_BYTES:
+        raise _TooBig()
+
+
+def _inflate(raw: bytes, wbits: int) -> bytes:
+    """zlib in steps (gzip, zlib or raw deflate, chosen by wbits), capped.
+
+    zlib.decompressobj(...).decompress(data, max_length) returns at most max_length
+    bytes and keeps the input it has not read yet in unconsumed_tail; eof turns True
+    at the end of the stream and unused_data holds any bytes after it (Python docs,
+    zlib "Decompression objects"). Sure.
+    """
+    d = zlib.decompressobj(wbits)
+    out = bytearray()
+    data = raw
+    while not d.eof:
+        chunk = d.decompress(data, DECOMPRESS_STEP)  # never 0: 0 would mean "no limit"
+        _add(out, chunk)
+        data = d.unconsumed_tail
+        if not data and not chunk:
+            break  # all input read, nothing more comes out: the stream is cut short
+    if not d.eof or d.unused_data:
+        # Cut short, or bytes after the end (a second gzip member, junk): we would not
+        # scan all of it, so it is not scanned at all.
+        raise ScanFailed()
+    return bytes(out)
+
+
+def _unbrotli(raw: bytes) -> bytes:
+    """brotli in steps, capped.
+
+    brotli 1.2.1 (venv, brotli.py; Decompressor.process docstring read, and run):
+    process(data, output_buffer_limit=n) stops growing its output near n; while more
+    output is pending, it is called again with b"". is_finished() is True at the end
+    of the stream. Run in the venv: a cut stream returns b"" without finishing, and
+    bytes after the end raise brotli.error. Sure (measured).
+    """
+    d = brotli.Decompressor()
+    out = bytearray()
+    _add(out, d.process(raw, output_buffer_limit=DECOMPRESS_STEP))
+    while not d.is_finished():
+        chunk = d.process(b"", output_buffer_limit=DECOMPRESS_STEP)
+        if not chunk:
+            raise ScanFailed()  # all input read and not finished: cut short
+        _add(out, chunk)
+    return bytes(out)
+
+
+def _unzstd(raw: bytes) -> bytes:
+    """zstd in steps, capped, with the module mitmproxy imports (net/encoding.py:15-18).
+
+    ZstdDecompressor.decompress(data, max_length) (venv, Python 3.14.7
+    compression.zstd, docstring read, and run): returns at most max_length bytes;
+    needs_input is False while more output is pending (call again with b""); eof is
+    True at the end of a frame and unused_data holds the bytes after it. A cut
+    stream ends with needs_input True and eof False. Sure (measured).
+    """
+    d = zstd.ZstdDecompressor()
+    out = bytearray()
+    _add(out, d.decompress(raw, DECOMPRESS_STEP))
+    while not d.eof and not d.needs_input:
+        _add(out, d.decompress(b"", DECOMPRESS_STEP))
+    if not d.eof or d.unused_data:
+        raise ScanFailed()  # cut short, or bytes after the frame (see _inflate)
+    return bytes(out)
+
+
+def decompress_capped(raw: bytes, content_encoding: str) -> bytes:
+    """Undo Content-Encoding without ever holding more than about MAX_SCAN_BYTES.
+
+    T33 (A120, B32): mitmproxy's get_content decompresses the whole body in memory,
+    so a 10 MB body could expand to gigabytes before any size check. Here each
+    decoder works in steps of DECOMPRESS_STEP and stops once the output passes
+    MAX_SCAN_BYTES. Over the cap, a broken or cut stream, bytes after the end, more
+    than one encoding ("gzip, br") or an encoding we don't know -> ScanFailed.
+
+    content_encoding is mitmproxy's headers.get("content-encoding"): repeated headers
+    come joined with ", " (checked in the venv for Content-Type, see
+    first_content_type). mitmproxy itself decodes one encoding only: the whole value,
+    lowercased, is the key into custom_decode (net/encoding.py:54, 67). Sure (read).
+    The same rules for each encoding as mitmproxy's decoders (net/encoding.py:152-212):
+    gzip with wbits 47 (gzip or zlib header), deflate with a zlib header first and
+    raw deflate (-15) if that fails. An empty body is b"" for a known encoding;
+    with an unknown one it is ScanFailed like any other body (A127; mitmproxy's
+    get_content(strict=True) raises on it too, checked in the venv by the T33 review).
+    """
+    ce = content_encoding.strip().lower()
+    if ce in NOT_COMPRESSED:
+        if len(raw) > MAX_SCAN_BYTES:
+            raise ScanFailed()
+        return raw
+    if ce not in COMPRESSED:
+        # Unknown, or several encodings in a row: we can't read it, so it isn't scanned.
+        raise ScanFailed()
+    if not raw:
+        return b""
+    try:
+        if ce == "gzip":
+            return _inflate(raw, 47)
+        if ce in ("deflate", "deflateraw"):
+            try:
+                return _inflate(raw, 15)
+            except zlib.error:  # no zlib header: raw deflate, as mitmproxy does
+                return _inflate(raw, -15)
+        if ce == "br":
+            return _unbrotli(raw)
+        if ce == "zstd":
+            return _unzstd(raw)
+    except _TooBig as exc:
+        raise ScanFailed() from exc
+    except (zlib.error, brotli.error, zstd.ZstdError, EOFError) as exc:
+        raise ScanFailed() from exc
+    raise AssertionError(ce)  # not reached: every name in COMPRESSED returns above
+
+
 def read_body(request: http.Request, content_type: str) -> str:
     """The request body as text. Raises ScanFailed when it is too big or can't be decoded.
 
-    How mitmproxy decodes (checked in the venv, mitmproxy 12.3.1, by running
+    See read_body_and_bom; this is the same without the BOM flag.
+    """
+    return read_body_and_bom(request, content_type)[0]
+
+
+def read_body_and_bom(request: http.Request, content_type: str) -> tuple[str, bool]:
+    """The request body as text, and whether a JSON body started with a UTF-8 BOM.
+
+    Raises ScanFailed when the body is too big or can't be decoded.
+
+    How mitmproxy holds the body (checked in the venv, mitmproxy 12.3.1, by running
     tutils.treq flows and reading mitmproxy/http.py, net/http/headers.py and
     net/encoding.py):
     - raw_content is the bytes as sent; None when the body was streamed and never
       held, so there is nothing to scan.
-    - get_content(strict=True) undoes Content-Encoding (gzip, deflate, br, zstd) and
-      raises ValueError for a broken or unknown encoding. (strict=False would hand
-      back the compressed bytes silently.)
-    - get_text(strict=True) decodes the charset: a BOM first, then the Content-Type
-      charset, then utf-8 for json/html/xml/js/css, else latin-1. It raises
-      ValueError when the bytes don't fit, and returns *bytes* for a bytes-to-bytes
-      "charset" such as identity or quoted-printable (it only casts the result).
-    - Its ValueError message contains the first bytes of the body
-      (net/encoding.py: repr(encoded)[:10]), so the exception is never logged.
+    - Content-Encoding is undone here by decompress_capped (T33, A120), not by
+      mitmproxy's get_content, which has no size limit (B32). Nothing here calls
+      get_content, get_text, .content or .text: they would decompress again, uncapped.
+    - The charset is chosen by mitmproxy's infer_content_encoding (a BOM first, then
+      the Content-Type charset, then utf-8 for json/html/xml/js/css, else latin-1;
+      net/http/headers.py, venv source read), given the FIRST Content-Type header
+      only (content_type, A50 (6)): headers.get() would join a second header in.
+    - A127 (B32): the bytes are then decoded with bytes.decode(charset), never with
+      mitmproxy's encoding.decode. encoding.decode also runs compressions (gzip,
+      deflate, br, zstd: custom_decode) and Python's bytes-to-bytes codecs (bz2_codec,
+      zlib_codec, hex_codec, ...) with no size cap, so "charset=gzip" on a small bomb
+      expanded it to 25 MB (T33 review, measured). bytes.decode accepts text encodings
+      only: run in the venv (Python 3.14.7), gzip, br, zstd, deflate, deflateraw,
+      identity and none raise LookupError "unknown encoding"; bz2_codec, zlib_codec,
+      hex_codec, base64_codec, quopri_codec, uu_codec, rot_13 (and the aliases bz2,
+      zlib, hex, base64, ...) raise LookupError "not a text encoding". None of them
+      gets through, so no name list is needed. Sure (measured). LookupError is not a
+      ValueError (checked), so both are caught. Neither message is logged.
 
     A50 (2): JSON is always UTF-8 (RFC 8259, 8.1), whatever charset says; the AI
-    server reads it as UTF-8, so we decode the bytes as UTF-8 ourselves and never
-    use get_text for JSON. Other types go through get_text, and anything that isn't
-    a str comes back as ScanFailed.
-
-    The size is checked on the raw bytes and again after decompression
-    (unverified: a compression bomb is still decompressed in memory once).
+    server reads it as UTF-8, so we decode the bytes as UTF-8 ourselves (utf-8-sig:
+    a leading BOM is dropped, A121). A127: whether there was one is read from these
+    same capped bytes and returned, so _redact can put it back without reading the
+    body through mitmproxy.
     """
     raw = request.raw_content
     if raw is None or len(raw) > MAX_SCAN_BYTES:
         raise ScanFailed()
+    content = decompress_capped(raw, request.headers.get("content-encoding", ""))
     try:
-        content = request.get_content(strict=True)
-        if content is None or len(content) > MAX_SCAN_BYTES:
-            raise ScanFailed()
         if is_json_type(content_type):
-            return content.decode("utf-8")
-        text = request.get_text(strict=True)
-    except ValueError as exc:  # mitmproxy's decode errors, and UnicodeDecodeError (a ValueError)
+            # A121 (B36): utf-8-sig drops a leading BOM (EF BB BF), which json.loads
+            # rejects; without a BOM it is plain utf-8. Sure (Python codecs docs).
+            return content.decode("utf-8-sig"), content.startswith(codecs.BOM_UTF8)
+        charset = infer_content_encoding(content_type, content)
+        return content.decode(charset), False
+    except (ValueError, LookupError) as exc:  # UnicodeDecodeError is a ValueError
         raise ScanFailed() from exc
-    if not isinstance(text, str):
-        raise ScanFailed()
-    return text
 
 
 def has_two_words(text: str) -> bool:
@@ -402,6 +587,11 @@ class PanopticonAddon:
         # Tier 2 (T18): loaded once by __main__ and shared with :8897 (A80);
         # None = tier 1 only (dev run, most tests)
         self._tier2 = tier2
+        # T33 (A120): the one thread that runs the request hook's body, off mitmproxy's
+        # event loop. One worker, so Presidio, the outbox and notify see one request at
+        # a time, as before. The thread starts on the first request (concurrent.futures
+        # starts workers on submit); done() shuts it down.
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="panopticon-scan")
 
     # --- helpers ---
 
@@ -543,13 +733,65 @@ class PanopticonAddon:
             logger.error("http_connect hook failed (%s)", type(exc).__name__)
             self._scan_failed(flow, "CONNECT", type(exc).__name__)
 
-    def request(self, flow: http.HTTPFlow) -> None:
-        """Called for every decrypted request, before it is sent to the server."""
+    async def request(self, flow: http.HTTPFlow) -> None:
+        """Called for every decrypted request, before it is sent to the server.
+
+        T33 (A120, B63): the work (read, scan, decide, redact, events, notify) runs in
+        the addon's one worker thread, and this coroutine waits for it. mitmproxy's
+        event loop serves every other connection meanwhile, so a slow body no longer
+        freezes the whole proxy; two AI requests at once are scanned in turn.
+
+        Why waiting here holds the request back, and why the worker may change the
+        flow (venv source, mitmproxy 12.3.1, read; not run against a live mitmdump):
+        - The HTTP layer yields HttpRequestHook (proxy/layers/http/__init__.py:348,
+          :377), a blocking hook (proxy/commands.py:121, blocking = True). The
+          connection handler runs it as a task (proxy/server.py:426-431) and sends
+          HookCompleted back to the layer only after handle_hook returns
+          (server.py:356-359). Until then the layer is paused and queues every event
+          (proxy/layer.py:127-132), so nothing of mitmproxy reads or sends the flow.
+        - handle_hook -> addons.handle_lifecycle -> trigger_event (proxy/mode_servers.py
+          :69-73, addonmanager.py:232-241, :284-293) awaits each addon in turn, and
+          invoke_addon awaits a hook that returns an awaitable (addonmanager.py:264-273).
+          So no other addon sees the flow while we wait either.
+        - So the worker is the only one touching flow.request / flow.response, and it
+          is done before the layer goes on (the await returns after the function has
+          finished: Python docs, loop.run_in_executor). Sure (source read).
+        """
+        try:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(self._worker, self._request_in_worker, flow)
+        except Exception as exc:  # noqa: BLE001 - A50 (1): e.g. the worker already shut down
+            logger.error("request hook failed (%s)", type(exc).__name__)
+            self._scan_failed(flow, flow.request.method, type(exc).__name__)
+
+    def _request_in_worker(self, flow: http.HTTPFlow) -> None:
+        """The request hook's body, on the worker thread. Never raises (A50 (1)).
+
+        Any exception is "scan failed" exactly as before T33: logged by class name,
+        then fail_mode decides (_scan_failed). notify, and through it the tray's
+        record_action (T31, A118), is now called from this thread instead of the
+        event loop's; the tray hands every icon change to the icon's thread
+        (tray.py, _call_on_icon_thread), so it is still safe.
+        """
         try:
             self._request(flow)
         except Exception as exc:  # noqa: BLE001 - A50 (1); only the class is logged
             logger.error("request hook failed (%s)", type(exc).__name__)
             self._scan_failed(flow, flow.request.method, type(exc).__name__)
+
+    def done(self) -> None:
+        """mitmproxy is shutting down (or the addon is removed): stop the worker (T33).
+
+        mitmproxy calls the "done" hook on every addon on shutdown: Master.run awaits
+        self.done() in a finally block (master.py:91-94), which triggers DoneHook
+        (master.py:106-107; hooks.py:69-77: "the final event an addon sees"). Venv
+        source, mitmproxy 12.3.1, read. Sure.
+
+        wait=False: shutdown does not wait for a scan in progress (it can take
+        seconds); cancel_futures=True drops requests still waiting for the worker
+        (Python docs, Executor.shutdown, 3.9+). Their connections are closing anyway.
+        """
+        self._worker.shutdown(wait=False, cancel_futures=True)
 
     # --- hook bodies ---
 
@@ -604,16 +846,26 @@ class PanopticonAddon:
         if req.method not in SCANNED_METHODS:
             return  # A9: a GET loads a page, no prompt
 
-        # A45: the extension already scanned and reported this one. Remove the header
-        # so the AI server never sees it. (Known bypass, see the backlog.)
+        # A45: the extension already scanned and reported this one. The header is
+        # always removed so the AI server never sees it. A128: it only skips the scan
+        # when the connection's process is a browser; any other program, or an unknown
+        # process (no lookup, or the lookup failed), is scanned as usual (T40 card
+        # row 2: the safe side, at worst a double report). The process name is read
+        # from the per-connection cache, as the event code does (_process_of): it was
+        # written in client_connected before this request's hook ran.
         if EXT_HEADER in req.headers:
             del req.headers[EXT_HEADER]
-            logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
-            return
+            process = self._process_of(flow)
+            if process is not None and process.lower() in BROWSER_PROCESSES:
+                logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
+                return
+            # Process name and method only, never content (AGENTS.md privacy rules).
+            logger.info("[%s] %s %s: extension header ignored, process %s is not a browser",
+                        tool, req.method, domain, process or "unknown")
 
         content_type = first_content_type(req)
         try:
-            body = read_body(req, content_type)
+            body, has_bom = read_body_and_bom(req, content_type)
         except ScanFailed:
             self._scan_failed(flow, req.method, "body too big or not decodable")
             return
@@ -632,11 +884,14 @@ class PanopticonAddon:
         action = decide(policy, tool, categories)
 
         if action == "redacted":
-            redacted = self._redact(flow, policy, content_type, body, text, matches)
+            redacted = self._redact(flow, policy, content_type, body, text, matches,
+                                    has_bom)
             if redacted is None:
                 return  # could not redact: _scan_failed already acted (A62)
-            # A113: the event counts every match redacted, in either pass.
-            matches = redacted
+            # A113: the event counts every match redacted, in either pass. A121: the
+            # other categories the re-scans found are masked in the snippet too.
+            matches, found_later = redacted
+            others = others + found_later
             categories = sorted({m.category for m in matches})
 
         counts = {c: sum(1 for m in matches if m.category == c) for c in categories}
@@ -661,13 +916,15 @@ class PanopticonAddon:
             return False
 
     def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
-                body: str, text: str, matches: list[Match]) -> list[Match] | None:
+                body: str, text: str, matches: list[Match],
+                keep_bom: bool) -> tuple[list[Match], list[Match]] | None:
         """A62 + A113: rewrite the body with each policy match replaced, then scan it again.
 
-        Returns every match redacted, with offsets in the original text (for the event),
-        or None: it could not be done (RedactFailed, ScanFailed on the re-read, or a
-        policy-category match left); _scan_failed has already applied fail_mode, and
-        the caller must stop.
+        Returns (every match redacted, other-category matches the re-scans found), both
+        with offsets in the original text (for the event: counts, and the snippet's
+        masking, A121), or None: it could not be done (RedactFailed, ScanFailed on the
+        re-read, or a policy-category match left); _scan_failed has already applied
+        fail_mode, and the caller must stop.
 
         A113, the second pass: tier 2 reads the words around a name, so replacing one
         value can uncover another (smoke run: the phone replaced, then the name found).
@@ -677,11 +934,19 @@ class PanopticonAddon:
         a match left after redaction means the redaction itself went wrong.
 
         Only the policy's matches are replaced (A46): other categories stay as sent.
+        A121: a re-scan's results are placed in the original text only on a pass that
+        is used (one that succeeds, or is followed by another pass); on the last,
+        failing pass nothing is placed and nothing is logged about it.
         """
         req = flow.request
         passes = 2 if self._tier2_on() else 1
         current_body, current_text, to_redact = body, text, matches
         redacted = list(matches)  # every match redacted so far, offsets in `text`
+        found_later: list[Match] = []  # other categories first found by a re-scan
+        # A121 (B36): read_body drops a JSON body's UTF-8 BOM (utf-8-sig); put it back
+        # so the body goes upstream as it came, only the values changed. A127: keep_bom
+        # comes from read_body_and_bom, i.e. from our own capped bytes, never from
+        # get_content (which would decompress the body again with no cap).
         for pass_number in range(1, passes + 1):
             try:
                 new_body = redact_body(current_body, current_text, to_redact)
@@ -698,7 +963,7 @@ class PanopticonAddon:
             # is UTF-8 whatever charset says (A50 (2)), so it is encoded here, as read_body
             # decoded it.
             if is_json_type(content_type):
-                req.content = new_body.encode("utf-8")
+                req.content = (codecs.BOM_UTF8 if keep_bom else b"") + new_body.encode("utf-8")
             else:
                 req.text = new_body
 
@@ -710,13 +975,20 @@ class PanopticonAddon:
                 return None
             pieces = body_pieces(content_type, current_body)
             current_text = "\n".join(pieces)
-            left = [m for m in scan_pieces(pieces, self._tier2)
-                    if m.category in policy["dlp_categories"]]
-            if not left:
-                return redacted
+            rescan = scan_pieces(pieces, self._tier2)
+            left = [m for m in rescan if m.category in policy["dlp_categories"]]
+            if left and pass_number == passes:
+                break  # the last pass failed: nothing to place or count (A121)
             # Redacted in the next pass, if there is one (A113).
             to_redact = left
             redacted += in_original_text(text, current_text, left, redacted)
+            # A121: other categories (A46: not redacted, not counted) still get masked
+            # in the snippet. Ones already masked are skipped by in_original_text.
+            others = [m for m in rescan if m.category not in policy["dlp_categories"]]
+            found_later += in_original_text(text, current_text, others,
+                                            redacted + found_later)
+            if not left:
+                return redacted, found_later
 
         self._scan_failed(flow, req.method, "match left after redaction")
         return None
