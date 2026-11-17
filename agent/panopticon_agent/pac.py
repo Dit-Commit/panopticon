@@ -35,11 +35,17 @@ def build_pac(policy: dict) -> str:
     target = f"PROXY {PROXY}"
     if policy["fail_mode"] == "open":
         target += "; DIRECT"    # if the proxy is down, go direct (uninspected)
+    # T60 (B61): "chatgpt.com." (a trailing DNS root dot) is the same name as
+    # "chatgpt.com" (A47), so one trailing dot is dropped before comparing; the proxy
+    # matches it the same way (proxy_addon.normalise_host, allow_patterns).
+    # "chatgpt.com.evil.com." still doesn't match. Checked by evaluating the PAC in
+    # node (test_pac_matches_trailing_dot_host); not checked in a real browser.
     return(
         "function FindProxyForURL(url, host) {\n"
                 f"  var ai = {json.dumps(domains)};\n"
+                '  var h = host.charAt(host.length - 1) === "." ? host.slice(0, -1) : host;\n'
                 "  for (var i = 0; i < ai.length; i++) {\n"
-                f'    if (host === ai[i] || dnsDomainIs(host, "." + ai[i])) return "{target}";\n'
+                f'    if (h === ai[i] || dnsDomainIs(h, "." + ai[i])) return "{target}";\n'
                 "  }\n"
                 '  return "DIRECT";\n'
                 "}\n"
