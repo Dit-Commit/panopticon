@@ -10,7 +10,9 @@ start/end point at the raw text, separators included.
 Test values: Visa's published test card, the Greek example from the IBAN registry,
 and a made-up AFM and AMKA that pass their checks. Nothing is real data.
 """
+import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -486,10 +488,13 @@ def test_zero_width_inside_a_number():
     # A114: \u200b (ZERO WIDTH SPACE) inside card, IBAN, or AFM is allowed and stripped from Match.value
     card = "4111\u200b111111111111"
     iban = "GR16\u200b01101250000000012300695"
-    afm = "1234\u200b56783"
+    afm_raw = "1234\u200b56783"
+    afm_text = f"ΑΦΜ {afm_raw}"
     assert scan(card) == [Match("credit_card", CARD_DIGITS, 0, len(card))]
     assert scan(iban) == [Match("iban", IBAN_VALUE, 0, len(iban))]
-    assert scan(afm) == [Match("afm", AFM, 0, len(afm))]
+    afm_matches = scan(afm_text)
+    assert afm_matches == [Match("afm", AFM, 4, len(afm_text))]
+    assert afm_text[afm_matches[0].start:afm_matches[0].end] == afm_raw
 
 
 def test_fullwidth_digits():
@@ -553,8 +558,8 @@ def test_published_values_unchanged():
     # Regression guard: the four published values in dev/test-chat/README.md keep the same matches, values, and spans
     assert scan(IBAN_RAW) == [Match("iban", IBAN_VALUE, 0, 33)]
     assert scan(CARD_RAW) == [Match("credit_card", CARD_DIGITS, 0, 19)]
-    assert scan("123456783") == [Match("afm", "123456783", 0, 9)]
-    assert scan("15038500003") == [Match("amka", "15038500003", 0, 11)]
+    assert scan("ΑΦΜ 123456783") == [Match("afm", "123456783", 4, 13)]
+    assert scan("ΑΜΚΑ 15038500003") == [Match("amka", "15038500003", 5, 16)]
 
 
 # --- T28 fix round (T28 card, "Fix round"; decision A117) ---
@@ -655,3 +660,89 @@ def test_grouped_amka_inside_a_longer_group_not_matched():
     # a trailing "." without a digit after it keeps the match
     assert [m for m in scan("150385-00003-12") if m.category == "amka"] == []
     assert scan("ΑΜΚΑ 150385-00003.") == [Match("amka", "15038500003", 5, 17)]
+
+
+# --- T29: fewer false AFM and AMKA alarms (T29 card in docs/TASKS.md; decision A115) ---
+
+def test_afm_with_word_before():
+    # A115: AFM is matched when one of its context words appears within 40 characters before it
+    for text in (
+        "ΑΦΜ 123456783",
+        "AFM: 123456783",
+        "VAT no 123456783",
+        "α.φ.μ. 123456783",
+    ):
+        start = text.index(AFM)
+        assert scan(text) == [Match("afm", AFM, start, start + len(AFM))]
+
+
+def test_afm_with_word_after():
+    # A115: AFM is matched when one of its context words appears within 20 characters after it
+    text = "123456783 (ΑΦΜ)"
+    assert scan(text) == [Match("afm", AFM, 0, len(AFM))]
+
+
+def test_bare_valid_afm_not_matched():
+    # A115: a valid AFM without a nearby context word is not matched
+    assert [m for m in scan("order 123456783 shipped") if m.category == "afm"] == []
+
+
+def test_afm_word_too_far():
+    # A115: a context word more than 40 characters before the candidate does not count
+    text = "ΑΦΜ " + "item " * 12 + AFM
+    assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_afm_decimal_not_matched():
+    # A115: a candidate next to a decimal point or comma with a digit is dropped even with a context word
+    for text in ("ΑΦΜ 37.123456783", "ΑΦΜ 123456783,50"):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_amka_with_word():
+    # A115: AMKA is matched when one of its context words is near it
+    for text in ("ΑΜΚΑ 15038500003", "AMKA 15038500003"):
+        assert scan(text) == [Match("amka", "15038500003", 5, 16)]
+
+
+def test_bare_valid_amka_not_matched():
+    # A115: a valid AMKA without a nearby context word is not matched
+    assert [m for m in scan("ref 15038500003") if m.category == "amka"] == []
+
+
+def test_word_of_the_other_category_does_not_count():
+    # A115: an AMKA context word does not license an AFM candidate
+    assert [m for m in scan("ΑΜΚΑ 123456783") if m.category == "afm"] == []
+
+
+def test_word_must_be_a_word():
+    # A115: substrings inside longer words (AFM in SAFMODE, VAT in vatican) do not count
+    for text in ("SAFMODE 123456783", "vatican 123456783"):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+
+
+def test_accents_and_case_ignored():
+    # A115: context-word matching ignores case and Greek accents
+    for word in ("αφμ", "Αφμ", "ΆΦΜ", "άφμ"):
+        text = f"{word} {AFM}"
+        assert scan(text) == [Match("afm", AFM, len(word) + 1, len(text))]
+
+
+def test_card_and_iban_need_no_word():
+    # A115: credit_card and iban still match without any context word
+    assert scan(CARD_RAW) == [Match("credit_card", CARD_DIGITS, 0, len(CARD_RAW))]
+    assert scan(IBAN_RAW) == [Match("iban", IBAN_VALUE, 0, len(IBAN_RAW))]
+
+
+def test_traffic_gen_prompts_still_labelled_right():
+    # A115: every prompt in demo/traffic-gen/prompts.jsonl still scans to its expected categories
+    prompts_path = Path(__file__).resolve().parents[2] / "demo" / "traffic-gen" / "prompts.jsonl"
+    rows = [
+        json.loads(line)
+        for line in prompts_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(rows) > 0
+    for idx, row in enumerate(rows, start=1):
+        found = {m.category for m in scan(row["text"])}
+        assert found == set(row["expect"]), f"row {idx}: got {sorted(found)}, expected {row['expect']}"
