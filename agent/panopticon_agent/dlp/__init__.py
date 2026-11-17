@@ -332,12 +332,19 @@ CONTEXT_AFTER = 20
 
 # The context words, written lowercase and without accents, with final sigma written
 # as "σ": _fold() turns the text into the same form before these run.
-# - The dotted Greek forms: each dot is optional, so "ΑΦΜ", "Α.Φ.Μ." and "Α.Φ.Μ" all count.
+# - The dotted forms, Greek and Latin: each dot is optional, so "ΑΦΜ", "Α.Φ.Μ.", "Α.Φ.Μ",
+#   "AFM" and "A.F.M." all count (Latin dotted forms added in T32, A119).
 # - "φορολογικ" is a stem: any ending counts (φορολογικός, φορολογικού, φορολογική...).
-# - Two-word terms allow any run of whitespace between the words.
-# Source: T29 card row 2, A115. Sure (by project decision).
-_AFM_WORDS = [r"α\.?φ\.?μ\.?", "afm", "vat", "tin", r"tax\s+id", r"tax\s+number", "φορολογικ"]
-_AMKA_WORDS = [r"α\.?μ\.?κ\.?α\.?", "amka", r"social\s+security", r"κοινωνικησ\s+ασφαλισησ"]
+# - Two-word terms allow any run of whitespace between the words; "tax id" also allows
+#   one hyphen instead ("Tax-ID", A119).
+# - "κοινωνική ασφάλιση" in the genitive (κοινωνικής ασφάλισης, T29) and in the
+#   nominative / accusative, which are spelled the same (κοινωνική ασφάλιση, A119).
+# - "ssn" (US Social Security Number), seen in English-language prompts (A119).
+# Source: T29 card row 2, A115; T32 card row 1, A119. Sure (by project decision).
+_AFM_WORDS = [r"α\.?φ\.?μ\.?", r"a\.?f\.?m\.?", "vat", "tin", r"tax(?:\s+|-)id",
+              r"tax\s+number", "φορολογικ"]
+_AMKA_WORDS = [r"α\.?μ\.?κ\.?α\.?", r"a\.?m\.?k\.?a\.?", "ssn", r"social\s+security",
+               r"κοινωνικησ\s+ασφαλισησ", r"κοινωνικη\s+ασφαλιση"]
 
 # A whole word: no letter right before it and, except for the stem "φορολογικ", no
 # letter right after it. So SAFMODE and vatican do not count (A115), but "AFM:" and
@@ -360,26 +367,46 @@ AFM_WORDS = _word_pattern(_AFM_WORDS)
 AMKA_WORDS = _word_pattern(_AMKA_WORDS)
 
 
-def _fold(text: str) -> str:
-    """The text in lowercase without Greek accents, one character for one character, so
-    a position in the result is the same position in `text`.
+def _is_combining_mark(ch: str) -> bool:
+    """True for a combining mark typed as its own character (Unicode category "Mn",
+    "Mark, nonspacing"), e.g. U+0301 combining acute accent. Text in NFD form, which
+    macOS file names and some PDFs produce, writes "ά" as "α" + U+0301 (B65).
+    Source: Unicode general categories, Python unicodedata.category(). Sure."""
+    return unicodedata.category(ch) == "Mn"
+
+
+def _fold(text: str) -> tuple[str, list[int]]:
+    """The text in lowercase without accents, for the word lists, and where each of
+    its characters came from: folded[i] is a copy of text[origin[i]].
 
     For each character: unicodedata NFD splits an accented letter into the letter and
     its accent marks ("ά" -> "α" + tonos, "ϊ" -> "ι" + dialytika); we keep only the
     letter. Then lowercase, kept only if it is still one character ("İ".lower() is two).
     Final sigma "ς" becomes "σ" so the word lists need one form only.
+
+    A combining mark typed as its own character ("α" + U+0301) is left out, so the word
+    regex sees "αφμ" with its letters next to each other (A119). Why left out and not
+    replaced by a non-letter placeholder: a placeholder would sit between "α" and "φ"
+    and split the word, unless every word pattern allowed it between any two letters,
+    and it would also turn "x\u0301ssn" into two words, making "ssn" look whole.
+    Leaving the mark out shortens the folded text, so `origin` maps each folded
+    character back to its position in `text`: positions stay exact, one folded
+    character for one original character (A119).
     Source: Python unicodedata docs (NFD = canonical decomposition, base letter first).
-    Sure for the precomposed Greek letters; an accent typed as a separate combining
-    character stays in place and breaks the word (unverified how often that happens).
+    Sure for precomposed letters and for marks of category Mn.
     """
-    folded = []
-    for ch in text:
+    folded: list[str] = []
+    origin: list[int] = []
+    for i, ch in enumerate(text):
+        if _is_combining_mark(ch):
+            continue
         base = unicodedata.normalize("NFD", ch)[0]
         lower = base.lower()
         if len(lower) != 1:
             lower = base
         folded.append("σ" if lower == "ς" else lower)
-    return "".join(folded)
+        origin.append(i)
+    return "".join(folded), origin
 
 
 def _has_context_word(text: str, start: int, end: int, words: re.Pattern[str]) -> bool:
@@ -390,15 +417,31 @@ def _has_context_word(text: str, start: int, end: int, words: re.Pattern[str]) -
     Only that small window is read, never the whole text, so scan() stays linear (A115).
     The slice takes one extra character on each side so the whole-word check can see
     what is just outside the window ("XAFM" must not count because the window starts
-    at its "A"); a word must still lie wholly inside the window to count."""
+    at its "A"); a word must still lie wholly inside the window to count. Combining
+    marks right outside the window are taken too, since _fold leaves them out and the
+    letter beyond them is the one the whole-word check needs to see (A119)."""
     low = max(0, start - CONTEXT_BEFORE)
     high = min(len(text), end + CONTEXT_AFTER)
-    slice_start = max(0, low - 1)
-    window = _fold(text[slice_start:min(len(text), high + 1)])
-    # Window edges as positions in `window`
+    slice_start = low
+    while slice_start > 0 and _is_combining_mark(text[slice_start - 1]):
+        slice_start -= 1
+    slice_start = max(0, slice_start - 1)
+    slice_end = high
+    while slice_end < len(text) and _is_combining_mark(text[slice_end]):
+        slice_end += 1
+    slice_end = min(len(text), slice_end + 1)
+    window, origin = _fold(text[slice_start:slice_end])
+    # Window edges as positions in the sliced text
     first = low - slice_start
     last = high - slice_start
-    return any(first <= w.start() and w.end() <= last for w in words.finditer(window))
+    for w in words.finditer(window):
+        # The word's first and last characters back in the sliced text (a word is
+        # never empty, so w.end() - 1 is its last character)
+        word_start = origin[w.start()]
+        word_end = origin[w.end() - 1] + 1
+        if first <= word_start and word_end <= last:
+            return True
+    return False
 
 
 def _next_to_a_decimal(text: str, start: int, end: int) -> bool:
@@ -520,31 +563,39 @@ def _email_matches(text: str) -> list[Match]:
 
 
 def drop_overlaps(matches: list[Match]) -> list[Match]:
-    """Drop a match only when it lies wholly inside a longer one already kept (A27).
-    Matches that only partly overlap are both kept; an api_key is never dropped.
-    The result is sorted by start, then longer first."""
-    # Longest first, so the outer match is always kept before anything inside it is
-    # checked. Same length: the one that starts first. sorted() is stable, so two with
-    # the same length and start keep the order they were handed over in.
-    best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start))
+    """Drop a match only when it lies wholly inside a longer one (A27), or has exactly
+    the same span as a match handed over before it. Matches that only partly overlap
+    are both kept; an api_key is never dropped. The result is sorted by start, then
+    longer first.
+
+    One sort and one pass, O(n log n) (A119). The T2a version compared every match
+    with every kept one, which took minutes at 100,000 matches on mitmproxy's event
+    loop (B65); this one gives exactly the same result (checked by a test against a
+    copy of the old version on 2,000 random lists)."""
+    # Text order; at the same start, the longer match first (A27). sorted() is stable,
+    # so two matches with the same span keep the order they were handed over in.
+    ordered = sorted(matches, key=lambda m: (m.start, -(m.end - m.start)))
 
     kept: list[Match] = []
-    for match in best_first:
+    # The largest end of all matches seen so far. Every one of them starts at or before
+    # the current match (sorted by start), so the current match lies wholly inside one
+    # of them exactly when its end is at or before that largest end. A match seen
+    # earlier with the same start is longer, or has the same span and came first, so
+    # "inside" keeps the old meaning. A dropped match lies inside a kept one, so taking
+    # the largest end over all matches is the same as over the kept ones.
+    largest_end = -1
+    for match in ordered:
+        inside = match.end <= largest_end
         # An api_key is always kept, even inside another match (e.g. a key in a URL
         # credential "user:sk-...@host" that the email regex also takes): the policy
-        # blocks api_key, so it must be reported as one (A27).
-        if match.category == "api_key":
+        # blocks api_key, so it must be reported as one (A27). A partial overlap is not
+        # inside, so both stay and redacted_snippet masks both (A27).
+        if match.category == "api_key" or not inside:
             kept.append(match)
-            continue
-        # Wholly inside: starts at or after a kept match's start and ends at or before
-        # its end (end is one past the last character). A partial overlap is not
-        # wholly inside, so both stay and redacted_snippet masks both (A27).
-        inside = any(k.start <= match.start and match.end <= k.end for k in kept)
-        if not inside:
-            kept.append(match)
+        largest_end = max(largest_end, match.end)
 
-    # Text order; at the same start, the longer match first (A27)
-    return sorted(kept, key=lambda m: (m.start, -(m.end - m.start)))
+    # Already in text order, longer first at the same start: no second sort needed
+    return kept
 
 
 def scan(text: str) -> list[Match]:
