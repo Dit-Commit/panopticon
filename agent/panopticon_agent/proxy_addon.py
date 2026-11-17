@@ -134,7 +134,8 @@ else:  # pragma: no cover
 from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.tier2 import Tier2
 from panopticon_agent.events import ai_access_event, content_hash, dlp_match_event
-from panopticon_agent.extract.body import TooManyParts, UploadPart, split_body
+# is_json_type lives in extract.body (T64, B35): one rule for the proxy and the extractor.
+from panopticon_agent.extract.body import TooManyParts, UploadPart, is_json_type, split_body
 from panopticon_agent.extract.files import file_text
 from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
@@ -325,12 +326,6 @@ def first_content_type(request: http.Request) -> str:
     """
     values = request.headers.get_all("content-type")
     return values[0] if values else ""
-
-
-def is_json_type(content_type: str) -> bool:
-    """application/json or any "+json" type (RFC 6839, 3.1). Same rule as extract.body."""
-    media_type = content_type.split(";", 1)[0].strip().lower()
-    return media_type == "application/json" or media_type.endswith("+json")
 
 
 # T33 (A120, B32): read_body undoes Content-Encoding itself, asking each decoder for at

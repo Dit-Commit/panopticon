@@ -62,9 +62,14 @@ def _media_type(content_type: str) -> str:
     return content_type.split(";", 1)[0].strip().lower()
 
 
-def _is_json_type(media_type: str) -> bool:
-    # application/json, and any structured "+json" type (RFC 6839, 3.1),
-    # e.g. application/vnd.api+json. Sure.
+def is_json_type(content_type: str) -> bool:
+    """True for application/json and any structured "+json" type (RFC 6839, 3.1).
+
+    e.g. "application/vnd.api+json; charset=utf-8". Sure. The one copy of this rule
+    (T64, B35): proxy_addon imports it, so the proxy and the extractor agree on which
+    bodies are JSON.
+    """
+    media_type = _media_type(content_type)
     return media_type == "application/json" or media_type.endswith("+json")
 
 
@@ -164,15 +169,18 @@ def _form_pieces(body: str) -> list[str]:
     """URL-decode each form value ("+" is a space); a value that is JSON is walked.
 
     A48: a body sent as a form but holding JSON (curl -d '{...}' without -H
-    sends this type) is walked as JSON. A segment without "=" keeps its
-    text: it is user text, not a field name.
+    sends this type) is walked as JSON. T64 (B33): the strings found in it are
+    URL-decoded too, as a form value would be, so "card+4111..." or "%0A"
+    inside them is read as "card 4111..." and a line break. redact_body still
+    finds such a value: it also looks for the quote_plus form (redact.py, A70).
+    A segment without "=" keeps its text: it is user text, not a field name.
     """
     out: list[str] = []
     if body.lstrip().startswith(("[", "{")):
         ok, parsed = _parse_json(body, MAX_JSON_DEPTH)
         if ok:
             _walk(parsed, 0, out)
-            return out
+            return [unquote_plus(piece) for piece in out]
 
     # Fields are separated by "&" (WHATWG URL standard,
     # application/x-www-form-urlencoded parsing. Sure).
@@ -360,7 +368,7 @@ def body_pieces(content_type: str, body: str) -> list[str]:
     JSON: every string value and number, in document order (a leading UTF-8 BOM
     is ignored, A121); [body] if it is not valid JSON or nests deeper than MAX_JSON_DEPTH.
     Form: every decoded value (or segment without "="); a form body that is JSON
-    is walked as JSON.
+    is walked as JSON and its strings URL-decoded (T64, B33).
     Multipart form-data (T46): the value of every part that is not a file, one piece
     each, nested parts included; file parts are left to upload_parts(). [body] if it
     has no parts. Raises TooManyParts past MAX_MULTIPART_PARTS parts.
@@ -371,8 +379,7 @@ def body_pieces(content_type: str, body: str) -> list[str]:
     read "user\\nSummarise the Q3 ..." and took "Summarise" for a name (smoke run,
     Mon 16 Nov).
     """
-    media_type = _media_type(content_type)
-    if _is_json_type(media_type):
+    if is_json_type(content_type):
         # A121 (B36): a UTF-8 BOM in front of the JSON is not part of it (RFC 8259,
         # 8.1: a parser MAY ignore one), but json.loads rejects "\ufeff". read_body
         # drops it already (utf-8-sig); this covers text handed over with it. Sure.
@@ -382,6 +389,7 @@ def body_pieces(content_type: str, body: str) -> list[str]:
         out: list[str] = []
         _walk(parsed, 0, out)
         return out
+    media_type = _media_type(content_type)
     if media_type == "application/x-www-form-urlencoded":
         return _form_pieces(body)
     if media_type == "multipart/form-data":
