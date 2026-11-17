@@ -111,13 +111,21 @@ test('sites: host → site and policy → tool name', () => {
 const { bodyText, maskBody } = require('../events.js');
 const { looksLikeSend } = require('../sites.js');
 
-test('JSON bodies (ChatGPT, Claude) are scanned as written and masked in place', () => {
-  const body = JSON.stringify({ messages: [{ content: { parts: ['Στείλε στο GR16 0110 1250 0000 0001 2300 695'] } }] });
-  assert.equal(bodyText(body, 'application/json'), body);
+test('JSON bodies (ChatGPT, Claude): only string values are scanned, masked in place', () => {
+  const body = '{"model":"gpt-x","id":12345678901234567890,"messages":[{"content":{"parts":["Στείλε στο GR16 0110 1250 0000 0001 2300 695"]}}]}';
+  assert.equal(bodyText(body, 'application/json'), 'gpt-x\nΣτείλε στο GR16 0110 1250 0000 0001 2300 695');
   assert.deepEqual(countByCategory(scan(bodyText(body, 'application/json'))), [{ category: 'iban', count: 1 }]);
   const masked = maskBody(body, 'application/json');
-  assert.doesNotThrow(() => JSON.parse(masked)); // still valid JSON: only letters/digits change
+  assert.doesNotThrow(() => JSON.parse(masked)); // still valid JSON
   assert.ok(masked.includes('GR16 **** ') && !masked.includes('0110 1250'));
+  assert.ok(masked.includes('"id":12345678901234567890')); // numbers untouched, byte for byte
+});
+
+test('telemetry numbers are not card numbers (ChatGPT web vitals)', () => {
+  // A float whose decimals are 16 digits that happen to pass Luhn.
+  const body = '{"events":[{"target":"composer_prompt"},{"values":[2.4123456789017587]},{"metric":"web.vitals.soft_navigation"}]}';
+  assert.deepEqual(scan(bodyText(body, 'application/json')), []);
+  assert.equal(maskBody(body, 'application/json'), body);
 });
 
 test('form bodies (Gemini) are decoded before scanning and re-encoded after masking', () => {
@@ -134,4 +142,78 @@ test('form bodies (Gemini) are decoded before scanning and re-encoded after mask
 test('generic send-button labels', () => {
   for (const yes of ['Send message', 'send-button', 'Submit', 'Αποστολή', 'Ask']) assert.equal(looksLikeSend(yes), true, yes);
   for (const no of ['Sender settings', 'Attach file', 'New chat', 'Voice mode']) assert.equal(looksLikeSend(no), false, no);
+});
+
+// ---- Agent rule changes T28, T29, T32 (agent/docs/DLP-CHANGES-FOR-EXTENSION.md) ----
+
+const cats = (text) => scan(text).map((m) => m.category);
+const values = (text) => scan(text).map((m) => m.value);
+
+test('full-width digits are read as ASCII, positions unchanged (T28)', () => {
+  const text = 'card ４１１１ １１１１ １１１１ １１１１ ok';
+  const [m] = scan(text);
+  assert.equal(m.value, '4111111111111111');
+  assert.equal(text.slice(m.start, m.end), '４１１１ １１１１ １１１１ １１１１');
+});
+
+test('card separators: one of space/nbsp/dash/en dash, or dots only; never tab or ". " (A117)', () => {
+  for (const ok of ['4111 1111-1111 1111', '4111 1111 1111–1111', '4111.1111.1111.1111', '4111​111111111111'])
+    assert.deepEqual(values(ok), ['4111111111111111'], JSON.stringify(ok));
+  for (const no of ['4111\t1111\t1111\t1111', '4111  1111  1111  1111', '4111. 1111. 1111. 1111', '4111 1111.1111 1111', '4111\n1111\n1111\n1111'])
+    assert.deepEqual(cats(no), [], JSON.stringify(no));
+});
+
+test('a card never swallows the number next to it (T28 review cases)', () => {
+  for (const text of ['Paid with 4111 1111 1111 1111. 123 left.', '1. 4111 1111 1111 1111', 'v2024.4111 1111 1111 1111',
+    '1\t4111 1111 1111 1111\tPaid', 'Card 4111111111111111. 42 items.'])
+    assert.deepEqual(values(text), ['4111111111111111'], JSON.stringify(text));
+  assert.deepEqual(cats('4111111111111111​12345'), []); // zero-width glues: one longer number
+});
+
+test('IBAN: separators after the country code, tabs and dots allowed (A114)', () => {
+  for (const text of ['GR 16 0110 1250 0000 0001 2300 695', 'GR16\t0110\t1250\t0000\t0001\t2300\t695', 'GR16.0110.1250.0000.0001.2300.695'])
+    assert.deepEqual(values(text), ['GR1601101250000000012300695'], JSON.stringify(text));
+  assert.deepEqual(cats('GR16 0110 1250 0000 0001 2300\n695'), []); // never across a line break
+});
+
+test('ΑΦΜ and ΑΜΚΑ need their own context word nearby (T29, A115)', () => {
+  assert.deepEqual(cats('123456783'), []); // bare number: not an ΑΦΜ any more
+  assert.deepEqual(cats('order 15038500003 shipped'), []);
+  for (const text of ['ΑΦΜ 123456783', 'Α.Φ.Μ.: 123456783', 'VAT 123456783', 'Tax-ID 123456783', 'ο φορολογικός αριθμός 123456783',
+    'ΑΦΜ123456783', 'άφμ 123456783', '123456783 (A.F.M.)'])
+    assert.deepEqual(cats(text), ['afm'], JSON.stringify(text));
+  for (const text of ['ΑΜΚΑ 15038500003', 'SSN 150385-00003', 'αριθμός κοινωνικής ασφάλισης 15038500003'])
+    assert.deepEqual(cats(text), ['amka'], JSON.stringify(text));
+  assert.deepEqual(cats('ΑΜΚΑ 123456783'), []); // the other category's word does not count
+  assert.deepEqual(cats('SAFMODE 123456783'), []); // not a whole word
+  assert.deepEqual(cats(`ΑΦΜ ${'x'.repeat(40)} 123456783`), []); // more than 40 characters away
+});
+
+test('ΑΦΜ groupings: 3-3-3 with the same separator; decimals and longer runs dropped (A115, A117)', () => {
+  for (const text of ['ΑΦΜ 123 456 783', 'ΑΦΜ 123-456-783', 'ΑΦΜ 123.456.783']) assert.deepEqual(values(text), ['123456783'], text);
+  for (const text of ['ΑΦΜ 123 456-783', 'ΑΦΜ 10.123.456.783', 'ΑΦΜ 37.123456783', 'ΑΦΜ 123456783,50', 'ΑΦΜ 123456783​000'])
+    assert.deepEqual(cats(text), [], JSON.stringify(text));
+  assert.deepEqual(cats('ΑΦΜ 123456783.'), ['afm']); // a sentence-ending dot is fine
+});
+
+test('overlaps: one pass gives the same answer, api_key always kept (A119)', () => {
+  const many = Array.from({ length: 20000 }, (_, i) => ({ category: 'email', value: 'x', start: i, end: i + 2 }));
+  const t = Date.now();
+  assert.equal(dropOverlaps(many).length, 20000); // partial overlaps all kept
+  assert.ok(Date.now() - t < 1000, 'linear');
+  const key = { category: 'api_key', value: 'k', start: 5, end: 10 };
+  const outer = { category: 'email', value: 'e', start: 0, end: 20 };
+  assert.deepEqual(dropOverlaps([key, outer]).map((m) => m.category), ['email', 'api_key']);
+});
+
+// Every case the agent's own scan() was run on (tests/parity/refresh.sh): the same matches,
+// values and positions. When this fails after an agent change, port the change into dlp.js.
+const parity = JSON.parse(readFileSync(new URL('./agent-parity.json', import.meta.url), 'utf8'));
+test(`same results as the agent's scan() on ${parity.cases.length} texts`, () => {
+  const wrong = [];
+  for (const [text, expected] of parity.cases) {
+    const got = scan(text).map((m) => [m.category, m.value, m.start, m.end]);
+    if (JSON.stringify(got) !== JSON.stringify(expected)) wrong.push({ text, expected, got });
+  }
+  assert.deepEqual(wrong.slice(0, 5), []);
 });

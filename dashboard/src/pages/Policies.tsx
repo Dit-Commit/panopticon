@@ -7,6 +7,7 @@ import {
   useDeletePolicy,
   useDepartments,
   useEmployees,
+  useMcpServers,
   usePolicies,
   useUpdatePolicy,
 } from '../api/hooks';
@@ -20,6 +21,9 @@ import {
   chainFor,
   DLP_CATEGORIES,
   draftOf,
+  MCP_ENTRY_MAX,
+  MCP_LIST_MAX,
+  normalizeMcpEntry,
   POLICY_FIELDS,
   resolve,
   sameDraft,
@@ -60,6 +64,7 @@ const FIELD_TITLE: Record<PolicyField, string> = {
   blocked_ai_tools: 'Blocked AI tools',
   coach_message: 'Message employees see',
   approved_alternative: 'Suggested alternative',
+  allowed_mcp_servers: 'Allowed MCP servers',
 };
 
 const SCOPE_LABEL = { default: 'Everyone', department: 'Department', employee: 'Employee' } as const;
@@ -303,6 +308,16 @@ function PolicyEditor({
   const [draft, setDraft] = useState<PolicyDraft>(original);
   const update = useUpdatePolicy();
   const remove = useDeletePolicy();
+  const mcpServers = useMcpServers();
+  // Names and hosts seen on devices: one click adds them to the allow list.
+  const mcpSuggestions = useMemo(() => {
+    const seen = new Set<string>();
+    for (const s of mcpServers.data ?? []) {
+      seen.add(normalizeMcpEntry(s.name));
+      if (s.transport !== 'stdio' && s.target) seen.add(normalizeMcpEntry(s.target));
+    }
+    return [...seen];
+  }, [mcpServers.data]);
 
   const dirty = !sameDraft(draft, original);
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
@@ -511,6 +526,21 @@ function PolicyEditor({
           )}
 
           {field(
+            'allowed_mcp_servers',
+            <McpAllowList
+              value={draft.allowed_mcp_servers ?? null}
+              canHaveNoList={isDefault}
+              suggestions={mcpSuggestions}
+              onChange={(v) => set('allowed_mcp_servers', v)}
+            />,
+            inherited.allowed_mcp_servers.value ? (
+              <Chips items={inherited.allowed_mcp_servers.value} empty="Empty list: no MCP server is allowed" />
+            ) : (
+              <span className="text-ink-3">No list: MCP servers aren’t checked against one</span>
+            ),
+          )}
+
+          {field(
             'fail_mode',
             <fieldset className="space-y-2">
               <legend className="sr-only">{FIELD_TITLE.fail_mode}</legend>
@@ -635,7 +665,7 @@ function PolicyEditor({
 
 /** Value to start from when an override stops inheriting a field that resolves to nothing. */
 function emptyValue(f: PolicyField) {
-  if (f === 'allowed_ai_tools' || f === 'blocked_ai_tools' || f === 'dlp_categories') return [];
+  if (f === 'allowed_ai_tools' || f === 'blocked_ai_tools' || f === 'dlp_categories' || f === 'allowed_mcp_servers') return [];
   if (f === 'coach_message') return '';
   return null;
 }
@@ -707,6 +737,148 @@ function ToolPicker({
   );
 }
 
+/**
+ * The MCP servers employees may use. Each entry is a server name from the client's config,
+ * the host of its URL, or its package name. Sensors compare in lower case, exactly, and send
+ * allowed true/false with each mcp_server event; a server not on the list scores +20.
+ * Default policy: null = no list (nothing is checked). Overrides inherit with null instead.
+ */
+function McpAllowList({
+  value,
+  canHaveNoList,
+  suggestions,
+  onChange,
+}: {
+  value: string[] | null;
+  canHaveNoList: boolean;
+  suggestions: string[];
+  onChange: (v: string[] | null) => void;
+}) {
+  const [text, setText] = useState('');
+  const list = value ?? [];
+  const entry = normalizeMcpEntry(text);
+  const problem = !entry
+    ? null
+    : entry.length > MCP_ENTRY_MAX
+      ? `At most ${MCP_ENTRY_MAX} characters.`
+      : list.includes(entry)
+        ? 'Already on the list.'
+        : list.length >= MCP_LIST_MAX
+          ? `The list is full (${MCP_LIST_MAX}).`
+          : null;
+  const add = (e: string) => {
+    const v = normalizeMcpEntry(e);
+    if (!v || list.includes(v) || list.length >= MCP_LIST_MAX || v.length > MCP_ENTRY_MAX) return;
+    onChange([...list, v].sort((a, b) => a.localeCompare(b)));
+  };
+  const unused = suggestions.filter((s) => !list.includes(s)).slice(0, 16);
+
+  return (
+    <fieldset>
+      <legend className="sr-only">Allowed MCP servers</legend>
+      <p className="mb-2 text-xs text-ink-3">
+        MCP servers give AI clients (Claude Desktop, Cursor, VS Code) access to files and services. The desktop agent
+        reports every one it finds; a server that isn’t on this list adds 20 to the event’s risk. Enter a server’s
+        name, its URL’s host, or its package name (for example <code className="font-mono">@modelcontextprotocol/server-filesystem</code>).
+      </p>
+
+      {canHaveNoList && (
+        <div className="mb-3 flex flex-wrap gap-2">
+          {[
+            { on: value === null, title: 'No list', help: 'Don’t check MCP servers against a list', pick: () => onChange(null) },
+            { on: value !== null, title: 'Only these servers', help: 'Anything else is flagged', pick: () => onChange(value ?? []) },
+          ].map((o) => (
+            <label
+              key={o.title}
+              className={`flex cursor-pointer gap-2 rounded-lg border px-3 py-2 ${o.on ? 'border-accent bg-accent-soft' : 'border-line hover:bg-surface-2'}`}
+            >
+              <input type="radio" name="mcp-list-mode" checked={o.on} onChange={o.pick} className="mt-0.5 accent-[var(--accent)]" />
+              <span>
+                <span className="block text-sm text-ink">{o.title}</span>
+                <span className="block text-xs text-ink-3">{o.help}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+
+      {value !== null && (
+        <>
+          {list.length === 0 ? (
+            <p className="mb-2 text-xs text-ink">⚠ The list is empty, so no MCP server is allowed: every one found is flagged.</p>
+          ) : (
+            <ul className="mb-2 flex flex-wrap gap-1.5" aria-label="Allowed MCP servers">
+              {list.map((m) => (
+                <li key={m} className="inline-flex items-center gap-1 rounded-full border border-accent bg-accent-soft py-0.5 pr-1 pl-2.5 font-mono text-xs text-ink">
+                  {m}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${m}`}
+                    onClick={() => onChange(list.filter((x) => x !== m))}
+                    className="rounded-full px-1.5 py-0.5 text-ink-2 hover:bg-surface"
+                  >
+                    ✕
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <form
+            className="flex flex-wrap items-start gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (entry && !problem) {
+                add(entry);
+                setText('');
+              }
+            }}
+          >
+            <label htmlFor="mcp-add" className="sr-only">
+              Add an MCP server
+            </label>
+            <input
+              id="mcp-add"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="filesystem, api.githubcopilot.com, …"
+              spellCheck={false}
+              aria-invalid={!!problem}
+              aria-describedby="mcp-add-help"
+              className={`${input} w-64 max-w-full font-mono`}
+            />
+            <button type="submit" className={btn} disabled={!entry || !!problem}>
+              Add
+            </button>
+          </form>
+          <p id="mcp-add-help" className="mt-1 text-xs text-ink-3">
+            {problem ? `⚠ ${problem}` : `Compared in lower case. ${list.length}/${MCP_LIST_MAX} entries.`}
+          </p>
+
+          {unused.length > 0 && (
+            <div className="mt-3">
+              <p className="mb-1 text-xs text-ink-3">Seen on employees’ devices. Click to allow:</p>
+              <ul className="flex flex-wrap gap-1.5">
+                {unused.map((s) => (
+                  <li key={s}>
+                    <button
+                      type="button"
+                      onClick={() => add(s)}
+                      className="rounded-full border border-dashed border-line px-2.5 py-0.5 font-mono text-xs text-ink-2 hover:border-accent hover:bg-surface-2 hover:text-ink"
+                    >
+                      + {s}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+    </fieldset>
+  );
+}
+
 /** What this scope's sensors actually enforce, with the scope each value comes from. */
 function EffectivePanel({ effective: e, scopeName, isDefault }: { effective: Resolved; scopeName: string; isDefault: boolean }) {
   const row = (title: string, value: ReactNode, from: string) => (
@@ -731,6 +903,15 @@ function EffectivePanel({ effective: e, scopeName, isDefault }: { effective: Res
         {row('Data protected', <Chips items={(e.dlp_categories.value ?? []).map(label)} empty="Nothing" />, e.dlp_categories.from)}
         {row('Allowed tools', <Chips items={e.allowed_ai_tools.value ?? []} empty="None" />, e.allowed_ai_tools.from)}
         {row('Blocked tools', <Chips items={e.blocked_ai_tools.value ?? []} empty="None" />, e.blocked_ai_tools.from)}
+        {row(
+          'MCP allow list',
+          e.allowed_mcp_servers.value ? (
+            <Chips items={e.allowed_mcp_servers.value} empty="Empty: none allowed" />
+          ) : (
+            <span className="text-ink-3">No list</span>
+          ),
+          e.allowed_mcp_servers.from || 'Everyone',
+        )}
         {row('If a scan fails', e.fail_mode.value === 'open' ? 'Allow and report' : 'Block', e.fail_mode.from)}
         {row('Suggested instead', e.approved_alternative.value ?? 'None', e.approved_alternative.from)}
         {row('Message', <span className="text-ink-2">“{e.coach_message.value}”</span>, e.coach_message.from)}

@@ -24,6 +24,7 @@ export const SHAPES = {
   employee_detail: 'dashboard.schema.json#/$defs/employee_detail',
   department_list: 'dashboard.schema.json#/$defs/department_list',
   ai_tool: 'dashboard.schema.json#/$defs/ai_tool',
+  mcp_server: 'dashboard.schema.json#/$defs/mcp_server',
   timeseries: 'dashboard.schema.json#/$defs/timeseries',
   breakdown: 'dashboard.schema.json#/$defs/breakdown',
   policy_record: 'policy.schema.json#/$defs/record',

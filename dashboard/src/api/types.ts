@@ -43,6 +43,16 @@ export interface paths {
                     };
                 };
                 400: components["responses"]["Error"];
+                /** @description ENROLL_CODE is set and enroll_code is missing or wrong */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["error"];
+                    };
+                };
+                429: components["responses"]["Error"];
             };
         };
         delete?: never;
@@ -168,6 +178,7 @@ export interface paths {
                     employee_id?: components["schemas"]["uuid"];
                     department?: string;
                     source?: components["schemas"]["sensor_kind"];
+                    account?: components["schemas"]["account"];
                     sanctioned?: boolean;
                     /** @description Text search in hostname, employee name and redacted_snippet */
                     q?: string;
@@ -488,7 +499,7 @@ export interface paths {
         get: {
             parameters: {
                 query: {
-                    by: "ai_tool" | "department" | "dlp_category" | "employee" | "action_taken";
+                    by: "ai_tool" | "department" | "dlp_category" | "employee" | "action_taken" | "account";
                     /** @description Inclusive. Default 7 days ago. */
                     from?: components["parameters"]["from"];
                     /** @description Exclusive. Default now. */
@@ -496,6 +507,7 @@ export interface paths {
                     event_type?: components["schemas"]["event_type"];
                     sanctioned?: boolean;
                     severity?: string;
+                    account?: components["schemas"]["account"];
                     limit?: number;
                 };
                 header?: never;
@@ -850,7 +862,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Sanction a tool, change its risk rating or its domains */
+        /** Sanction a tool, set its data attributes (the risk rating follows) or its domains */
         patch: {
             parameters: {
                 query?: never;
@@ -878,6 +890,211 @@ export interface paths {
                 };
             };
         };
+        trace?: never;
+    };
+    "/api/mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * MCP servers configured in employees' AI clients (from mcp_server events), most widespread first
+         * @description Deduplicated by client + name + transport + target. A server counts as long as an
+         *     mcp_server event for it is within retention. At most 500 rows.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Only servers seen on this employee's devices */
+                    employee_id?: components["schemas"]["uuid"];
+                    client?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["mcp_server"][];
+                    };
+                };
+                400: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign in; sets the session cookie
+         * @description 401 for a wrong username or password (same message for both), 429 after too many failures for one username, 404 when DASHBOARD_LOGIN is off.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["login_request"];
+                };
+            };
+            responses: {
+                /** @description Signed in. Set-Cookie panopticon_session. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["session"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                429: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** End the session and clear the cookie */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Signed out (also when there was no session) */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Is login on, and who is signed in? The dashboard calls this first. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Login off (login_required false), or the signed-in user */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["session"];
+                    };
+                };
+                401: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employees/{employee_id}/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Real name, email and OS user of a pseudonymized employee (reviewers only, logged) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    employee_id: components["schemas"]["uuid"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["employee_reveal"];
+                    };
+                };
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/health": {
@@ -976,7 +1193,7 @@ export interface components {
         os: "windows" | "macos" | "linux";
         /**
          * POST /api/agents/register — request
-         * @description Sent once by a desktop agent, a browser extension or the Linux EDR sensor on first start. OPEN: whether this call needs an enrollment code (see README, decision D3).
+         * @description Sent once by a desktop agent, a browser extension or the Linux EDR sensor on first start. Enrollment code (decision D3): when the server sets ENROLL_CODE, the request must carry it in enroll_code, or register answers 401.
          */
         "register-request.schema": {
             kind: components["schemas"]["sensor_kind"];
@@ -992,6 +1209,8 @@ export interface components {
              * @enum {unknown}
              */
             browser?: "chrome" | "edge";
+            /** @description The deployment's enrollment code (ENROLL_CODE in the server's .env), given to sensors at install time. Required only when the server has one; ignored otherwise. Never logged. */
+            enroll_code?: string;
         };
         /** Format: uuid */
         uuid: string;
@@ -1044,6 +1263,7 @@ export interface components {
          */
         dlp_category: "iban" | "credit_card" | "afm" | "amka" | "api_key" | "email" | "source_code" | "person_name" | "phone";
         domain: string;
+        mcp_server_list: string[];
         effective: {
             policy_version: number;
             mode: components["schemas"]["policy_mode"];
@@ -1060,14 +1280,21 @@ export interface components {
             coach_message: string;
             /** @description OPEN: the sanctioned tool to suggest instead, such as Microsoft Copilot. null for none. */
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
+            /** @description Optional. The MCP servers employees may use: each entry is a server's name in the client's config file, the host of its URL, or its package name ("@modelcontextprotocol/server-filesystem"). Compared in lower case, exact. Missing or null: the company keeps no list, and sensors leave mcp.allowed out. An empty list allows none. */
+            allowed_mcp_servers?: components["schemas"]["mcp_server_list"] | null;
         };
         /**
-         * @description ai_access: someone used an AI tool. dlp_match: sensitive data found. upload: a file was sent. local_ai_exposed: a local model server is reachable from the network. mcp_server: an MCP server found in an AI client's config file (desktop agent). EDR only: agent_detected = a process tree behaves like an autonomous AI agent (fused evidence over a threshold); taint_flow = a process that read a sensitive file reached an AI endpoint; canary_touch = a planted fake secret was opened; local_model = a model file was loaded or the GPU used by an unknown process.
+         * @description ai_access: someone used an AI tool. dlp_match: sensitive data found. upload: a file was sent. local_ai_exposed: a local model server is reachable from the network. mcp_server: an MCP server found in an AI client's config file (desktop agent). EDR only: agent_detected = a process tree behaves like an autonomous AI agent (fused evidence over a threshold); taint_flow = a process that read a sensitive file reached an AI endpoint; canary_touch = a planted fake secret was opened; local_model = a model file was loaded or the GPU used by an unknown process. Server only: sensor_silent = a sensor stopped reporting while its laptop is still online (an extension quiet for 10 min while the same employee's agent heartbeats, or an EDR sensor quiet while its host's agent is up); the server creates it, sensors must never send it (rejected at ingest).
          * @enum {unknown}
          */
-        event_type: "ai_access" | "dlp_match" | "upload" | "local_ai_exposed" | "mcp_server" | "agent_detected" | "taint_flow" | "canary_touch" | "local_model";
+        event_type: "ai_access" | "dlp_match" | "upload" | "local_ai_exposed" | "mcp_server" | "agent_detected" | "taint_flow" | "canary_touch" | "local_model" | "sensor_silent";
         /** @enum {unknown} */
         action_taken: "logged" | "warned" | "redacted" | "blocked";
+        /**
+         * @description Which kind of account the AI tool was used with (architecture doc, "Company accounts"). corporate: the company's tenant or workspace. personal: a private sign-in. anonymous: not signed in. unknown: the sensor couldn't tell. Sensors report the kind only, never the address.
+         * @enum {unknown}
+         */
+        account: "corporate" | "personal" | "anonymous" | "unknown";
         /**
          * @description The event types only the EDR sensor sends. Kept as one list so schemas can say 'if this is an EDR event'.
          * @enum {unknown}
@@ -1124,7 +1351,13 @@ export interface components {
                 transport: "stdio" | "http" | "sse";
                 /** @description stdio: the command's file name ("npx"); empty when the command holds arguments. http/sse: the URL host only. */
                 target: string;
+                /** @description Optional. false: the server is not in the policy's allowed_mcp_servers (scoring +20). true: it is. Left out when the policy has no list. The sensor decides, because the package name it compares is in the arguments, which never leave the laptop. */
+                allowed?: boolean;
+                /** @description Optional. true: the server's config entry holds a secret (a known key format, a secret-named env variable or header with a literal value, or a password in the URL); scoring +20. Only this flag is sent, never the value or its name. */
+                has_secret?: boolean;
             };
+            /** @description Optional. Leave it out (or null) when the sensor doesn't check accounts. Scoring: corporate replaces the tool's risk with 0, personal with max(tool risk, 20), anonymous with 30; unknown or absent keeps the tool's risk. */
+            account?: components["schemas"]["account"] | null;
             /** @description Only for event_type local_ai_exposed. */
             local_ai?: {
                 port: number;
@@ -1224,10 +1457,10 @@ export interface components {
                 critical: number;
             }[];
         };
-        /** @description GET /api/analytics/breakdown?by=ai_tool|department|dlp_category|employee|action_taken. Sorted by count, highest first. */
+        /** @description GET /api/analytics/breakdown?by=ai_tool|department|dlp_category|employee|action_taken|account. Sorted by count, highest first. */
         breakdown: {
             /** @enum {unknown} */
-            by: "ai_tool" | "department" | "dlp_category" | "employee" | "action_taken";
+            by: "ai_tool" | "department" | "dlp_category" | "employee" | "action_taken" | "account";
             from: components["schemas"]["timestamp"];
             to: components["schemas"]["timestamp"];
             items: {
@@ -1255,6 +1488,8 @@ export interface components {
             dlp_categories: components["schemas"]["dlp_category"][] | null;
             coach_message: string | null;
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: no list). */
+            allowed_mcp_servers?: components["schemas"]["mcp_server_list"] | null;
         } & unknown;
         /** @description POST /api/policies — add an override for a department or an employee. The default policy always exists and can't be created or deleted. */
         create_request: {
@@ -1268,8 +1503,10 @@ export interface components {
             dlp_categories?: components["schemas"]["dlp_category"][] | null;
             coach_message?: string | null;
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: no list). */
+            allowed_mcp_servers?: components["schemas"]["mcp_server_list"] | null;
         };
-        /** @description PUT /api/policies/{id} — send every editable field. Send expected_version so two people editing at once don't overwrite each other (409 on mismatch). */
+        /** @description PUT /api/policies/{id} — send every editable field (allowed_mcp_servers may be left out: the server then keeps its current value, so a page that doesn't edit it can't wipe it). Send expected_version so two people editing at once don't overwrite each other (409 on mismatch). */
         update_request: {
             expected_version: number;
             mode: components["schemas"]["policy_mode"] | null;
@@ -1279,14 +1516,18 @@ export interface components {
             dlp_categories: components["schemas"]["dlp_category"][] | null;
             coach_message: string | null;
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: no list). */
+            allowed_mcp_servers?: components["schemas"]["mcp_server_list"] | null;
         };
+        /** @description With dashboard login on (DASHBOARD_LOGIN=on, decision D4), name is the employee's pseudonym (emp- + 4 hex of an HMAC of the id), and email and os_username are null; POST /api/employees/{id}/reveal gives a reviewer the real values. */
         employee: {
             id: components["schemas"]["uuid"];
             name: string;
-            /** Format: email */
-            email: string;
+            /** @description null when pseudonymized. */
+            email: string | null;
             department: string;
-            os_username: string;
+            /** @description null when pseudonymized. */
+            os_username: string | null;
             risk_score: number;
             device_count: number;
             last_event_at: components["schemas"]["timestamp"] | null;
@@ -1325,7 +1566,14 @@ export interface components {
         }[];
         /** @enum {unknown} */
         risk_rating: "low" | "medium" | "high";
-        /** @description One row of the AI tool inventory. GET /api/ai-tools. */
+        /** @enum {unknown} */
+        data_region: "eea" | "us" | "cn" | "other";
+        rating_reason: {
+            /** @enum {unknown} */
+            reason: "trains_on_data" | "trains_on_data_unknown" | "outside_eea" | "region_unknown" | "retention_over_30_days" | "retention_unknown";
+            points: number;
+        };
+        /** @description One row of the AI tool inventory. GET /api/ai-tools. risk_rating is computed by the server from trains_on_data, data_region and retention_days (rating_reasons says why): trains on your data +15, data stored outside the EEA +10, retention over 30 days +5. A null attribute is unknown and counts as the risky answer. 0 points is low, 5-15 medium, 20 or more high. A sanctioned tool still shows its rating, but adds no tool risk to an event's score. Tools seen in events but not in the catalog (shadow AI) are listed too, with in_catalog false: they have no attributes yet, so they rate high, like the 30 tool points their events already score. They can't be PATCHed until someone adds them to the catalog. */
         ai_tool: {
             name: components["schemas"]["ai_tool_name"];
             domains: components["schemas"]["domain"][];
@@ -1334,12 +1582,56 @@ export interface components {
             first_seen: components["schemas"]["timestamp"] | null;
             events_30d: number;
             users_30d: number;
+            /** @description Does the vendor train on what users send (default settings of the plan employees use)? null = unknown. */
+            trains_on_data: boolean | null;
+            /** @description Where the vendor stores prompts. eea counts as inside the EEA; null = unknown. */
+            data_region: components["schemas"]["data_region"] | null;
+            /** @description How long the vendor keeps prompts, in days. null = unknown. */
+            retention_days: number | null;
+            /** @description Why the tool got its rating: one item per attribute that added points. Empty for a low (0-point) tool. */
+            rating_reasons: components["schemas"]["rating_reason"][];
+            /** @description false: a tool a sensor reported that matches no catalog tool by name or domain (shadow AI). domains are the ones seen in its events. */
+            in_catalog: boolean;
         };
-        /** @description PATCH /api/ai-tools/{name}. Changing either field bumps the policy version so sensors re-pull. */
+        /** @description PATCH /api/ai-tools/{name}. Any change bumps the policy version so sensors re-pull. risk_rating is not settable: the server computes it from the three attributes (send null to mark one unknown). */
         ai_tool_update_request: {
-            risk_rating?: components["schemas"]["risk_rating"];
             sanctioned?: boolean;
             domains?: components["schemas"]["domain"][];
+            trains_on_data?: boolean | null;
+            data_region?: components["schemas"]["data_region"] | null;
+            retention_days?: number | null;
+        };
+        /** @description One row of GET /api/mcp-servers: an MCP server configured in an AI client, as the desktop agents report it in mcp_server events, deduplicated by client + name + transport + target. Never arguments, env values, headers or URL paths (the agent doesn't send them). */
+        mcp_server: {
+            client: string;
+            name: string;
+            /** @enum {unknown} */
+            transport: "stdio" | "http" | "sse";
+            /** @description stdio: the command's file name; http/sse: the URL host. Empty when the command holds arguments. */
+            target: string;
+            employee_count: number;
+            device_count: number;
+            first_seen: components["schemas"]["timestamp"];
+            last_seen: components["schemas"]["timestamp"];
+        };
+        /** @description POST /api/login. Users and bcrypt password hashes come from the server's .env (DASHBOARD_USERS). */
+        login_request: {
+            username: string;
+            password: string;
+        };
+        /** @description GET /api/session and POST /api/login. login_required false: the server runs without dashboard login (demo default) and username/role are null. Otherwise the signed-in user. */
+        session: {
+            login_required: boolean;
+            username: string | null;
+            /** @description analyst: sees pseudonyms. reviewer: also may reveal an employee (logged). */
+            role: ("analyst" | "reviewer") | null;
+        };
+        /** @description POST /api/employees/{id}/reveal (reviewers only). Every reveal is written to the server log with who and when. */
+        employee_reveal: {
+            id: components["schemas"]["uuid"];
+            name: string;
+            email: string;
+            os_username: string;
         };
         /** @description GET /api/health, for the Docker healthcheck. */
         health: {

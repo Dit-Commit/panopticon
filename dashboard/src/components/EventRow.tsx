@@ -1,17 +1,18 @@
-import type { StoredEvent } from '../api/schema';
+import type { McpInfo, StoredEvent } from '../api/schema';
 import { employeeLabel, formatBytes, formatDateTime, label, timeAgo } from '../lib/format';
 import { ActionBadge, SeverityBadge } from './Badges';
 
 /** One-line description of what happened, per event type. Never shows raw content. */
-/** The `mcp` object from contract branch contract/mcp-and-pii; typed loosely until `npm run types` picks it up. */
-export type McpInfo = { client: string; name: string; transport: string; target: string };
-export const mcpOf = (e: StoredEvent): McpInfo | undefined => (e as StoredEvent & { mcp?: McpInfo }).mcp;
+/** The `mcp` object of an mcp_server event. */
+export const mcpOf = (e: StoredEvent): McpInfo | undefined => e.mcp ?? undefined;
 
 export function eventSummary(e: StoredEvent): string {
   const tool = e.ai_tool ?? e.domain ?? 'unknown tool';
-  if ((e.event_type as string) === 'mcp_server') {
+  if (e.event_type === 'mcp_server') {
     const m = mcpOf(e);
-    return m ? `MCP server “${m.name}” in ${m.client} (${m.transport}${m.target ? ` → ${m.target}` : ''})` : 'MCP server found';
+    if (!m) return 'MCP server found';
+    const flags = [m.allowed === false && 'not on the allow list', m.has_secret && 'secret in config'].filter(Boolean);
+    return `MCP server “${m.name}” in ${m.client} (${m.transport}${m.target ? ` → ${m.target}` : ''})${flags.length ? `: ${flags.join(', ')}` : ''}`;
   }
   switch (e.event_type) {
     case 'dlp_match': {

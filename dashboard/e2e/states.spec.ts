@@ -21,6 +21,7 @@ const EMPTY: Record<string, RegExp> = {
   '/endpoints': /No sensors enrolled yet/,
   '/analytics': /None so far this week/,
   '/ai-tools': /The catalog is empty/,
+  '/mcp-servers': /No MCP servers reported/,
   '/employees': /No employees yet/,
 };
 
