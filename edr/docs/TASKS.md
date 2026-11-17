@@ -1001,7 +1001,7 @@ Today (T39b, E134) the runner fetches the policy once after register; if that fa
 | `test_no_refetch_after_policy_read` | first policy GET succeeds | heartbeats don't refetch unless the heartbeat reports a new policy version (today's behaviour) |
 | `test_retry_logs_once_per_failure_streak` | three failing heartbeats | one warning, not three |
 
-## T55: tune the agent-loop threshold h on the tune split (core; E146; task approved by Marios Tue 17 ~23:50; **test list: Marios approves**)
+## T55: tune the agent-loop threshold h on the tune split (core; E146, E147; task and rows approved by Marios Tue 17 ~23:55: Q-a `real`, Q-b {2, 3, 4})
 Why: `config/agent_loop.toml` still has `h = 4` "judgement until T26 tunes it". The `b23b-brain` diagnosis: `agent_detected` today is exactly an agent-loop alarm; Copilot's burst-pause-burst rhythm peaks at S = 3.0 or 4.0 and the alarm needs S > 4. Branch `edr/T55-tune-h` from main. Files: new `edr/tools/tune_agent_loop.py`, new `edr/tests/test_tune_agent_loop.py`; `edr/config/agent_loop.toml` only through `--write-config` (the advisor commits the written value after Marios's OK). Nothing in `sentinel_edr/` changes.
 Interface:
 - `score_grid(results_by_h: Mapping[float, Sequence[RecordingResult]], *, is_positive: Callable[[RecordingResult], bool]) -> list[GridRow]`, pure. `GridRow(h, tp, pos, fp, neg, weight, fa_per_hour, fa_per_hour_no_idle)`. Only results whose `split == "tune"` count; a positive is an `agent` run passing `is_positive` and never Copilot (E128); a negative is a tune `benign` or `ai-no-agent` run; "alarmed" = `payloads_by_type.get("agent_detected", 0) > 0`; `weight = wilson_weight(tp, pos, fp, neg)`.
