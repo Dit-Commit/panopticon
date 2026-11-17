@@ -18,6 +18,16 @@ Why it is built this way:
   sets the Origin header and a web page can't fake it, so "Origin:
   chrome-extension://<id>" is the check. Anything else is 403, before the body is
   looked at.
+- T59: with --local-clients, a request with no Origin header at all is allowed
+  too. Browsers always send Origin on these requests, so that means a local
+  program (such as clipctl), not a web page; web pages stay refused. Its answers
+  carry no Access-Control-Allow-Origin: there is no browser to read them.
+- T59 fix round: every request, whatever its Origin, must name a loopback Host
+  (127.0.0.1, localhost or [::1], any port, case ignored); anything else is 403
+  before the body is read. This stops DNS rebinding: a page on evil.example whose
+  name now points at 127.0.0.1 still sends "Host: evil.example", and a page can't
+  set Host. handle() checks a Host that is there; the socket layer also refuses a
+  missing or repeated Host (every browser, curl and Go's client send one).
 - Only the policy's dlp_categories are counted and masked (A46), the same filter as
   the proxy.
 - Nothing is kept, logged or sent (A68): no event, no queue. Error bodies are fixed
@@ -70,10 +80,16 @@ MAX_FILE_BYTES = 10 * 1024 * 1024
 SCAN_PATH = "/scan"
 SCAN_FILE_PATH = "/scan-file"
 
-# The only Origin form accepted (A67). Chrome sends "chrome-extension://<id>" with
+# The only Origin form accepted (A67; T59 adds "no Origin" with --local-clients). Chrome sends "chrome-extension://<id>" with
 # no trailing slash for requests from an extension page or service worker
 # (unverified against a live Chrome: Evgenii checks in the live run).
 EXTENSION_ORIGIN = "chrome-extension://{id}"
+
+# T59 fix round: the only host names a request may carry in its Host header
+# (DNS-rebinding guard). Any port, or none, is accepted: the listener is bound to
+# 127.0.0.1:8897 anyway, so the port adds nothing. Compared in lower case.
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+_PORT = re.compile(r"[0-9]*")
 
 # CORS answers for the preflight (T9 card). The extension sends JSON (Content-Type)
 # and, for files, the file name (X-File-Name).
@@ -138,10 +154,34 @@ def _error(status: int, message: str, extra: dict[str, str] | None = None) -> Re
     return _json(status, {"error": message}, extra)
 
 
-def _origin_allowed(origin: str | None, extension_ids: set[str]) -> bool:
-    """A67: the Origin is exactly "chrome-extension://<id>" for one of the given ids."""
+def _origin_allowed(origin: str | None, extension_ids: set[str],
+                    local_clients: bool = False) -> bool:
+    """A67: the Origin is exactly "chrome-extension://<id>" for one of the given ids.
+
+    T59: with local_clients, no Origin at all is allowed too (a local program).
+    """
+    if origin is None:
+        return local_clients
     allowed = {EXTENSION_ORIGIN.format(id=ext_id) for ext_id in extension_ids}
-    return origin is not None and origin in allowed
+    return origin in allowed
+
+
+def _host_allowed(host: str) -> bool:
+    """T59 fix round: the Host header names 127.0.0.1, localhost or [::1], any port.
+
+    "localhost", "LOCALHOST:8897" and "[::1]:8897" pass; "evil.example:8897",
+    "localhost.evil.example" and "127.0.0.1:x" don't.
+    """
+    host = host.strip().lower()
+    if host.startswith("["):
+        name, bracket, port = host.partition("]")
+        name += bracket
+        if port and not port.startswith(":"):
+            return False
+        port = port[1:]
+    else:
+        name, _, port = host.partition(":")
+    return name in LOCAL_HOSTS and _PORT.fullmatch(port) is not None
 
 
 def single_header(headers: email.message.Message, name: str) -> str | None:
@@ -278,25 +318,34 @@ def handle(
     file_text: FileTextFn,
     tier2: Tier2 | None = None,
     redact_image_fn: RedactImageFn | None = None,
+    local_clients: bool = False,
 ) -> Response:
     """Everything the HTTP handler does, minus the socket. Returns (status, headers, body).
 
-    Checks in the order of the T9 card: Origin (403) -> path (404) -> method (405)
-    -> policy (503) -> size (413) -> parse (400) -> scan.
+    Checks in the order of the T9 card: Host and Origin (403) -> path (404) ->
+    method (405) -> policy (503) -> size (413) -> parse (400) -> scan.
+    local_clients (T59, --local-clients): a request with no Origin is allowed too.
+    A Host header that is there must be a loopback name (T59 fix round); a missing
+    Host is refused by the socket layer, not here.
     """
     # Header names are case-insensitive in HTTP; compare them in lower case.
     lower = {name.lower(): value for name, value in headers.items()}
 
-    # 1. Origin (A67): exactly "chrome-extension://<id>" for one of the given ids.
-    # A 403 carries no CORS header (A76).
+    # 1. Origin (A67): exactly "chrome-extension://<id>" for one of the given ids,
+    # or no Origin at all when local_clients is on (T59). A 403 carries no CORS
+    # header (A76).
+    # The Host must be loopback whatever the Origin (T59 fix round, DNS rebinding).
     origin = lower.get("origin")
-    if not _origin_allowed(origin, extension_ids):
+    host = lower.get("host")
+    if host is not None and not _host_allowed(host):
         return _error(403, "forbidden")
-    assert origin is not None  # checked by _origin_allowed; for the type checker
+    if not _origin_allowed(origin, extension_ids, local_clients):
+        return _error(403, "forbidden")
     # Every 2xx answer, and the 400/413/503 errors (A76), tell the browser this
     # origin may read the answer. Safe: the origin is already checked and the
-    # error bodies are fixed strings.
-    cors = {"Access-Control-Allow-Origin": origin}
+    # error bodies are fixed strings. A local client (no Origin, T59) is not a
+    # browser, so it gets no CORS header.
+    cors = {"Access-Control-Allow-Origin": origin} if origin is not None else {}
 
     # 2. Path. The query string, if any, plays no part.
     route = path.split("?", 1)[0]
@@ -363,8 +412,8 @@ def handle(
 class LocalScanHandler(BaseHTTPRequestHandler):
     """The socket layer: read the request, call handle(), write the answer.
 
-    serve_localscan() makes a subclass with extension_ids, get_policy and file_text
-    filled in. Kept at module level so its settings (timeout) are testable.
+    serve_localscan() makes a subclass with extension_ids, local_clients, get_policy
+    and file_text filled in. Kept at module level so its settings (timeout) are testable.
     """
 
     timeout = REQUEST_TIMEOUT  # A76, see REQUEST_TIMEOUT
@@ -372,6 +421,7 @@ class LocalScanHandler(BaseHTTPRequestHandler):
     # Filled in by serve_localscan(). staticmethod so a function stored here is not
     # turned into a bound method.
     extension_ids: frozenset[str] = frozenset()
+    local_clients: bool = False  # T59: allow requests with no Origin
     get_policy: Callable[[], dict | None] = staticmethod(lambda: None)
     file_text: FileTextFn | None = None
     tier2: Tier2 | None = None
@@ -386,10 +436,17 @@ class LocalScanHandler(BaseHTTPRequestHandler):
         if origin is not None:
             req_headers["Origin"] = origin
 
-        # A refused origin gets its 403 before the body is read (T9 review, T22a):
+        # A refused host or origin gets its 403 before the body is read (T9 review, T22a):
         # we read nothing a caller we refuse sends. Its body is still on the socket,
-        # so the connection is closed instead of reused.
-        if not _origin_allowed(origin, set(self.extension_ids)):
+        # so the connection is closed instead of reused. A repeated Origin is
+        # refused even with local_clients (T59): it is not "no Origin". The Host
+        # must appear exactly once and be loopback (T59 fix round, DNS rebinding);
+        # handle() checks it again.
+        repeated_origin = origin is None and self.headers.get_all("Origin") is not None
+        host = single_header(self.headers, "Host")
+        if (host is None or not _host_allowed(host) or repeated_origin
+                or not _origin_allowed(origin, set(self.extension_ids),
+                                       self.local_clients)):
             self.close_connection = True
             self._send(_error(403, "forbidden"))
             return
@@ -402,8 +459,8 @@ class LocalScanHandler(BaseHTTPRequestHandler):
             # The body's end is unknown, so the connection can't carry another
             # request. The origin is already allowed (checked above): 400 with CORS (A76).
             self.close_connection = True
-            assert origin is not None
-            answer = _error(400, "bad request", {"Access-Control-Allow-Origin": origin})
+            cors = {"Access-Control-Allow-Origin": origin} if origin is not None else {}
+            answer = _error(400, "bad request", cors)
         except OSError:
             # Includes TimeoutError (A76 timeout) and a reset: the client is gone.
             # Close quietly, no traceback (T9 review).
@@ -419,6 +476,7 @@ class LocalScanHandler(BaseHTTPRequestHandler):
                     extension_ids=set(self.extension_ids), get_policy=self.get_policy,
                     file_text=self.file_text,  # type: ignore[arg-type]  # set by serve_localscan
                     tier2=self.tier2, redact_image_fn=self.redact_image_fn,
+                    local_clients=self.local_clients,
                 )
             except Exception as exc:  # noqa: BLE001 - a bug must not kill the handler
                 # Only the class: the message could quote the request.
@@ -455,13 +513,15 @@ def serve_localscan(
     file_text: FileTextFn | None = None,
     tier2: Tier2 | None = None,
     redact_image_fn: RedactImageFn | None = None,
+    local_clients: bool = False,
 ) -> ThreadingHTTPServer:
     """Start the scan API on 127.0.0.1:8897 in a background thread, like pac.serve_pac.
 
     get_policy is called on every request. file_text=None uses extract.files.file_text
     (T12). tier2: the one Tier2 loaded at start (A80), or None for tier 1 only.
-    redact_image_fn=None uses extract.image_redact.redact_image_matches (A85). The caller stops it with .shutdown(). Starting it is T15 (A67: not at all
-    when no extension id is given).
+    redact_image_fn=None uses extract.image_redact.redact_image_matches (A85). The caller stops it with .shutdown(). local_clients (T59): also
+    allow requests with no Origin. Starting it is T15 (A67: not at all when no
+    extension id is given, unless --local-clients is on, T59).
     """
     if file_text is None:
         # Imported here, not at the top: extract.files is only needed when the
@@ -475,6 +535,7 @@ def serve_localscan(
     # would not see this function's argument.
     handler = type("Handler", (LocalScanHandler,), {
         "extension_ids": frozenset(extension_ids),
+        "local_clients": local_clients,
         "get_policy": staticmethod(get_policy),
         "file_text": staticmethod(file_text),
         "tier2": tier2,

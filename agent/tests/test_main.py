@@ -1745,3 +1745,48 @@ def test_servers_closed_on_exit(
     assert pac_server.calls == ["shutdown", "server_close"]
     assert localscan_server.calls == ["shutdown", "server_close"]
 
+
+# --- T59 fix round ---
+
+
+def test_main_local_clients_without_extension_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T59 fix round: --local-clients without --extension-id starts serve_localscan with empty extension_ids and local_clients=True.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    localscan_server = _FakePacServer()
+    calls: list[dict] = []
+
+    def fake_serve_localscan(*, extension_ids: set[str], get_policy, **kwargs):
+        calls.append({"extension_ids": extension_ids, "get_policy": get_policy, **kwargs})
+        return localscan_server
+
+    monkeypatch.setattr(main_mod, "serve_localscan", fake_serve_localscan)
+
+    rc = main(
+        [
+            "--local-clients",
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+        ],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=lambda _agent: None,
+    )
+
+    assert rc == 0
+    assert len(calls) == 1
+    assert calls[0]["extension_ids"] == set()
+    assert calls[0]["local_clients"] is True
+    assert localscan_server.shutdown_called is True
+
+
