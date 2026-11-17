@@ -106,6 +106,9 @@ services:
       # addon at import) at /contract/... from /src; the image is built from ./agent only, so
       # mount it read-only. z: SELinux label for podman on Fedora (Docker accepts it too).
       - ./contract/examples:/contract/examples:ro,z
+      # Demo Cursor MCP config (T42): agent-headless runs as root, so Path.home() is /root
+      # and mcp_scan.config_paths() reads /root/.cursor/mcp.json.
+      - ./demo/mcp-configs/cursor-mcp.json:/root/.cursor/mcp.json:ro,z
     depends_on:
       - server
       - mock-ai
