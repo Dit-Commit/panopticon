@@ -289,6 +289,7 @@ def test_uninstall_removes_the_ca_by_hash(tmp_path: Path) -> None:
         "delete-certificate",
         "-Z",
         sha1,
+        "-t",
         str(home / "Library/Keychains/login.keychain-db"),
     ] in uninstall_runner.calls
     assert not (data_dir / OSCONF_STATE).exists()
