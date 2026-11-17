@@ -865,3 +865,55 @@ Files: `edr/compose.yaml`, `edr/README.md`, `tests/test_compose.py`. README: `do
 |---|---|---|
 | `test_edr_passes_enroll_code` | compose | `edr`'s environment has `SENTINEL_ENROLL_CODE` from `${ENROLL_CODE:-}` |
 | `test_tracee_policy_mount_selinux_label` | compose, ebpf profile | tracee's policy bind mount ends in `:z` (or `:ro,z`) |
+
+## T26 fix round 3: split per class, Claude per model (core: evaluation method; **rows need Marios's approval**; E135, E136; Opus final review findings 1-3)
+Branch `edr/T26-on-main` (e729751). Finding 1 (3 Copilot probes counted) is fixed in the data by the advisor: `split: probe` added to `copilot-fix-test-s3101`, `copilot-summarise-export-s3701`, `copilot-setup-env-s3801` (Tue 17 ~16:40). Files: `edr/tools/evaluate.py`, `edr/tests/test_evaluate.py`. Test writer and implementer are different agents (Sonnet); review by Opus.
+**Split rule (E135), implementation detail (advisor, E76):** inside each class, sort the families by their existing hash and give the first `round(0.6 n)` to fit, the next `round(0.2 n)` to tune, the rest to report; if that leaves report empty and n ≥ 3, the last fit family moves to report. So a class with n ≥ 3 families always has at least one family in report. The agent rules (E118, E128, E132, E46 probe, unlabelled) are applied before it and are unchanged.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_split_stratified_per_class` | metas: 10 benign families, 5 ai-no-agent families (no `split`) | benign 6/2/2 families, ai-no-agent 3/1/1 (fit/tune/report) |
+| `test_split_small_class_gets_report` | a class with 3 families | 1 fit, 1 tune, 1 report (plain rounding would give 2/1/0) |
+| `test_split_deterministic` | the same metas in two different orders | identical split for every recording |
+| `test_agent_rules_unchanged_by_stratification` | agent-sim, Copilot, Claude Haiku (odd/even seed), Sonnet, probe and unlabelled metas | the same splits as fix round 2 (tune/report/test/excluded/unlabelled; never fit) |
+| `test_claude_lines_per_model` (E136) | report split: 2 Haiku runs (1 detected), 1 Sonnet run (detected) | lines `claude-haiku 1/2`, `claude-sonnet 1/1`, `claude 2/3`, each with a 95% Wilson interval |
+| `test_report_lists_families_per_split` | any fixture | the report prints, per split, its classes with family names and run counts (judges can check what the headline is measured on) |
+
+After it lands (advisor): full suite; rerun the evaluation into `.advisor/reviews/eval-wed18/` including soak-2 and hardneg-tue2 once labelled; numbers to Marios before any slide. T38 tunes τ only after this lands (E122 uses the tune split).
+
+## T47b: inotify hits go to the agent tree (core: taint inputs; **rows need Marios's approval**; E137, E101, E106, E131)
+Branch `edr/T47b-agent-root` from main **after T39b lands** (both touch `pipeline.py` and `__main__.py`); the test writer may start on main now. Prototype and numbers: `../panopticon-T47/scratch/T47-C-report.md`.
+Files: `sentinel_edr/procsource.py`, `sentinel_edr/pipeline.py`, `sentinel_edr/__main__.py` (wiring only), `tests/test_procsource.py`, `tests/test_pipeline.py`, `eval/edr/scenarios/agent/agent-sim/plans/taint-canary.toml` (new), `edr/demo/agent-sim/loop.sh` (plan list), the agent-sim plan test file. README text goes to T51.
+**Interfaces (advisor, E76):**
+- `proc_source(..., attribute_to: Callable[[], ProcKey | None] | None = None)`: on an inotify hit, if `attribute_to()` returns a key that is in the current scan, the `FileOpen` is made for that process; otherwise for the container root as today (`_pick_container_root`).
+- `Pipeline.live_agent_root() -> ProcKey | None`: the one live enrolled root, or `None` when there are zero or several.
+- `Pipeline(..., attribution: Literal["process", "container"] = "process")`: `__main__` passes `"container"` for `--source proc`. With `"container"`, the canary and taint `detail` say so (below). `"process"` (Tracee, replay) keeps today's text.
+- `__main__` binds `attribute_to` late (the source is built before the pipeline): a holder the build-pipeline closure fills.
+- Sensitive files: `resolve_sensitive_paths(rules) -> list[Path]` walks the same homes as `resolve_canary_paths`, skips directories starting with `.`, stops after `MAX_WALK_ENTRIES = 20_000` entries (warns once; unverified guess, the demo home has < 100); the watch re-resolves every `RESOLVE_EVERY_S = 30` s (unverified: `loop.sh` copies `customers.csv` after the canary plant, so it can appear after `edr` starts) and adds new paths. Never reports a path: only `FileOpen` events, the label comes from the taint rules as today.
+
+**Wording (E137 b, ≤ 120 chars, E59):** taint `customer export → agent tree python3:agent_sim (container-level) → mock-ai`; canary `canary <label> opened in agent tree <identity> (container-level)`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_hit_attributed_to_single_agent_root` | fake `/proc`: PID 1 `bash`, child `python3`; inotify stub reports one canary open; `attribute_to` returns the child's key | the `FileOpen` is on the child's key, not PID 1 |
+| `test_hit_falls_back_to_pid1_without_agent` | same, `attribute_to` returns `None` | `FileOpen` on PID 1 (today's behaviour) |
+| `test_hit_falls_back_when_agent_gone` | `attribute_to` returns a key not in the current scan | `FileOpen` on PID 1 |
+| `test_live_agent_root_exactly_one` | pipeline with 0, 1 and 2 live enrolled roots | `None`, that root, `None` |
+| `test_container_taint_detail` | `attribution="container"`; enrolled `python3:agent_sim` opens `customers.csv`, then connects to an AI domain | one `taint_flow`; detail as worded above; validates against the contract; no path in the payload |
+| `test_container_canary_detail` | `attribution="container"`; canary open on the enrolled root | `canary_touch` detail as worded above; with `"process"` the text is today's `opened by <identity>` |
+| `test_attributed_canary_reaches_responder` | `attribution="container"`, responder spy, `freeze_enabled=lambda: True` | the responder is called with the enrolled root's key (E106 trigger) |
+| `test_sensitive_paths_from_globs` | tmp home: `work/sample/customers.csv`, `work/sample/.git/x/customers.csv`, `notes.txt` | only the first path |
+| `test_sensitive_walk_bounded` | a tree with more than `MAX_WALK_ENTRIES` entries | stops, warns once, returns what it found |
+| `test_watch_adds_file_created_later` | watch started with no `customers.csv`; file created; clock moved 30 s; file opened | the open is reported |
+| `test_taint_canary_plan_valid` | `plans/taint-canary.toml` | passes agent-sim's plan validation; reads the export at a turn and runs a command that opens a canary from `canaries.toml`; `loop.sh` runs it |
+
+After it lands (advisor): `docker compose up --build` on `compose-test`, one loop pass; expect `taint_flow` (agent tree `python3:agent_sim`), `canary_touch` on the agent, and `agent_detected` from the `taint-canary` plan; CPU like today.
+
+## T49 fix round (core; **rows need Marios's approval**; E138; review `t49-rev` findings 2a-2c). Deadline Wed 18 12:00
+Branch `edr/T49-behav-enroll` (f1f530e). Files: `edr/tools/behav_enroll.py`, `edr/tests/test_behav_enroll.py`. Not in this round: IP-literal candidates (2d) and the Haiku name match (2e): stated as limits in the report. Benign runs: use only E135's tune split for the grid and the report split for the printed false-alarm line (after T26 fix round 3 lands; until then the tool prints "benign split not final").
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_pass2_has_no_vendor_signals` | a fixture whose tree opens `~/.copilot/config.json`, with parameters that give 0 candidates | `enrolled=False` (no `ai_config`/`env_key` vendor rules in pass 2) |
+| `test_replay_payloads_validate` | a fixture that makes a `taint_flow` in pass 2 | payloads are produced (not dropped) and validate against the contract |
+| `test_host_hours_from_meta` | meta `started_at`/`ended_at` 1 h apart, events spanning 10 min | `duration_s == 3600` |
