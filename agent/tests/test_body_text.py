@@ -95,7 +95,7 @@ def test_too_deep_json_is_scanned_raw():
 
 
 def test_plain_and_multipart_unchanged():
-    # text/plain, multipart/form-data, and empty content-type return the body unchanged
+    # text/plain, empty content-type, and multipart/form-data when no part parses return the body unchanged
     raw = '{"not": "walked"} and card 4111 1111 1111 1111'
     for content_type in ("text/plain", "multipart/form-data; boundary=x", ""):
         assert body_text(content_type, raw) == raw

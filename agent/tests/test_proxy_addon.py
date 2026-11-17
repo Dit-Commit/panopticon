@@ -3343,3 +3343,146 @@ def test_upload_event_validates(tmp_path: Path):
             assert list(EVENT_VALIDATOR.iter_errors(ev)) == []
         upload_events = [ev for ev in events if ev["event_type"] == "upload"]
         assert len(upload_events) >= min_uploads
+
+
+# --- T46 fix round ---
+
+
+def test_nested_multipart_mixed_scanned(tmp_path: Path):
+    # T46 fix round: a nested multipart/mixed part holding a .txt file with a card is scanned and blocked (403).
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+
+    outer = "----panopticonOuter"
+    inner = "----panopticonInner"
+    inner_body = (
+        f"--{inner}\r\n"
+        'Content-Disposition: attachment; filename="nested.txt"\r\n'
+        "Content-Type: text/plain\r\n"
+        "\r\n"
+        f"my card is {CARD_RAW}\r\n"
+        f"--{inner}--\r\n"
+    ).encode("utf-8")
+    body = _multipart_body(outer, [("files", None, f"multipart/mixed; boundary={inner}", inner_body)])
+    flow = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={outer}",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    events = drain_events(outbox, clock)
+    upload_events = [ev for ev in events if ev["event_type"] == "upload"]
+    assert len(upload_events) == 1
+    ev = upload_events[0]
+    assert ev["action_taken"] == "blocked"
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert ev["upload"]["file_name"] == "nested.txt"
+    assert CARD_RAW not in json.dumps(ev)
+    assert CARD_DIGITS not in json.dumps(ev)
+
+
+def test_multipart_part_cap_fails_scan(tmp_path: Path):
+    # T46 fix round: a multipart body with more parts than MAX_MULTIPART_PARTS fails scan; fail_mode decides.
+    from panopticon_agent.extract.body import MAX_MULTIPART_PARTS
+
+    boundary = "b"
+    parts: list[tuple[str, str | None, str | None, bytes]] = [
+        ("p", None, None, b"x") for _ in range(MAX_MULTIPART_PARTS + 1)
+    ]
+    body = _multipart_body(boundary, parts)
+
+    # fail_mode="closed" -> 403 + ai_access blocked
+    clock_closed = Clock()
+    outbox_closed = EventQueue(tmp_path / "closed.db", now=clock_closed)
+    addon_closed = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="warn", fail_mode="closed")),
+        outbox=outbox_closed,
+        now=clock_closed,
+    )
+    flow_closed = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon_closed, flow_closed)
+
+    assert flow_closed.response is not None
+    assert flow_closed.response.status_code == 403
+    events_closed = drain_events(outbox_closed, clock_closed)
+    assert len(events_closed) == 1
+    assert events_closed[0]["event_type"] == "ai_access"
+    assert events_closed[0]["action_taken"] == "blocked"
+
+    # fail_mode="open" -> passes + ai_access logged
+    clock_open = Clock()
+    outbox_open = EventQueue(tmp_path / "open.db", now=clock_open)
+    addon_open = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="warn", fail_mode="open")),
+        outbox=outbox_open,
+        now=clock_open,
+    )
+    flow_open = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    run_request(addon_open, flow_open)
+
+    assert flow_open.response is None
+    events_open = drain_events(outbox_open, clock_open)
+    assert len(events_open) == 1
+    assert events_open[0]["event_type"] == "ai_access"
+    assert events_open[0]["action_taken"] == "logged"
+
+
+def test_many_tiny_parts_fast(tmp_path: Path, monkeypatch):
+    # T46 fix round: a 10 MB multipart just under MAX_MULTIPART_PARTS is parsed once and stays within the T38 2 s budget (* slowdown).
+    from panopticon_agent.extract.body import MAX_MULTIPART_PARTS
+
+    boundary = "----panopticonFast"
+    n = max(1, MAX_MULTIPART_PARTS - 1)
+    overhead_per_part = 120
+    target_payload = max(n, 9_500_000 - n * overhead_per_part)
+    per_part = max(1, target_payload // n)
+    parts: list[tuple[str, str | None, str | None, bytes]] = [
+        ("f", None, None, b"a" * per_part) for _ in range(n - 1)
+    ]
+    parts.append(("file", "p.txt", "text/plain", b"a" * per_part))
+    body = _multipart_body(boundary, parts)
+    assert len(body) < MAX_SCAN_BYTES
+
+    parse_calls = 0
+    orig_parsebytes = BytesParser.parsebytes
+
+    def counting_parsebytes(self, text, headersonly=False):
+        nonlocal parse_calls
+        parse_calls += 1
+        return orig_parsebytes(self, text, headersonly=headersonly)
+
+    monkeypatch.setattr(BytesParser, "parsebytes", counting_parsebytes)
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block", fail_mode="closed")),
+        outbox=outbox,
+        now=clock,
+    )
+    flow = request_flow(
+        "chatgpt.com",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    started = time.perf_counter()
+    run_request(addon, flow)
+    elapsed = time.perf_counter() - started
+
+    assert flow.response is None
+    assert parse_calls == 1
+    slowdown = float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
+    assert elapsed < 2.0 * slowdown
+
