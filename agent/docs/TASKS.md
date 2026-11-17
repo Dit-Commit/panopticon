@@ -2657,7 +2657,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 | # | Question | Proposal |
 |---|---|---|
-| 1 | Variables | `install` sets `HTTPS_PROXY=http://127.0.0.1:8899`, `NO_PROXY` with everything except the AI domains is not possible, so `HTTPS_PROXY` only for AI traffic is not possible either: the proxy passes non-AI hosts through untouched (`allow_hosts`, A116), so everything goes to the proxy and only AI hosts are decrypted. Plus `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE` → the combined bundle. macOS: `launchctl setenv` + a line in `~/.zprofile`; Linux: `~/.config/environment.d/panopticon.conf` + `~/.profile`. `uninstall` removes exactly what was added. |
+| 1 | Variables | `install` sets `HTTPS_PROXY` and `HTTP_PROXY` to `http://127.0.0.1:8899`. Every tool that reads them then sends all its traffic to the proxy; only AI hosts are decrypted (`allow_hosts`, A116), the rest passes through untouched. Plus `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE` → the combined bundle. macOS: `launchctl setenv` + a marked block in `~/.zprofile`; Linux: `~/.config/environment.d/panopticon.conf` + a marked block in `~/.profile`. `uninstall` removes exactly what was added. Risk: when the agent isn't running, those tools can't connect at all (unlike the PAC file, which Chrome skips); so T52 (run as a service) should land with it. |
 | 2 | Combined bundle | The OS roots (certifi from mitmproxy's dependencies, or the system file) plus our CA, written to the data folder. |
 
 | Test | Given | Expected |
