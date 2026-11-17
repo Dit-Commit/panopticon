@@ -2543,12 +2543,12 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 | # | Question | Proposal |
 |---|---|---|
-| 1 | What runs | On every push and PR touching `agent/` or `contract/`: Python 3.11 and 3.14, `pip install -e 'agent[test]'`, `pytest agent/tests`, `python contract/validate.py`. No tier 2 extra (Presidio tests skip). |
+| 1 | What runs | On every push and PR touching `agent/` or `contract/`: Python 3.12 and 3.14, `pip install -e 'agent[test]'`, `pytest agent/tests`, `python contract/validate.py`. No tier 2 extra (Presidio tests skip). |
 | 2 | B74 flaky timing | Timing budgets read a factor from `PANOPTICON_TEST_SLOWDOWN` (default 1; CI sets 3), so slow runners don't flake and local runs keep the real budget. |
 
 | Test | Given | Expected |
 |---|---|---|
-| `test_workflow_runs_pytest_and_contract` | the workflow YAML | jobs run `pytest agent/tests` and `contract/validate.py` on 3.11 and 3.14 |
+| `test_workflow_runs_pytest_and_contract` | the workflow YAML | jobs run `pytest agent/tests` and `contract/validate.py` on 3.12 and 3.14 |
 | `test_timing_budget_uses_slowdown` | `PANOPTICON_TEST_SLOWDOWN=3` | the T38 budgets become 6 s / 750 ms |
 
 ---
