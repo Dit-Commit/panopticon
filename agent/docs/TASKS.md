@@ -2196,7 +2196,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 |---|---|---|
 | 1 | Which words to add | ΑΦΜ: Latin dotted `a.f.m.` (dots optional, as for the Greek), `tax-id` and `tax id` with a hyphen or a space. ΑΜΚΑ: Latin dotted `a.m.k.a.`, `κοινωνικη ασφαλιση` (the nominative and accusative, besides today's genitive), `ssn`. A word stays whole-word; a digit right after a word now also ends it as today (`ΑΦΜ123456783` keeps working). |
 | 2 | Combining accents | `_fold` drops combining marks (Unicode category Mn) and keeps one-to-one positions by mapping each mark to a character that is not a letter, so `α\u0301φμ` reads as a word. |
-| 3 | `drop_overlaps` | Same result as today, linear after the sort: walk the matches longest-first only within each start position… simpler: sort by start, then longer first; keep the furthest end seen so far among kept matches; a match ending at or before that end and starting after the kept match's start is inside. The test is that the result is the same as today's on the existing tests and on random inputs, and that 100,000 matches take under a second. |
+| 3 | `drop_overlaps` | Same result as today, in O(n log n): sort by start, then longer first, and remember the largest end among the matches kept so far; a match whose end is at or before that end lies wholly inside a kept match and is dropped (`api_key` always kept, A27). Checked against today's version on random inputs, and 100,000 matches must take under a second. |
 
 **Test list (approve before writing):**
 
