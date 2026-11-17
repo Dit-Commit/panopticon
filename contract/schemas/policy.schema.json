@@ -32,6 +32,33 @@
         "allowed_mcp_servers": {
           "description": "Optional. The MCP servers employees may use: each entry is a server's name in the client's config file, the host of its URL, or its package name (\"@modelcontextprotocol/server-filesystem\"). Compared in lower case, exact. Missing or null: the company keeps no list, and sensors leave mcp.allowed out. An empty list allows none.",
           "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }]
+        },
+        "keywords": {
+          "description": "Optional. Codenames (project names, big clients) matched as whole words, case and Greek accents ignored; a hit is dlp_category codename. Missing or null: none.",
+          "oneOf": [{ "$ref": "#/$defs/keyword_list" }, { "type": "null" }]
+        },
+        "tenants": {
+          "description": "Optional. Per AI tool, the tenant-restriction header the sensor sets on its requests (architecture doc, \"Company accounts\"), replacing any the client sent. Missing or null: none, and sensors report account only when they can tell otherwise.",
+          "oneOf": [{ "$ref": "#/$defs/tenant_map" }, { "type": "null" }]
+        },
+        "fingerprints_version": {
+          "description": "Optional. Version of the document fingerprints for this policy; when it differs from the sensor's, it calls GET /api/agents/{agent_id}/fingerprints. Missing or null: no fingerprints.",
+          "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }]
+        }
+      }
+    },
+    "keyword_list": {
+      "type": "array", "uniqueItems": true, "maxItems": 200,
+      "items": { "type": "string", "minLength": 2, "maxLength": 64 }
+    },
+    "tenant_map": {
+      "description": "Keys are AI tool names (ai_tool_name).",
+      "type": "object", "maxProperties": 50,
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["header", "value"],
+        "properties": {
+          "header": { "description": "e.g. anthropic-allowed-org-ids, X-GoogApps-Allowed-Domains, Restrict-Access-To-Tenants", "type": "string", "pattern": "^[A-Za-z0-9-]{1,64}$" },
+          "value": { "type": "string", "minLength": 1, "maxLength": 512 }
         }
       }
     },
@@ -61,7 +88,9 @@
         "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
         "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
         "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] },
-        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] }
+        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] },
+        "keywords": { "description": "Optional; null or missing = inherit (for the default policy: none).", "oneOf": [{ "$ref": "#/$defs/keyword_list" }, { "type": "null" }] },
+        "tenants": { "description": "Optional; null or missing = inherit (for the default policy: none).", "oneOf": [{ "$ref": "#/$defs/tenant_map" }, { "type": "null" }] }
       },
       "allOf": [
         {
@@ -95,7 +124,9 @@
         "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
         "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
         "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] },
-        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] }
+        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] },
+        "keywords": { "description": "Optional; null or missing = inherit (for the default policy: none).", "oneOf": [{ "$ref": "#/$defs/keyword_list" }, { "type": "null" }] },
+        "tenants": { "description": "Optional; null or missing = inherit (for the default policy: none).", "oneOf": [{ "$ref": "#/$defs/tenant_map" }, { "type": "null" }] }
       }
     },
     "update_request": {
@@ -112,7 +143,9 @@
         "dlp_categories": { "oneOf": [{ "type": "array", "items": { "$ref": "common.schema.json#/$defs/dlp_category" } }, { "type": "null" }] },
         "coach_message": { "oneOf": [{ "type": "string", "maxLength": 280 }, { "type": "null" }] },
         "approved_alternative": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ai_tool_name" }, { "type": "null" }] },
-        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] }
+        "allowed_mcp_servers": { "description": "Optional; null or missing = inherit (for the default policy: no list).", "oneOf": [{ "$ref": "#/$defs/mcp_server_list" }, { "type": "null" }] },
+        "keywords": { "description": "Optional; null or missing = inherit (for the default policy: none).", "oneOf": [{ "$ref": "#/$defs/keyword_list" }, { "type": "null" }] },
+        "tenants": { "description": "Optional; null or missing = inherit (for the default policy: none).", "oneOf": [{ "$ref": "#/$defs/tenant_map" }, { "type": "null" }] }
       }
     }
   }
