@@ -776,3 +776,17 @@ Acceptance (advisor, VM clone `compose-test`): `.advisor/tools/accept-main.sh` o
 | Test | Given | Expected |
 |---|---|---|
 | `test_read_file_head_fifo_returns_none` | `os.mkfifo(tmp/x.gguf)`, no writer; `read_file_head` run in a daemon thread | returns `None` within 2 s (the test fails, not hangs, if it blocks) |
+
+## T26 fix round 2 (core; **rows DRAFT, need Marios's approval**; review `t26-rev3` of b14fa87, findings A and B; E46, E118, E120, E121, E128)
+Branch `edr/T26-on-main` (rebase on main first: E128 and the Copilot recordings landed after it). Files: `edr/tools/evaluate.py` (or wherever `assign_split`, `detection_rates`, `delay_stats`, `build_report`, `format_report` live), its tests. Test writer and implementer are different agents; the implementer never edits the tests.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_unlabelled_meta_excluded` (A) | metas with no `class`, and with the template text `FILL IN: benign or attack` | split `unlabelled`; in no false-alarm or detection count; the report prints `Unlabelled (excluded): <names>`; one warning per recording |
+| `test_detection_headline_report_only` (B) | one tune agent run that is detected, one report agent run that is not | headline detection `0/1` (report split); a separate line `1/1`, labelled "tune split (not a headline)" |
+| `test_delay_per_split` (B) | detected runs in tune and report with different delays | the headline delay uses only report runs, with `n of m`; tune printed separately and labelled |
+| `test_test_split_detection_own_line` (B) | detected Claude and hand-recorded agent runs (split `test`) | their own labelled detection line; not in the headline |
+| `test_copilot_runs_in_test_split` (E128) | meta `class: agent`, `ai_agent: copilot`, no `split` | split `test` (never `fit`/`tune`/`report`); detection printed on its own line "Copilot CLI (never tuned on)" with a 95% Wilson interval |
+| `test_probe_runs_excluded` (E46, coverage) | meta `split: probe` | excluded from every number (may already pass: then it's a coverage row, say so) |
+
+Not in this round (review §2, non-blocking): 2c "bound, not a rate" goes into the slide notes; 2f attribution helper → backlog. After it lands: rerun the full evaluation (`.advisor/reviews/eval-tue17/`) and put the numbers in front of Marios before any slide.
