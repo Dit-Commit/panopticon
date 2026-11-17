@@ -121,6 +121,18 @@ AI_ACCESS_EVERY = 300.0
 # "x-panopticon-ext" in headers is True for "X-Panopticon-Ext"). Sure.
 EXT_HEADER = "X-Panopticon-Ext"
 
+# A128 (B31, T40 card row 1): EXT_HEADER is honoured only when the client connection's
+# process (client_connected -> proc.process_for_port) has one of these names, compared
+# case-insensitively (stored lower-case). Chromium-family browsers the extension runs in.
+# Unverified until the live run: on macOS Chrome's requests come from the
+# "... Helper" process; the advisor checks the real names with proc.py on the Mac.
+BROWSER_PROCESSES = frozenset(name.lower() for name in (
+    "Google Chrome", "Google Chrome Helper", "chrome", "chrome.exe",
+    "Microsoft Edge", "Microsoft Edge Helper", "msedge", "msedge.exe",
+    "Brave Browser", "Brave Browser Helper", "brave", "brave.exe",
+    "chromium", "Chromium Helper",
+))
+
 # A91: tier 2 runs on at most the last 8 KB (characters) of the extracted text in the
 # proxy; Presidio takes ~20 ms on 1 KB and ~2 s on 64 KB (T18 re-review). Sure (decided).
 PROXY_TIER2_TAIL = 8 * 1024
@@ -834,12 +846,22 @@ class PanopticonAddon:
         if req.method not in SCANNED_METHODS:
             return  # A9: a GET loads a page, no prompt
 
-        # A45: the extension already scanned and reported this one. Remove the header
-        # so the AI server never sees it. (Known bypass, see the backlog.)
+        # A45: the extension already scanned and reported this one. The header is
+        # always removed so the AI server never sees it. A128: it only skips the scan
+        # when the connection's process is a browser; any other program, or an unknown
+        # process (no lookup, or the lookup failed), is scanned as usual (T40 card
+        # row 2: the safe side, at worst a double report). The process name is read
+        # from the per-connection cache, as the event code does (_process_of): it was
+        # written in client_connected before this request's hook ran.
         if EXT_HEADER in req.headers:
             del req.headers[EXT_HEADER]
-            logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
-            return
+            process = self._process_of(flow)
+            if process is not None and process.lower() in BROWSER_PROCESSES:
+                logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
+                return
+            # Process name and method only, never content (AGENTS.md privacy rules).
+            logger.info("[%s] %s %s: extension header ignored, process %s is not a browser",
+                        tool, req.method, domain, process or "unknown")
 
         content_type = first_content_type(req)
         try:
