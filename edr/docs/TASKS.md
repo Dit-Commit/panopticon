@@ -976,6 +976,31 @@ Goal: any teammate with a **Linux laptop and Docker** records 30-60 min of their
 | `test_notes_are_json_safe` | `--notes 'fixed "auth" bug, 2 files'` | `META_EXTRA` parses as JSON; `notes` equals the input exactly |
 | `test_pack_dry_run_agent_name` | `pack --dry-run` with fake `desktop-ana-agent-2026-11-17-1830.ndjson` + meta | prints that archive name and both members |
 
+## T50 fix round: removed policy domains, never freeze what can't be reported (core; rows approved by Marios Tue 17 ~22:50; T50 Gemini review finding "must fix")
+Bug (advisor confirmed in code): `_record_finding` calls `_respond` (freeze) and `_ledger.add` before `_build_payload`; when a policy refresh removes a domain while an agent still holds a live connection to it, `_taint_finding` gets `ai_tool=None`, the payload is dropped, but the agent is frozen (block mode) and 8 bits enter fusion: a silent freeze. Branch `edr/T50-policy-domains`. Files: `sentinel_edr/pipeline.py`, `sentinel_edr/detectors/taint.py`, `tests/test_pipeline.py`, `tests/test_taint.py`.
+| Test | Given | Expected |
+|---|---|---|
+| `test_removed_policy_domain_stops_live_flows` | policy v1 `{"X": ["x.example"]}`; enrolled process connects to `x.example`; policy v2 `{}`; then a process in the tree opens `customers.csv` | no `taint_flow`, responder not called, no ledger bits (a removed domain is no longer an AI destination) |
+| `test_unbuildable_finding_neither_freezes_nor_counts` | a taint finding whose payload fails `build_event` (e.g. policy tool key `""`) | responder not called, ledger unchanged, one warning logged: never freeze or count what can't be reported |
+| `test_malformed_policy_entries_skipped` | `ai_tool_domains` with an empty key, a key over 64 chars, and a string instead of a list | those entries skipped with one warning each; valid entries still work |
+Backlog (not fixed): second destination missed after a deduped read; one live connector per tree (T50 review items 2-3).
+
+## T49 grid: Rule 1 tune-split grid (core; E143; rows approved by Marios Tue 17 ~22:50)
+`tools/behav_enroll.py --rule rule1 --grid` today exits with an error. Branch `edr/T49-behav-enroll` rebased on main (needs T26's E135 split). Files: `edr/tools/behav_enroll.py`, `edr/tests/test_behav_enroll.py`. Pick rule: highest Wilson weight on tune; tie -> stricter point (higher `min_gaps`, then higher `gap_s`), like the lineage grid. Report the chosen point once on the report split.
+| Test | Given | Expected |
+|---|---|---|
+| `test_rule1_grid_has_nine_points` | tune fixture | 9 rows, `min_gaps` {1,2,3} x `gap_s` {0.5,1,2}, each with catches/positives, candidate trees and false alarms per host-hour, weight; all printed |
+| `test_rule1_grid_picks_on_tune_only` | fit/report runs that would favour another point | the chosen point depends only on tune runs |
+| `test_rule1_grid_never_reads_copilot` (E128) | a tune set with a Copilot meta | Copilot left out of tuning; the report says so |
+
+## T54: retry the policy fetch while the mode is unknown (B26; core; approved by Marios Tue 17 ~22:50: demo safety)
+Today (T39b, E134) the runner fetches the policy once after register; if that fails (server still starting in a fresh `compose up`), the mode stays `monitor` until the server's next policy version bump, so the dashboard's `block` switch freezes nothing. Fix: on each heartbeat, while no policy has been read, fetch it again. Branch `edr/T54-policy-retry` from main. Files: `sentinel_edr/runner.py`, `tests/test_runner.py`.
+| Test | Given | Expected |
+|---|---|---|
+| `test_policy_fetch_retried_on_heartbeat_while_unknown` | fake server: first policy GET fails, second returns mode `block` | after the next heartbeat the runner's mode is `block` and a canary/taint trigger freezes |
+| `test_no_refetch_after_policy_read` | first policy GET succeeds | heartbeats don't refetch unless the heartbeat reports a new policy version (today's behaviour) |
+| `test_retry_logs_once_per_failure_streak` | three failing heartbeats | one warning, not three |
+
 ## T26b: evaluation-of-record glue: saved split table, false alarms without idle (tooling; E144, E76: advisor approves rows; Tue 17 ~22:20)
 Built on `edr/T26-land` (T26 r3 rebased). Files: `edr/tools/evaluate.py`, `edr/tests/test_evaluate.py`, new `eval/edr/README-split-table.md` (3 lines: what the table is, E144, never edit by hand). Why: (1) the advisor checked that `stratified_splits` cuts each class by rank (`round(0.6 n)`), so one new benign/ai-no-agent family shifts every family ranked after it between fit/tune/report; E144 freezes the table at the evaluation of record. (2) 30 idle runs (`scenario` `benign/shell/idle.sh`) add host-hours with ~no activity, which flatters false alarms per host-hour; the handoff wants both lines.
 Interface:
