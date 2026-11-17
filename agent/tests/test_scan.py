@@ -12,6 +12,8 @@ and a made-up AFM and AMKA that pass their checks. Nothing is real data.
 """
 import time
 
+import pytest
+
 from panopticon_agent.dlp import Match, drop_overlaps, find_cards, scan
 from panopticon_agent.events import count_by_category, redacted_snippet
 
@@ -553,3 +555,103 @@ def test_published_values_unchanged():
     assert scan(CARD_RAW) == [Match("credit_card", CARD_DIGITS, 0, 19)]
     assert scan("123456783") == [Match("afm", "123456783", 0, 9)]
     assert scan("15038500003") == [Match("amka", "15038500003", 0, 11)]
+
+
+# --- T28 fix round (T28 card, "Fix round"; decision A117) ---
+
+# All 26 inputs from .worktrees/T28-review.md section 2 ("Where main found the value and
+# the branch did not"); \t is TAB (U+0009).
+_T28_REVIEW_CARD_CASES = [
+    ("Paid with 4111 1111 1111 1111. 123 left.", "4111 1111 1111 1111"),
+    ("Use 4111 1111 1111 1111. 99.50 EUR total.", "4111 1111 1111 1111"),
+    ("Card 4111111111111111. 42 items.", "4111111111111111"),
+    ("Card 4111-1111-1111-1111. 12", "4111-1111-1111-1111"),
+    ("v2024.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("v2.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("1.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("2.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("12.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("123.4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("1. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("2. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("10. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("Item 3. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("Price 99.95. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("Total: 4111 1111 1111 1111\t100", "4111 1111 1111 1111"),
+    ("4111 1111 1111 1111\t50\tEUR", "4111 1111 1111 1111"),
+    ("1\t4111 1111 1111 1111\tPaid", "4111 1111 1111 1111"),
+    ("100\t4111 1111 1111 1111\tPaid", "4111 1111 1111 1111"),
+    ("250.00\t4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("4111 1111 1111 1111.\t123", "4111 1111 1111 1111"),
+    ("4111 1111 1111 1111.123", "4111 1111 1111 1111"),
+    ("Πλήρωσε με 4111 1111 1111 1111. 50 ευρώ.", "4111 1111 1111 1111"),
+    ("tel +30 210 1234567. 4111 1111 1111 1111", "4111 1111 1111 1111"),
+    ("ref 4111 1111 1111 1111.1", "4111 1111 1111 1111"),
+    ("order 42\t4111 1111 1111 1111\t2026-11-16", "4111 1111 1111 1111"),
+]
+
+
+@pytest.mark.parametrize("text,expected_raw", _T28_REVIEW_CARD_CASES)
+def test_card_cases_from_the_t28_review(text: str, expected_raw: str):
+    # A117: every card adjacent to a number across ".", ". ", or "\t" (TAB) in the T28 review still matches cleanly
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "credit_card"
+    assert matches[0].value == CARD_DIGITS
+    assert text[matches[0].start:matches[0].end] == expected_raw
+
+
+def test_card_dotted_only_when_all_dots():
+    # A117: "." is allowed in a card only when every separator in that card is "."
+    assert scan("4111.1111.1111.1111") == [Match("credit_card", CARD_DIGITS, 0, 19)]
+    assert [m for m in scan("4111.1111 1111 1111") if m.category == "credit_card"] == []
+
+
+def test_card_space_and_dash_may_mix():
+    # A117: mixing spaces and dashes in a card stays allowed, as on main
+    text = "4111-1111 1111-1111"
+    assert scan(text) == [Match("credit_card", CARD_DIGITS, 0, len(text))]
+
+
+def test_card_tab_and_double_separators_not_joined():
+    # A117: \t (TAB) and two separators in a row never join digits into a credit_card
+    assert [m for m in scan("4111\t1111\t1111\t1111") if m.category == "credit_card"] == []
+    assert [m for m in scan("4111  1111  1111  1111") if m.category == "credit_card"] == []
+
+
+def test_zero_width_next_to_a_digit_extends_the_number():
+    # A117: \u200b (ZERO WIDTH SPACE) next to a digit counts as part of the number for boundary checks
+    for text in (
+        "ref 123456783\u200b000",
+        "1\u200b123456783",
+        "4111111111111111\u200b12345",
+    ):
+        assert [m for m in scan(text) if m.category in ("afm", "credit_card")] == []
+
+
+def test_grouped_afm_needs_the_same_separator():
+    # A117: 3-3-3 grouped AFM accepts the same separator twice, and rejects mixed separators
+    assert scan("ΑΦΜ 123 456 783") == [Match("afm", AFM, 4, 15)]
+    assert scan("ΑΦΜ 123-456-783") == [Match("afm", AFM, 4, 15)]
+    assert [m for m in scan("ΑΦΜ 123 456-783") if m.category == "afm"] == []
+    assert [m for m in scan("ΑΦΜ 123.456 783") if m.category == "afm"] == []
+
+
+def test_grouped_afm_inside_a_longer_group_not_matched():
+    # A117: grouped 3-3-3 AFM does not match when separator+digit continues on either side;
+    # punctuation like "," before another number does not block a valid AFM
+    for text in (
+        "10.123.456.783",
+        "00 123 456 783",
+        "123 456 783 001",
+        "118.115.158.117",
+    ):
+        assert [m for m in scan(text) if m.category == "afm"] == []
+    assert scan("ΑΦΜ 123 456 783, τηλ 210 1234567") == [Match("afm", AFM, 4, 15)]
+
+
+def test_grouped_amka_inside_a_longer_group_not_matched():
+    # A117: grouped 6-5 AMKA does not match when separator+digit continues on either side;
+    # a trailing "." without a digit after it keeps the match
+    assert [m for m in scan("150385-00003-12") if m.category == "amka"] == []
+    assert scan("ΑΜΚΑ 150385-00003.") == [Match("amka", "15038500003", 5, 17)]
