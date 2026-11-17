@@ -576,24 +576,3 @@ def test_tray_stop_during_start_not_lost() -> None:
     assert result is True
     assert stopped_after_setup.is_set()
     assert elapsed < 2.0
-
-
-# --- T31: log once tray icon is running (A118) ---
-
-
-def test_tray_logs_when_running(caplog: pytest.LogCaptureFixture) -> None:
-    # A118 / T31: TrayIcon logs one INFO line "tray icon running" once setup runs.
-    from panopticon_agent.tray import TrayIcon
-
-    fake = _FakePystray()
-    tray = TrayIcon(
-        on_quit=lambda: None,
-        status=lambda: "Panopticon: registered",
-        backend=lambda: fake,
-    )
-
-    with caplog.at_level(logging.INFO, logger="panopticon_agent.tray"):
-        assert tray.run() is True
-
-    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
-    assert infos == ["tray icon running"]

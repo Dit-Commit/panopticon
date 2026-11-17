@@ -3,14 +3,10 @@
 What runs, and in which thread (A55, changed by A82 in T22b):
 - main thread: the tray icon (tray.TrayIcon, A82): status, last action, Quit. macOS
   wants the icon on the main thread (pystray docs, Icon.run). If the icon can't start
-  (no GUI), the main thread just waits for the proxy thread: headless, as before.
-  One INFO line says which: "tray icon running" (tray.py) or "no tray icon: running
-  headless" (here), so a smoke run's log shows whether the icon was up (T31, A118);
+  (no GUI), the main thread just waits for the proxy thread: headless, as before;
 - the "panopticon-proxy" thread: mitmproxy's asyncio loop (DumpMaster embedded, A41)
-  on 127.0.0.1:8899 with our PanopticonAddon. The addon tells decide_notify() about
-  each warned, redacted or blocked request; that shows the notice through
-  tray.Notifier (T8, A63) and puts the decision on the tray's "last action" line
-  (T31, A118). The addon also names the client process of each connection through
+  on 127.0.0.1:8899 with our PanopticonAddon. The addon shows notices through
+  tray.Notifier (T8, A63) and names the client process of each connection through
   proc.py (T11a, A65);
 - a daemon thread: the sync loop, calling Sync.tick() every TICK_SECONDS (A35, B26);
 - the PAC server's own thread on 127.0.0.1:8898, building proxy.pac from the
@@ -48,13 +44,6 @@ count per client instead, never a server name, command or URL. --send-mcp-events
 still accepted so old command lines start (A98). The MCP scan reads the clients'
 global files and the project files under --code-dir (A83), and compares each server
 with the synced policy's allowed_mcp_servers (T24, A96).
-
-The tray's last-action line (T31, A118): the addon's notify is decide_notify(),
-which calls the Notifier and then agent.record_action. record_action is None until
-main() sets it to the tray icon's record(), right after the tray is made, so a
-decision before that (or with no main() at all) still gets its notice. Each part
-has its own try/except: one failing never stops the other, and neither reaches the
-addon (A50 (1)).
 
 --upstream-ca FILE (T25, A100) is for the Compose demo only: mitmproxy then trusts
 that one PEM file (the demo mock-ai's self-signed certificate) when it checks the
@@ -285,16 +274,6 @@ class Agent:
         # before it was set wait in _pending_allow_hosts, so a new policy is not lost.
         self._set_allow_hosts: Callable[[list[str]], None] | None = None
         self._pending_allow_hosts: list[str] | None = None
-        # T31 (A118): the tray's record(tool, action, categories), set by main() right
-        # after the tray is made; None before (and in tests without main()).
-        # A plain attribute, no lock: main() sets it once, before it starts the proxy
-        # thread, the only thread that reads it (through decide_notify), so the proxy
-        # thread never runs before the value is in place. Reading or writing one
-        # attribute is a single step under CPython's GIL, so a reader sees either the
-        # old value or the new one, never half of one; the worst a race could do is
-        # miss the tray line for one decision while the notice is still shown. Sure
-        # for CPython with the GIL (the CPython we run); free-threaded builds unverified.
-        self.record_action: Callable[[str, str, list[str]], None] | None = None
 
     @property
     def stop_proxy(self) -> Callable[[], None] | None:
@@ -387,45 +366,11 @@ class Agent:
         return options
 
 
-def decide_notify(agent: Agent, notifier: Callable[[str, str, list[str]], None],
-                  warned: set[str]) -> Callable[[str, str, list[str]], None]:
-    """The addon's notify (T31, A118): the notice first, then the tray's last action.
-
-    The addon calls it for warned, redacted and blocked, never for logged (A61);
-    it does that filtering itself, so nothing is filtered here. Each part has its own
-    try/except, so one failing never stops the other, and nothing reaches the addon
-    (A50 (1)). A failure is logged once per part ("notice", "tray"), class name only:
-    the message could hold anything. `warned` holds the parts already logged; one set
-    per agent, made by build_agent.
-    """
-    def warn_once(part: str, exc: Exception) -> None:
-        if part in warned:
-            return
-        warned.add(part)
-        logger.warning("%s update failed: %s", part, type(exc).__name__)
-
-    def notify(tool: str, action: str, categories: list[str]) -> None:
-        try:
-            notifier(tool, action, categories)
-        except Exception as exc:  # noqa: BLE001 - A50 (1)
-            warn_once("notice", exc)
-        record = agent.record_action  # read once; see Agent.__init__ on threads
-        if record is None:  # no tray yet (or none at all): the notice is enough
-            return
-        try:
-            record(tool, action, categories)
-        except Exception as exc:  # noqa: BLE001 - A50 (1)
-            warn_once("tray", exc)
-
-    return notify
-
-
 def build_agent(config: Config) -> Agent:
     """One outbox, one Sync, one Tier2, one addon sharing them (A29, A33, A41, A80).
 
-    The addon gets decide_notify (T31): the notifier (T8), which reads the current
-    policy for its coach text, then the tray's last action. And the process lookup
-    (T11a). The Agent is made first so the notifier can
+    The addon gets the notifier (T8), which reads the current policy for its coach
+    text, and the process lookup (T11a). The Agent is made first so the notifier can
     be handed agent.current_policy: the same policy rule everywhere.
 
     Tier2() is built here, once (A80): loading Presidio and the spaCy models takes
@@ -459,7 +404,7 @@ def build_agent(config: Config) -> Agent:
                   upstream_ca=config.upstream_ca)
     agent.addon = PanopticonAddon(
         sync=sync, outbox=outbox, fallback_policy=fallback,
-        notify=decide_notify(agent, tray.Notifier(get_policy=agent.current_policy), set()),
+        notify=tray.Notifier(get_policy=agent.current_policy),
         process_for_port=proc.process_for_port,
         tier2=tier2,
     )
@@ -776,10 +721,6 @@ def main(argv: list[str] | None = None, *,
         agent.request_proxy_stop()
 
     tray_icon = make_tray(on_quit=stop_all, status=status)
-    # T31 (A118): feed the tray's last-action line. Set here, before the proxy thread
-    # starts (see Agent.__init__). getattr: a tray object without record() (some test
-    # fakes) leaves it None, so only the notices run; the real TrayIcon always has it.
-    agent.record_action = getattr(tray_icon, "record", None)
     old_handlers = _install_signal_handlers(stop_all)
 
     stop = threading.Event()
@@ -832,8 +773,6 @@ def main(argv: list[str] | None = None, *,
     try:
         if not tray_icon.run():
             # A82: no tray (no GUI): wait for the proxy, as before T22b.
-            # T31 (A118): say so, so a smoke run's log shows whether the icon was up.
-            logger.info("no tray icon: running headless")
             while proxy_thread.is_alive():
                 proxy_thread.join(HEADLESS_POLL)
     except KeyboardInterrupt:
