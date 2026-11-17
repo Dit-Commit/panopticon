@@ -2856,6 +2856,17 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_no_origin_refused_by_default` | flag off | 403 |
 | `test_web_origin_still_refused` | flag on, `Origin: https://evil.example` | 403 |
 
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov). Merge when the re-review passes.**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_host_not_local_refused` | `--local-clients` on, no Origin, `Host: evil.example:8897` (DNS rebinding), on `/scan` and `/scan-file` | 403 |
+| `test_local_hosts_allowed` | `Host` `127.0.0.1:8897`, `localhost:8897`, `[::1]:8897`, no Origin, flag on | 200 |
+| `test_host_checked_for_extension_too` | allowed extension Origin, `Host: evil.example:8897` | 403 |
+| `test_main_local_clients_without_extension_id` | `main(["--local-clients", ...])`, no `--extension-id` | the scan API starts with no extension ids and local clients on |
+| `test_repeated_or_empty_origin_refused` | two Origin headers; `Origin: ""`; `Origin: null` (flag on) | 403 |
+
 ---
 
 ### T60: proxy cleanups (B61, B67, B68, B71, B72)
@@ -2920,6 +2931,9 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_macos_uninstall_removes_trust_setting` | (B43) | `delete-certificate` with `-t` |
 | `test_cert9_folder_not_file` | `cert9.db` is a folder (B70) | `-N` runs |
 
+
+**Fix round (Wed 18 Nov; approved by Evgenii).** B43's test change: in `test_uninstall_removes_the_ca_by_hash` (T10) the expected argv becomes `["security", "delete-certificate", "-Z", sha1, "-t", keychain]`. No other test changes.
+
 ---
 
 ### T64: file extraction cleanups (B33, B35, B56)
@@ -2949,6 +2963,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_policy_entry_with_version` | `pkg@1.2` in the allow list (B60) | matches `pkg` |
 | `test_whitespace_server_name_skipped` | name `"  "` (B57) | skipped |
 | `test_windows_command_path_with_spaces` | `C:\Program Files\node\npx.cmd` (B52) | target = package |
+
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** Secret key names (replaces A97 "contains"): a name is secret when any of its words is `KEY`, `TOKEN`, `SECRET` or `PASSWORD` (words split on `_`, `-`, `.`, lower→upper and acronym→TitleCase, so `APIKey` is `API_Key`), unless it is `PUBLIC_KEY` or its last word is `FILE`, `PATH`, `EXPIRY`, `URL`, `ID`, `NAME` or `TYPE`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_command_argument_never_target` | `C:\node\python.exe C:\Users\alice\secret.py`; `C:\Program Files\nodejs\node.exe C:\srv\index.js` | target is the executable's name (`python.exe`, `node.exe`), never from an argument |
+| `test_windows_quoted_and_forward_slash_paths` | `"C:\Program Files\nodejs\node.exe" server.js`; `C:/Program Files/nodejs/node.exe` | target `node.exe` |
+| `test_secret_key_names_with_qualifiers` | `AUTH_TOKEN_V2`, `KEY_1`, `APIKey`, `apiKey`, `API_KEY` with a literal value | secret |
+| `test_secret_key_names_not_secret` | `KEY_FILE`, `TOKEN_EXPIRY`, `PUBLIC_KEY`, `MONKEY`, `KEY_PATH`, `TOKEN_URL` | no secret |
 
 ---
 
