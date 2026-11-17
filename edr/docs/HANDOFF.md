@@ -2,6 +2,16 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E141**), and only the `TASKS.md` cards you need. Older handoffs are in `HANDOFF-history.md` (session 12 up to 16:25 archived at its end).
 
+## Update Tue 17 ~19:00 (session 13, short; usage limit)
+- **Landed + pushed:** T53 (a503d6b, desktop kit incl. E142 agent session), E142, E143, card T39c. Teammates can use `dev/record/desktop-session.sh` now (two sessions each).
+- **E142:** desktop sessions benign + agent; IDE completion/chat = benign. **E143:** Rule 1 3x3 tune-split grid after T26 r3.
+- **T39c** (`edr/T39c-pid-mode`, ../panopticon-T39c): tests cd1f041 (advisor checked); `t39c-impl` (Sonnet) implementing. Next: advisor review -> VM acceptance (`accept-block.sh` ebpf with `EDR_PID_MODE=host`, snapshot first) -> land T39b+T39c.
+- **T38 wiring:** advisor review approve (`.advisor/reviews/T38w-review.md`; `()` default kept). Lands after T39b/T51.
+- **T49:** Rule 1 done 7940626, suite 664 green; waits for T26 r3, then E143 grid + `t49-rev`.
+- **T47b, T50:** follow-up implementations were running full suites (~19:00); read their reports.
+- **T26 r3:** `t26f2-rev` rerunning evaluate on restored labels.
+- Approve loops stop on "cd + relative read" prompts by design; run `tools/watch-agents.sh` in background and approve one at a time.
+
 ## State (Tue 17 Nov 2026, ~18:35, end of advisor session 12)
 
 **Git:** `origin/main` = 28ef4cd. Local `main` is ahead with docs only: 8ac64cb (E135-E138, cards T26 r3 / T47b / T49 fix), b1c4991 (E139, cards T49 extension + T53), 4d4d901 (E140, E141, follow-up rows), plus this handoff. Push only on Marios's word.
