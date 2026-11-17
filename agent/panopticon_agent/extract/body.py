@@ -3,7 +3,10 @@
 What it does: JSON bodies are walked and every string value and number is
 collected; form bodies (application/x-www-form-urlencoded) are URL-decoded
 field by field; a string that is itself JSON (Gemini's f.req is JSON inside a
-string inside a form) is walked too. Everything else is returned as it is.
+string inside a form) is walked too. multipart/form-data bodies (T46) are
+split into their parts: the text fields are the strings, and the file parts
+are handed out separately by upload_parts() (the proxy reads each file with
+extract.files). Everything else is returned as it is.
 body_pieces() returns those strings one by one (tier 2 reads each on its own,
 A113); body_text() is the same strings joined with "\\n" (tier 1 and redaction).
 
@@ -22,7 +25,11 @@ MAX_JSON_DEPTH is scanned as raw text: safer than scanning nothing.
 Pure and standard library only. The body is never logged (AGENTS.md: raw
 content never leaves the machine).
 """
+import email.policy
 import json
+from dataclasses import dataclass
+from email.message import Message
+from email.parser import BytesParser
 from typing import Any
 from urllib.parse import unquote_plus
 
@@ -164,6 +171,107 @@ def _form_pieces(body: str) -> list[str]:
     return out
 
 
+@dataclass(frozen=True)
+class UploadPart:
+    """One file part of a multipart/form-data body (T46)."""
+    file_name: str  # as the client sent it (Content-Disposition filename)
+    content_type: str  # the part's media type, lower-case, "" when it has none
+    data: bytes  # the file's bytes, Content-Transfer-Encoding undone if there was one
+
+
+def _as_bytes(body: str) -> bytes:
+    """The multipart body's bytes again, from the text proxy_addon.read_body made of it.
+
+    read_body decodes a body that is not JSON with mitmproxy's infer_content_encoding:
+    for multipart/form-data with no charset that is latin-1 (checked in the venv,
+    mitmproxy 12.3.1), which maps every byte to one character, so encoding with
+    latin-1 gives back the bytes as sent. Sure. A character above U+00FF means the
+    Content-Type named another charset; UTF-8 is the one browsers use (WHATWG HTML,
+    "multipart/form-data encoding algorithm": the form's encoding, UTF-8 by default).
+    Unverified for other charsets.
+    """
+    try:
+        return body.encode("latin-1")
+    except UnicodeEncodeError:
+        return body.encode("utf-8")
+
+
+def _multipart(content_type: str, body: str) -> list[Message] | None:
+    """The parts of a multipart/form-data body, or None if it doesn't parse as one.
+
+    The stdlib email parser does the splitting (T46 card row 1): it is given the
+    request's Content-Type as the one header, then the body. RFC 7578 (form-data)
+    uses the MIME multipart syntax of RFC 2046, which this parser reads. Sure.
+    policy.HTTP: no line-length limit when headers are written back (Python docs,
+    email.policy); we only read. A body with no part at all (no boundary line, or no
+    boundary parameter) is None, and the caller scans it as raw text, as before T46.
+    """
+    try:
+        header = b"Content-Type: " + content_type.encode("latin-1") + b"\r\n\r\n"
+    except UnicodeEncodeError:
+        return None  # a header with characters no HTTP header holds: not ours to parse
+    message = BytesParser(policy=email.policy.HTTP).parsebytes(header + _as_bytes(body))
+    if not message.is_multipart():
+        return None
+    parts = list(message.iter_parts())
+    return parts or None
+
+
+def _file_name(part: Message) -> str | None:
+    """The part's filename parameter (it marks a file, RFC 7578, 4.2), or None.
+
+    The parser reads header bytes as ASCII with surrogates for the rest; browsers
+    send the name as raw UTF-8 (WHATWG HTML, form-data: names are not escaped), so
+    the surrogates are turned back into bytes and read as UTF-8. Sure (Python docs,
+    email.parser, "surrogateescape").
+    """
+    name = part.get_filename()
+    if name is None:
+        return None
+    return name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def _payload(part: Message) -> bytes:
+    """The part's bytes; b"" for a part that holds no bytes (a nested multipart)."""
+    data = part.get_payload(decode=True)
+    return data if isinstance(data, bytes) else b""
+
+
+def _field_text(data: bytes) -> str:
+    """A text field's value: UTF-8 (WHATWG, see _as_bytes), else latin-1 (never fails)."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
+def upload_parts(content_type: str, body: str) -> list[UploadPart]:
+    """The file parts of a multipart/form-data body (T46); [] for any other body.
+
+    A part is a file when its Content-Disposition has a filename. An empty part with
+    an empty name is what a browser sends for a file input left empty (WHATWG HTML,
+    form-data: filename "" and no content); it is skipped. Unverified for every browser.
+    """
+    if _media_type(content_type) != "multipart/form-data":
+        return []
+    parts = _multipart(content_type, body)
+    if parts is None:
+        return []
+    uploads: list[UploadPart] = []
+    for part in parts:
+        name = _file_name(part)
+        if name is None:
+            continue
+        data = _payload(part)
+        if not name and not data:
+            continue
+        # get_content_type() gives "text/plain" for a part with no Content-Type
+        # (RFC 2045 default; Python docs, email.message); "" says "none was sent".
+        media_type = part.get_content_type() if part.get("content-type") else ""
+        uploads.append(UploadPart(name, media_type, data))
+    return uploads
+
+
 def body_pieces(content_type: str, body: str) -> list[str]:
     """Return the strings to scan from a request body with this Content-Type, one by one.
 
@@ -171,7 +279,9 @@ def body_pieces(content_type: str, body: str) -> list[str]:
     is ignored, A121); [body] if it is not valid JSON or nests deeper than MAX_JSON_DEPTH.
     Form: every decoded value (or segment without "="); a form body that is JSON
     is walked as JSON.
-    Anything else (text/plain, multipart, no type): [body]. Multipart is T12.
+    Multipart form-data (T46): the value of every part that is not a file, one piece
+    each; file parts are left to upload_parts(). [body] if it has no parts.
+    Anything else (text/plain, no type): [body].
 
     Why the pieces are kept apart (T23, A113): tier 2 (Presidio) reads the words
     around a name, so it must see each string on its own. On the joined text it
@@ -191,6 +301,11 @@ def body_pieces(content_type: str, body: str) -> list[str]:
         return out
     if media_type == "application/x-www-form-urlencoded":
         return _form_pieces(body)
+    if media_type == "multipart/form-data":
+        parts = _multipart(content_type, body)
+        if parts is None:
+            return [body]
+        return [_field_text(_payload(p)) for p in parts if _file_name(p) is None]
     return [body]
 
 
