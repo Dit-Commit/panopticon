@@ -2594,7 +2594,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T46: file uploads scanned in the proxy (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (nested multipart, parse once, part cap); re-review approve with leftovers (B84); merged Wed 18 Nov. Answers: masked text file → one `dlp_match` `redacted`; refused request → every event `blocked`; nested flood stall accepted for now (B84).
 **Files:** `proxy_addon.py`, `extract/body.py`, `test_proxy_addon.py`, `test_body_text.py`.
 **Relies on:** A66, A74, A81, A85, A120.
 
