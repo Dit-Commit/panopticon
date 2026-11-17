@@ -23,9 +23,11 @@ Why it is built this way:
 - "warned" passes and calls notify (A61). "redacted" (A62, replaces A44) replaces
   each matched value in the body with "[REDACTED:<category>]" (redact.redact_body,
   two body forms only, A70), sets the body back and scans the rewritten body again.
-  Anything of the policy's categories left, or a body that can't be rewritten or
-  read again, counts as scan failed and fail_mode decides. The event says
-  "redacted" only when the rewritten body goes upstream.
+  With tier 2 on, what that re-scan finds is redacted too and the body scanned once
+  more (A113: replacing one value can uncover a name). Anything of the policy's
+  categories left after the last pass, or a body that can't be rewritten or read
+  again, counts as scan failed and fail_mode decides. The event says "redacted"
+  only when the rewritten body goes upstream, and counts every match redacted.
 - notify(tool, action, categories) is called for every blocked / warned /
   redacted decision, never for logged (A61). It is the tray's job and must never
   change what the proxy does, so its errors are caught and logged on their own.
@@ -38,21 +40,24 @@ Why it is built this way:
   failed lookup gives null, never a guess and never a changed decision.
 
 - Tier 2 (Presidio: names, phones; T18, A80) is optional: None or not ready means
-  tier 1 alone. In the proxy it runs only on the last PROXY_TIER2_TAIL characters of
-  the text (A91): Presidio takes ~2 s on 64 KB, and a chat body carries the history
-  with the new prompt last. Its offsets are shifted back to the full text, so the
-  snippet and redaction see the right place. Tier 1 still scans everything. Any
-  error from tier 2 counts as "no tier-2 matches", never as scan failed (T22a card):
-  tier 2 adds findings, so losing it must not block traffic tier 1 already passed.
-  That includes .ready raising, scan() returning a non-list or failing mid-way, and
-  matches with impossible offsets (dropped), all handled in localscan.tier2_matches,
-  which both entry points share (A93).
+  tier 1 alone. It reads each extracted string on its own (extract.body_pieces,
+  A113), only strings with two words, so it never sees "user\\n..." glued to a
+  prompt. In the proxy it reads at most the last PROXY_TIER2_TAIL characters of those
+  strings, counted from the last one (A91): Presidio takes ~2 s on 64 KB, and a chat
+  body carries the history with the new prompt last. Its offsets are shifted to the
+  joined text, so the snippet and redaction see the right place. Tier 1 still scans
+  all of the joined text. Any error from tier 2 counts as "no tier-2 matches" for
+  that string, never as scan failed (T22a card): tier 2 adds findings, so losing it
+  must not block traffic tier 1 already passed. That includes .ready raising, scan()
+  returning a non-list or failing mid-way, and matches with impossible offsets
+  (dropped), all handled in localscan.tier2_matches, which both entry points share (A93).
 
 Hooks used: client_connected, client_disconnected, http_connect, request.
 websocket_message (Q-3) and tls_failed_client (B2) are not used.
 
-Dev run (A41: example policy, no outbox, logs only):
-    mitmdump --listen-host 127.0.0.1 -p 8899 --flow-detail 0 -s panopticon_agent/proxy_addon.py
+This module reads no file when it is imported (A109): the installed agent has only
+the package, not contract/examples, so an import-time read crashed
+`python -m panopticon_agent` there. The `mitmdump -s` dev run lives in dev_addon.py.
 """
 import json
 import logging
@@ -66,7 +71,7 @@ from mitmproxy import http
 from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.tier2 import Tier2
 from panopticon_agent.events import ai_access_event, dlp_match_event
-from panopticon_agent.extract.body import body_text
+from panopticon_agent.extract.body import body_pieces
 from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
@@ -94,7 +99,10 @@ PROXY_TIER2_TAIL = 8 * 1024
 # A9: only these methods carry a prompt body. Sure (decided).
 SCANNED_METHODS = ("POST", "PUT", "PATCH")
 
-# A10: the example policy from the contract, used by the dev run below.
+# A10: the example policy from the contract, the default --fallback-policy (__main__.py)
+# and the dev run's policy (dev_addon.py). Only a path: nothing here opens it (A109).
+# It exists only in a repo checkout (parents[2] is the repo root); elsewhere the file is
+# missing and A51 applies (no policy until the first sync).
 EXAMPLE_POLICY_FILE = Path(__file__).resolve().parents[2] / "contract/examples/policy-effective.json"
 
 
@@ -219,20 +227,69 @@ def read_body(request: http.Request, content_type: str) -> str:
     return text
 
 
-def tier2_tail_matches(text: str, tier2: Tier2 | None) -> list[Match]:
-    """Tier 2 on the last PROXY_TIER2_TAIL characters of text, offsets in the full text (A91).
+def has_two_words(text: str) -> bool:
+    """True if text has whitespace between two non-space characters (A113).
 
-    The work, the offset checks and the error handling are in localscan.tier2_matches,
-    shared with :8897 so both follow A93 the same way: any tier-2 fault gives [] (or
-    drops a bad-offset match) and never becomes a scan failure.
+    "call Maria now" -> True; "user", "gpt-4o", a UUID, "  x  " -> False. str.split()
+    with no argument splits on any run of whitespace and drops the empty ends, so two
+    or more parts means two words. Sure (Python docs, str.split).
     """
-    offset = max(0, len(text) - PROXY_TIER2_TAIL)
-    return tier2_matches(text, tier2, offset)
+    return len(text.split()) >= 2
 
 
-def scan_text(text: str, tier2: Tier2 | None) -> list[Match]:
-    """Tier 1 on all of text plus tier 2 on its tail, overlaps dropped as in tier 1 (A27)."""
-    return drop_overlaps(scan(text) + tier2_tail_matches(text, tier2))
+def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
+    """Tier 2 on each extracted string on its own, offsets in "\\n".join(pieces) (A113).
+
+    - Each piece is scanned alone, so Presidio never reads "user\\n..." glued to a
+      prompt (T23 smoke run: a false name and a missed one).
+    - A piece without two words (a role, a model name, a UUID) is skipped: that is
+      where the false names came from, and it saves calls on bodies with dozens of
+      short fields. Trade-off (card): a surname alone in its own field is not found.
+    - A91's limit: pieces are taken from the last one backwards until
+      PROXY_TIER2_TAIL characters of piece text have been passed; the "\\n" joiners
+      are not counted. A piece that crosses the limit is read from its tail. Every
+      piece's characters count, skipped ones too, as the old tail of the joined text did.
+    - Each piece goes through localscan.tier2_matches (shared with :8897), which
+      never raises and drops bad offsets (A93). Because each piece is its own call,
+      a fault in one piece gives [] for that piece only; the others are kept.
+    """
+    if tier2 is None:
+        return []
+
+    # Where each piece starts in the joined text: after every earlier piece and its "\n".
+    starts: list[int] = []
+    position = 0
+    for piece in pieces:
+        starts.append(position)
+        position += len(piece) + 1
+
+    found: list[Match] = []
+    budget = PROXY_TIER2_TAIL  # piece characters still allowed (A91)
+    for index in range(len(pieces) - 1, -1, -1):  # last piece first
+        if budget <= 0:
+            break
+        piece = pieces[index]
+        # The part of this piece inside the limit: all of it, or its last `budget` chars.
+        cut = max(0, len(piece) - budget)
+        budget -= len(piece) - cut
+        if not has_two_words(piece[cut:]):
+            continue
+        # tier2_matches reads piece[cut:] and gives offsets in the piece; add the
+        # piece's start to get offsets in the joined text.
+        for m in tier2_matches(piece, tier2, cut):
+            found.append(Match(m.category, m.value, m.start + starts[index], m.end + starts[index]))
+    # Back in text order (the loop went from the end).
+    found.sort(key=lambda m: (m.start, m.end))
+    return found
+
+
+def scan_pieces(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
+    """Tier 1 on the joined text plus tier 2 per piece, overlaps dropped as in tier 1 (A27).
+
+    Tier 1 reads the joined text, exactly as before T23 (A113): its regexes don't
+    depend on the words around a value.
+    """
+    return drop_overlaps(scan("\n".join(pieces)) + tier2_piece_matches(pieces, tier2))
 
 
 def refuse(flow: http.HTTPFlow, reason: str) -> None:
@@ -499,8 +556,11 @@ class PanopticonAddon:
             self._scan_failed(flow, req.method, "body too big or not decodable")
             return
 
-        text = body_text(content_type, body)
-        found_matches = scan_text(text, self._tier2)
+        # A113: tier 2 reads each extracted string on its own; tier 1, the snippet,
+        # the hash and redaction read the joined text, the same text as before T23.
+        pieces = body_pieces(content_type, body)
+        text = "\n".join(pieces)
+        found_matches = scan_pieces(pieces, self._tier2)
         # A46: only categories the policy lists are counted and decide the action.
         # A50 (4): the rest are still masked in the snippet.
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
@@ -509,8 +569,13 @@ class PanopticonAddon:
 
         action = decide(policy, tool, categories)
 
-        if action == "redacted" and not self._redact(flow, policy, content_type, body, text, matches):
-            return  # could not redact: _scan_failed already acted (A62)
+        if action == "redacted":
+            redacted = self._redact(flow, policy, content_type, body, text, matches)
+            if redacted is None:
+                return  # could not redact: _scan_failed already acted (A62)
+            # A113: the event counts every match redacted, in either pass.
+            matches = redacted
+            categories = sorted({m.category for m in matches})
 
         counts = {c: sum(1 for m in matches if m.category == c) for c in categories}
         logger.info("[%s] %s %s -> %s %s", tool, req.method, domain, action, counts)
@@ -526,52 +591,104 @@ class PanopticonAddon:
             # found, the snippet masks it (events.py). The rewritten body is not used.
             self._match_event(flow, policy, tool, domain, action, text, matches, others)
 
-    def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
-                body: str, text: str, matches: list[Match]) -> bool:
-        """A62: rewrite the body with each policy match replaced, then scan it again.
+    def _tier2_on(self) -> bool:
+        """True if tier 2 is there and ready. Reading .ready may raise: then False (A93)."""
+        try:
+            return self._tier2 is not None and bool(self._tier2.ready)
+        except Exception:  # noqa: BLE001 - A93: a tier-2 fault means tier 1 alone
+            return False
 
-        True: the rewritten body is set and clean, the request may pass as
-        "redacted". False: it could not be done (RedactFailed, ScanFailed on the
-        re-read, or a policy-category match left); _scan_failed has already applied
-        fail_mode, and the caller must stop.
+    def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
+                body: str, text: str, matches: list[Match]) -> list[Match] | None:
+        """A62 + A113: rewrite the body with each policy match replaced, then scan it again.
+
+        Returns every match redacted, with offsets in the original text (for the event),
+        or None: it could not be done (RedactFailed, ScanFailed on the re-read, or a
+        policy-category match left); _scan_failed has already applied fail_mode, and
+        the caller must stop.
+
+        A113, the second pass: tier 2 reads the words around a name, so replacing one
+        value can uncover another (smoke run: the phone replaced, then the name found).
+        What the re-scan finds is redacted too and the body scanned once more; only
+        what is left after that counts as scan failed. With tier 1 alone there is one
+        pass, as before: tier 1's regexes don't depend on the words around a value, so
+        a match left after redaction means the redaction itself went wrong.
 
         Only the policy's matches are replaced (A46): other categories stay as sent.
         """
         req = flow.request
-        try:
-            new_body = redact_body(body, text, matches)
-        except RedactFailed:
-            # Nothing has been set yet, so with fail_mode "open" the body goes as sent.
-            self._scan_failed(flow, req.method, "value not found for redaction")
-            return False
+        passes = 2 if self._tier2_on() else 1
+        current_body, current_text, to_redact = body, text, matches
+        redacted = list(matches)  # every match redacted so far, offsets in `text`
+        for pass_number in range(1, passes + 1):
+            try:
+                new_body = redact_body(current_body, current_text, to_redact)
+            except RedactFailed:
+                # In the first pass nothing has been set yet, so with fail_mode "open"
+                # the body goes as sent.
+                self._scan_failed(flow, req.method, "value not found for redaction")
+                return None
 
-        # Setting the body back (checked in the venv, mitmproxy 12.3.1, on tutils.treq
-        # requests): .content = bytes re-applies Content-Encoding (a gzip body stays
-        # gzip, header kept) and updates Content-Length; .text = str encodes with the
-        # Content-Type charset (latin-1 stayed latin-1) and then does the same. JSON
-        # is UTF-8 whatever charset says (A50 (2)), so it is encoded here, as read_body
-        # decoded it.
-        if is_json_type(content_type):
-            req.content = new_body.encode("utf-8")
-        else:
-            req.text = new_body
+            # Setting the body back (checked in the venv, mitmproxy 12.3.1, on tutils.treq
+            # requests): .content = bytes re-applies Content-Encoding (a gzip body stays
+            # gzip, header kept) and updates Content-Length; .text = str encodes with the
+            # Content-Type charset (latin-1 stayed latin-1) and then does the same. JSON
+            # is UTF-8 whatever charset says (A50 (2)), so it is encoded here, as read_body
+            # decoded it.
+            if is_json_type(content_type):
+                req.content = new_body.encode("utf-8")
+            else:
+                req.text = new_body
 
-        # Scan what will actually go upstream, read back the same way as the first time.
-        try:
-            again = scan_text(body_text(content_type, read_body(req, content_type)), self._tier2)
-        except ScanFailed:
-            self._scan_failed(flow, req.method, "rewritten body not readable")
-            return False
-        if any(m.category in policy["dlp_categories"] for m in again):
-            self._scan_failed(flow, req.method, "match left after redaction")
-            return False
-        return True
+            # Scan what will actually go upstream, read back the same way as the first time.
+            try:
+                current_body = read_body(req, content_type)
+            except ScanFailed:
+                self._scan_failed(flow, req.method, "rewritten body not readable")
+                return None
+            pieces = body_pieces(content_type, current_body)
+            current_text = "\n".join(pieces)
+            left = [m for m in scan_pieces(pieces, self._tier2)
+                    if m.category in policy["dlp_categories"]]
+            if not left:
+                return redacted
+            # Redacted in the next pass, if there is one (A113).
+            to_redact = left
+            redacted += in_original_text(text, current_text, left, redacted)
+
+        self._scan_failed(flow, req.method, "match left after redaction")
+        return None
 
 
-def _dev_addon() -> PanopticonAddon:
-    """`mitmdump -s` run (A41): the example policy, no sync, no outbox, logs only."""
-    policy = json.loads(EXAMPLE_POLICY_FILE.read_text())
-    return PanopticonAddon(sync=None, outbox=None, fallback_policy=policy)
+def in_original_text(text: str, rewritten: str, found: list[Match],
+                     taken: list[Match]) -> list[Match]:
+    """Matches found in the rewritten text, placed where they are in the original text.
 
+    The second redaction pass (A113) finds values in the rewritten text, but the event
+    is built from the original text (its snippet and counts, as before T23), so each
+    value is looked up there. redact_body replaces a value everywhere in the body, so
+    every occurrence in the original text is returned, except where it lies on a match
+    already in `taken` (that stretch is already redacted and masked).
 
-addons = [_dev_addon()]
+    A value that is not in the original text at all can only cross one of our
+    "[REDACTED:...]" tokens; it is still redacted, but it can't be placed in the
+    original text, so it is left out of the event (only a count is logged).
+    """
+    placed: list[Match] = []
+    missing = 0
+    for m in found:
+        value = rewritten[m.start:m.end]  # the text as it stands, as redact_body looks for it
+        start = text.find(value)
+        if start == -1:
+            missing += 1
+            continue
+        while start != -1:
+            end = start + len(value)
+            # Skip an occurrence that overlaps a match already counted.
+            if not any(t.start < end and start < t.end for t in taken + placed):
+                placed.append(Match(m.category, m.value, start, end))
+            start = text.find(value, end)
+    if missing:
+        logger.warning("redaction: %d match(es) not in the original text; not counted", missing)
+    return placed
+

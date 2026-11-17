@@ -10,6 +10,12 @@
 # real desktop agent, hostname demo-linux-01) and traffic-gen (labelled prompts through the
 # agent's proxy). No profiles, so a plain `up` starts them. mock-ai only shows up in the
 # agent's policy once the server catalog has the "Mock AI" tool with domain mock-ai (A102).
+
+# The Linux EDR sensor's services (edr, agent-sim, edr-mock-ai; tracee only with --profile ebpf).
+# Verified with this file in a judge-like VM clone, Docker 29.1.3 / Compose 2.40.3 (edr/docs/DECISIONS.md E123).
+include:
+  - edr/compose.yaml
+
 services:
   db:
     image: postgres:16                    # official image (hackathon rule); data format is tied to 16

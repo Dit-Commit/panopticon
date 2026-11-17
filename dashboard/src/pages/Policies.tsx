@@ -48,6 +48,8 @@ const CATEGORY_HELP: Partial<Record<string, string>> = {
   amka: 'Greek social security number (ΑΜΚΑ), 11 digits',
   api_key: 'OpenAI, Anthropic, AWS, GitHub and similar keys',
   email: 'Email addresses (low weight in scoring)',
+  person_name: 'Names of people (desktop agent only, via Presidio)',
+  phone: 'Greek and international phone numbers (desktop agent only, via Presidio)',
   source_code: 'Not detected by the sensors yet (stretch goal)',
 };
 const FIELD_TITLE: Record<PolicyField, string> = {

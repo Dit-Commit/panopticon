@@ -20,10 +20,10 @@ import {
 } from '../lib/format';
 
 const EVENT_TYPES: EventType[] = [
-  'ai_access', 'dlp_match', 'upload', 'local_ai_exposed', 'agent_detected', 'taint_flow', 'canary_touch', 'local_model',
+  'ai_access', 'dlp_match', 'upload', 'local_ai_exposed', 'mcp_server', 'agent_detected', 'taint_flow', 'canary_touch', 'local_model',
 ];
 const ACTIONS: ActionTaken[] = ['logged', 'warned', 'redacted', 'blocked'];
-const CATEGORIES: DlpCategory[] = ['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email', 'source_code'];
+const CATEGORIES: DlpCategory[] = ['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email', 'person_name', 'phone', 'source_code'];
 const RANGES = [
   { value: '24h', label: 'Last 24 hours' },
   { value: '7d', label: 'Last 7 days' },

@@ -21,7 +21,7 @@ The full design lives in `docs/Panopticon_Architecture.html`. What goes over the
 | `policy.py` | `decide()`: log / warn / redact / block from the effective policy | working, tested |
 | `dlp/` | Tier 1: regex candidates + checksum validators. Tier 2: Presidio | credit cards only |
 | `pac.py` | Builds and serves `proxy.pac` from the policy's AI domains | working, no tests |
-| `proxy_addon.py` | mitmproxy hooks: `http_connect`, `request` | blocks; no events, no warn/redact yet |
+| `proxy_addon.py` | mitmproxy hooks: `http_connect`, `request` | logs, warns, redacts and blocks; sends events (T6b, T7b, T22a) |
 | `events.py`, `queue.py`, `sync.py` | Build contract events, queue them, talk to the server | stubs |
 | `localscan.py`, `tray.py`, `proc.py`, `local_ai.py`, `mcp_scan.py`, `extract/`, `osconf/`, `__main__.py` | See each module's docstring | stubs |
 
@@ -91,7 +91,7 @@ The test writer and the implementer must be different agents, so the tests check
 - Type hints everywhere.
 - Pure functions where possible, like `decide()` and `build_pac()`: easier to test and easier to explain. Keep I/O (sockets, files, mitmproxy `flow` objects) in a thin layer around them.
 - The policy is a plain dict shaped like `contract/examples/policy-effective.json`. Pass it in as an argument; don't read a global from inside a helper.
-- `logging`, not `print`, in new code inside `panopticon_agent/`. (The `print` calls in `proxy_addon.py` are for the dev run and go when the event builder lands.)
+- `logging`, not `print`, inside `panopticon_agent/`.
 - Small modules with one job each.
 
 **Docstrings and comments**

@@ -229,4 +229,5 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
 - [x] Re-run `scripts/fresh-clone-check.sh` locally: now also checks the demo services (`demo-linux-01` online as
       Demo Workstation, traffic-gen's prompts blocked). 18/18 under podman on Mon 16, fresh clone of `main`
 - [ ] Run it on a clean Linux VM with Docker (Thu)
-- [x] Server section of the README: run, settings, endpoints, scoring table, privacy and retention, jobs
+- [x] Server README (`server/README.md`; the root README links to it): run, settings, endpoints, scoring table,
+      privacy and retention, jobs
