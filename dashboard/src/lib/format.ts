@@ -13,7 +13,6 @@ const dateTimeFmt = new Intl.DateTimeFormat('en-GB', {
 });
 const timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
 const numberFmt = new Intl.NumberFormat('en-GB');
-const compactFmt = new Intl.NumberFormat('en-GB', { notation: 'compact', maximumFractionDigits: 1 });
 
 /** "16 Nov 2026, 11:58:02" in Athens time. */
 export const formatDateTime = (isoString: string | null | undefined) =>
@@ -23,7 +22,13 @@ export const formatDateTime = (isoString: string | null | undefined) =>
 export const formatTime = (isoString: string) => timeFmt.format(new Date(isoString));
 
 export const formatNumber = (n: number) => numberFmt.format(n);
-export const formatCompact = (n: number) => (n < 10_000 ? numberFmt.format(n) : compactFmt.format(n));
+/** 1,284 / 12.9K / 4.2M. Own suffixes: Intl's compact notation gives "k" or "K" depending on the ICU build. */
+export function formatCompact(n: number) {
+  const one = (x: number) => String(Math.round(x * 10) / 10);
+  if (n < 10_000) return numberFmt.format(n);
+  if (n < 1_000_000) return `${one(n / 1_000)}K`;
+  return `${one(n / 1_000_000)}M`;
+}
 
 export function formatBytes(n: number) {
   if (n < 1024) return `${n} B`;

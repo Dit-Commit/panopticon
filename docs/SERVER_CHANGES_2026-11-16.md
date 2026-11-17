@@ -3,7 +3,7 @@
 Everything below is merged to `main`. Every API change went through `contract/` first
 (schema, example, `validate.py`). Background and the options we didn't take:
 [`server/docs/P3_REVIEW.md`](../server/docs/P3_REVIEW.md). How to run, settings, scoring:
-the [README's Server section](../README.md#server).
+the [server README](../server/README.md).
 
 ## Everyone
 

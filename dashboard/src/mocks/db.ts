@@ -122,6 +122,8 @@ const DATA_WEIGHT: Record<DlpCategory, number> = {
   iban: 35,
   source_code: 30,
   email: 10,
+  person_name: 10,
+  phone: 10,
 };
 
 /** Already-masked snippets, as a sensor would send them. Never raw values. */
