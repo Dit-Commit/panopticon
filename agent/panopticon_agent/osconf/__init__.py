@@ -75,15 +75,23 @@ def run_command(argv: list[str]) -> tuple[int, str]:
 
 
 def _load_state(data_dir: Path) -> dict[str, Any] | None:
-    """osconf.json as a dict, or None if there is none (or it can't be read)."""
+    """osconf.json as a dict, or None if there is none (or it can't be read).
+
+    JSON that isn't an object (e.g. `[]`, after a hand edit) counts as unreadable
+    (B41): every caller expects a dict.
+    """
     path = data_dir / OSCONF_STATE
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
         logger.warning("%s not readable (%s)", OSCONF_STATE, type(exc).__name__)
         return None
+    if not isinstance(state, dict):
+        logger.warning("%s not readable (not a JSON object)", OSCONF_STATE)
+        return None
+    return state
 
 
 def _save_state(data_dir: Path, state: dict[str, Any]) -> None:

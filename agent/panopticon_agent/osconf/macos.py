@@ -24,10 +24,11 @@ AGENTS.md forbids running them):
   security`. "-r trustRoot" is the default result type; "When modifying per-user
   Trust Settings, user authentication is required via an authentication dialog".
   Sure (man page).
-- `security delete-certificate [-Z hash] [keychain...]`: `man security`: "-Z hash:
-  Specify certificate to delete by its SHA-256 (or SHA-1) hash". Sure (man page).
-  The man page also lists `-t` ("Also delete user trust settings"); the T10 card's
-  command does not use it (see the T10 report, questions).
+- `security delete-certificate [-Z hash] [-t] [keychain...]`: `man security`: "-Z
+  hash: Specify certificate to delete by its SHA-256 (or SHA-1) hash" and "-t: Also
+  delete user trust settings for this certificate". Sure (man page). `-t` is used
+  (T63, B43): without it the user trust setting add-trusted-cert made stays behind.
+  Whether the trust setting really goes: unverified until Evgenii's first run.
 - Whether `networksetup -set...` asks for an admin password: unverified.
 """
 import hashlib
@@ -168,12 +169,12 @@ def restore_proxy(run: Runner, state: dict[str, Any]) -> list[str]:
 
 
 def untrust_ca(run: Runner, state: dict[str, Any], home: Path) -> list[str]:
-    """Delete each trusted CA from the login keychain by its saved SHA-1."""
+    """Delete each trusted CA, and its user trust setting (-t), by its saved SHA-1."""
     problems: list[str] = []
     hashes: list[str] = state.get("ca_sha1", [])
     keychain = str(home / LOGIN_KEYCHAIN)
     for sha1 in list(hashes):
-        code, _ = run(["security", "delete-certificate", "-Z", sha1, keychain])
+        code, _ = run(["security", "delete-certificate", "-Z", sha1, "-t", keychain])
         if code != 0:
             problems.append("security delete-certificate failed for the CA")
         else:

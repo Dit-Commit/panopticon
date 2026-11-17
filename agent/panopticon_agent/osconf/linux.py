@@ -11,8 +11,8 @@ What `install` does on Linux:
    `mode` to `auto` (URL first, so the mode never points at an old URL).
 2. The CA is added to the user's NSS database `~/.pki/nssdb`, which Chrome and
    Chromium on Linux use, under the nickname "Panopticon" (trust `C,,`: a CA
-   trusted for TLS servers). If the database file `cert9.db` doesn't exist it is
-   created empty first (T39): a folder alone isn't a database, e.g. after an
+   trusted for TLS servers). If the database file `cert9.db` isn't a file it is
+   created empty first (T39, T63): a folder alone isn't a database, e.g. after an
    earlier `certutil -N` failed.
 
 Only GNOME (A56): KDE and other desktops keep their proxy settings elsewhere.
@@ -116,8 +116,9 @@ def trust_ca(run: Runner, state: dict[str, Any], ca_cert: Path, home: Path) -> l
     db = _nss_db(home)
     db_arg = f"sql:{db}"  # "sql:" = the SQLite format Chrome uses (architecture doc)
     # Check the database file, not the folder (T39, B40): if an earlier -N failed,
-    # the folder exists but is empty, and -A against it would fail.
-    if not (db / NSS_DB_FILE).exists():
+    # the folder exists but is empty, and -A against it would fail. is_file(), not
+    # exists(): a folder named cert9.db is no database either (T63, B70).
+    if not (db / NSS_DB_FILE).is_file():
         # certutil does not create the folder itself (Chromium's Linux cert docs do
         # `mkdir -p` first). Unverified until run on Linux.
         db.mkdir(mode=0o700, parents=True, exist_ok=True)
