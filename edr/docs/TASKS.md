@@ -945,3 +945,16 @@ Goal: any teammate with a **Linux laptop and Docker** records 30-60 min of their
 | `test_name_is_safe` | `--who "Ana Maria/../x"` | refused (only `[a-z0-9-]`, 1-20 chars) |
 | `test_start_requires_consent` | `start --dry-run` without `--yes`, stdin "n" | exits non-zero, records nothing |
 | `test_pack_dry_run` | `pack --dry-run` with a fake `NAME.ndjson` + meta in a tmp `REC_DIR` | prints the archive name, both member files, and the "send to Marios directly" line |
+
+## T47b follow-up rows (core; E140; Marios Tue 17 ~18:15)
+| Test | Given | Expected |
+|---|---|---|
+| `test_container_canary_no_agent_wording` | `attribution="container"`, no enrolled tree, canary hit blamed on PID 1 `bash:loop` | detail `canary <label> opened in container of bash:loop (container-level)`; never "agent tree" |
+| `test_literal_home_sensitive_patterns_resolved` | tmp home with `.ssh/id_ed25519` and `.aws/credentials`; `sensitive.toml` literal `~/` patterns | both paths in the watch, though the walk skips dot directories |
+| `test_sensitive_walk_warns_once_per_process` | two bounded walks over tmp `homes=[...]` (new parameter) | one warning in total; no access to the real `/home` |
+
+## T50 follow-up row (core; E141; Marios Tue 17 ~18:15)
+| Test | Given | Expected |
+|---|---|---|
+| `test_second_destination_gets_own_flow` | enrolled tree reads `customers.csv`, connects `api.openai.com`, then policy domain `x.example`, then `api.openai.com` again | two `taint_flow` payloads (one per domain), no third |
+Files: + `sentinel_edr/detectors/taint.py` (dedupe key only). The test writer updates any existing test that asserts the old (root, label) dedupe across different domains, and says which.
