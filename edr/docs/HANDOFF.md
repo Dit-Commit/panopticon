@@ -10,6 +10,8 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 - **T49:** Rule 1 done 7940626, suite 664 green; waits for T26 r3, then E143 grid + `t49-rev`.
 - **T47b, T50:** follow-up implementations were running full suites (~19:00); read their reports.
 - **T26 r3:** `t26f2-rev` rerunning evaluate on restored labels.
+- **19:10:** T39c Gemini review **approve** (`.advisor/reviews/T39c-review.md`; ~1% Gemini weekly per review, 13% left until Sat 21). T26 r3 Opus final review **approve (code)**, judge notes in `panopticon-T26/edr/docs/REVIEW-latest.md`. T47b Gemini review (`t47b-rev`) running -> `.advisor/reviews/T47b-review.md`. T50 impl still on its full suite.
+- **E144** (append-only family->split table): **next card**: check whether T26 r3's split reshuffles when a family is added; if so, a small glue card (save table at eval-wed18, load it, assign only unknown families). Do before the evaluation of record.
 - Approve loops stop on "cd + relative read" prompts by design; run `tools/watch-agents.sh` in background and approve one at a time.
 
 ## State (Tue 17 Nov 2026, ~18:35, end of advisor session 12)
