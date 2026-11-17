@@ -53,10 +53,10 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | test list approved (Tue 17 Nov), A122; branch `agent/T35-false-alarms`; tests `e0e3af8` (Antigravity); code `d04e304` (Claude Code, Opus 5.5), 655 passed; questions answered (A124); reviewed by Antigravity (Hydrogen): approve (200 ordinary texts: 0 emails lost; red-team regression unchanged); **merged Tue 17 Nov** | | | |
 | T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests `136987b`, `8084f44` (Antigravity); code `b6e4356` (Claude Code, Opus 5.5), 669 passed; reviewed by Antigravity (Hydrogen): approve with leftovers (B69); **merged Tue 17 Nov** | | | |
 | T37 | Redteam round: percent-encoded and base64 text, any ΑΦΜ/ΑΜΚΑ grouping, zero-width API keys, look-alike characters (B66) | test list approved (Tue 17 Nov), A125; branch `agent/T37-redteam` (from main after T35 and T34); tests: Antigravity | T35 (same file) | | |
-| T38 | No single regex call can stall the proxy: candidates found inside number runs, long runs in windows (B63, A127) | card drafted (Tue 17 Nov); **waiting for approval** | T37 (same file), T33 | | |
-| T39 | Linux NSS database checked by `cert9.db`, not the folder (B40) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T40 | `X-Panopticon-Ext` honoured only from a browser process (B31, A128) | card drafted (Tue 17 Nov); **waiting for approval** | T33 (same file) | | |
-| T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | card drafted (Tue 17 Nov); **waiting for approval** | contract change (Evgenii) | | |
+| T38 | No single regex call can stall the proxy: candidates found inside number runs, long runs in windows (B63, A127) | test list approved (Tue 17 Nov); branch `agent/T38-regex-no-stall`; starts after T37 and T33 are merged | T37 (same file), T33 | | |
+| T39 | Linux NSS database checked by `cert9.db`, not the folder (B40) | test list approved (Tue 17 Nov); branch `agent/T39-nssdb-file`; tests: Antigravity | | | |
+| T40 | `X-Panopticon-Ext` honoured only from a browser process (B31, A128) | test list approved (Tue 17 Nov); branch `agent/T40-ext-header-browser`; starts after T33 is merged | T33 (same file) | | |
+| T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | test list approved (Tue 17 Nov); branch `agent/T41-policy-version-differs`; tests: Antigravity | contract change (Evgenii) | | |
 
 ---
 
@@ -2391,7 +2391,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 
 ### T38: no single regex call can stall the proxy (B63, A127)
 
-**Status:** card drafted by the advisor, Tue 17 Nov, from the T33 review. **Not approved yet.** Starts after T37 is merged (same file). Branch `agent/T38-regex-no-stall`.
+**Status:** card drafted by the advisor, Tue 17 Nov, from the T33 review. **Approved by Evgenii, Tue 17 Nov.** Starts after T37 is merged (same file). Branch `agent/T38-regex-no-stall`.
 **Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_proxy_addon.py`.
 **Relies on:** A114, A117, A120, A125, A127; B63.
 
@@ -2418,7 +2418,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 
 ### T39: Linux NSS database checked by its file, not its folder (B40)
 
-**Status:** card drafted by the advisor, Tue 17 Nov. **Not approved yet.** Branch `agent/T39-nssdb-file`.
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Branch `agent/T39-nssdb-file`.
 **Files:** `agent/panopticon_agent/osconf/linux.py`, `agent/tests/test_osconf.py` (or the existing osconf test file).
 **Relies on:** A56–A60; B40.
 
@@ -2443,7 +2443,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T40: the extension header counts only from a browser (B31, A128)
 
-**Status:** card drafted by the advisor, Tue 17 Nov. **Not approved yet.** Branch `agent/T40-ext-header-browser`.
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Branch `agent/T40-ext-header-browser`.
 **Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
 **Relies on:** A45, A65, A71, A128; B31.
 
@@ -2470,7 +2470,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T41: policy pulled when the version differs, once per announced version (B24, A129)
 
-**Status:** card drafted by the advisor, Tue 17 Nov. **Not approved yet.** Branch `agent/T41-policy-version-differs`. Contract part (the heartbeat schema description, "higher" → "different"): started by Evgenii under contract rule 1; tell Dimitris.
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Branch `agent/T41-policy-version-differs`. Contract part (the heartbeat schema description, "higher" → "different"): started by Evgenii under contract rule 1; tell Dimitris.
 **Files:** `agent/panopticon_agent/sync.py`, `agent/tests/test_sync.py`.
 **Relies on:** A33–A40, A123, A129; B24.
 
