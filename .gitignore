@@ -41,6 +41,3 @@ dist/
 .idea/
 .DS_Store
 
-# Red team: per-run outputs (regression.jsonl and rounds.md ARE committed)
-redteam/failures.jsonl
-redteam/report.md
