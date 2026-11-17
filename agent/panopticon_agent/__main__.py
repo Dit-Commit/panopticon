@@ -16,7 +16,8 @@ What runs, and in which thread (A55, changed by A82 in T22b):
 - the PAC server's own thread on 127.0.0.1:8898, building proxy.pac from the
   current policy on every request (A52);
 - the local scan API's own thread on 127.0.0.1:8897 for the browser extension (T9),
-  started only when at least one --extension-id is given (A67);
+  started only when at least one --extension-id or --local-clients is given
+  (A67, T59);
 - a daemon thread: the scanner loop, calling scanner_tick() at start and then every
   SCAN_EVERY seconds: exposed local AI servers (T11b) and MCP servers (T11c).
 Quit, SIGINT and SIGTERM (A82) all go through one stop path: the tray icon and the
@@ -165,8 +166,11 @@ class Config:
     data_dir: Path
     fallback_policy_path: Path | None
     command: str = "run"  # "run" (default), "install" or "uninstall" (T10)
-    # Browser extension ids allowed to call the local scan API (A67); empty = API off
+    # Browser extension ids allowed to call the local scan API (A67); empty and
+    # local_clients off = API off
     extension_ids: tuple[str, ...] = ()
+    # T59: local programs (no Origin header, e.g. clipctl) may call the local scan API
+    local_clients: bool = False
     # Folders walked for project MCP files (A83): --code-dir, else the defaults that exist
     code_dirs: tuple[Path, ...] = ()
     # Queue mcp_server events: on by default since the server accepts them (A98)
@@ -211,7 +215,12 @@ def parse_args(argv: list[str]) -> Config:
     parser.add_argument("--extension-id", action="append", default=[], dest="extension_ids",
                         metavar="ID", type=_extension_id,
                         help="Chrome extension id allowed to use the local scan API on "
-                             "127.0.0.1:8897; repeatable. Without it the API is not started (A67)")
+                             "127.0.0.1:8897; repeatable. Without it (and without --local-clients) "
+                             "the API is not started (A67)")
+    parser.add_argument("--local-clients", action="store_true", default=False,
+                        help="let local programs (requests with no Origin header, such as "
+                             "clipctl) use the local scan API on 127.0.0.1:8897; web pages "
+                             "stay refused. Starts the API even without --extension-id (T59)")
     parser.add_argument("--code-dir", action="append", default=None, dest="code_dirs",
                         type=Path, metavar="DIR",
                         help="folder searched for project MCP files; repeatable. Replaces the "
@@ -242,7 +251,8 @@ def parse_args(argv: list[str]) -> Config:
         code_dirs = mcp_scan.default_code_dirs(Path.home())
     return Config(server_url=args.server, data_dir=data_dir,
                   fallback_policy_path=args.fallback_policy, command=args.command,
-                  extension_ids=tuple(args.extension_ids), code_dirs=tuple(code_dirs),
+                  extension_ids=tuple(args.extension_ids),
+                  local_clients=args.local_clients, code_dirs=tuple(code_dirs),
                   send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca)
 
 
@@ -769,11 +779,12 @@ def main(argv: list[str] | None = None, *,
     pac_server = serve_pac(agent.current_policy)
     logger.info("PAC on http://%s:%d/proxy.pac", pac.PAC_HOST, pac.PAC_PORT)
 
-    # A67: no extension id, no local scan API at all.
+    # A67: no extension id, no local scan API at all, unless --local-clients (T59).
     localscan_server = None
-    if config.extension_ids:
+    if config.extension_ids or config.local_clients:
         try:
             localscan_server = serve_localscan(extension_ids=set(config.extension_ids),
+                                               local_clients=config.local_clients,
                                                get_policy=agent.current_policy,
                                                tier2=agent.tier2)
         except OSError as exc:  # port 8897 taken, for instance
@@ -781,9 +792,10 @@ def main(argv: list[str] | None = None, *,
             logger.error("local scan API not started (%s); stopping", type(exc).__name__)
             _stop_server(pac_server)
             return 1
-        logger.info("local scan API on http://%s:%d for %d extension id(s)",
+        logger.info("local scan API on http://%s:%d for %d extension id(s)%s",
                     localscan.LOCALSCAN_HOST, localscan.LOCALSCAN_PORT,
-                    len(config.extension_ids))
+                    len(config.extension_ids),
+                    " and local clients" if config.local_clients else "")
 
     def status() -> str:
         return STATUS_REGISTERED if agent.sync.agent_id is not None else STATUS_WAITING
