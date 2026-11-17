@@ -48,10 +48,10 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
 | T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round (tests `1dac618`, code `db603f4`: on macOS every AppKit call goes to the main thread through `AppHelper.callAfter`; `_setup` logs first and cannot die silently); re-review by Antigravity: approve with leftovers (B64); smoke run on this Mac: all four modes, notices, "tray icon running" logged, SIGINT with the tray up → exit 0, no crash report; **merged again Tue 17 Nov** (`ef83e71`, after reapplying the revert) | | | |
 | T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | test list approved (Tue 17 Nov), A119; tests `0037f99` (Antigravity); code `3494e69` (Claude Code, Opus 5.5); reviewed by Antigravity: approve (old and new `drop_overlaps` identical on 20,000 random inputs; 100,000 matches 157 s → 0.015 s; 0 new false alarms on 200 ordinary sentences; the 8 word-form misses found); **merged Tue 17 Nov** | | | |
-| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | card drafted; decisions and test list wait for Evgenii | | | |
-| T34 | Redaction and snippet edges (B54, B62, B34, B36) | card drafted; decisions and test list wait for Evgenii | | | |
-| T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | card drafted; decisions and test list wait for Evgenii | | | |
-| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | card drafted; decisions and test list wait for Evgenii | | | |
+| T33 | One bad request can't stall or exhaust the proxy: scan in a worker thread, capped decompression (B63, B32) | test list approved (Tue 17 Nov), A120; branch `agent/T33-proxy-no-stall`; tests | | | |
+| T34 | Redaction and snippet edges (B54, B62, B34, B36) | test list approved (Tue 17 Nov), A121; branch `agent/T34-redact-snippet`; tests | | | |
+| T35 | Fewer false alarms and a hidden IBAN (B12, B13, B18) | test list approved (Tue 17 Nov), A122; branch `agent/T35-false-alarms`; tests | | | |
+| T36 | Sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30) | test list approved (Tue 17 Nov), A123; branch `agent/T36-sync-tests`; tests | | | |
 
 ---
 
@@ -2217,7 +2217,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 
 ### T33: one bad request can't stall or exhaust the proxy (B63, B32)
 
-**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.**
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov (A120).** Branch `agent/T33-proxy-no-stall`.
 **Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
 **Relies on:** A41, A48, A50, A62, A91, A93; B63, B32.
 
@@ -2247,7 +2247,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 
 ### T34: redaction and snippet edges (B54, B62, B34, B36)
 
-**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.**
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov (A121).** Branch `agent/T34-redact-snippet`.
 **Files:** `agent/panopticon_agent/redact.py`, `agent/panopticon_agent/events.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/extract/body.py`, their tests.
 **Relies on:** A19, A50, A62, A70, A113; B54, B62, B34, B36.
 
@@ -2274,7 +2274,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 
 ### T35: fewer false alarms and a hidden IBAN (B12, B13, B18)
 
-**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.**
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov (A122).** Branch `agent/T35-false-alarms`.
 **Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`, `agent/tests/test_dlp.py`. Steve's `dlp.js` must follow.
 **Relies on:** A17, A20, A21, A23, A26, A27; B12, B13, B18. B17 stays in the backlog (two extra digits shown in a contrived case).
 
@@ -2300,7 +2300,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 
 ### T36: sync hardening, and tests for code that works untested (B25, B39, B29, B21; B15, B23, B27, B30)
 
-**Status:** card drafted by the advisor, Tue 17 Nov. **Decisions and test list wait for Evgenii.**
+**Status:** card drafted by the advisor, Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov (A123).** Branch `agent/T36-sync-tests`.
 **Files:** `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/outbox.py`, `agent/panopticon_agent/__main__.py`, `agent/tests/test_sync.py`, `agent/tests/test_outbox.py`, `agent/tests/test_main.py`, `agent/tests/test_scan.py`.
 **Relies on:** A28–A40, A51; B21, B25, B29, B39, B15, B23, B27, B30.
 
