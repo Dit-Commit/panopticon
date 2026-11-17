@@ -1184,3 +1184,158 @@ def test_invalid_cached_policy_dropped_and_repulled(
     assert len([c for c in transport.calls if c.method == "GET"]) == 1
     assert sync.policy == POLICY_EFFECTIVE
     assert json.loads(state_path.read_text())["policy"] == POLICY_EFFECTIVE
+
+
+# --- T41 ---
+
+
+def test_lower_announced_version_is_pulled(tmp_path: Path):
+    # B24 / A129: when cached policy is v5 and heartbeat announces v1, Sync pulls and saves v1.
+    v5_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+    v1_policy = dict(POLICY_EFFECTIVE, policy_version=1, mode="block")
+    write_state(tmp_path / "state.json", policy_version=5, policy=v5_policy)
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 1, "server_time": "2026-11-16T10:00:00Z"}),
+    )
+    transport.on("GET", "/policy", (200, v1_policy))
+
+    sync, _, _, _, state_path = make_sync(tmp_path, transport=transport)
+    sync.tick()
+
+    get_calls = [c for c in transport.calls if c.method == "GET"]
+    assert len(get_calls) == 1
+    assert get_calls[0].url == f"{SERVER_URL_DEFAULT}/api/agents/{AGENT_ID}/policy"
+    assert sync.policy == v1_policy
+    saved = json.loads(state_path.read_text())
+    assert saved["policy"] == v1_policy
+    assert saved["policy_version"] == 1
+
+
+def test_same_version_not_pulled(tmp_path: Path):
+    # B24 / A129: when cached policy is v5 and heartbeat announces v5, Sync does not pull.
+    v5_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+    write_state(tmp_path / "state.json", policy_version=5, policy=v5_policy)
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+    )
+
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+    sync.tick()
+
+    assert [c for c in transport.calls if c.method == "GET"] == []
+    assert sync.policy == v5_policy
+
+
+def test_pull_returning_other_version_not_repeated(tmp_path: Path):
+    # B24 / A129: a pull for announced v6 that returns v5 is not repeated for 6, but pulls when 7 is announced.
+    v5_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+    v7_policy = dict(POLICY_EFFECTIVE, policy_version=7)
+    write_state(tmp_path / "state.json", policy_version=5, policy=v5_policy)
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:00:00Z"}),
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:00:30Z"}),
+        (200, {"policy_version": 7, "server_time": "2026-11-16T10:01:00Z"}),
+    )
+    transport.on("GET", "/policy", (200, v5_policy), (200, v7_policy))
+
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 1
+
+    clock.t = 30.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 1
+
+    clock.t = 60.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 2
+    assert sync.policy == v7_policy
+
+
+def test_failed_pull_retried_next_heartbeat(tmp_path: Path):
+    # B24 / A129: a failed pull (500 or no answer) is not marked tried, so the next heartbeat pulls again.
+    v5_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+    v6_policy = dict(POLICY_EFFECTIVE, policy_version=6)
+    write_state(tmp_path / "state.json", policy_version=5, policy=v5_policy)
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:00:00Z"}),
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:00:30Z"}),
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:01:00Z"}),
+    )
+    transport.on(
+        "GET",
+        "/policy",
+        (500, {"error": "internal"}),
+        ConnectionError("connection reset"),
+        (200, v6_policy),
+    )
+
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 1
+    assert sync.policy == v5_policy
+
+    clock.t = 30.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 2
+    assert sync.policy == v5_policy
+
+    clock.t = 60.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 3
+    assert sync.policy == v6_policy
+
+
+def test_reregister_forgets_tried_version(tmp_path: Path):
+    # B24 / A129: after 401 and re-register, Sync forgets the tried version and pulls when 6 is announced again.
+    v5_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+    v6_policy = dict(POLICY_EFFECTIVE, policy_version=6)
+    write_state(tmp_path / "state.json", policy_version=5, policy=v5_policy)
+    new_token = "stk_new_token_111111111111111111111111"
+
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:00:00Z"}),
+        (401, {"error": "unauthorized"}),
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:01:00Z"}),
+    )
+    transport.on("GET", "/policy", (200, v5_policy), (200, v6_policy))
+    transport.on(
+        "POST",
+        "/api/agents/register",
+        (201, dict(REGISTER_RESPONSE, token=new_token)),
+    )
+
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 1
+
+    clock.t = 30.0
+    sync.tick()
+
+    clock.t = 60.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/api/agents/register")]) == 1
+    assert len([c for c in transport.calls if c.method == "GET"]) == 2
+    assert sync.policy == v6_policy
+
