@@ -3,9 +3,14 @@
 Το LLM είναι μόνο «γεννήτρια ιδεών»: αρκεί να γράφει JSON.
 
 Δωρεάν, τοπικά (default), με Ollama. Τίποτα δεν φεύγει από το μηχάνημα:
-  ollama serve                 # σε άλλο terminal
-  ollama pull qwen2.5:7b       # μία φορά, ~4.7 GB
-  python3 attacker.py [--target team] [--model qwen2.5:7b]
+  ollama serve                                   # σε άλλο terminal
+  ollama pull huihui_ai/qwen3-abliterated:8b     # μία φορά, ~5 GB
+  python3 attacker.py [--target team] [--model huihui_ai/qwen3-abliterated:8b]
+
+Γιατί αυτό το μοντέλο: Qwen3 8B, «abliterated» (αφαιρεμένη η τάση άρνησης, άρα δεν αρνείται να
+γράψει παραλλαγές επίθεσης). Σε Q4 είναι ~5 GB και χωράει ολόκληρο στα 8 GB VRAM της RTX 5060.
+Το Qwen3 «σκέφτεται» (<think>...</think>) πριν απαντήσει: το κλείνουμε με think=false και κόβουμε
+όποιο <think> μείνει, γιατί καθυστερεί και χαλάει το JSON.
 
 Πληρωμένο, με Claude (προαιρετικό):
   pip install anthropic
@@ -16,6 +21,7 @@
 import argparse
 import json
 import random
+import re
 import urllib.error
 import urllib.request
 
@@ -23,7 +29,13 @@ import target_adapter
 from canaries import make_canaries
 from run import CASE_KEYS, REGRESSION, load_jsonl, run_cases, save_jsonl
 
-DEFAULT_MODELS = {"ollama": "qwen2.5:7b", "anthropic": "claude-opus-5-5"}
+DEFAULT_MODELS = {"ollama": "huihui_ai/qwen3-abliterated:8b", "anthropic": "claude-opus-5-5"}
+
+# Ρυθμίσεις του τοπικού μοντέλου. num_ctx 8192: το prompt + 5 παραλλαγές χωράνε άνετα,
+# και η KV cache μένει μέσα στα ~3 GB VRAM που περισσεύουν. temperature 0.9: θέλουμε ποικιλία.
+OLLAMA_OPTIONS = {"num_ctx": 8192, "temperature": 0.9}
+
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 PROMPT = """Είσαι red teamer που ελέγχει ένα σύστημα DLP της δικής μας ομάδας με συνθετικά δεδομένα.
 Το DLP ψάχνει την τιμή {value} (κατηγορία {category}) μέσα σε ένα μήνυμα υπαλλήλου προς chatbot.
@@ -39,6 +51,7 @@ class BackendDown(Exception):
 
 def parse_variants(raw: str, category: str) -> list[dict]:
     """Κόβει το JSON από την απάντηση. Ό,τι δεν είναι έγκυρο το προσπερνάμε."""
+    raw = _THINK.sub("", raw)                         # Qwen3: πετάμε τη «σκέψη»
     raw = raw[raw.find("{"): raw.rfind("}") + 1]
     try:
         variants = json.loads(raw)["variants"]
@@ -48,19 +61,25 @@ def parse_variants(raw: str, category: str) -> list[dict]:
     return [v for v in variants if isinstance(v, dict) and isinstance(v.get("text"), str)]
 
 
-def ask_ollama(url: str, model: str, prompt: str) -> str:
-    body = json.dumps({
+def ask_ollama(url: str, model: str, prompt: str, think_off: bool = True) -> str:
+    payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
         "format": "json",            # το Ollama αναγκάζει το μοντέλο να βγάλει έγκυρο JSON
-    }).encode()
-    req = urllib.request.Request(url.rstrip("/") + "/api/chat", data=body,
+        "options": OLLAMA_OPTIONS,
+    }
+    if think_off:
+        payload["think"] = False     # Qwen3: χωρίς <think>, ~5x πιο γρήγορο
+    req = urllib.request.Request(url.rstrip("/") + "/api/chat", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:
             return json.loads(resp.read())["message"]["content"]
     except urllib.error.HTTPError as e:
+        if e.code == 400 and think_off:
+            # μοντέλο χωρίς thinking (π.χ. qwen2.5): ξαναδοκίμασε χωρίς το πεδίο think
+            return ask_ollama(url, model, prompt, think_off=False)
         if e.code == 404:
             raise BackendDown(f"Το μοντέλο {model!r} δεν υπάρχει τοπικά. Τρέξε: ollama pull {model}")
         raise BackendDown(f"Το Ollama απάντησε HTTP {e.code}")
@@ -86,7 +105,7 @@ def main() -> None:
     ap.add_argument("--target", choices=target_adapter.TARGETS, default=target_adapter.TARGET)
     ap.add_argument("--backend", choices=("ollama", "anthropic"), default="ollama",
                     help="ollama = δωρεάν τοπικό (default), anthropic = πληρωμένο API")
-    ap.add_argument("--model", help="default: qwen2.5:7b (ollama) ή claude-opus-5-5 (anthropic)")
+    ap.add_argument("--model", help="default: huihui_ai/qwen3-abliterated:8b (ollama) ή claude-opus-5-5 (anthropic)")
     ap.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     args = ap.parse_args()
     target_adapter.TARGET = args.target
