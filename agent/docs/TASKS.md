@@ -2543,19 +2543,19 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 | # | Question | Proposal |
 |---|---|---|
-| 1 | What runs | On every push and PR touching `agent/` or `contract/`: Python 3.11 and 3.14, `pip install -e 'agent[test]'`, `pytest agent/tests`, `python contract/validate.py`. No tier 2 extra (Presidio tests skip). |
+| 1 | What runs | On every push and PR touching `agent/` or `contract/`: Python 3.12 and 3.14, `pip install -e 'agent[test]'`, `pytest agent/tests`, `python contract/validate.py`. No tier 2 extra (Presidio tests skip). |
 | 2 | B74 flaky timing | Timing budgets read a factor from `PANOPTICON_TEST_SLOWDOWN` (default 1; CI sets 3), so slow runners don't flake and local runs keep the real budget. |
 
 | Test | Given | Expected |
 |---|---|---|
-| `test_workflow_runs_pytest_and_contract` | the workflow YAML | jobs run `pytest agent/tests` and `contract/validate.py` on 3.11 and 3.14 |
+| `test_workflow_runs_pytest_and_contract` | the workflow YAML | jobs run `pytest agent/tests` and `contract/validate.py` on 3.12 and 3.14 |
 | `test_timing_budget_uses_slowdown` | `PANOPTICON_TEST_SLOWDOWN=3` | the T38 budgets become 6 s / 750 ms |
 
 ---
 
 ### T44: WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** After the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5). After the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
 **Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
 **Relies on:** A45, A50, A120, A128.
 
@@ -2577,7 +2577,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T45: pinned apps reported (B2, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `proxy_addon.py`, `test_proxy_addon.py`.
 
 | # | Question | Proposal |
@@ -2594,7 +2594,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T46: file uploads scanned in the proxy (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `proxy_addon.py`, `extract/body.py`, `test_proxy_addon.py`, `test_body_text.py`.
 **Relies on:** A66, A74, A81, A85, A120.
 
@@ -2617,7 +2617,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T47: blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `proxy_addon.py`, `test_proxy_addon.py`.
 
 | # | Question | Proposal |
@@ -2814,7 +2814,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T58: unknown API keys by entropy (B7)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `dlp/__init__.py`, `test_scan.py`.
 
 | # | Question | Proposal |
@@ -2850,7 +2850,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T60: proxy cleanups (B61, B67, B68, B71, B72)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `proxy_addon.py`, `pac.py`, `redact.py`, tests.
 
 | Test | Given | Expected |
@@ -2866,7 +2866,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T61: DLP cleanups (B65, B73, B74, B58)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
 **Files:** `dlp/__init__.py`, `dlp/tier2.py`, tests.
 
 | Test | Given | Expected |

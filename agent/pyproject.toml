@@ -2,7 +2,7 @@
 name = "panopticon-agent"
 version = "0.1.0"
 description = "Panopticon endpoint agent"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = ["mitmproxy>=12", "psutil>=5.9", "pypdf>=4", "Pillow>=10", "pystray>=0.19", "pypdfium2>=5"]  # Pillow, pystray, pypdfium2: A79
 
 [project.optional-dependencies]
