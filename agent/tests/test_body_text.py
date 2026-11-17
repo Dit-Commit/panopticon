@@ -95,7 +95,7 @@ def test_too_deep_json_is_scanned_raw():
 
 
 def test_plain_and_multipart_unchanged():
-    # text/plain, multipart/form-data, and empty content-type return the body unchanged
+    # text/plain, empty content-type, and multipart/form-data when no part parses return the body unchanged
     raw = '{"not": "walked"} and card 4111 1111 1111 1111'
     for content_type in ("text/plain", "multipart/form-data; boundary=x", ""):
         assert body_text(content_type, raw) == raw
@@ -243,4 +243,29 @@ def test_json_with_bom_is_parsed():
     assert len(matches) == 1
     assert matches[0].category == "credit_card"
     assert matches[0].value == "4111111111111111"
+
+
+# --- T46 ---
+
+
+def test_multipart_text_part_scanned():
+    # T46: a multipart/form-data text field with a card is extracted without framing and found like any body.
+    boundary = "----panopticonTestBoundary"
+    raw = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="model"\r\n'
+        "\r\n"
+        "gpt-4o\r\n"
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="prompt"\r\n'
+        "\r\n"
+        "my card is 4111 1111 1111 1111\r\n"
+        f"--{boundary}--\r\n"
+    )
+    text = body_text(f"multipart/form-data; boundary={boundary}", raw)
+    assert "Content-Disposition" not in text
+    assert boundary not in text
+    assert "my card is 4111 1111 1111 1111" in text
+    start = text.index("4111 1111 1111 1111")
+    assert scan(text) == [Match("credit_card", "4111111111111111", start, start + 19)]
 
