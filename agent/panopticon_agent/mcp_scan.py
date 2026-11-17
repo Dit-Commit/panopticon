@@ -31,8 +31,8 @@ Why it is built this way:
   program name ends, and a wrong guess could keep a scrap of an argument or a path.
   The server is still reported, just without a target. One exception (T65, B52): a
   Windows drive path (C:\\Program Files\\node\\npx.cmd, quoted or not, with \\ or /)
-  keeps the executable's file name, never anything from an argument after it (see
-  _command_name).
+  keeps the executable's file name, never anything from an argument after it; when
+  an unquoted one can't be split safely it stays "" (fix round 2; see _command_name).
 - McpWatch keys on every McpServer field (A110, extends A73): Claude Code can have a
   global "fs" and a project "fs" that differ only in target or only in a flag. With
   a shorter key they overwrote each other and showed up as "changed" on every scan.
@@ -146,7 +146,8 @@ _DRIVE_PATH = re.compile(r'"?[A-Za-z]:[\\/]')
 
 # T65 fix round (B52): where an unquoted Windows executable path ends: a Windows
 # executable extension followed by whitespace or the end of the command. The
-# extensions are the usual PATHEXT ones; sure for .exe/.cmd/.bat/.com.
+# extensions are the usual PATHEXT ones; sure for .exe/.cmd/.bat/.com. Used only
+# when it matches exactly once (fix round 2, see _command_name).
 _WINDOWS_EXE_END = re.compile(r"\.(?:exe|cmd|bat|com)(?=\s|$)", re.IGNORECASE)
 
 # T24 (A97, A112): a value that is only a reference to a variable holds no secret.
@@ -253,10 +254,12 @@ def _command_name(command: str) -> str | None:
     argument can't become the target (A73):
     - quoted ('"C:\\Program Files\\nodejs\\node.exe" server.js'): the file name of
       the quoted path; "" if the quote is never closed;
-    - unquoted: the path ends at the first .exe, .cmd, .bat or .com followed by
+    - unquoted: the path ends at the .exe, .cmd, .bat or .com followed by
       whitespace or the end ("C:\\node\\python.exe C:\\Users\\a\\x.py" ->
-      "python.exe"). With whitespace and no such end we can't tell where the program
-      ends, so "".
+      "python.exe"). Only when that split is safe (fix round 2); otherwise "", as
+      before T65: no such end, more than one ("C:\\my.exe dir\\python.exe"), a "://"
+      anywhere ("C:\\node\\curl https://x.example.com"), or a second drive path
+      before the end ("C:\\node\\python C:\\Users\\a\\evil.exe").
     A file name with whitespace in it gives "". Only Windows drive paths: on macOS
     and Linux a spaced path stays "" (A73), as nothing in T65 asks otherwise.
 
@@ -273,10 +276,15 @@ def _command_name(command: str) -> str | None:
                 return ""  # never closed: can't tell the path from the rest
             command = command[1:end]
         elif any(ch.isspace() for ch in command):
-            match = _WINDOWS_EXE_END.search(command)
-            if not match:
-                return ""
-            command = command[:match.end()]  # the executable path; arguments dropped
+            # Only split when it is safe (T65 fix round 2, A73); any doubt gives "".
+            matches = list(_WINDOWS_EXE_END.finditer(command))
+            if len(matches) != 1:
+                return ""  # no end (extensionless program) or more than one candidate
+            if "://" in command:
+                return ""  # a URL: its host could end in .com
+            command = command[:matches[0].end()]  # the executable path; arguments dropped
+            if _DRIVE_PATH.search(command, 1):
+                return ""  # a second drive path before the end: the program was earlier
         name = re.split(r"[\\/]", command)[-1]
         if any(ch.isspace() for ch in name):
             return ""  # "C:\\a\\b c.exe": maybe a program plus an argument
