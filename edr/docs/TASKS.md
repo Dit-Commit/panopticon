@@ -976,6 +976,39 @@ Goal: any teammate with a **Linux laptop and Docker** records 30-60 min of their
 | `test_notes_are_json_safe` | `--notes 'fixed "auth" bug, 2 files'` | `META_EXTRA` parses as JSON; `notes` equals the input exactly |
 | `test_pack_dry_run_agent_name` | `pack --dry-run` with fake `desktop-ana-agent-2026-11-17-1830.ndjson` + meta | prints that archive name and both members |
 
+## T26b: evaluation-of-record glue: saved split table, false alarms without idle (tooling; E144, E76: advisor approves rows; Tue 17 ~22:20)
+Built on `edr/T26-land` (T26 r3 rebased). Files: `edr/tools/evaluate.py`, `edr/tests/test_evaluate.py`, new `eval/edr/README-split-table.md` (3 lines: what the table is, E144, never edit by hand). Why: (1) the advisor checked that `stratified_splits` cuts each class by rank (`round(0.6 n)`), so one new benign/ai-no-agent family shifts every family ranked after it between fit/tune/report; E144 freezes the table at the evaluation of record. (2) 30 idle runs (`scenario` `benign/shell/idle.sh`) add host-hours with ~no activity, which flatters false alarms per host-hour; the handoff wants both lines.
+Interface:
+- `split_table(metas) -> dict[str, str]`: key `"<class>/<family>"`, value `fit|tune|report`, only for the families `stratified_splits` decides (scripted benign / ai-no-agent; never agent, human, Claude, Copilot, agy, probe).
+- `stratified_splits(metas, *, table: Mapping[str, str] | None = None)`: a family in `table` keeps its split; a stratified family not in `table` gets `assign_split(meta)` (the per-family hash, independent of other families) and one warning naming it. `table=None`: behaviour unchanged.
+- `save_split_table(path, table)` / `load_split_table(path) -> dict[str, str]`: JSON `{"version": 1, "families": {...}}`, keys sorted, trailing newline.
+- `evaluate_directory(..., split_table: Mapping[str, str] | None = None)` passes it through.
+- `is_idle(meta) -> bool`: true when the basename of `scenario` is `idle.sh`. `RecordingResult.idle: bool = False`, set from the meta.
+- `false_alarm_rate(..., exclude_idle: bool = False)`; `build_report` adds `false_alarms_excluding_idle` next to the existing false-alarm entry, and `format_report` prints it on its own labelled line.
+- CLI: `--split-table PATH` (load and use) and `--save-split-table PATH` (write the table this run used). Both may be given.
+| Test | Given | Expected |
+|---|---|---|
+| `test_split_table_keeps_known_families_when_one_is_added` | 6 benign families -> `split_table`; then the same metas plus a 7th family, with `table=` | the 6 known families keep exactly their splits |
+| `test_split_table_new_family_uses_hash_split` | same, 7th family not in the table | its split equals `assign_split(meta)`; one warning names it |
+| `test_stratified_splits_without_table_unchanged` | any metas | `stratified_splits(metas)` == `stratified_splits(metas, table=None)` (current behaviour) |
+| `test_split_table_only_stratified_families` | metas with benign, ai-no-agent, scripted agent, `driver: human`, Copilot, probe | table keys only for the benign and ai-no-agent families |
+| `test_split_table_roundtrip` | `save_split_table` then `load_split_table` in tmp | equal dict; file has `"version": 1` and sorted keys |
+| `test_is_idle_from_scenario` | `benign/shell/idle.sh`, `benign/shell/explore-repo.sh`, no scenario | True, False, False |
+| `test_false_alarms_excluding_idle` | report-split results: 1 h idle with 0 alarms, 1 h active with 1 alarm | all: 0.5/h; excluding idle: 1.0/h over 1 host-hour |
+| `test_report_prints_both_false_alarm_lines` | `format_report(build_report(...))` with an idle run | both lines present, the second labelled "excluding idle" |
+
+## T53b: kit fixes from the first field report (tooling; advisor approves rows, E76; Tue 17 ~22:00)
+Dimitris's first `start` announced "Recording..." with no Docker daemon running, and his first real session (CachyOS 7.3.1, Tracee 0.24.1) has **0 `security_file_open`** of 74,407 events (cause unverified, likely the probe didn't attach on that kernel; B27). Goal: the kit fails early and loudly instead of after 30 min. Files: `dev/record/desktop-session.sh`, `dev/record/README.md`, `edr/tests/test_desktop_session.py`. Test seam: `TRACEE_SH` may be overridden by the environment (`TRACEE_SH="${TRACEE_SH:-$HERE/../vm/tracee.sh}"`); tests put a fake `docker` first on `PATH` and a fake `tracee.sh` that appends its arguments to a log file. New command `verify [NAME]` (newest `desktop-*.ndjson` if no NAME): counts events per type for the six types in `edr/tracee/policy.yaml`, prints one line per type, then `missing: <types>` and exits 3 if any is 0, else `all six event types present` and exit 0. `pack` runs `verify` first and prints its result but still packs. `start` prints "after a minute, run `desktop-session.sh verify` in another terminal" once recording begins. README: a "Before you start" box (Docker daemon running, `check`, `verify` after one minute) and the Docker Desktop / rootless caveat (unverified).
+| Test | Given | Expected |
+|---|---|---|
+| `test_start_refuses_without_docker_daemon` | fake `docker` whose `info` exits 1; `start --who ana --apps vscode` without `--dry-run`, stdin "yes" | exits non-zero before the consent text; stderr names the Docker daemon (e.g. `systemctl start docker`); fake `tracee.sh` never called |
+| `test_check_warns_docker_desktop_context` | fake `docker`: `context show` prints `desktop-linux` | `check` prints the context name and a warning that Docker Desktop runs Tracee in its own VM, not on this kernel |
+| `test_verify_reports_missing_event_type` | `REC_DIR` with `desktop-ana-...ndjson` holding 5 of the 6 types (no `security_file_open`) | `verify` prints a count line per type, `missing: security_file_open`, exit 3 |
+| `test_verify_all_types_present` | same file with all six types | `all six event types present`, exit 0 |
+| `test_pack_dry_run_shows_verify_result` | `pack --dry-run` on the 5-of-6 file | output has the `missing:` line and still the archive name and "send to Marios directly" line; exit 0 |
+| `test_stop_dry_run_with_name_does_not_stop` | `stop desktop-ana-... --dry-run` (flag after the name) | fake `tracee.sh` never called; prints the dry-run line (BACKLOG T53 kit item 2) |
+Not in this card: the Ctrl-C trap (BACKLOG): a signal test of a script that runs Docker is fragile; the README says "use `stop`, not Ctrl-C" already.
+
 ## T47b follow-up rows (core; E140; Marios Tue 17 ~18:15)
 | Test | Given | Expected |
 |---|---|---|

@@ -1,0 +1,24 @@
+# Local development only: publishes Postgres and the Go server on this machine's loopback, for
+# psql, the server team's DB tests (TEST_DATABASE_URL=...@localhost:5432/...) and curl :8080.
+#
+# Kept out of docker-compose.yaml on purpose. If the host already uses 5432 or 8080 (a local
+# Postgres, another dev server), publishing them stops `docker compose up` from starting db and
+# server, and the judges' run must not fail that way. Clients never need these ports: agents,
+# extensions and the dashboard all use :3000.
+#
+# Use it with:
+#   docker compose -f docker-compose.yaml -f docker-compose.dev.yaml up -d --build
+# or once, in your own .env (git-ignored):
+#   COMPOSE_FILE=docker-compose.yaml:docker-compose.dev.yaml
+# (On Windows outside WSL, separate the two file names with ";" instead of ":".)
+#
+# Don't rename this to docker-compose.override.yaml: Compose loads that name automatically,
+# which would publish the ports for everyone again.
+
+services:
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"   # this machine only, not reachable from the LAN
+  server:
+    ports:
+      - "127.0.0.1:8080:8080"   # this machine only, not reachable from the LAN
