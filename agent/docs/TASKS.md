@@ -2951,7 +2951,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T64: file extraction cleanups (B33, B35, B56)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T46 is merged (same files).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve); merged Wed 18 Nov. Kept: text files over MAX_TEXT_CHARS are `scanned False` (fail_mode decides); form-typed JSON decodes `+` to a space. Leftovers B85.
 **Files:** `extract/body.py`, `extract/files.py`, `proxy_addon.py`, tests.
 
 | Test | Given | Expected |
