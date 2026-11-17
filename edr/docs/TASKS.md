@@ -581,6 +581,27 @@ class Freezer:
 
 **Acceptance (advisor, in the VM, snapshot first):** compose up; set the policy to `block` through the server API; agent-sim touches the canary → its python process and children in state `T`; the server shows `action_taken: blocked`; set `monitor` → they continue.
 
+## T39c: freeze in the ebpf stack: host PID namespace on request + warning (glue; advisor approves rows, E76; Marios Tue 17 ~18:00; on T39b, lands with it)
+
+**Why.** T39b's VM acceptance: with policy `block`, nothing was frozen in the ebpf stack. Tracee runs with `pid: host` and reports host PIDs; `edr` lives in agent-sim's PID namespace, so `/proc/<host pid>/stat` is missing and `_try_stop` returns False without a word (inferred from the logs, consistent with every line). Marios: Tracee already needs elevated rights, so the ebpf profile may give `edr` the host PID namespace, **only when asked**.
+
+**Files:** `edr/compose.yaml` (`edr.pid: "${EDR_PID_MODE:-service:agent-sim}"`, comment citing T39c), `edr/sentinel_edr/response.py` (one warning), `edr/README.md` (ebpf section), `edr/tests/test_compose.py` (update `test_edr_shares_agent_sim_pid_namespace`, say so in the report), `edr/tests/test_response.py`.
+
+**Behaviour.**
+- Default `docker compose up`: unchanged (agent-sim's namespace, E88). Host namespace only with `EDR_PID_MODE=host docker compose --profile ebpf up --build`.
+- Safe without Tracee: with host PID but no Tracee file, `--source auto` sees PID 1 = `systemd`, not `bash`, and refuses `/proc` (existing guard in `sources.pick_source`); no host-wide polling.
+- `Freezer.freeze`: when the **target's** `/proc/<pid>/stat` is missing, log one WARNING: `response: freeze target pid <pid> not visible in this PID namespace (ebpf stack: run with EDR_PID_MODE=host, see README); not frozen`. Descendants that vanish stay silent (they exit normally). The result is unchanged (`blocked = False` → `action_taken: logged`).
+- README, ebpf section: how to enable it, and the risk in plain words: `edr` runs as uid 1000, which on most Linux desktops is the person logged in; with the demo's `freeze = true` and policy `block`, a canary or taint hit by **their own** agent (e.g. Claude Code in their terminal) would stop it with SIGSTOP. Recovery: set policy to `monitor` (auto thaw), or `docker compose exec edr python -m sentinel_edr thaw`, or `kill -CONT <pid>`. Default stack is not affected.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_edr_pid_mode_defaults_to_agent_sim` (replaces the `pid ==` assert in `test_edr_shares_agent_sim_pid_namespace`) | raw `compose.yaml` | `edr.pid == "${EDR_PID_MODE:-service:agent-sim}"`; same uid as agent-sim still asserted |
+| `test_pid_mode_override_documented` | `edr/README.md` | contains `EDR_PID_MODE=host`, `--profile ebpf`, `SIGSTOP` and `thaw` |
+| `test_freeze_warns_when_target_not_visible` | injected `read_stat` returns None for the target; caplog | one WARNING containing the pid and `EDR_PID_MODE`; `blocked` false; no signal sent |
+| `test_vanished_descendant_does_not_warn` | target stoppable, `read_stat` returns None for one descendant | target stopped; no WARNING records |
+
+**Acceptance (advisor, VM, snapshot first):** `accept-block.sh` ebpf part with `EDR_PID_MODE=host`: policy `block` → agent-sim's python and children in state `T`, server shows `action_taken: blocked`; `monitor` → they continue. Without `EDR_PID_MODE`: the warning line appears in `edr`'s log.
+
 ## T40: local LLMs: Ollama blobs and loopback model servers (core; test list approved by Marios Mon 16; after T39)
 
 **Why.** E107. Ollama stores weights as `sha256-*` blobs without a `.gguf` suffix, so the suffix rule misses them; and an agent that talks only to a local model server is never enrolled, so neither the agent loop nor taint sees it.
