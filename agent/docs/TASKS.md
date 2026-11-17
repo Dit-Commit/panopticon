@@ -2912,7 +2912,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T62: start-up, sync and tray cleanups (B51, B55, B64, B69, B70)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (1a no-op `record` on the test fakes, 2a always `--` for notify-send); re-review approve with leftovers (B83); merged Wed 18 Nov.
 **Files:** `__main__.py`, `sync.py`, `outbox.py`, `tray.py`, `events.py`, `local_ai.py`, tests.
 
 | Test | Given | Expected |
