@@ -29,7 +29,9 @@ Why it is built this way:
 - A command with whitespace in it ("uvx --token=s3cret", "npx\n--secret") gets an
   empty target (A73, from the T11c review): splitting it would mean guessing where the
   program name ends, and a wrong guess could keep a scrap of an argument or a path.
-  The server is still reported, just without a target.
+  The server is still reported, just without a target. One exception (T65, B52): a
+  Windows path such as C:\\Program Files\\node\\npx.cmd, whose spaces are all in the
+  folder part, keeps its file name (see _command_name).
 - McpWatch keys on every McpServer field (A110, extends A73): Claude Code can have a
   global "fs" and a project "fs" that differ only in target or only in a flag. With
   a shorter key they overwrote each other and showed up as "changed" on every scan.
@@ -103,12 +105,33 @@ MAX_TARGET = 253
 # T24 (A96): the commands whose first non-option argument is a package name. Only for
 # these is a package read from args. Names from the T24 card; the claim that each one
 # takes the package as its first non-option argument is from their usual use
-# ("npx -y pkg", "uvx pkg"), unverified for every option they accept.
+# ("npx -y pkg", "uvx pkg"), unverified for every option they accept. Compared in any
+# case since T65 (B60), so "NPX" counts.
 PACKAGE_RUNNERS = ("npx", "bunx", "uvx", "pipx")
 
-# T24 (A97): an env or headers key containing one of these words (any case) and
-# holding a literal value counts as a secret. Words from the card. Sure (decision).
+# T65 (B60): runner options that take a value as the next argument ("npx -p other pkg",
+# "uvx --from x y", "pipx run --spec x y"). That value is skipped, so it is not read as
+# the package. One set for all runners: "-p" is --package for npx and bunx and --python
+# for uvx, and takes a value in both. Taken from each tool's --help as remembered, not
+# re-checked here: unverified. A "--flag=value" argument is one argument and needs no entry.
+RUNNER_VALUE_FLAGS = frozenset({
+    "-p", "--package", "-c", "--call",               # npx, bunx
+    "--from", "--with", "-w", "--python",            # uvx
+    "--index-url", "--extra-index-url",              # uvx, pipx
+    "--spec", "--pip-args",                          # pipx run
+})
+
+# T24 (A97), changed by T65 (B60): an env or headers key whose LAST word is one of these
+# (any case) and that holds a literal value counts as a secret. Words from the card.
+# Sure (decision). Words are split on any non-letter-or-digit and on a lower-to-upper
+# case change ("GITHUB_TOKEN", "x-api-key", "apiKey" all end in a secret word). Whole
+# last word only, so "MONKEY", "KEY_FILE" and "TOKEN_EXPIRY" are not secrets.
 SECRET_KEY_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD", "AUTHORIZATION")
+
+# T65 (B60): a key ending in PUBLIC_KEY names a public key, which is meant to be shared.
+# From the T65 test list. Sure that a public key is not secret; the list of such names
+# is ours.
+NOT_SECRET_ENDINGS = (("PUBLIC", "KEY"),)
 
 # T24 (A97, A112): a value that is only a reference to a variable holds no secret.
 # The forms: ${VAR}, $VAR (shell style), %VAR% (Windows style), and VS Code's
@@ -145,7 +168,8 @@ class McpServer:
     name: str       # the server's key in the config file
     transport: str  # "stdio", "http" or "sse"
     target: str     # stdio: file name of the command ("npx"), "" if the command has
-                    # whitespace in it (A73); http/sse: URL host only
+                    # whitespace in it (A73) other than in a Windows folder (T65);
+                    # http/sse: URL host only
     allowed: bool | None = None  # T24 (A96): in the policy's list? None: no list
     has_secret: bool = False     # T24 (A97): the config entry holds a secret
 
@@ -208,15 +232,26 @@ def _command_name(command: str) -> str | None:
     path with a space in it ("/Users/Jane Doe/bin/x"); we can't tell which, so we
     keep nothing rather than a piece that might be an argument or part of a path.
 
+    Exception (T65, B52): a Windows path from a drive letter ("C:\\Program Files\\
+    node\\npx.cmd") keeps its file name when every space is in the folder part and no
+    piece after a space starts with "-" or "/" (how arguments usually start). So
+    "C:\\x\\uvx.exe --dir=C:\\s" still gives "". Only Windows drive paths: on macOS
+    and Linux a spaced path stays "" (A73), as nothing in T65 asks otherwise.
+
     None if there is no file name at all ("/usr/bin/"): not a usable command.
 
     Splits on both / and \\ so a Windows path works on any OS (Path would only
     split on this OS's separator).
     """
     command = command.strip()
+    name = re.split(r"[\\/]", command)[-1]
     if any(ch.isspace() for ch in command):
-        return ""
-    return re.split(r"[\\/]", command)[-1] or None
+        pieces = command.split()
+        if not (re.match(r"[A-Za-z]:\\", command)            # a drive path, C:\...
+                and not any(ch.isspace() for ch in name)       # file name has no space
+                and not any(p.startswith(("-", "/")) for p in pieces[1:])):
+            return ""
+    return name or None
 
 
 def _url_host(url: str) -> str | None:
@@ -240,39 +275,65 @@ def _is_allowed(name: str, transport: str, target: str, entry: dict,
 
     An entry matches when it equals, in lower case and trimmed, the server's name,
     or its URL host (http/sse), or its package (stdio). The package is the first
-    argument that doesn't start with "-", with a trailing "@version" removed
+    argument that doesn't start with "-" and isn't the value of one of
+    RUNNER_VALUE_FLAGS (T65), with a trailing "@version" removed
     ("@scope/pkg@1.2" -> "@scope/pkg"), read only when the command is one of
-    PACKAGE_RUNNERS. With pipx, a first such argument "run" is skipped, since
-    "pipx run pkg" names the package after it (A111); other runners don't skip it.
-    Exact match only, so "acme.gr" does not allow "mcp.acme.gr".
+    PACKAGE_RUNNERS (any case, T65). With pipx, a first such argument "run" is
+    skipped, since "pipx run pkg" names the package after it (A111); other runners
+    don't skip it. A list entry with "@version" ("pkg@1.2") also matches without it
+    (T65). Exact match only, so "acme.gr" does not allow "mcp.acme.gr".
     """
     if allowed is None:
         return None
-    entries = {_normal(e) for e in allowed if isinstance(e, str)}
+    # Each entry as written and without a trailing "@version" (T65, B60)
+    entries = {_normal(form) for e in allowed if isinstance(e, str)
+               for form in (e, _without_version(e.strip()))}
 
     candidates = [name]
     if transport == "stdio":
         # target is the command's file name ("" when it had whitespace, A73)
+        runner = target.lower()  # T65: "NPX" is npx
         args = entry.get("args")
-        if target in PACKAGE_RUNNERS and isinstance(args, list):
-            skip_run = target == "pipx"  # A111: only pipx, only the first argument
+        if runner in PACKAGE_RUNNERS and isinstance(args, list):
+            skip_run = runner == "pipx"  # A111: only pipx, only the first argument
+            skip_value = False           # T65: the previous argument takes a value
             for arg in args:
                 if not isinstance(arg, str):
                     break  # not a usable argument list: no package
+                if skip_value:
+                    skip_value = False
+                    continue  # the value of "-p", "--from", "--spec", ...
                 if arg.startswith("-"):
+                    skip_value = arg in RUNNER_VALUE_FLAGS
                     continue  # an option such as "-y"
                 if skip_run and arg == "run":
                     skip_run = False
                     continue  # "pipx run pkg": the package comes next
-                # "@" after the first character starts a version; a leading "@" is a scope
-                at = arg.rfind("@")
-                candidates.append(arg[:at] if at > 0 else arg)
+                candidates.append(_without_version(arg))
                 break
     else:
         candidates.append(target)  # the URL host
 
     # A blank candidate (an empty package) never matches anything
     return any(_normal(c) and _normal(c) in entries for c in candidates)
+
+
+def _without_version(value: str) -> str:
+    """"pkg@1.2" -> "pkg", "@scope/pkg@1.2" -> "@scope/pkg". "@" after the first
+    character starts a version; a leading "@" is an npm scope (A96)."""
+    at = value.rfind("@")
+    return value[:at] if at > 0 else value
+
+
+def _secret_key_name(key: str) -> bool:
+    """True if an env or headers key names a secret (A97, T65): its last word is one
+    of SECRET_KEY_WORDS and it doesn't end in one of NOT_SECRET_ENDINGS."""
+    # "apiKey" -> "api_Key", so a case change counts as a word break
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key)
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", spaced.upper()) if w]
+    if not words or words[-1] not in SECRET_KEY_WORDS:
+        return False
+    return not any(tuple(words[-len(end):]) == end for end in NOT_SECRET_ENDINGS)
 
 
 def _has_secret(entry: dict) -> bool:
@@ -282,7 +343,8 @@ def _has_secret(entry: dict) -> bool:
     A secret is:
     (a) a value tier 1 dlp.scan() reports as "api_key", in any env value, headers
         value, argument or the URL;
-    (b) an env or headers key containing one of SECRET_KEY_WORDS (any case) whose
+    (b) an env or headers key whose last word is one of SECRET_KEY_WORDS (any case,
+        T65; not PUBLIC_KEY) and whose
         value is a non-blank string that is not just a reference (_REFERENCE: a
         variable, maybe after one scheme word such as "Bearer", A112);
     (c) a password in the URL (https://user:pass@host).
@@ -299,7 +361,7 @@ def _has_secret(entry: dict) -> bool:
             texts.append(value)
             # (b) secret-named key with a literal value
             if (isinstance(key, str)
-                    and any(word in key.upper() for word in SECRET_KEY_WORDS)
+                    and _secret_key_name(key)
                     and value.strip()
                     and not _REFERENCE.fullmatch(value.strip())):
                 return True
@@ -330,8 +392,9 @@ def _server(client: str, name: Any, entry: Any,
     whole URL are read only inside _is_allowed() and _has_secret() (T24), which return
     booleans.
     """
-    # An empty name is skipped (T11c review): it can't be shown or told apart.
-    if not isinstance(name, str) or not name or not isinstance(entry, dict):
+    # An empty or blank name is skipped (T11c review, T65/B57): it can't be shown or
+    # told apart.
+    if not isinstance(name, str) or not name.strip() or not isinstance(entry, dict):
         return None
 
     # An empty or blank "command" or "url" counts as not given (T11c review), so
