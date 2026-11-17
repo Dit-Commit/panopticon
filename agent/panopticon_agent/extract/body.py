@@ -167,8 +167,8 @@ def _form_pieces(body: str) -> list[str]:
 def body_pieces(content_type: str, body: str) -> list[str]:
     """Return the strings to scan from a request body with this Content-Type, one by one.
 
-    JSON: every string value and number, in document order; [body] if it is not
-    valid JSON or nests deeper than MAX_JSON_DEPTH.
+    JSON: every string value and number, in document order (a leading UTF-8 BOM
+    is ignored, A121); [body] if it is not valid JSON or nests deeper than MAX_JSON_DEPTH.
     Form: every decoded value (or segment without "="); a form body that is JSON
     is walked as JSON.
     Anything else (text/plain, multipart, no type): [body]. Multipart is T12.
@@ -180,7 +180,10 @@ def body_pieces(content_type: str, body: str) -> list[str]:
     """
     media_type = _media_type(content_type)
     if _is_json_type(media_type):
-        ok, parsed = _parse_json(body, MAX_JSON_DEPTH)
+        # A121 (B36): a UTF-8 BOM in front of the JSON is not part of it (RFC 8259,
+        # 8.1: a parser MAY ignore one), but json.loads rejects "\ufeff". read_body
+        # drops it already (utf-8-sig); this covers text handed over with it. Sure.
+        ok, parsed = _parse_json(body.removeprefix("\ufeff"), MAX_JSON_DEPTH)
         if not ok:
             return [body]
         out: list[str] = []

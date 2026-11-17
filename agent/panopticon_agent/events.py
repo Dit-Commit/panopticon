@@ -119,26 +119,33 @@ def _positions_to_mask(text: str, match: Match) -> list[int]:
     return positions[keep_start : len(positions) - keep_end]
 
 
-def redacted_snippet(text: str, matches: list[Match]) -> str:
+def redacted_snippet(text: str, matches: list[Match],
+                     also_mask: list[Match] | None = None) -> str:
     """Mask every match in the text (same length), then cut from 40 characters before
-    the first match to 40 after it. Never longer than 160."""
+    the first match to 40 after it. Never longer than 160.
+
+    also_mask (A50 (4)): matches that are masked too but never chosen as the centre.
+    The window centres on the first of `matches` (A121, B34: the first policy match,
+    so an email before a card can't push the card out of the window).
+    """
+    every = matches + (also_mask or [])
     # Step 0: refuse positions that don't fit the text (A15)
-    for match in matches:
+    for match in every:
         _check_positions(text, match)
 
     # Step 1: collect every position that ANY match masks. Each match is judged on
     # the original text, so the result is the same whatever order the matches come in,
     # and a character one match leaves visible is still hidden if another masks it.
     hidden: set[int] = set()
-    for match in matches:
+    for match in every:
         hidden.update(_positions_to_mask(text, match))
 
     # Write '*' at those positions. Masking keeps the length, so the start/end
     # positions of the matches still point at the right place.
     masked = "".join("*" if i in hidden else ch for i, ch in enumerate(text))
 
-    # Step 2: cut the window around the first match in the text (smallest start),
-    # whatever order the matches were handed over in.
+    # Step 2: cut the window around the first of `matches` in the text (smallest
+    # start), whatever order they were handed over in; also_mask is left out (A121).
     first = min(matches, key=lambda m: m.start)
     begin = max(0, first.start - CONTEXT_CHARS)
     end = first.end + CONTEXT_CHARS
@@ -217,7 +224,7 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
 
     also_mask (A50): other matches found in the same text, e.g. categories the
     policy doesn't list (A46). They are masked in redacted_snippet only; the
-    counts and content_hash come from matches alone.
+    counts, content_hash and the snippet's centre (A121) come from matches alone.
     """
     # The contract wants at least one entry in dlp_matches for a dlp_match event
     if not matches:
@@ -234,7 +241,7 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
         "process": process,
         "action_taken": action_taken,
         "dlp_matches": count_by_category(matches),
-        "redacted_snippet": redacted_snippet(text, matches + (also_mask or [])),
+        "redacted_snippet": redacted_snippet(text, matches, also_mask),
         "content_hash": content_hash(matches, hash_key),
         "policy_version": policy_version,
     }
