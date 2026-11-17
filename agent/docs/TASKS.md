@@ -2871,7 +2871,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T60: proxy cleanups (B61, B67, B68, B71, B72)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B78); merged Wed 18 Nov. Accepted: a CONNECT to an IP with an AI SNI is now a plain tunnel (B61), so T45 no longer sees pinned apps that connect by IP.
 **Files:** `proxy_addon.py`, `pac.py`, `redact.py`, tests.
 
 | Test | Given | Expected |
