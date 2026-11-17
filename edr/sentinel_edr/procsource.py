@@ -959,7 +959,17 @@ def resolve_canary_paths(rules: CanaryRules) -> list[Path]:
             else [Path(pattern)]
         )
         for cand in candidates:
-            if cand not in seen and cand.exists():
+            if cand in seen:
+                continue
+            try:
+                # T45: Python 3.11 Path.exists() only swallows ENOENT/ENOTDIR/EBADF/ELOOP
+                # (_IGNORED_ERRNOS in CPython 3.11 pathlib.py, verified); /root/... raises
+                # PermissionError as uid 1000, so skip unreadable candidates without crashing.
+                exists = cand.exists()
+            except OSError as exc:
+                log.debug("resolve_canary_paths(%s) skipped: %s", cand, exc)
+                continue
+            if exists:
                 seen.add(cand)
                 resolved.append(cand)
     return resolved
@@ -1021,12 +1031,16 @@ def seed_ai_domains(
     return seeded
 
 
-def build_canary_watch(config_dir: Path | None) -> InotifyCanaryWatch | None:
+def build_canary_watch(
+    config_dir: Path | None,
+    *,
+    manifest_path: Path | None = None,
+) -> InotifyCanaryWatch | None:
     """Create an ``InotifyCanaryWatch`` for existing canary paths, or None if none exist."""
     rules = (
-        load_canary_rules(path=config_dir / "canaries.toml")
+        load_canary_rules(path=config_dir / "canaries.toml", manifest_path=manifest_path)
         if config_dir is not None
-        else load_canary_rules()
+        else load_canary_rules(manifest_path=manifest_path)
     )
     paths = resolve_canary_paths(rules)
     if not paths:

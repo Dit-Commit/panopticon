@@ -3,10 +3,14 @@
 What runs, and in which thread (A55, changed by A82 in T22b):
 - main thread: the tray icon (tray.TrayIcon, A82): status, last action, Quit. macOS
   wants the icon on the main thread (pystray docs, Icon.run). If the icon can't start
-  (no GUI), the main thread just waits for the proxy thread: headless, as before;
+  (no GUI), the main thread just waits for the proxy thread: headless, as before.
+  One INFO line says which: "tray icon running" (tray.py) or "no tray icon: running
+  headless" (here), so a smoke run's log shows whether the icon was up (T31, A118);
 - the "panopticon-proxy" thread: mitmproxy's asyncio loop (DumpMaster embedded, A41)
-  on 127.0.0.1:8899 with our PanopticonAddon. The addon shows notices through
-  tray.Notifier (T8, A63) and names the client process of each connection through
+  on 127.0.0.1:8899 with our PanopticonAddon. The addon tells decide_notify() about
+  each warned, redacted or blocked request; that shows the notice through
+  tray.Notifier (T8, A63) and puts the decision on the tray's "last action" line
+  (T31, A118). The addon also names the client process of each connection through
   proc.py (T11a, A65);
 - a daemon thread: the sync loop, calling Sync.tick() every TICK_SECONDS (A35, B26);
 - the PAC server's own thread on 127.0.0.1:8898, building proxy.pac from the
@@ -38,10 +42,19 @@ proxy and the CA trust once, through osconf; they never start the proxy or the P
 server. The default run never touches OS settings.
 
 Local AI events are queued only once the agent is registered (A42). MCP servers
-send an mcp_server event only with --send-mcp-events (A84) and once registered
-(A42); otherwise a change is logged as a count per client, never a server name,
-command or URL. The MCP scan reads the clients' global files and the project files
-under --code-dir (A83).
+send an mcp_server event by default (A98; it was opt-in with --send-mcp-events under
+A84) and only once registered (A42). With --no-mcp-events a change is logged as a
+count per client instead, never a server name, command or URL. --send-mcp-events is
+still accepted so old command lines start (A98). The MCP scan reads the clients'
+global files and the project files under --code-dir (A83), and compares each server
+with the synced policy's allowed_mcp_servers (T24, A96).
+
+The tray's last-action line (T31, A118): the addon's notify is decide_notify(),
+which calls the Notifier and then agent.record_action. record_action is None until
+main() sets it to the tray icon's record(), right after the tray is made, so a
+decision before that (or with no main() at all) still gets its notice. Each part
+has its own try/except: one failing never stops the other, and neither reaches the
+addon (A50 (1)).
 
 --upstream-ca FILE (T25, A100) is for the Compose demo only: mitmproxy then trusts
 that one PEM file (the demo mock-ai's self-signed certificate) when it checks the
@@ -50,9 +63,17 @@ Verification stays on; ssl_insecure is never set. With the flag, that file
 replaces mitmproxy's default trust list (certifi) instead of adding to it
 (net/tls.py, create_proxy_server_context: certifi is used only when no CA file
 or folder is given; venv source, mitmproxy 12.3.1), so it is not for a laptop.
+
+Only AI hosts are decrypted (T30, A116): the proxy starts with mitmproxy's
+allow_hosts option built from the current policy (proxy_addon.allow_patterns). When
+the sync loop sees a new policy version it hands the new patterns to
+Agent.request_allow_hosts, which passes them to the proxy thread through
+agent.set_allow_hosts (set by run_proxy, like stop_proxy, A92). Until then the old
+list applies: at most one tick.
 """
 import argparse
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -72,7 +93,7 @@ from panopticon_agent.local_ai import Listener, LocalAIWatch
 from panopticon_agent.localscan import serve_localscan
 from panopticon_agent.mcp_scan import McpWatch, mcp_event
 from panopticon_agent.outbox import EventQueue
-from panopticon_agent.proxy_addon import EXAMPLE_POLICY_FILE, PanopticonAddon
+from panopticon_agent.proxy_addon import EXAMPLE_POLICY_FILE, PanopticonAddon, allow_patterns
 from panopticon_agent.sync import HTTP_TIMEOUT, SERVER_URL_DEFAULT, Sync
 
 logger = logging.getLogger(__name__)
@@ -148,8 +169,8 @@ class Config:
     extension_ids: tuple[str, ...] = ()
     # Folders walked for project MCP files (A83): --code-dir, else the defaults that exist
     code_dirs: tuple[Path, ...] = ()
-    # Queue mcp_server events (A84); off until the server accepts them
-    send_mcp_events: bool = False
+    # Queue mcp_server events: on by default since the server accepts them (A98)
+    send_mcp_events: bool = True
     # Extra CA file for the AI server's certificate (A100, T25 demo); None = mitmproxy's default
     upstream_ca: Path | None = None
 
@@ -196,9 +217,13 @@ def parse_args(argv: list[str]) -> Config:
                         help="folder searched for project MCP files; repeatable. Replaces the "
                              "defaults (~/code, ~/workspace, ~/projects, ~/src, ~/dev, "
                              "~/Developer, those that exist) (A83)")
-    parser.add_argument("--send-mcp-events", action="store_true",
-                        help="send an event for each new or changed MCP server (A84); "
-                             "off by default until the server accepts them")
+    # A98: on by default. Both flags write the same value; the last one given wins.
+    parser.add_argument("--send-mcp-events", action="store_true", default=True,
+                        help="send an event for each new or changed MCP server; the "
+                             "default, kept so old command lines still start (A98)")
+    parser.add_argument("--no-mcp-events", action="store_false", dest="send_mcp_events",
+                        help="don't send MCP server events; log a count per client "
+                             "instead (A98)")
     parser.add_argument("--upstream-ca", type=_upstream_ca, default=None, metavar="FILE",
                         help="PEM file mitmproxy trusts for the AI server's certificate, "
                              "instead of the usual CA list. Demo only (T25, A100)")
@@ -256,6 +281,20 @@ class Agent:
         self._lock = threading.Lock()
         self._stop_proxy: Callable[[], None] | None = None
         self._stop_requested = False
+        # T30 (A116): run_proxy sets set_allow_hosts the same way. Patterns that came
+        # before it was set wait in _pending_allow_hosts, so a new policy is not lost.
+        self._set_allow_hosts: Callable[[list[str]], None] | None = None
+        self._pending_allow_hosts: list[str] | None = None
+        # T31 (A118): the tray's record(tool, action, categories), set by main() right
+        # after the tray is made; None before (and in tests without main()).
+        # A plain attribute, no lock: main() sets it once, before it starts the proxy
+        # thread, the only thread that reads it (through decide_notify), so the proxy
+        # thread never runs before the value is in place. Reading or writing one
+        # attribute is a single step under CPython's GIL, so a reader sees either the
+        # old value or the new one, never half of one; the worst a race could do is
+        # miss the tray line for one decision while the notice is still shown. Sure
+        # for CPython with the GIL (the CPython we run); free-threaded builds unverified.
+        self.record_action: Callable[[str, str, list[str]], None] | None = None
 
     @property
     def stop_proxy(self) -> Callable[[], None] | None:
@@ -288,6 +327,41 @@ class Agent:
         except Exception as exc:  # noqa: BLE001 - e.g. the loop already closed
             logger.debug("proxy stop: %s", type(exc).__name__)
 
+    @property
+    def set_allow_hosts(self) -> Callable[[list[str]], None] | None:
+        """The callable that sets mitmproxy's allow_hosts, or None while it is not built (T30)."""
+        with self._lock:
+            return self._set_allow_hosts
+
+    @set_allow_hosts.setter
+    def set_allow_hosts(self, fn: Callable[[list[str]], None] | None) -> None:
+        # The proxy is built from proxy_options(), read before this is set. A policy
+        # that changed in between is sent now, so the proxy doesn't keep the old list.
+        with self._lock:
+            self._set_allow_hosts = fn
+            pending = self._pending_allow_hosts if fn is not None else None
+            if pending is not None:
+                self._pending_allow_hosts = None
+        if fn is not None and pending is not None:
+            self._call_set_allow_hosts(fn, pending)
+
+    def request_allow_hosts(self, patterns: list[str]) -> None:
+        """Give the proxy new allow_hosts now, or as soon as run_proxy sets
+        set_allow_hosts (T30, A116). Never raises; the sync loop calls it."""
+        with self._lock:
+            fn = self._set_allow_hosts
+            if fn is None:
+                self._pending_allow_hosts = list(patterns)
+        if fn is not None:
+            self._call_set_allow_hosts(fn, list(patterns))
+
+    @staticmethod
+    def _call_set_allow_hosts(fn: Callable[[list[str]], None], patterns: list[str]) -> None:
+        try:
+            fn(patterns)
+        except Exception as exc:  # noqa: BLE001 - e.g. the loop already closed
+            logger.debug("allow_hosts update: %s", type(exc).__name__)
+
     def current_policy(self) -> dict | None:
         """The synced policy, else the fallback (A10, A51). Same rule as the addon's."""
         policy = self.sync.policy
@@ -301,18 +375,57 @@ class Agent:
         mitmproxy 12.3.1). The file is read on the first upstream TLS connection, not
         here (net/tls.py loads it in create_proxy_server_context, which is cached per
         path). Sure (source), not run live. ssl_insecure is never set (A100).
+
+        allow_hosts (T30, A116): only hosts matching one of these patterns are
+        decrypted; see proxy_addon.allow_patterns for how mitmproxy matches them.
+        Built from current_policy(), the same rule as everywhere (A10, A51).
         """
-        options: dict[str, Any] = {"listen_host": PROXY_HOST, "listen_port": PROXY_PORT}
+        options: dict[str, Any] = {"listen_host": PROXY_HOST, "listen_port": PROXY_PORT,
+                                   "allow_hosts": allow_patterns(self.current_policy())}
         if self._upstream_ca is not None:
             options["ssl_verify_upstream_trusted_ca"] = str(self._upstream_ca)
         return options
 
 
+def decide_notify(agent: Agent, notifier: Callable[[str, str, list[str]], None],
+                  warned: set[str]) -> Callable[[str, str, list[str]], None]:
+    """The addon's notify (T31, A118): the notice first, then the tray's last action.
+
+    The addon calls it for warned, redacted and blocked, never for logged (A61);
+    it does that filtering itself, so nothing is filtered here. Each part has its own
+    try/except, so one failing never stops the other, and nothing reaches the addon
+    (A50 (1)). A failure is logged once per part ("notice", "tray"), class name only:
+    the message could hold anything. `warned` holds the parts already logged; one set
+    per agent, made by build_agent.
+    """
+    def warn_once(part: str, exc: Exception) -> None:
+        if part in warned:
+            return
+        warned.add(part)
+        logger.warning("%s update failed: %s", part, type(exc).__name__)
+
+    def notify(tool: str, action: str, categories: list[str]) -> None:
+        try:
+            notifier(tool, action, categories)
+        except Exception as exc:  # noqa: BLE001 - A50 (1)
+            warn_once("notice", exc)
+        record = agent.record_action  # read once; see Agent.__init__ on threads
+        if record is None:  # no tray yet (or none at all): the notice is enough
+            return
+        try:
+            record(tool, action, categories)
+        except Exception as exc:  # noqa: BLE001 - A50 (1)
+            warn_once("tray", exc)
+
+    return notify
+
+
 def build_agent(config: Config) -> Agent:
     """One outbox, one Sync, one Tier2, one addon sharing them (A29, A33, A41, A80).
 
-    The addon gets the notifier (T8), which reads the current policy for its coach
-    text, and the process lookup (T11a). The Agent is made first so the notifier can
+    The addon gets decide_notify (T31): the notifier (T8), which reads the current
+    policy for its coach text, then the tray's last action. And the process lookup
+    (T11a). The Agent is made first so the notifier can
     be handed agent.current_policy: the same policy rule everywhere.
 
     Tier2() is built here, once (A80): loading Presidio and the spaCy models takes
@@ -325,12 +438,28 @@ def build_agent(config: Config) -> Agent:
     sync = Sync(server_url=config.server_url, state_path=data_dir / STATE_FILE, outbox=outbox,
                 enroll_code=os.environ.get("PANOPTICON_ENROLL_CODE"))
     fallback = load_fallback_policy(config.fallback_policy_path)
+    # A113: Presidio logs about 15 warnings while it loads and one per scan ("Entity
+    # CARDINAL is not mapped..."), which bury our own lines; errors still show. Set
+    # before Tier2() so the load is quiet too; Tier2 only raises a level below WARNING,
+    # so ERROR stays. The logger name "presidio-analyzer" was checked in
+    # presidio-analyzer 2.2.366 (dlp/tier2.py, Tier2.__init__). Sure.
+    logging.getLogger("presidio-analyzer").setLevel(logging.ERROR)
     tier2 = Tier2()
+    # A113: one line saying whether tier 2 runs (in the smoke run it was silently off).
+    # Reading .ready may raise (A93): then it counts as not ready.
+    try:
+        tier2_ready = bool(tier2.ready)
+    except Exception:  # noqa: BLE001 - A93
+        tier2_ready = False
+    if tier2_ready:
+        logger.info("tier 2 ready")
+    else:
+        logger.info("tier 2 not ready: tier 1 only")
     agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback, tier2=tier2,
                   upstream_ca=config.upstream_ca)
     agent.addon = PanopticonAddon(
         sync=sync, outbox=outbox, fallback_policy=fallback,
-        notify=tray.Notifier(get_policy=agent.current_policy),
+        notify=decide_notify(agent, tray.Notifier(get_policy=agent.current_policy), set()),
         process_for_port=proc.process_for_port,
         tier2=tier2,
     )
@@ -340,19 +469,38 @@ def build_agent(config: Config) -> Agent:
 # --- the three running parts ---
 
 
+def _policy_version(policy: dict | None) -> Any:
+    """The synced policy's version, or None when there is no synced policy yet."""
+    return None if policy is None else policy.get("policy_version")
+
+
 def run_sync_loop(sync: Any, stop: threading.Event, *, interval: float = TICK_SECONDS,
-                  wait: Callable[[float], bool] | None = None) -> None:
+                  wait: Callable[[float], bool] | None = None,
+                  set_allow_hosts: Callable[[list[str]], None] | None = None) -> None:
     """Call sync.tick() every `interval` seconds until `stop` is set (A35, A55).
 
     Any exception from tick() is caught and only its class is logged (B26): the
     message could carry a URL or a server answer. `wait` is stop.wait unless a
     test passes a fake; it returns True when it is time to stop.
+
+    T30 (A116): after each tick, if the synced policy's version is not the one seen
+    before, set_allow_hosts gets allow_patterns(new policy), once per change. The
+    first version seen is the one before the first tick: the proxy is built from
+    that policy (or from the fallback, when there is none yet).
     """
     if wait is None:
         wait = stop.wait
+    # Without set_allow_hosts (tests of the tick loop alone) the policy is never read.
+    seen_version = _policy_version(sync.policy) if set_allow_hosts is not None else None
     while not stop.is_set():
         try:
             sync.tick()
+            if set_allow_hosts is not None:
+                policy = sync.policy
+                version = _policy_version(policy)
+                if policy is not None and version != seen_version:
+                    set_allow_hosts(allow_patterns(policy))
+                seen_version = version
         except Exception as exc:  # noqa: BLE001 - B26: the loop must go on
             logger.warning("sync tick failed: %s", type(exc).__name__)
         if wait(interval):
@@ -374,7 +522,10 @@ def scanner_tick(*, sync: Any, outbox: Any, local_watch: LocalAIWatch, mcp_watch
     reported once the agent is registered.
 
     MCP (T11c, T22b): with send_mcp_events, one mcp_server event per new or changed
-    server (A84); before register nothing is scanned, as for local AI (A42).
+    server (A84); before register nothing is scanned, as for local AI (A42). The
+    scan gets the synced policy's allowed_mcp_servers (T24, A96): None when the
+    policy has no list or there is no policy yet, so "allowed" is then left out.
+    send_mcp_events defaults to False here; the command line turns it on (A98).
     Without send_mcp_events, when the servers change,
     one line per client with its number of servers, nothing else: the server names
     and commands may say what the employee works on.
@@ -404,7 +555,10 @@ def scanner_tick(*, sync: Any, outbox: Any, local_watch: LocalAIWatch, mcp_watch
             # yet and a server found now still gets its event once registered.
             logger.debug("MCP scan skipped: agent not registered")
             return
-        servers = mcp_scan.scan(mcp_paths)
+        # T24 (A96): the list from the same policy read above; None = no list.
+        # A non-list can't reach here: sync refuses such a policy (_valid_policy).
+        allowed = policy.get("allowed_mcp_servers") if policy is not None else None
+        servers = mcp_scan.scan(mcp_paths, allowed)
         changed = mcp_watch.changes(servers)
         if send_mcp_events:
             for server in changed:
@@ -484,12 +638,24 @@ def run_proxy(agent: Agent) -> None:
         def stop_proxy() -> None:
             loop.call_soon_threadsafe(master.shutdown)
 
+        def set_allow_hosts(patterns: list[str]) -> None:
+            # T30 (A116): options are changed on mitmproxy's own loop, like shutdown.
+            # OptManager.update sets the option and runs the addons' configure hook;
+            # NextLayer.configure recompiles allow_hosts (addons/next_layer.py:93-99)
+            # and _ignore_connection reads ctx.options.allow_hosts on each new
+            # decision (next_layer.py:245-249). So it applies to the next connection;
+            # an open tunnel keeps what it was given. Sure (source read), not run live.
+            loop.call_soon_threadsafe(functools.partial(master.options.update,
+                                                        allow_hosts=patterns))
+
         logger.info("proxy on %s:%d", PROXY_HOST, PROXY_PORT)
         agent.stop_proxy = stop_proxy  # A92; see the should_exit note above
+        agent.set_allow_hosts = set_allow_hosts  # T30; sends a policy that came early
         try:
             await master.run()
         finally:
-            # The loop closes after this; a later stop would call into a dead loop.
+            # The loop closes after this; a later call would go into a dead loop.
+            agent.set_allow_hosts = None
             agent.stop_proxy = None
 
     asyncio.run(serve())
@@ -610,10 +776,15 @@ def main(argv: list[str] | None = None, *,
         agent.request_proxy_stop()
 
     tray_icon = make_tray(on_quit=stop_all, status=status)
+    # T31 (A118): feed the tray's last-action line. Set here, before the proxy thread
+    # starts (see Agent.__init__). getattr: a tray object without record() (some test
+    # fakes) leaves it None, so only the notices run; the real TrayIcon always has it.
+    agent.record_action = getattr(tray_icon, "record", None)
     old_handlers = _install_signal_handlers(stop_all)
 
     stop = threading.Event()
     sync_thread = threading.Thread(target=run_sync_loop, args=(agent.sync, stop),
+                                   kwargs={"set_allow_hosts": agent.request_allow_hosts},
                                    name="panopticon-sync", daemon=True)
     sync_thread.start()
 
@@ -661,6 +832,8 @@ def main(argv: list[str] | None = None, *,
     try:
         if not tray_icon.run():
             # A82: no tray (no GUI): wait for the proxy, as before T22b.
+            # T31 (A118): say so, so a smoke run's log shows whether the icon was up.
+            logger.info("no tray icon: running headless")
             while proxy_thread.is_alive():
                 proxy_thread.join(HEADLESS_POLL)
     except KeyboardInterrupt:

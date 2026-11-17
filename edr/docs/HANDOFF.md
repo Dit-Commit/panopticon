@@ -1,51 +1,51 @@
 # Handoff: EDR advisor session
 
-For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md`, and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`**: open it only to look something up.
+For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E131**), and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`** (sessions 9-10 archived at its end): open it only to look something up.
 
-## State (Mon 16 Nov 2026, ~23:20, advisor session 8)
+## Update 13:41 (read first)
+All agents idle, results waiting: **T39b review (Gemini): approve** → rebase on main, full suite, VM ebpf + policy block, land. **T26 final review (Opus): code approve, "changes needed before any slide" (data/labelling findings 1-3)** in `../panopticon-T26/edr/docs/REVIEW-latest.md`. **T49 review (Gemini): changes needed** (`../panopticon-T49/edr/docs/REVIEW-latest.md`; impl f1f530e). **T47-C report** ready: `../panopticon-T47/scratch/T47-C-report.md`. VM queue PASSED (main as pushed: default canary +92 s, ebpf taint x2 + agent_detected; T42: default canary, ebpf taint). **T42+T44 landed c729e7c** (test_pipeline.py conflict with T40b: kept both); full suite on main running/ran in background (check). Local main 6 ahead of origin; push on Marios's word.
 
-**Pushed:** `origin/main` = 41366cc. Nothing unpushed on `main`. Old session notes: `HANDOFF-history.md` ("Session 6-7 state").
+## State (Tue 17 Nov 2026, ~13:20, advisor session 12; Claude 5-h window ~90%, resets 15:40)
 
-**Landed on main:** T24, T30, T36, T37, T39a, T40. Decisions up to E122; Q-70 open. Quizzes deferred until after Fri 20 (Q&A goes in JUDGE-QA.md; still ask before landing).
+**Git:** `origin/main` = fa01480 (pushed 12:58: merge of origin + root `include: edr/compose.yaml` line, which Marios OK'd). Local `main` ahead: 0ace78d (E134, B26), 71faaf9 (**T40b landed**). Landed this session: T48 c0cc6ff, T38 b474abe (detector not wired yet), T40b. Recordings `_night-claude-v0/` and `_copilot-v0/` moved back to `recordings/` (57 files). Full suite on main before T40b: 607 passed, 7 skipped.
 
-**In flight:**
-- **T26** (evaluation, core): fix-round tests 86f0499 (Gemini, 3 rows, 5 cases fail correctly, checked). **`t26-impl` (Hydrogen) running** in `panopticon-T26`. Next: Sonnet re-review, then land.
+**Decided this session:** E132 (Q-70 B: Haiku odd seed tune / even report, Sonnet report), E133 (Q-10: policy domains = taint destinations only; card T50), E134 (T39b Q3: no freeze until a policy is read; backlog B26). Rows approved: T26 f2 (+E132 row), T40b f2, T49 (B23).
 
-**Next, in order:**
-1. **T38** (lineage, core): fix-round rows to draft for Marios (E122 + review in `panopticon-T38/edr/docs/REVIEW-latest.md`). Then wiring rows (on card). Gate Wed 12:00.
-2. **T42** (canary manifest, glue): impl cba1bfc reviewed, changes needed (sensor never reads the manifest). Advisor drafts and approves fix-round rows.
-3. **T40b** (live GGUF magic not wired, core): rows to draft for Marios.
-4. **T25**: full suite, then VM `docker compose up` acceptance. First verify E97 `include:` line is on origin.
-5. Small card: EDR sends `enroll_code` from an env var when set (D3).
-6. After 01:59 (Claude week reset): Claude Code batch for Q-70. T41 (/proc vs Tracee), T39b. Copilot CLI probes when Marios has access.
+**VM queue running** (`.advisor/tools/vm-queue.sh`, background): `accept-main.sh` now takes `BR=` and `TAG=` (logs `.advisor/reviews/accept-<TAG>/run.log`); runs main (TAG main-pushed) then `edr/T42-canary-manifest` (TAG T42f2). Snapshot `pre-main-accept` on `compose-test`.
 
-**Waiting on the team (Marios):** E97 `include:` line (teammate confirmed Mon 16 20:40); Q-10; Steve: dashboard display of taint_flow / canary_touch / `action_taken: blocked`.
+**Tooling fixed (Marios: loops were stuck):** approve/agy loops ignore fake homes (`/home/agent|dev|user`) and allow read-only reads of main's `edr/docs`, `edr/config`, `.advisor/reviews`; `rearm-approve.sh` handles Claude + agy and doesn't restart on an identical stopped screen; `launch-agy.sh` starts a rearm; **`watch-agents.sh`** (run in background) exits when an agent is blocked >= 45 s or idle >= 60 s: re-arm it after each wake. `rev-on-commit.sh WT BASE NAME LABEL PROMPT` launches a Gemini reviewer when a branch moves. Never `pkill -f`/`pgrep -f | kill` with a pattern that is in your own command line (killed the advisor shell twice). Gemini 4 Hydrogen (agy) is the default for new roles (Gemini weekly ~20% at 12:20, Argon spent).
 
-**Measured (Mon 16 night, VM clones):** sim-tue 24 runs: taint/mcp/canary 18/18, agent-loop 15/24, coding 2/6 (honest gap, E46). Hardneg-tue 30 runs: 0 false alarms. Details in history.
+## Agents (herdr w7)
 
-**Lineage is significant (advisor sweep, Mon 16 ~23:50; `.advisor/reviews/lineage-sweep-mon16.txt`).** Session 7's "weight 0" used τ≈6 and min_edges 3 (2/37). With **min_edges 2, τ 5**: agy 3/5, agent-sim coding 9/16, mcp 12/16, non-agent trees **0/39** → 24/37 vs 0/39, Wilson weight 2.44 bits (T38 `wilson_weight`; agy alone 3/5 vs 0/39: 1.36 bits); τ 3 catches more (agy 4/5) but 5/39 false. Optimistic: τ chosen by looking at the same runs, preview model on the old split, unlanded code. E122 does it properly (tune split, ≤ 12 grid points incl. min_edges 2). **Lineage stays in v1; T38 fix round is the top core item.** Same sweep shows `tune_weight` raising on a dir with no positives (E122 fix).
+| Agent | Worktree | Doing | Next |
+|---|---|---|---|
+| `t39b-rev` (Gemini) | T39b | reviewing 607f7a2 (+ 526e974 demo toml/README, 3d7d6b6 test-setup fixes) | if approve: rebase T39b on main (gets T48 → the 2 late_events recording tests pass), full suite, VM `--profile ebpf` with policy `block` (needs a script: set policy mode via API), also default stack once (canary blamed on PID 1 → expect `logged`) → land |
+| `t26f2-rev` (Opus) | T26 | FINAL review (Marios asked Opus) of e729751 incl. real-recording split table | land T26 → rerun evaluation → numbers to Marios before any slide |
+| `t49-impl` (Sonnet) | T49 | tools/behav_enroll.py (B23); reviewer `t49-rev` (Gemini) starts on commit | advisor runs the experiment on recordings → report to Marios |
+| `t47c` (Opus) | T47 | second opinion on default stack: measured runs incl. canary + freeze target | `scratch/T47-C-report.md` → Marios decides T47 |
 
-## Quota (check, don't guess)
-- `timeout 60 agy -p "/usage"`: Gemini Hydrogen 24% week left (Mon 23:10, resets Sat 21), Argon 1%, agy Claude pool 0% until Sun 22.
-- `timeout 60 claude -p "/usage"`: Claude Code week resets Tue 01:59 Athens; Fable only until 23:59 Mon.
+T42 + T44: Gemini review **approve** (95928f5); waiting on the VM queue's T42f2 run → land. Docs: README draft in `../panopticon-DOCS/scratch/README-draft.md` (merge with T51 after T42); JUDGE-QA.md additions copied into main's (private, never commit: memory).
+
+## Waiting on Marios
+1. T47 choice after T47-C's report. 2. B23 numbers when T49 runs. 3. T26 evaluation numbers. 4. Push main when he says (local main ahead of origin).
+
+## Queued
+T50 (policy domains, after T39b), T51 (glue, after T42), T38 wiring rows + `lineage.toml` from the E122 grid, T46, B25 (behavioural enrollment live, off by default, only if B23 is good).
 
 ## Standing rules (also in memory and CLAUDE.local.md)
 - Advisor may run `dev/vm/vm.sh`; snapshot before any VM change; sub-agents never run vm.sh, ssh, sudo or docker.
-- No `Co-Authored-By` in any commit. Squash-land each task with only its files and a message Marios reviews (`.advisor/logs/msg-T<n>.txt`). Push only when told. A branch built on another task's branch: apply only its own commits (`git diff <base> <branch> | git apply --3way --index`).
-- Never decide an open `Q-n`. Marios approves core test lists; the advisor approves glue/tooling (E76) and logs implementation details as "E-n (advisor)".
+- No `Co-Authored-By` in any commit. Squash-land each task with only its files and a message in `.advisor/logs/msg-T<n>.txt`. Push only when told. Branch on another task's branch: apply only its own commits.
+- Never decide an open `Q-n`. Marios approves core test lists; the advisor approves glue/tooling (E76).
+- Quizzes deferred until after Fri 20 (Q&A in JUDGE-QA.md).
 
 ## Tools (`.advisor/`, outside git)
-- `tools/launch-agy.sh NAME LABEL WT MODEL PROMPT_FILE [MODE]`: new tab in herdr workspace `w6`, starts agy in `panopticon-<WT>/edr`, sends the prompt, starts `agy-loop.sh`.
-- `tools/vm-agent-loop.sh AGENT WT VM PORT` (via `LOOP=vm-agent-loop.sh LOOP_ARGS="VM PORT" launch-agy.sh ...`): for a weaker Gemini agent in a **throwaway clone** only (Marios, Mon 16); passes only `VM_NAME=<VM> SSH_PORT=<PORT> ../dev/vm/vm.sh ssh -- '<single-quoted>'`, `sync`, `status`.
-- `tools/night-rerun.sh`: re-run batch on running clones (used Mon 16).
-- `tools/agy-loop.sh AGENT WT`: auto-approves safe commands; false positives on `git add ../dev/vm/*.sh` and paths under `../dev/vm` (approve by hand after checking: `herdr agent read NAME --source visible`, `herdr agent send-keys NAME enter`).
-- `tools/wait-any.sh NAME...`: waits until one agent's loop ends.
-- `tools/start-claude.sh`, `approve-loop.sh`: same for Claude Code agents. `night-parallel.sh`: 4-clone batch.
-- Close a finished agent: `herdr tab close <tab_id>` and kill its `agy-loop.sh`.
-- New worktree for a task: `git worktree add -b edr/T<n>-<name> ../panopticon-T<n> main`, symlink `edr/recordings` to main's, copy `edr/docs/*.md` (uncommitted), `uv venv --python 3.11 && uv pip install -e '.[test]'`.
-- Loops die with the advisor session: on a new session check `herdr agent list` for `blocked` agents, approve safe prompts, restart loops by absolute path.
+- `tools/start-claude.sh NAME LABEL CWD MODEL` (+ `herdr agent prompt NAME "$(cat prompts/X)"`, then `approve-loop.sh NAME WT` and `rearm-approve.sh NAME WT STOPFILE`). `launch-agy.sh` for agy.
+- `approve-loop.sh` stops on paths outside the worktree: put inputs the agent needs into the worktree (e.g. `../scratch/`).
+- `accept-main.sh` (judge-like clone of `BR`, default + ebpf, on `compose-test`), `copilot-probe.sh`, `copilot-tue.sh`, `night-claude.sh`, `wait-any.sh`.
+- New worktree: `git worktree add -b edr/T<n>-<name> ../panopticon-T<n> main`, symlink `edr/recordings` to main's, `uv venv --python 3.11 && uv pip install -e '.[test]'` (main's venv now needs `pyyaml`: done).
 
-## Data and VM
-- `edr/recordings/`: 316 runs, incl. H1 hand recordings `h1-browse`, `h2-browse` (benign, replay clean on main) (Mon 16 night: +30 hardneg-tue, +24 sim-tue, +3 ollama-run-b*). Never in git. `_discarded/` holds 3 bad Ollama recordings.
-- Clones `sim-1` (node installed; snapshot `pre-tue-hardneg`) and `sim-2` (Ollama installed but disabled, canaries planted; snapshots `pre-tue-ollama`, `pre-tue2-ollama-installed`): both stopped. Scripts: `.advisor/tools/night-tue*.sh`.
-- VM `panopticon` (base) stopped; snapshots `desktop-mon16`, `pre-desktop-mon16`.
+## Data and VMs
+- `recordings/`: top level as before; `_night-claude-v0/` (24 Claude runs) and `_copilot-v0/` (33 Copilot runs) kept out until T48 lands; `_discarded/` 3 bad Ollama runs.
+- `sim-1` (SSH 2241): stopped; Copilot logged in as `agent`; snapshots `pre-tue-hardneg`, `pre-claude-night`, `pre-copilot`.
+- `compose-test` (SSH 2231, MEM=6G): stopped; snapshots `pre-t45-accept`, `pre-main-accept`.
+- `sim-2` (Ollama), base `panopticon` (13 snapshots; 1, 9, 13 worth keeping if space is needed): stopped.

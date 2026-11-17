@@ -107,3 +107,16 @@ def test_redact_failed_message_has_no_value():
 def test_redact_body_without_matches_unchanged():
     body = '{"prompt": "hello world"}'
     assert redact_body(body, "hello world", []) == body
+
+
+def test_redact_separated_value():
+    # T28/A114: an IBAN separated by \u00a0 (NO-BREAK SPACE) in JSON is replaced whole by one token
+    iban = "GR16\u00a00110\u00a01250\u00a00000\u00a00001\u00a02300\u00a0695"
+    body = json.dumps({"prompt": f"send {iban} now"}, ensure_ascii=False)
+    text = body_text("application/json", body)
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "iban"
+    result = redact_body(body, text, matches)
+    assert json.loads(result)["prompt"] == "send [REDACTED:iban] now"
+    assert "GR16" not in result

@@ -25,9 +25,11 @@ from pathlib import Path
 from typing import IO
 
 from sentinel_edr import runner
+from sentinel_edr.canaries_admin import add_canaries_arguments, cmd_canaries
 from sentinel_edr.client import EventQueue, ServerClient
 from sentinel_edr.config import ENV_VAR as CONFIG_ENV_VAR
 from sentinel_edr.config import config_path
+from sentinel_edr.enroll import read_file_head
 from sentinel_edr.events import AnyEvent
 from sentinel_edr.pipeline import Pipeline, default_detectors
 from sentinel_edr.procsource import build_canary_watch, proc_source, seed_ai_domains
@@ -187,6 +189,12 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         else:
             chosen_source = settings.source
 
+        # E112: live modes alarm only on manifest decoys; E125: the path is its own setting
+        # (compose reads agent-sim's manifest read-only). Replay keeps configured paths.
+        manifest_path: Path | None = (
+            None if chosen_source == "replay" else settings.canary_manifest
+        )
+
         if chosen_source == "replay":
             # E114 (4): --replay is the primary replay input; --source=replay still accepts
             # --input-path for compatibility with earlier callers/tests.
@@ -206,7 +214,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 speed=1.0,
             )
         elif chosen_source == "proc":
-            canary_watch = build_canary_watch(settings.config_dir)
+            canary_watch = build_canary_watch(settings.config_dir, manifest_path=manifest_path)
             raw_source = proc_source(
                 min_gap_s=settings.proc_min_gap_s,
                 max_gap_s=max(settings.tick_s, settings.proc_min_gap_s),
@@ -237,13 +245,19 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         filtered = drop_pids(reordered, lambda: {own_pid}, stats=source_stats)
         source = _StatsSource(filtered, source_stats)
 
+        # E39, E126: live sources check model-file magic (at most 8 bytes); replay passes None
+        # so replays stay deterministic.
+        live_reader = read_file_head if chosen_source in ("tracee", "proc") else None
+
         def _build_pipeline(aid: str) -> Pipeline:
             pipeline = Pipeline(
                 agent_id=aid,
                 policy_version=lambda: 1,
                 config_dir=settings.config_dir,
+                manifest_path=manifest_path,
                 detectors=default_detectors(settings.config_dir),
                 prune_grace_ns=settings.prune_grace_s * NS_PER_S,
+                read_file=live_reader,
             )
             if chosen_source == "proc":
                 seed_ai_domains(pipeline.netmap, pipeline.ai_rules, time.time_ns())
@@ -307,11 +321,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Replay NDJSON recording path(s) (used by --source replay/auto, E114)",
     )
 
+    canaries_parser = subparsers.add_parser(
+        "canaries",
+        help="plant, list, or remove canary decoy files",
+    )
+    add_canaries_arguments(canaries_parser)
+
     args = parser.parse_args(argv)
     if args.command == "replay":
         return _cmd_replay(args.files, args.as_json)
     if args.command == "run":
         return _cmd_run(args, run_parser)
+    if args.command == "canaries":
+        return cmd_canaries(args)
     return 2
 
 
