@@ -88,3 +88,4 @@ Search the schemas for `OPEN` to find them.
 - `reviewed_by` is free text until there is a login (D4).
 - Scanning file contents on upload: v1 reports name and size only (`upload.scanned: false`).
 - Prompt injection detection (bonus in the brief): no event type yet. Add `prompt_injection` to `event_type` if someone builds it.
+| Heartbeat `policy_version`: a sensor pulls the policy when it is **different** from its cached version, not only higher | After a database reset the server starts again at version 1, and sensors holding a cached higher version never pulled again. **Agent:** done (T41, A129). **EDR:** already compares with `!=` (`runner.py`). **Extension:** `sw.js` still uses `>`; change it to `!==`. **Server:** no change. |
