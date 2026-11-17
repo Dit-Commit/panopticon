@@ -115,6 +115,8 @@ Details for contributors: [`CLAUDE.md`](CLAUDE.md) (layout, rules, tests),
 [`TODO.md`](TODO.md) (work list and decisions), [`docs/P3_REVIEW.md`](docs/P3_REVIEW.md).
 
 ```bash
+# from the repo root: Postgres for the DB tests; docker-compose.dev.yaml publishes its port 5432
+docker compose -f docker-compose.yaml -f docker-compose.dev.yaml up -d db
 cd server
 go build ./... && go vet ./...
 TEST_DATABASE_URL=postgres://sentinel:sentinel@localhost:5432/sentinel?sslmode=disable go test ./tests/

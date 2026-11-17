@@ -9,6 +9,8 @@
 -- ALL DATA IS SYNTHETIC. Nothing here identifies a real person:
 --   * No table stores AFM, AMKA, phone, IBAN or card values. Events hold only the masked
 --     snippet the agent would send, e.g. "*******42", so no full value exists to be real.
+--   * Emails use example.com, a domain reserved for examples (RFC 2606), so no address can
+--     belong to anyone.
 --   * Agent tokens are random and are thrown away, so nobody can log in as a seed agent.
 --   * random() is seeded, so every fresh database produces the same data.
 -- Loaded by the server at startup only when SEED_DEMO=true, after the migrations.
@@ -33,7 +35,9 @@ DECLARE
     oses    TEXT[] := ARRAY['windows','windows','macos','linux'];
     i INT; k INT; full_name TEXT; dept TEXT; os_name TEXT; emp UUID; ag UUID; t TIMESTAMPTZ;
 BEGIN
-    IF EXISTS (SELECT 1 FROM employees WHERE email = 'netemployee1@gmail.com') THEN
+    -- Checked by login name, not email: databases seeded before the email change (migration 011)
+    -- must still count as seeded, or a second run would hit the unique os_username.
+    IF EXISTS (SELECT 1 FROM employees WHERE os_username = 'netemployee1') THEN
         RAISE NOTICE 'seed already applied, skipping';
         RETURN;
     END IF;
@@ -56,7 +60,7 @@ BEGIN
         os_name := oses[1 + i % 4];
 
         INSERT INTO employees (name, email, department, os_username)
-        VALUES (full_name, 'netemployee' || i || '@gmail.com', dept, 'netemployee' || i)
+        VALUES (full_name, 'netemployee' || i || '@example.com', dept, 'netemployee' || i)
         RETURNING id INTO emp;
 
         INSERT INTO agents (kind, employee_id, hostname, os, os_version, agent_version, os_user,
@@ -135,7 +139,7 @@ BEGIN
         (41, '2 hours',  'dlp_match', 'Perplexity', '[{"category":"credit_card","count":1},{"category":"email","count":1}]',
              'Έλεγξε αν είναι έγκυρη η κάρτα **** **** **** 4242 του c***@example.com', 'high', 70)
     ) AS v(n, ago, etype, tool, matches, snippet, sev, score)
-    JOIN employees e ON e.email = 'netemployee' || v.n || '@gmail.com'
+    JOIN employees e ON e.email = 'netemployee' || v.n || '@example.com'
     JOIN agents    a ON a.employee_id = e.id
     JOIN ai_tools tl ON tl.name = v.tool;
 
@@ -169,5 +173,3 @@ BEGIN
             ARRAY['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email'],
             'Demo policy: sensitive data to AI tools is blocked on this workstation.');
 END $$;
-
---ειπα στο claude να μας δωσει syn data δεν ηξερα οτι μπορεις να κανεις και τετοια στην sql.
