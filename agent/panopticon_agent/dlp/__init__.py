@@ -8,7 +8,9 @@ prefixes only, A18; a real-looking domain, A23). Each hit becomes a Match with t
 normalised value and the raw position (A13). When a hit lies wholly inside a longer
 one (a card inside a key, an AFM inside an IBAN), drop_overlaps() drops the inner one,
 so it is not counted twice (A27). Hits that only partly overlap are both kept, so both
-get masked, and an api_key is never dropped (A27). An AFM or AMKA also needs one of its
+get masked, and an api_key is never dropped (A27). After drop_overlaps, scan() adds
+back a credit_card or iban that lies wholly inside an email, so a card typed as an
+email's local part still reaches the policy as a card (A122). An AFM or AMKA also needs one of its
 context words near it and must not be part of a decimal number, because their checksums
 are too weak on their own (T29, A115).
 
@@ -16,6 +18,7 @@ find_cards() is the older card-only function; the proxy still calls it until it
 switches to scan() (T6).
 """
 
+import bisect
 import re
 import unicodedata
 from collections.abc import Callable
@@ -311,9 +314,14 @@ def _iban_matches(text: str) -> list[Match]:
             value, end = candidate
             if iban_ok(value):
                 found.append(Match("iban", value, start, end))
-                pos = end
-                continue
 
+        # Move on one position, after a match too (A122, B12). Jumping past a match let
+        # a country-shaped reference that passes mod-97 by chance (about 1 in 97) hide a
+        # real IBAN starting inside it ("BE90 1234 5678 GR16 0110 ..."). Overlapping
+        # IBANs then go to drop_overlaps: one wholly inside a longer one is dropped,
+        # two that only partly overlap are both kept and both masked (A27).
+        # Still linear: each starting place gets one try of at most 34 characters (the
+        # longest IBAN in the registry), whether it matched or not.
         pos = start + 1
     return found
 
@@ -543,6 +551,36 @@ EMAIL_CANDIDATE = re.compile(
 )
 
 
+# Last domain labels that are file extensions, not top-level domains: "a@2x.png",
+# "icon@3x.webp" are retina image names, "x@1.2.js" a versioned file (A122, B13).
+# Compared in lowercase. Source: T35 card row 2, A122. Sure (by project decision).
+FILE_EXTENSIONS = frozenset({
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "ico",
+    "js", "css", "json", "md", "txt", "py", "zip", "git",
+})
+
+
+def _is_email(text: str, local: str, domain: str, end: int) -> bool:
+    """The B13 false-alarm rules for an EMAIL_CANDIDATE hit (A122). False when:
+    - the last domain label is a file extension (FILE_EXTENSIONS);
+    - ":" and a non-space follow right away: an SSH remote "git@github.com:org/repo.git".
+      "To jane@example.com: hi" (a space after the colon) and a ":" at the very end of
+      the text are still emails;
+    - the local part has no letter or digit ("---@example.com"), or starts or ends
+      with "." (".jane@example.com", "jane.@example.com").
+    A sentence-ending "." is never part of the match (see EMAIL_CANDIDATE), so
+    "Mail jane@example.com." is still found, without the dot."""
+    if domain.rsplit(".", 1)[-1].lower() in FILE_EXTENSIONS:
+        return False
+    if text[end:end + 1] == ":" and end + 1 < len(text) and not text[end + 1].isspace():
+        return False
+    if not any(ch.isalnum() for ch in local):
+        return False
+    if local.startswith(".") or local.endswith("."):
+        return False
+    return True
+
+
 def _api_key_matches(text: str) -> list[Match]:
     """Keys with a known prefix (A18). The value is the key exactly as written:
     keys are case-sensitive."""
@@ -555,10 +593,13 @@ def _api_key_matches(text: str) -> list[Match]:
 
 def _email_matches(text: str) -> list[Match]:
     """Email addresses; value in lowercase (A24) so the same address typed twice gives
-    the same content_hash. start/end cover the raw text as written."""
+    the same content_hash. start/end cover the raw text as written. Hits that break a
+    B13 rule (_is_email) are dropped (A122)."""
     found = []
     for m in EMAIL_CANDIDATE.finditer(text):
-        found.append(Match("email", m.group().lower(), m.start(), m.end()))
+        local, _, domain = m.group().partition("@")
+        if _is_email(text, local, domain, m.end()):
+            found.append(Match("email", m.group().lower(), m.start(), m.end()))
     return found
 
 
@@ -599,7 +640,8 @@ def drop_overlaps(matches: list[Match]) -> list[Match]:
 
 
 def scan(text: str) -> list[Match]:
-    """Every tier 1 detector over the text, then drop_overlaps (A27).
+    """Every tier 1 detector over the text, then drop_overlaps (A27), then a
+    credit_card or iban wholly inside a kept email is added back (A122).
     Sorted by start, then longer first.
 
     Full-width digits and letters are mapped to ASCII first (A114). The mapped text has
@@ -613,4 +655,44 @@ def scan(text: str) -> list[Match]:
         + _api_key_matches(text)
         + _email_matches(text)
     )
-    return drop_overlaps(matches)
+    kept = drop_overlaps(matches)
+    return _add_back_inside_emails(matches, kept)
+
+
+# Categories reported even when they lie wholly inside an email (A122, B18): a card or
+# IBAN typed as an email's local part ("4111-1111-1111-1111@example.com") must reach the
+# policy as credit_card / iban, not as email only. AFM and AMKA need a context word,
+# so they are left out. Source: T35 card row 3, A122. Sure (by project decision).
+_KEPT_INSIDE_EMAIL = ("credit_card", "iban")
+
+
+def _add_back_inside_emails(matches: list[Match], kept: list[Match]) -> list[Match]:
+    """`kept` (from drop_overlaps) plus every credit_card or iban from `matches` that
+    lies wholly inside a kept email, sorted as drop_overlaps sorts (A122, B18).
+
+    Done here, after drop_overlaps, and not inside it: drop_overlaps stays exactly the
+    T32 rule (A27, A119), which a test checks against a copy of the old version; this
+    step only adds matches back (advisor's decision on the T35 test writer's question).
+
+    Kept emails never overlap each other (finditer gives non-overlapping hits, and
+    drop_overlaps never adds any), so they are sorted by start and their ends rise too:
+    bisect finds the one email that could hold a match. O(n log n)."""
+    emails = [m for m in kept if m.category == "email"]
+    if not emails:
+        return kept
+    email_starts = [e.start for e in emails]
+    kept_set = set(kept)
+    added = []
+    for match in matches:
+        if match.category not in _KEPT_INSIDE_EMAIL or match in kept_set:
+            continue
+        # The last kept email starting at or before the match
+        i = bisect.bisect_right(email_starts, match.start) - 1
+        if i >= 0 and match.end <= emails[i].end:
+            added.append(match)
+    if not added:
+        return kept
+    # Same order as drop_overlaps: by start, then longer first. sorted() is stable, so
+    # an email and a match it holds that start at the same place keep the email first
+    # (the email is longer: it holds the "@").
+    return sorted(kept + added, key=lambda m: (m.start, -(m.end - m.start)))

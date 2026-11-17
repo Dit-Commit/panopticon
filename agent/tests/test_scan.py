@@ -855,3 +855,72 @@ def test_scan_of_many_matches_is_fast():
     assert len(matches) == 20_000
     assert all(m.category == "afm" for m in matches)
     assert seconds < 2
+
+
+# --- T35: fewer false alarms and a hidden IBAN (T35 card in docs/TASKS.md; decision A122) ---
+
+def test_iban_after_a_lookalike_reference_is_found():
+    # A122 (B12): a country-shaped reference passing mod-97 before a real IBAN must not hide the real IBAN or leave its tail unmasked
+    text = f"BE90 1234 5678 {IBAN_RAW}"
+    matches = scan(text)
+    expected = Match("iban", IBAN_VALUE, 15, len(text))
+    assert expected in matches
+    assert text[expected.start:expected.end] == IBAN_RAW
+    snippet = redacted_snippet(text, matches)
+    assert len(snippet) == len(text)
+    assert snippet[expected.start:expected.end] in (
+        "**** **** **** **** **** ***0 695",
+        "GR16 **** **** **** **** ***0 695",
+    )
+
+
+def test_image_names_are_not_emails():
+    # A122 (B13): @2x/@3x image filenames ending in a file extension are not emails
+    for text in ("a@2x.png", "icon@3x.webp", "logo@2x.svg"):
+        assert scan(text) == []
+
+
+def test_ssh_remote_is_not_an_email():
+    # A122 (B13): an address followed right away by ":" and a non-space (SSH remote) is not an email
+    assert scan("git@github.com:org/repo.git") == []
+
+
+def test_odd_local_parts_are_not_emails():
+    # A122 (B13): a local part with no letter/digit or starting/ending with "." is not an email
+    for text in (
+        "..@example.com",
+        "---@example.com",
+        ".jane@example.com",
+        "jane.@example.com",
+    ):
+        assert scan(text) == []
+
+
+def test_real_emails_still_found():
+    # A122: regression guard that ordinary emails, sentence-end emails, and ": hi" still match once
+    cases = [
+        ("jane.doe@example.com", "jane.doe@example.com", 0, 20),
+        ("j@example.co.uk", "j@example.co.uk", 0, 15),
+        ("Mail jane@example.com.", "jane@example.com", 5, 21),
+        ("jane@example.com: hi", "jane@example.com", 0, 16),
+    ]
+    for text, expected_value, start, end in cases:
+        assert scan(text) == [Match("email", expected_value, start, end)]
+
+
+def test_card_as_local_part_is_also_a_card():
+    # A122 (B18): a credit_card wholly inside an email is kept as well so the policy sees it
+    text = "4111-1111-1111-1111@example.com"
+    assert scan(text) == [
+        Match("email", text, 0, len(text)),
+        Match("credit_card", CARD_DIGITS, 0, 19),
+    ]
+
+
+def test_iban_as_local_part_is_also_an_iban():
+    # A122 (B18): an iban wholly inside an email is kept as well so the policy sees it
+    text = f"{IBAN_VALUE}@example.com"
+    assert scan(text) == [
+        Match("email", f"{IBAN_VALUE.lower()}@example.com", 0, len(text)),
+        Match("iban", IBAN_VALUE, 0, len(IBAN_VALUE)),
+    ]
