@@ -424,11 +424,16 @@ def test_form_body_is_decoded(tmp_path: Path):
 
 
 def test_extension_header_skips_scan(tmp_path: Path):
-    # A45: X-Panopticon-Ext: 1 is stripped and the request is neither scanned nor blocked
+    # A45 / A128: X-Panopticon-Ext: 1 from a browser is stripped and the request is neither scanned nor blocked
     clock = Clock()
     outbox = EventQueue(tmp_path / "outbox.db", now=clock)
     sync = FakeSync(policy=make_policy(mode="block"))
-    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+    addon = PanopticonAddon(
+        sync=sync,
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
 
     flow = request_flow(
         "chatgpt.com",
@@ -436,6 +441,8 @@ def test_extension_header_skips_scan(tmp_path: Path):
         content_type="application/json",
         extra_headers={"X-Panopticon-Ext": "1"},
     )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
     run_request(addon, flow)
 
     assert flow.response is None
