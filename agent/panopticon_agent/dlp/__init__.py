@@ -23,7 +23,7 @@ import binascii
 import bisect
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from .validators import IBAN_LENGTHS, afm_ok, amka_ok, card_ok, iban_ok
@@ -186,6 +186,151 @@ CARD_CANDIDATE = re.compile(
 )
 
 
+# --- No single regex call may run long (T38, A127, B63) ---
+#
+# Python's re holds the GIL for the whole of one search, so one search over a long
+# stretch with no match froze mitmproxy's event loop even though the scan runs in a
+# worker thread (T33 review: 10 MB of "4" + U+200B, 5.9 s). The card, AFM and AMKA
+# candidates are therefore never run over the whole text at once (_candidates):
+#   1. Number runs. Every candidate is made of digits, separators and zero-width
+#      characters only, so it lies inside one run of those (_NUMBER_RUN). Only runs
+#      are searched, and only runs long enough to hold a candidate.
+#   2. Long digit groups. A digit group is digits joined only by zero-width characters
+#      (no separator). A candidate may not be glued to a digit on its right, even
+#      through zero-width characters, so it ends only at the end of a group. Hence in
+#      a group with more digits than the longest candidate, no candidate can start
+#      before its last digits, and none coming from an earlier group can enter it.
+#      That part of the run is skipped (_pieces): "4" + U+200B repeated 2.5 million
+#      times leaves 19 digits to search instead of 5 million characters.
+#   3. Windows. What is left of a run is searched in windows of SCAN_WINDOW characters
+#      (_search_in_windows), each window read READ_AHEAD visible characters further, so
+#      every try that starts inside a window sees exactly what it sees in the whole
+#      text, and a match at a window edge is found once, at the same place.
+# The results are the same as one finditer over the whole text (checked by a test
+# against a copy of the pre-T38 scan() on 2,000 random texts, and by a test with cards
+# at many window edges).
+
+# A number run: a digit, then digits, separators (SEPARATORS, tab included) and
+# zero-width characters. \d, not [0-9], because CARD_CANDIDATE uses \d (digits of
+# other scripts too). Starting at a digit keeps it linear: a long stretch of spaces is
+# not retried from every space. The character after a run is not a digit, separator
+# or zero-width character, so cutting the search at the run's end changes no lookahead.
+_NUMBER_RUN = re.compile(rf"\d[\d{re.escape(SEPARATORS + ZERO_WIDTH)}]*")
+
+# Window size: at most about 1 microsecond per character for the slowest candidate
+# search (CARD_CANDIDATE on "4" + U+200B before T38: 5.4 s for 5 million characters,
+# measured on this Mac), so one window holds the GIL for about 10 ms, far below the
+# 250 ms budget (T38 card, decision 2), while a few hundred windows per MB keep the
+# per-window cost in Python small. Source: T38 measurement; the exact value is a
+# judgement, not a limit. Sure for the order of magnitude.
+SCAN_WINDOW = 10_000
+
+# How far a try may read past its starting place, in visible (not zero-width)
+# characters: a card is at most 19 digits and 18 separators, then the regex reads at
+# most 2 more to see whether it can go on (zero-width, a separator, a digit) and the
+# right-side lookahead 1 more: 39. AFM (9 digits) and AMKA (11) read less. Zero-width
+# characters are not counted because any number of them may sit between two digits;
+# every read of them ends at a visible character. 40 with one as a margin.
+# Source: CARD_CANDIDATE, AFM_CANDIDATE, AMKA_CANDIDATE. Sure.
+READ_AHEAD = 40
+_READ_AHEAD = re.compile(rf"(?:{_ZW}*[^{re.escape(ZERO_WIDTH)}]){{0,{READ_AHEAD}}}")
+
+
+class _NumberShape:
+    """A candidate pattern (CARD_CANDIDATE, AFM_CANDIDATE, AMKA_CANDIDATE) with what
+    _candidates needs to know about it: the fewest and the most digits it takes, and
+    its digit class ("\\d" or "0-9", the inside of [...])."""
+
+    def __init__(self, pattern: re.Pattern[str], fewest: int, most: int,
+                 digit: str) -> None:
+        self.pattern = pattern
+        self.fewest = fewest
+        self.most = most
+        one = f"[{digit}]"
+        # A group with more than `most` digits: `most` + 1 digits joined by zero-width
+        # characters, then the rest of the group (digits and zero-width characters) as
+        # one plain character class, which re reads about 15 times faster than a
+        # repeated group (measured on 10 MB of digits)
+        self.long_group = re.compile(
+            rf"{one}(?:{_ZW}*{one}){{{most}}}[{digit}{re.escape(ZERO_WIDTH)}]*")
+        # The last `most` digits of a group, read backwards
+        self.last_digits = re.compile(rf"(?:{_ZW}*{one}){{{most}}}")
+
+
+def _pieces(text: str, run_start: int, run_end: int,
+            shape: _NumberShape) -> list[tuple[int, int]]:
+    """The parts of the run text[run_start:run_end] where a candidate can start or lie:
+    the run without the start of each digit group that has more than shape.most
+    digits, which keeps only its last shape.most digits (point 2 above)."""
+    pieces = []
+    start = run_start
+    for group in shape.long_group.finditer(text, run_start, run_end):
+        # Where its last digits begin: count them from the end, on the group read
+        # backwards (zero-width characters may sit between them)
+        backwards = group.group()[::-1]
+        tail = group.end() - shape.last_digits.match(backwards).end()
+        if group.start() > start:
+            pieces.append((start, group.start()))
+        start = tail
+    pieces.append((start, run_end))
+    return pieces
+
+
+def _search_in_windows(pattern: re.Pattern[str], text: str, start: int,
+                       end: int) -> Iterator[re.Match[str]]:
+    """The same matches as pattern.finditer(text, start, end), found in windows of
+    SCAN_WINDOW characters (point 3 above).
+
+    A window searches from `pos` to READ_AHEAD visible characters past its end, and
+    keeps only matches that start inside it, so each try it keeps read the same
+    characters as in the whole text. The next window starts where the last kept match
+    ended, or at this window's end, as finditer would go on."""
+    pos = start
+    while pos < end:
+        window_end = pos + SCAN_WINDOW
+        if window_end >= end:
+            yield from pattern.finditer(text, pos, end)
+            return
+        read_end = _READ_AHEAD.match(text, window_end, end).end()
+        next_pos = window_end
+        for m in pattern.finditer(text, pos, read_end):
+            if m.start() >= window_end:
+                break
+            yield m
+            next_pos = max(next_pos, m.end())
+        pos = next_pos
+
+
+def _candidates(shape: _NumberShape, text: str,
+                keep_long_run: Callable[[int, int], bool] | None = None
+                ) -> Iterator[re.Match[str]]:
+    """The same matches as shape.pattern.finditer(text), without any one regex call
+    running long (T38, see above).
+
+    `keep_long_run(start, end)`, if given, may leave out a whole run longer than one
+    window whose candidates the caller would drop anyway (_digit_matches: no context
+    word near it). Only long runs are asked: for a short one, checking each candidate
+    costs less than checking the run."""
+    for run in _NUMBER_RUN.finditer(text):
+        start, end = run.span()
+        # Too short to hold the fewest digits (most runs in ordinary text)
+        if end - start < shape.fewest:
+            continue
+        # Too short to hold a group longer than shape.most, and fits in one window
+        if end - start <= shape.most:
+            yield from shape.pattern.finditer(text, start, end)
+            continue
+        if (keep_long_run is not None and end - start > SCAN_WINDOW
+                and not keep_long_run(start, end)):
+            continue
+        for piece_start, piece_end in _pieces(text, start, end, shape):
+            yield from _search_in_windows(shape.pattern, text, piece_start, piece_end)
+
+
+# CARD_CANDIDATE takes 13 to 19 digits: the {12,18} in _card_shape plus the first one.
+_CARD_SHAPE = _NumberShape(CARD_CANDIDATE, 13, 19, r"\d")
+
+
 def find_cards(text: str) -> list[str]:
     """Return every valid card number in the text, as digits only. Same rule as scan() (A7)."""
     return [m.value for m in _card_matches(_to_ascii(text))]
@@ -231,6 +376,10 @@ _NO_DIGIT_AFTER = f"(?!{_ZW}*[0-9])"
 AFM_CANDIDATE = re.compile(rf"(?<![0-9]){_digits_any_grouping(9)}{_NO_DIGIT_AFTER}")
 AMKA_CANDIDATE = re.compile(rf"(?<![0-9]){_digits_any_grouping(11)}{_NO_DIGIT_AFTER}")
 
+# For _candidates (T38): exactly 9 / 11 ASCII digits.
+_AFM_SHAPE = _NumberShape(AFM_CANDIDATE, 9, 9, "0-9")
+_AMKA_SHAPE = _NumberShape(AMKA_CANDIDATE, 11, 11, "0-9")
+
 # The separators A125 lists for the new groupings: space, U+00A0, U+202F, "-", en dash,
 # ".". Tab is not among them, so a tab counts only in the groupings A114 already
 # allowed with it (3-3-3 for AFM, 6-5 for AMKA), which therefore keep working.
@@ -262,7 +411,7 @@ def _one_kind_of_separator(raw: str, category: str) -> str | None | bool:
 def _card_matches(text: str) -> list[Match]:
     """Valid card numbers with their positions. Same rule as find_cards (A7)."""
     found = []
-    for m in CARD_CANDIDATE.finditer(text):
+    for m in _candidates(_CARD_SHAPE, text):
         # A digit before it through zero-width characters: part of a longer number (A117).
         # isdecimal() is what \d matches in the regex.
         if _char_before(text, m.start()).isdecimal():
@@ -495,10 +644,10 @@ def _next_to_a_decimal(text: str, start: int, end: int) -> bool:
     return False
 
 
-def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bool],
-                   category: str, words: re.Pattern[str],
+def _digit_matches(text: str, shape: _NumberShape,
+                   ok: Callable[[str], bool], category: str, words: re.Pattern[str],
                    raw: str | None = None) -> list[Match]:
-    """Digits found by `candidate` (any grouping with one kind of separator, A125) that
+    """Digits found by `shape`'s candidate pattern (any grouping with one kind of separator, A125) that
     pass the checksum `ok` (AFM, AMKA), are not part of a decimal number and have one of
     the category's context `words` near them (A115). The value has separators and
     zero-width characters taken out.
@@ -510,7 +659,19 @@ def _digit_matches(text: str, candidate: re.Pattern[str], ok: Callable[[str], bo
     already judged exactly that stretch."""
     context_text = text if raw is None else raw
     found = []
-    for m in candidate.finditer(text):
+
+    def word_near(run_start: int, run_end: int) -> bool:
+        """A context word near a long number run (T38, asked by _candidates): a run
+        is digits, separators and zero-width characters and starts with a digit, so
+        a word near any candidate inside it lies wholly within CONTEXT_BEFORE before
+        the run's start or CONTEXT_AFTER after its end. Two small windows are read,
+        never the run itself; a run with neither is skipped (its candidates would all
+        fail the last check). 10 MB of "1 " holds over a million AFM and AMKA
+        candidates: about 2 s of checks without this."""
+        return (_has_context_word(context_text, run_start, run_start, words)
+                or _has_context_word(context_text, run_end, run_end, words))
+
+    for m in _candidates(shape, text, word_near):
         if raw is not None and raw[m.start():m.end()] == m.group():
             continue
         # Checksum first: the cheapest check, and it drops about 10 of 11 candidates.
@@ -733,8 +894,8 @@ def _tier1(text: str, raw: str | None = None) -> list[Match]:
     return (
         _card_matches(text)
         + _iban_matches(text)
-        + _digit_matches(text, AFM_CANDIDATE, afm_ok, "afm", AFM_WORDS, raw)
-        + _digit_matches(text, AMKA_CANDIDATE, amka_ok, "amka", AMKA_WORDS, raw)
+        + _digit_matches(text, _AFM_SHAPE, afm_ok, "afm", AFM_WORDS, raw)
+        + _digit_matches(text, _AMKA_SHAPE, amka_ok, "amka", AMKA_WORDS, raw)
         + _api_key_matches(text)
         + _email_matches(text)
     )
@@ -864,6 +1025,35 @@ _CHAIN_SEED = re.compile(
     rf"|(?P<token>(?<!\S){_LOOKALIKE_TOKEN}{_WS_GAP}[0-9])")
 
 
+# Where _next_seed may cut its search (T38): a character that is not zero-width, not a
+# separator and not a digit look-alike. Every read of _CHAIN_SEED after its first
+# character goes over zero-width characters, separators and look-alikes only, and
+# stops at the first other character (it reads that one last: a digit it needs, or a
+# character that ends the token or the gap). So a seed that starts before such a
+# character never reads past it. Source: _CHAIN_SEED, _IN_GAP, _WS_GAP,
+# _LOOKALIKE_TOKEN above. Sure.
+_SEED_CUT = re.compile("[^" + re.escape(ZERO_WIDTH + SEPARATORS + _DIGIT_LOOKALIKES) + "]")
+
+
+def _next_seed(letters: str, pos: int) -> re.Match[str] | None:
+    """The same as _CHAIN_SEED.search(letters, pos), searched in windows of about
+    SCAN_WINDOW characters, so no one regex call runs long (T38, A127): on 10 MB of
+    "1 " the single search took 0.6 s. Each window ends just after a _SEED_CUT
+    character; a seed found starting before it read exactly what it reads in the
+    whole text, and one starting at it is looked for again in the next window."""
+    n = len(letters)
+    while pos < n:
+        cut = _SEED_CUT.search(letters, min(pos + SCAN_WINDOW, n))
+        if cut is None:
+            # No place to cut: what is left is searched at once, as before T38
+            return _CHAIN_SEED.search(letters, pos)
+        seed = _CHAIN_SEED.search(letters, pos, cut.start() + 1)
+        if seed is not None and seed.start() < cut.start():
+            return seed
+        pos = cut.start()
+    return None
+
+
 def _lookalike_copy(text: str) -> tuple[str, list[tuple[int, int]]]:
     """The text with steps a and b applied (same length), and the stretches where step
     b changed something, sorted (see the comment above)."""
@@ -873,7 +1063,7 @@ def _lookalike_copy(text: str) -> tuple[str, list[tuple[int, int]]]:
     pieces = []
     chains: list[tuple[int, int]] = []
     done = 0
-    while seed := _CHAIN_SEED.search(letters, done):
+    while seed := _next_seed(letters, done):
         at = seed.start()
         # The chain around the seed: left (on the reversed text) and right of it.
         # The character left of `at` is backwards[n - at]; a match there that ends at
