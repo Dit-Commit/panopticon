@@ -46,7 +46,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests `cd84426` (Antigravity; 9 fail, 5 guards pass); code `cd0ff2f` (Claude Code, Opus 5.5); review: **changes needed** (26 card regressions); fix round approved (A117): tests `0eb8e88`, code `5d2b625`; re-review by Antigravity: approve with leftovers (0 regressions on the 73 inputs; B63); **merged Tue 17 Nov** | | | |
 | T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; starts when T28 is merged | T28 (same file) | | |
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
-| T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); **merged Tue 17 Nov** | | | |
+| T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round next | | | |
 
 ---
 
@@ -2170,6 +2170,16 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 | `test_notifier_failure_still_records` | `Notifier` that raises | the tray's `record` is still called |
 | `test_tray_logs_when_running` | `TrayIcon` with the existing fake pystray; `run()` reaches setup | one INFO line "tray icon running" |
 | `test_main_logs_headless` | fake tray whose `run()` returns `False` | one INFO line "no tray icon: running headless" |
+
+**Crash after the merge (smoke run, Tue 17 Nov):** the agent died with SIGTRAP on the first warned request. The macOS crash report (faulting thread `panopticon-proxy`): `TrayIcon.record()` → pystray `Icon.update_menu()` → `NSStatusItem setMenu:` off the main thread → `BSServiceMainRunLoopQueue assertBarrierOnQueue`. Before T31 `record()` was never called, so the T20 comment "unverified on macOS; checked live in T22" was never tested. Also: "tray icon running" did not appear in the log although the icon was up. The T31 merge was reverted on main (`a218f98`).
+
+**Fix round (approved by Evgenii, Tue 17 Nov):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_record_from_another_thread_never_touches_the_menu_directly` | `TrayIcon` with a fake pystray that records the thread `update_menu` runs on; `record()` called from a worker thread while the icon runs | `update_menu` is never called on the worker thread; it is handed to the main thread (through the hand-off the implementer picks, which the fake can observe) or not called at all |
+| `test_record_on_the_main_thread_still_refreshes` | `record()` called on the thread that runs the icon | the menu is refreshed |
+| `test_tray_running_line_really_logged` | `TrayIcon.run()` with the fake pystray reaching the setup callback, the logger at INFO as `__main__` sets it up | the "tray icon running" record is emitted through a logger that reaches the agent's log output (same logger hierarchy as the other INFO lines) |
 
 ---
 
