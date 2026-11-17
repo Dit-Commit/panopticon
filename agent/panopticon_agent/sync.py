@@ -23,6 +23,11 @@ Why it is built this way:
 - Everything from the server or the state file is checked before it is used (A40):
   register answer and state file (one check for both), heartbeat answer, policy
   (A37, A40), and the 200 answer to an event batch (B20).
+- Two clocks (B25, A123): `now` (wall-clock time) for sent_at in the heartbeat;
+  `monotonic` (time.monotonic) for every "when is the next attempt due". A wall clock
+  can step back (NTP, a manual change); with it, a step back of an hour would pause
+  heartbeats, policy pulls and register retries for an hour. A monotonic clock never
+  goes back. The outbox keeps its own wall clock (outbox.py).
 - On a 401 the token is dropped and the agent registers again REGISTER_RETRY
   seconds later (A36, A40).
 - Privacy (AGENTS.md): no log line holds the token, the hash_key, a response body or
@@ -284,6 +289,22 @@ def _valid_policy(body: Any) -> bool:
     return isinstance(body["coach_message"], str)
 
 
+def _clean_approved_alternative(policy: dict) -> dict:
+    """B29 (A123): approved_alternative is optional and must be a string (a tool name)
+    or null (policy.schema.json). Anything else becomes None with one warning, and the
+    rest of the policy is still used: refusing the whole policy over an optional
+    display field would stop every policy update. The value is never logged.
+    Returns the policy itself when it is fine, else a copy with the field set to None."""
+    if "approved_alternative" not in policy:
+        return policy
+    value = policy["approved_alternative"]
+    if value is None or isinstance(value, str):
+        return policy
+    logger.warning("policy: approved_alternative is a %s, not a string or null; using null",
+                   type(value).__name__)
+    return dict(policy, approved_alternative=None)
+
+
 def _valid_batch_answer(body: Any) -> bool:
     """B20: the 200 body to POST /api/events, checked before the outbox deletes the batch.
     Shape from events-batch.schema.json, $defs/response."""
@@ -308,6 +329,7 @@ class Sync:
         outbox: EventQueue,
         transport: Transport = http_transport,
         now: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
         identity: dict | None = None,
         health: Callable[[], tuple[str, str | None]] = lambda: ("ok", None),
         enroll_code: str | None = None,
@@ -316,7 +338,9 @@ class Sync:
         self._state_path = Path(state_path)
         self._outbox = outbox
         self._transport = transport
-        self._now = now  # the clock; tests pass a fake one
+        self._now = now  # wall clock, only for sent_at; tests pass a fake one
+        # B25 (A123): the clock for scheduling; never steps back. Tests pass a fake one.
+        self._monotonic = monotonic
         # The register body. Built lazily from this machine only when not given.
         self._identity = identity
         self._health = health  # () -> ("ok" | "degraded", detail or None)
@@ -330,9 +354,11 @@ class Sync:
         # The version of the cached policy; before the first pull, the one register named.
         self._policy_version: int | None = None
 
-        # Earliest times for the next register and heartbeat attempt. 0: due at once.
-        self._next_register = 0.0
-        self._next_heartbeat = 0.0
+        # Earliest times (on the monotonic clock) for the next register and heartbeat
+        # attempt. 0.0 here would not mean "at once" on a monotonic clock, whose start
+        # point is undefined (Python docs, time.monotonic); so both start at -inf.
+        self._next_register = float("-inf")
+        self._next_heartbeat = float("-inf")
 
         self._load_state()
 
@@ -356,7 +382,7 @@ class Sync:
 
     def tick(self) -> None:
         """Do whatever is due: register, heartbeat (+ policy), then one outbox flush."""
-        now = self._now()
+        now = self._monotonic()  # scheduling only (B25); sent_at reads self._now
 
         if self._token is None:
             if now < self._next_register:
@@ -477,7 +503,7 @@ class Sync:
             logger.warning("policy pull: answer is not a valid effective policy; keeping the old one")
             return
 
-        self._policy = answer
+        self._policy = _clean_approved_alternative(answer)
         self._policy_version = answer["policy_version"]
         self._save_state()
         logger.info("policy version %d in use", self._policy_version)
@@ -516,7 +542,7 @@ class Sync:
         A40: wait REGISTER_RETRY first. Without the wait, a server that always answers
         401 would get a register and a heartbeat every second, and events would never go."""
         self._token = None
-        self._next_register = self._now() + REGISTER_RETRY
+        self._next_register = self._monotonic() + REGISTER_RETRY
         logger.warning("%s: 401, registering again in %.0f s", where, REGISTER_RETRY)
 
     def _load_state(self) -> None:
@@ -545,7 +571,7 @@ class Sync:
         # left out; the first heartbeat then pulls a fresh one.
         policy = state.get("policy")
         if _valid_policy(policy):
-            self._policy = policy
+            self._policy = _clean_approved_alternative(policy)
             self._policy_version = policy["policy_version"]
         elif policy is not None:
             logger.warning("cached policy in the state file is invalid; pulling a new one")

@@ -924,3 +924,44 @@ def test_iban_as_local_part_is_also_an_iban():
         Match("email", f"{IBAN_VALUE.lower()}@example.com", 0, len(text)),
         Match("iban", IBAN_VALUE, 0, len(IBAN_VALUE)),
     ]
+
+
+# --- T36 (B15): boundary tests for T2b detectors that already work ---
+
+
+def test_email_boundaries_that_already_work():
+    # B15 / A26: email has no right-hand boundary, so jane@ex.co1 matches jane@ex.co and leaves 1 outside
+    text = "jane@ex.co1"
+    matches = scan(text)
+    assert matches == [Match("email", "jane@ex.co", 0, 10)]
+    assert text[matches[0].start:matches[0].end] == "jane@ex.co"
+
+
+def test_slack_prefixes_xoxa_xoxp():
+    # B15 / T2b: xoxa- and xoxp- Slack tokens with 20+ of [A-Za-z0-9-] match as api_key
+    for prefix in ("xoxa-", "xoxp-"):
+        key = prefix + "0000000000-TESTONLYexample"
+        assert scan(key) == [Match("api_key", key, 0, len(key))]
+
+
+def test_key_lengths_one_short():
+    # B15 / T2b: one character under the 20-char minimum for sk-, github_pat_, and xoxb- does not match
+    assert scan("sk-" + "TEST0" + "a" * 14) == []
+    assert scan("github_pat_" + "TEST0" + "a" * 14) == []
+    assert scan("xoxb-" + "TEST0" + "a" * 14) == []
+
+
+def test_aiza_at_34_and_36():
+    # B15 / T2b: AIza requires exactly 35 characters after the prefix; 34 and 36 do not match
+    assert scan("AIzaTESTONLY" + "0" * 26) == []
+    assert scan("AIzaTESTONLY" + "0" * 28) == []
+
+
+def test_email_domain_label_ending_in_dash():
+    # B15 / T2b: a domain label ending with a dash is not a valid email
+    assert scan("jane@example-.com") == []
+
+
+def test_email_64_character_first_label():
+    # B15 / T2b: a domain label of 64 characters exceeds the 63-character limit and does not match
+    assert scan(f"jane@{'a' * 64}.com") == []

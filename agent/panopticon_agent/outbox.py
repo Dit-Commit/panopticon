@@ -99,7 +99,16 @@ class EventQueue:
                 yield conn
 
     def put(self, event: dict) -> None:
-        """Store the event. The same event_id twice is stored once."""
+        """Store the event. The same event_id twice is stored once.
+
+        B21 (A123): an event without event_id, or with event_id None, raises ValueError
+        and nothing is stored. The pending table's event_id has no NOT NULL, and SQLite
+        treats every NULL primary key as different, so such a row would be stored twice
+        and never deleted (flush deletes by event_id). events.py always sets a UUID;
+        this guards against a future caller that doesn't. The message names no value.
+        """
+        if event.get("event_id") is None:
+            raise ValueError("event has no event_id")
         now = self._now()
         with self._connect() as conn:
             # INSERT OR IGNORE: a second put of the same event_id does nothing (the
