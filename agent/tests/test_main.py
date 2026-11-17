@@ -1357,3 +1357,298 @@ def test_set_allow_hosts_before_proxy_is_built(
         if r.name == main_mod.__name__ and r.levelno >= logging.WARNING
     ] == []
 
+
+# --- T31: tray last action wiring and tray/headless log lines (A118) ---
+
+
+def test_tray_records_proxy_decisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A118 / T31: addon notify calls Notifier and forwards the decision to TrayIcon.record via agent.record_action.
+    import panopticon_agent.tray as tray_mod
+
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    notifier_calls: list[tuple[str, str, list[str], object]] = []
+
+    class _FakeNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            self._get_policy = get_policy
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            notifier_calls.append((tool, action, list(categories), self._get_policy()))
+
+    monkeypatch.setattr(tray_mod, "Notifier", _FakeNotifier)
+
+    recorded: list[tuple[str, str, list[str]]] = []
+    tray_running = threading.Event()
+    tray_stopped = threading.Event()
+
+    class _FakeTray:
+        def __init__(self, *, on_quit, status) -> None:
+            self._on_quit = on_quit
+            self._status = status
+
+        def run(self) -> bool:
+            tray_running.set()
+            tray_stopped.wait(timeout=2.0)
+            return True
+
+        def stop(self) -> None:
+            tray_stopped.set()
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            recorded.append((tool, action, list(categories)))
+
+    seen_record_action: list[object] = []
+
+    def fake_run_proxy(agent: Agent) -> None:
+        assert tray_running.wait(timeout=2.0)
+        seen_record_action.append(agent.record_action)
+        agent.addon._notify("Claude", "blocked", ["credit_card"])
+
+    rc = main(
+        ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=fake_run_proxy,
+        make_tray=_FakeTray,
+    )
+
+    assert rc == 0
+    assert len(seen_record_action) == 1 and callable(seen_record_action[0])
+    assert recorded == [("Claude", "blocked", ["credit_card"])]
+    assert notifier_calls == [("Claude", "blocked", ["credit_card"], POLICY)]
+
+
+def test_decision_before_the_tray_exists_is_not_lost_for_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A118 / T31: before main() sets agent.record_action, notify() does not raise and still calls Notifier.
+    import panopticon_agent.tray as tray_mod
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    notifier_calls: list[tuple[str, str, list[str]]] = []
+
+    class _FakeNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            self._get_policy = get_policy
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            notifier_calls.append((tool, action, list(categories)))
+
+    monkeypatch.setattr(tray_mod, "Notifier", _FakeNotifier)
+
+    agent = build_agent(
+        Config(
+            server_url="http://localhost:3000",
+            data_dir=tmp_path / "data",
+            fallback_policy_path=EXAMPLE_POLICY_PATH,
+        )
+    )
+
+    assert agent.record_action is None
+    agent.addon._notify("Claude", "blocked", ["credit_card"])
+
+    assert notifier_calls == [("Claude", "blocked", ["credit_card"])]
+
+
+def test_tray_record_failure_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A50(1) / A118 / T31: a raising TrayIcon.record is caught, Notifier still ran, and one class-name-only log is written.
+    import panopticon_agent.tray as tray_mod
+
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    notifier_calls: list[tuple[str, str, list[str]]] = []
+
+    class _FakeNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            self._get_policy = get_policy
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            notifier_calls.append((tool, action, list(categories)))
+
+    monkeypatch.setattr(tray_mod, "Notifier", _FakeNotifier)
+
+    tray_running = threading.Event()
+    tray_stopped = threading.Event()
+
+    class _BrokenRecordTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            tray_running.set()
+            tray_stopped.wait(timeout=2.0)
+            return True
+
+        def stop(self) -> None:
+            tray_stopped.set()
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            raise RuntimeError("boom SECRET tray")
+
+    notify_returned = False
+
+    def fake_run_proxy(agent: Agent) -> None:
+        nonlocal notify_returned
+        assert tray_running.wait(timeout=2.0)
+        agent.addon._notify("Claude", "blocked", ["credit_card"])
+        notify_returned = True
+
+    with caplog.at_level(logging.WARNING):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=fake_run_proxy,
+            make_tray=_BrokenRecordTray,
+        )
+
+    assert rc == 0
+    assert notify_returned is True
+    assert notifier_calls == [("Claude", "blocked", ["credit_card"])]
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert "RuntimeError" in warnings[0].getMessage()
+    assert "boom" not in warnings[0].getMessage()
+    assert "SECRET" not in warnings[0].getMessage()
+
+
+def test_notifier_failure_still_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A50(1) / A118 / T31: a raising Notifier is caught (class name logged) and TrayIcon.record is still called.
+    import panopticon_agent.tray as tray_mod
+
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _BrokenNotifier:
+        def __init__(self, *, get_policy=None) -> None:
+            pass
+
+        def __call__(
+            self, tool: str, action: str, categories: list[str], reason: str | None = None
+        ) -> None:
+            raise RuntimeError("boom SECRET notifier")
+
+    monkeypatch.setattr(tray_mod, "Notifier", _BrokenNotifier)
+
+    recorded: list[tuple[str, str, list[str]]] = []
+    tray_running = threading.Event()
+    tray_stopped = threading.Event()
+
+    class _FakeTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            tray_running.set()
+            tray_stopped.wait(timeout=2.0)
+            return True
+
+        def stop(self) -> None:
+            tray_stopped.set()
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            recorded.append((tool, action, list(categories)))
+
+    notify_returned = False
+
+    def fake_run_proxy(agent: Agent) -> None:
+        nonlocal notify_returned
+        assert tray_running.wait(timeout=2.0)
+        agent.addon._notify("Claude", "blocked", ["credit_card"])
+        notify_returned = True
+
+    with caplog.at_level(logging.WARNING):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=fake_run_proxy,
+            make_tray=_FakeTray,
+        )
+
+    assert rc == 0
+    assert notify_returned is True
+    assert recorded == [("Claude", "blocked", ["credit_card"])]
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert "RuntimeError" in warnings[0].getMessage()
+    assert "SECRET" not in warnings[0].getMessage()
+
+
+def test_main_logs_headless(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A118 / T31: when TrayIcon.run() returns False, main() logs one INFO line "no tray icon: running headless".
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _UnavailableTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            pass
+
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=lambda _agent: None,
+            make_tray=_UnavailableTray,
+        )
+
+    assert rc == 0
+    headless_infos = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.INFO and "no tray icon: running headless" in r.getMessage()
+    ]
+    assert headless_infos == ["no tray icon: running headless"]
+
