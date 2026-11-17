@@ -2,7 +2,28 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E141**), and only the `TASKS.md` cards you need. Older handoffs are in `HANDOFF-history.md` (session 12 up to 16:25 archived at its end).
 
-## START HERE: end of session 14 (Tue 17 ~22:55)
+## START HERE: session 15 (Tue 17 ~23:58)
+**Pushed:** `origin/main` = 7720550 (T26b, T47b, Steve's lock fix, teammate agent commits). Fresh-clone acceptance of 22cce75 green (`.advisor/reviews/accept-main-2/run.log`: default ACCEPTED 31 s; ebpf BLOCKED/STOPPED/THAWED). Local main ahead by docs only (56ea4ed E146+T55 card, 2675b14 E147-E149, f519d60 T56 card).
+
+**Decided tonight:** E146 (T55: tune agent-loop h on tune, grid {2,3,4}, Wilson weight, ties higher h), E147 (tuning positives = real agents: agy + Claude Haiku tune; never agent-sim), E148 (15:00 lineage go/cut includes adding `lineage` to `fusion.toml` counts; eval runs with lineage off and on), E149 (split table frozen Tue 23:10: `.advisor/reviews/eval-wed18/split-table.json`, 14 families; new families appended per E144). T55 rows approved. T56 rows (advisor, E76).
+
+**Lineage fit (frozen split, scratch, NOT on main):** `/tmp/claude-1000/-home-marios-Projects-panopticon/5fd7d8af-b383-481c-9ccd-e1f8ed1396ab/scratchpad/{lineage_model.json,lineage.toml,fit.log,loso_cmp.log}` (copies in `../panopticon-B23b/edr/scratch/`). Chosen tau 2, min_edges 2, weight 3.00 bits, tune 56/57 vs 0/30. LOSO: 4/9 ai-no-agent scenarios alarm at (2,2), (3,2), (2,3) alike: novelty detector, not "agent". Lineage is NOT in fusion counts today (bits ignored).
+
+**b23b brainstorm (Sonnet, done):** `../panopticon-B23b/edr/scratch/b23b-brainstorm.md`. agent_detected == agent_loop alarm (173/173); Copilot misses: burst-pause-burst decays S, 15/31 peak at S = 4.0 = h (strict >); T49 grid used look-ahead enrollment (live Rule 1: Copilot 36 -> 10/90 without a buffer); Rule 1 fires on 2/3 real desktop sessions (yay, Firefox); scripted benign has no busy 443 trees. Slide: Rule 1 enrolls 87/90 Copilot, 36/90 detected (look-ahead); no false-alarm claim.
+
+**In flight:**
+| What | Where | State | Next |
+|---|---|---|---|
+| T50 landing | `../panopticon-land3`, branch `land/t50-t54` = 730b7db (T50 squashed on 22cce75) | full suite running (scratchpad `land3-suite.log`) | then ff to T54 (`edr/T54-policy-retry` 212703d, rebased by its implementer on 730b7db, runner.py merge checked by advisor, test_runner 21/21) -> full suite -> Marios OK -> ff main (merge origin first) |
+| T49 grid | `t49g-impl`, ../panopticon-T49 | review fixes 2546061; E147 test f30167c; impl running | advisor reruns grid on real recordings (real positives) -> land |
+| T55 | `t55-impl` (Sonnet), ../panopticon-T55 | tests 2c103cf (9 rows) | advisor runs `python -m tools.tune_agent_loop edr/recordings --split-table <frozen>` -> Marios OK -> `--write-config` -> land before the evaluation of record |
+| T56 | `t56-impl` (Sonnet), ../panopticon-T56 | tests 9ba782e | advisor reviews scripts, smoke 1 seed each in sim VM, then `night-wed.toml` overnight on sim-1/sim-2 (snapshot first), fetch + relabel + append families to the split table in the morning; drop if not ready by ~01:30 |
+
+**Desktop data:** teammates don't run Linux; Marios has an Ubuntu 26.04 laptop (32 GB): use it for real sessions with the T53 kit (teammates take turns), run the kit's verify first (does Tracee 0.24.1 see security_file_open on 26.04?). Advisor can't run it (sudo/docker there).
+
+**Wed:** ~10:00 evaluation of record (with/without idle; lineage off/on; T55's h), 12:00 E139 gate (B25 stays out), 15:00 lineage go/cut (E148).
+
+## Previous: end of session 14 (Tue 17 ~22:55)
 **URGENT (22:45): `origin/main` does not build for anyone.** The fresh-clone acceptance of main failed at `dashboard` `npm ci`: "Missing: msw@2.15.0 from lock file" (+22 msw deps). Cause: Stavros's 19b6326 (16:50, "extrension-added file uploads chechking") shrank `dashboard/package-lock.json` by 23 entries. Not EDR. Verified fix (advisor, scratch copy): `cd dashboard && npm install --package-lock-only` restores exactly those 23 entries; `npm ci --dry-run` then passes. **Steve fixes it (Marios, ~23:15)**; don't touch `dashboard/`. **Push of the EDR commits is on hold** (Marios's condition was a green acceptance); after the lock fix, rerun `BR=main TAG=main-2 .advisor/tools/accept-T39c-run.sh` (run a copy). Our EDR part was not exercised by this run.
 
 **Git:** local `main` is ahead of `origin/main` (43ddf59) by 4a68221 (**T39b+T39c landed**), 3eb4879 (**T26 r3 landed**), 6d46d7b, 18799b8 (docs). **Marios approved the push once both checks below are green:** (a) full suite on main -> **703 passed, 7 skipped (green, 23:10)**; (b) judge-like fresh clone of main on `compose-test` (default + ebpf/host-PID/block/thaw) -> `.advisor/reviews/accept-main-tue17-night/run.log` (grep ACCEPTED / BLOCKED / STOPPED / THAWED). Known flaky, unrelated: 2 agy timing tests (`test_inner_timeout_keeps_partial`, `test_timeout_kill_137_maps_to_124`, each ~1/3 alone; BACKLOG). Pushed this session: T53b (661e519), tracee.sh `uname -n` (43ddf59), cards, merge of teammates' 73 commits (server/agent/compose: Postgres and server host ports removed; nothing in edr/ or contract/).
