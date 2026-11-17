@@ -21,6 +21,8 @@ For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md
 
 **VMs:** soak-4 done 19:25 (sim-1). **Sonnet batch cancelled by Marios** (no usage): one partial run `claude-sonnet-add-feature-sonnet-s2504` is in sim-1, not fetched: discard. sim-1 stopped. soak-3 on sim-2 until ~01:30. Relabel loop runs until 03:00. Disk ~10 GB free.
 
+**T53 field report (Dimitris, 19:45):** `start` announced "Recording..." then failed: no Docker daemon at /var/run/docker.sock; nothing recorded. **Quick glue card (first thing):** `start` runs `docker info` BEFORE the consent text and dies with a clear message; `check` prints `docker context show` and warns that Docker Desktop (`desktop-linux`) and rootless Docker won't see the host kernel (unverified with Tracee, likely). Plus the two BACKLOG items (Ctrl-C trap, `stop NAME --dry-run`). Advisor approves rows (E76).
+
 **Waiting on Marios:** `vm.sh fetch` meta fix approval; desktop session Wed morning (now two sessions, E142); send teammates the kit (`dev/record/README.md`, landed + pushed); revoke Copilot OAuth; Sonnet batch rerun or skip.
 
 ## Update Tue 17 ~19:00 (session 13, short; usage limit)
