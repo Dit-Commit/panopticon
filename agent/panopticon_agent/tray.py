@@ -20,6 +20,11 @@ message, and the 30 s limit keys on (tool, action, reason). T22b closed the
 start race: a stop() that lands while pystray is starting is applied by the
 setup callback, once the icon can really be stopped.
 
+T31 (A118): the setup callback also logs one INFO line, "tray icon running", so a
+smoke run's log shows that the icon really came up (main() logs the headless case).
+`record()` is now called for every warned, redacted and blocked decision, from
+the proxy thread, through `__main__.decide_notify`.
+
 Layout: two pure functions, `message()` (the text) and `command_for()` (the
 command line), a thin `Notifier` that adds the 30 s limit and starts the
 command, and `TrayIcon`. Tests pass a fake `run`, a fake clock and a fake
@@ -386,6 +391,9 @@ class TrayIcon:
         A custom setup must set `visible` itself (pystray docs, Icon.run).
         """
         icon.visible = True
+        # T31 (A118): pystray calls setup once its loop has started (see run()),
+        # so this is the moment the icon is really up.
+        log.info("tray icon running")
         with self._lock:
             self._running = True
             stop_now = self._stopped
