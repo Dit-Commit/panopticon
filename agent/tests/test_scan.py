@@ -1227,3 +1227,76 @@ def test_email_domain_label_ending_in_dash():
 def test_email_64_character_first_label():
     # B15 / T2b: a domain label of 64 characters exceeds the 63-character limit and does not match
     assert scan(f"jane@{'a' * 64}.com") == []
+
+
+# --- T37 fix round (A132) ---
+
+
+@pytest.mark.parametrize("text", [
+    "Call +30 210 840 0874 or 2108400874",
+    "Call +30 210 815 3369 or 2108153369",
+    "Call +30 210 840 0874 on Monday",
+    "Call +30 210 840 0874 of course",
+    "Το τηλέφωνο +30 210 840 0874 οι πελάτες",
+    "Order 411111111115 on Monday",
+    "ΑΜΚΑ 0101901234 l",
+    "ΑΦΜ 00000005 or",
+    "Call +30 210 840 0874 later",
+    "+30 210 840 0874 ο πελάτης",
+])
+def test_lookalike_not_taken_from_ordinary_words(text: str):
+    # A132: look-alike letters inside ordinary words after numbers never become digits
+    assert scan(text) == []
+
+
+def test_lone_pipe_not_a_digit():
+    # A132: a lone pipe separator next to a number or in a markdown table row is never treated as "1"
+    for text in (
+        "411111111110 | shipped",
+        "| 411111111110 | ok |",
+    ):
+        assert scan(text) == []
+
+
+def test_short_lookalike_token_not_converted():
+    # A132: a separate token of 1, 2, or 3 look-alikes after a real digit token is not converted
+    card_lol = "411111111111210" + _luhn_check_digit("411111111111210")
+    cases = [
+        (CARD_DIGITS[:-1], "l"),
+        (CARD_DIGITS[:-2], "Il"),
+        (card_lol[:-3], "lol"),
+    ]
+    for prefix, token in cases:
+        text = f"{prefix} {token}"
+        token_start = len(prefix) + 1
+        token_end = len(text)
+        assert not any(token_start < m.end <= token_end for m in scan(text))
+
+
+def test_lookalike_token_of_four_still_converted():
+    # A132: a token of 4 look-alikes joined by one separator to a digit-bearing token still converts
+    cases = [
+        ("card 4lll llll llll llll", "4lll llll llll llll"),
+        ("4lll-llll-llll-llll", "4lll-llll-llll-llll"),
+    ]
+    for text, typed in cases:
+        matches = scan(text)
+        found = [m for m in matches if m.category == "credit_card"]
+        assert len(found) == 1
+        assert found[0].value == CARD_DIGITS
+        assert text[found[0].start:found[0].end] == typed
+
+
+def test_lookalike_glued_to_digit_still_converted():
+    # A132: red-team homoglyph IBAN, card, and AFM forms with look-alikes in or chained to digit tokens still match
+    homoglyph = str.maketrans({"0": "\u039f", "1": "l", "A": "\u0391", "E": "\u0395"})
+    cases = [
+        ("iban", IBAN_RAW.translate(homoglyph), IBAN_RAW.translate(homoglyph)),
+        ("credit_card", CARD_RAW.translate(homoglyph), CARD_RAW.translate(homoglyph)),
+        ("afm", f"ΑΦΜ {AFM.translate(homoglyph)}", AFM.translate(homoglyph)),
+    ]
+    for category, text, raw_target in cases:
+        matches = scan(text)
+        found = [m for m in matches if m.category == category]
+        assert len(found) == 1, f"{category} in {text!r}: {matches}"
+        assert text[found[0].start:found[0].end] == raw_target
