@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from panopticon_agent import localscan
+from panopticon_agent.__main__ import parse_args
 from panopticon_agent.dlp import Match
 
 POLICY = json.loads(
@@ -555,5 +556,76 @@ def test_scan_tier2_bad_offsets_ignored():
         "matches": [],
         "masked_text": "Hello world",
     }
+
+
+# --- T59 ---
+
+
+def test_no_origin_allowed_with_local_clients():
+    # T59: --local-clients allows requests without an Origin header (local CLI tools such as clipctl) and returns 200.
+    cfg = parse_args(["--local-clients"])
+    assert cfg.local_clients is True
+    body = json.dumps({"text": "pay 4111111111111111"}).encode("utf-8")
+    status, resp_headers, resp_body = localscan.handle(
+        "POST",
+        "/scan",
+        {"Content-Type": "application/json"},
+        body,
+        extension_ids=set(),
+        get_policy=lambda: POLICY,
+        file_text=_unused_file_text,
+        local_clients=cfg.local_clients,
+    )
+    assert status == 200
+    assert json.loads(resp_body) == {
+        "matches": [{"category": "credit_card", "count": 1}],
+        "masked_text": "pay [REDACTED:credit_card]",
+    }
+    assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+
+
+def test_no_origin_refused_by_default():
+    # T59: without --local-clients, a request with no Origin header is still refused with 403 (A67).
+    cfg = parse_args([])
+    assert cfg.local_clients is False
+    status, resp_headers, _ = localscan.handle(
+        "POST",
+        "/scan",
+        {"Content-Type": "application/json"},
+        b'{"text": "hello"}',
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: POLICY,
+        file_text=_unused_file_text,
+        local_clients=cfg.local_clients,
+    )
+    assert status == 403
+    assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+
+    default_status, _, _ = localscan.handle(
+        "POST",
+        "/scan",
+        {"Content-Type": "application/json"},
+        b'{"text": "hello"}',
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: POLICY,
+        file_text=_unused_file_text,
+    )
+    assert default_status == 403
+
+
+def test_web_origin_still_refused():
+    # T59: even with --local-clients on, a web Origin header is still refused with 403 (A67, A76).
+    status, resp_headers, _ = localscan.handle(
+        "POST",
+        "/scan",
+        {"Origin": "https://evil.example", "Content-Type": "application/json"},
+        b'{"text": "hello"}',
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: POLICY,
+        file_text=_unused_file_text,
+        local_clients=True,
+    )
+    assert status == 403
+    assert "access-control-allow-origin" not in _lower_headers(resp_headers)
 
 
