@@ -520,7 +520,7 @@ async function pdfText(u8, budget, deadline) {
     const t = contentText(streams.join('\n'), fonts);
     text.push(t);
     chars += t.length;
-    if (chars > FILE_LIMITS.maxTextChars) break;
+    if (chars > FILE_LIMITS.maxTextChars) break; // enough to decide on: fileText() treats the rest as unread
   }
   const all = text.join('\n');
   // A PDF of scanned pages has no text layer; the agent would OCR it, the extension can't.
@@ -531,9 +531,12 @@ async function pdfText(u8, budget, deadline) {
 // ---------------------------------------------------------------- entry point
 
 /**
- * fileText(blob) → { scanned, kind, text, reason }
+ * fileText(blob) → { scanned, partial, kind, text, reason }
  *   scanned true: `text` is everything dlp.scan() should read.
  *   scanned false: `reason` says why (image, too big, encrypted, …); fail_mode decides.
+ *   partial true (with scanned false): the text is longer than the limit; `text` holds the
+ *     first maxTextChars characters. Data found there decides; a clean first part doesn't
+ *     clear the file, so then fail_mode decides.
  */
 async function fileText(blob) {
   const deadline = Date.now() + FILE_LIMITS.budgetMs;
@@ -553,9 +556,17 @@ async function fileText(blob) {
     else if (kind === 'image') throw new NotScanned('image (the extension can’t read text in images)');
     else throw new NotScanned('unknown file type');
     if (Date.now() > deadline) throw new NotScanned('too slow');
-    return { scanned: true, kind, text: text.slice(0, FILE_LIMITS.maxTextChars), reason: null };
+    // Text past the limit isn't read (in the browser a full scan would freeze the AI site's
+    // tab: about 1.7 s per 2M characters). Never a partial result that looks clean (the agent's
+    // rule, extract/files.py): the file is "not scanned", with `partial` set and the first
+    // part in `text`. content.js decides on what that part contains, and only when it is clean
+    // does the unread rest make it a failed scan for fail_mode.
+    if (text.length > FILE_LIMITS.maxTextChars) {
+      return { scanned: false, partial: true, kind, text: text.slice(0, FILE_LIMITS.maxTextChars), reason: 'text too long to check in full' };
+    }
+    return { scanned: true, partial: false, kind, text, reason: null };
   } catch (e) {
-    return { scanned: false, kind, text: '', reason: e instanceof NotScanned ? e.message : 'could not read the file' };
+    return { scanned: false, partial: false, kind, text: '', reason: e instanceof NotScanned ? e.message : 'could not read the file' };
   }
 }
 

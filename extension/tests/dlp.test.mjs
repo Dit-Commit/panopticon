@@ -121,6 +121,23 @@ test('JSON bodies (ChatGPT, Claude): only string values are scanned, masked in p
   assert.ok(masked.includes('"id":12345678901234567890')); // numbers untouched, byte for byte
 });
 
+test('redact masks only the policy\'s categories in what is sent (agent A46); others stay as written', () => {
+  const prompt = 'Card 4111 1111 1111 1111, write to anna@example.com';
+  // The policy's own split (as content.js passes it); this policy doesn't list email.
+  const only = (ms) => splitByPolicy({ dlp_categories: ['credit_card', 'iban'] }, ms).listed;
+  // JSON body
+  const json = maskBody(JSON.stringify({ messages: [prompt] }), 'application/json', only);
+  assert.ok(json.includes('**** **** **** 1111') && json.includes('anna@example.com'), json);
+  // Form body (Gemini), with the prompt as JSON inside a form value
+  const form = new URLSearchParams(maskBody(new URLSearchParams({ 'f.req': JSON.stringify([[prompt]]) }).toString(), 'application/x-www-form-urlencoded', only));
+  assert.ok(form.get('f.req').includes('**** **** **** 1111') && form.get('f.req').includes('anna@example.com'), form.get('f.req'));
+  // Plain text
+  const text = maskBody(prompt, 'text/plain', only);
+  assert.equal(text, 'Card **** **** **** 1111, write to anna@example.com');
+  // Without a list, everything found is masked (unchanged default)
+  assert.ok(!maskBody(prompt, 'text/plain').includes('anna@example.com'));
+});
+
 test('telemetry numbers are not card numbers (ChatGPT web vitals)', () => {
   // A float whose decimals are 16 digits that happen to pass Luhn.
   const body = '{"events":[{"target":"composer_prompt"},{"values":[2.4123456789017587]},{"metric":"web.vitals.soft_navigation"}]}';

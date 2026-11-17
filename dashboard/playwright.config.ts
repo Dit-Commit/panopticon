@@ -39,7 +39,12 @@ export default defineConfig({
     : {
         command: 'npm run dev -- --port 5179 --strictPort',
         url: baseURL,
-        reuseExistingServer: true,
         timeout: 60_000,
+        // Mock runs must never reach a real server. Vite forwards /api to localhost:3000 (the
+        // docker stack) for requests the mock worker doesn't answer; pointing it at a closed
+        // port makes such a request fail loudly instead of reading or writing a running stack.
+        // Always a server of our own: a reused one (already on :5179) wouldn't have this setting.
+        env: { API_TARGET: 'http://127.0.0.1:9' },
+        reuseExistingServer: false,
       },
 });

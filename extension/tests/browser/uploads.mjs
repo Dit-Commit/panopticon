@@ -29,7 +29,7 @@ const echo = (req, res) => {
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     const body = Buffer.concat(chunks).toString('latin1');
-    const info = { path: req.url, bytes: body.length, rawCard: body.includes('4111 1111 1111 1111'), masked: body.includes('**** **** **** 1111') };
+    const info = { path: req.url, bytes: body.length, rawCard: body.includes('4111 1111 1111 1111'), masked: body.includes('**** **** **** 1111'), email: body.includes('anna@example.com') };
     received.push(info);
     res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'PUT, POST', 'Content-Type': 'application/json' });
     res.end(JSON.stringify(info));
@@ -281,6 +281,118 @@ check('queue: every event reaches the server exactly once', serverEvents.length 
 const after = await extPage.evaluate(async () => ((await chrome.storage.local.get('queue')).queue || []).length);
 check('queue: empty after the last batch', after === 0, after);
 await sw.evaluate(() => chrome.storage.local.set({ token: null, employee_email: null })); // nothing more to send
+
+// 13. Redact masks only the policy's categories (agent A46): the card goes masked, an email
+//     (not in this policy) stays as written. In the composer and in a request.
+const MIXED = 'Card 4111 1111 1111 1111, write to anna@example.com';
+await fresh(policy('redact'));
+await page.click('#composer');
+await page.evaluate((t) => { document.getElementById('composer').textContent = t; }, MIXED);
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+const composerText = await page.evaluate(() => document.getElementById('composer').textContent);
+check('redact text: card masked in the composer, the email (not in the policy) left as written',
+  composerText.includes('**** **** **** 1111') && !composerText.includes('4111 1111 1111 1111') && composerText.includes('anna@example.com'), composerText);
+const sentMixed = received.length;
+await page.evaluate((t) => fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: [t] }) }), MIXED);
+const mixedReq = received.slice(sentMixed).find((r) => r.path === '/api/chat');
+check('redact request: card masked, the email left as written', mixedReq && mixedReq.masked && !mixedReq.rawCard && mixedReq.email, mixedReq);
+
+// 14. The unmasked original of a redacted file: if a request ever carries it, its masked copy
+//     goes instead (it used to pass unchecked), and no second event is reported.
+await fresh(policy('redact'));
+await page.setInputFiles('#f', [file('secret.txt', SECRET)]);
+await page.waitForTimeout(800);
+const sentOriginal = received.length;
+const originalStatus = await page.evaluate((s) => window.uploadForm(new File([s], 'secret.txt', { type: 'text/plain' })), SECRET);
+const originalUpload = received.slice(sentOriginal).find((r) => r.path === '/upload');
+check('redact: the original file, uploaded anyway, goes out as its masked copy', originalStatus === 200 && originalUpload && originalUpload.masked && !originalUpload.rawCard, originalUpload);
+q = await queue();
+check('redact: still one upload event (redacted), not two', q.length === 1 && q[0].event_type === 'upload' && q[0].action_taken === 'redacted', q.map((e) => `${e.event_type}/${e.action_taken}`));
+
+// 15. A file too long to read in full (over 2M characters of text) is decided on its first
+//     part: a card there is blocked even when fail_mode is "open"; a clean first part makes it
+//     a failed scan (fail_mode decides), never a clean pass.
+const LONG = 2_000_000 + 1000;
+await fresh(policy('block', 'open'));
+await page.setInputFiles('#f', [file('long.csv', `card,${'4111 1111 1111 1111'}\n${'x'.repeat(LONG)}`, 'text/csv')]);
+await page.waitForTimeout(2500);
+g = await got();
+q = await queue();
+check('long file: a card in its first part is blocked, even with fail_mode open', g.change.length === 0 && q.length === 1 && q[0].action_taken === 'blocked' &&
+  q[0].upload.scanned === false && q[0].dlp_matches.some((m) => m.category === 'credit_card'), { g, q: q.map((e) => ({ a: e.action_taken, s: e.upload.scanned, m: e.dlp_matches })) });
+await fresh(policy('block', 'closed'));
+await page.setInputFiles('#f', [file('long-clean.csv', 'x'.repeat(LONG), 'text/csv')]);
+await page.waitForTimeout(2500);
+g = await got();
+q = await queue();
+check('long file: a clean first part is a failed scan (fail_mode closed → blocked), not a clean pass', g.change.length === 0 && q[0]?.action_taken === 'blocked' && q[0].upload.scanned === false, { g, q: q.map((e) => e.action_taken) });
+
+// 16. A text part the hook redacted is not "approved": sending the same text again is masked
+//     again (it used to go out raw for two minutes).
+await fresh(policy('redact'));
+const sentForms = received.length;
+await page.evaluate(async () => { await window.postForm('my card 4111 1111 1111 1111'); await window.postForm('my card 4111 1111 1111 1111'); });
+const forms = received.slice(sentForms).filter((r) => r.path === '/form');
+check('redact: the same prompt part sent twice goes masked both times', forms.length === 2 && forms.every((f) => f.masked && !f.rawCard), forms);
+
+// 17. Options page: every server address is checked against Chrome's permissions on Save
+//     (http://127.0.0.1:3000 used to skip the check and then fail to enroll). Chrome's
+//     prompt is replaced by a stub that says no, so nothing is enrolled here.
+await extPage.reload();
+await extPage.evaluate(() => {
+  window.asked = [];
+  chrome.permissions.request = async (p) => { window.asked.push(...p.origins); return false; };
+});
+const saveWith = async (server) => {
+  await extPage.fill('#server', server);
+  await extPage.fill('#email', 'test@example.com');
+  await extPage.click('#save');
+  await extPage.waitForTimeout(300);
+  return extPage.evaluate(() => ({ asked: [...window.asked], msg: document.getElementById('msg').textContent }));
+};
+let opt = await saveWith('http://127.0.0.1:3000');
+check('options: http://127.0.0.1:3000 asks Chrome for permission', opt.asked.at(-1) === 'http://127.0.0.1:3000/*' && /not granted/.test(opt.msg), opt);
+opt = await saveWith('http://localhost:3000/');
+check('options: the default server is asked by origin too (granted in the manifest, no prompt)', opt.asked.at(-1) === 'http://localhost:3000/*', opt);
+const askedBefore = opt.asked.length;
+opt = await saveWith('ftp://example.com');
+check('options: a non-http address gets a clear message, no permission asked', opt.asked.length === askedBefore && /must start with http/.test(opt.msg), opt);
+
+// 18. The banner is readable in light and dark mode: every button's text against its own
+//     background has at least WCAG AA contrast (4.5:1). The plain button used to be white on
+//     white in dark mode. ui.js is loaded on its own page with the shadow root forced open,
+//     so the test can read the computed colours.
+const uiPage = await ctx.newPage();
+await uiPage.setContent('<!doctype html><body></body>');
+await uiPage.addInitScript(() => {});
+await uiPage.evaluate(() => {
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (o) { return attach.call(this, { ...o, mode: 'open' }); };
+});
+await uiPage.addScriptTag({ content: readFileSync(join(ext, 'ui.js'), 'utf8') + '\nwindow.PanopticonUI = PanopticonUI;' });
+const contrastOf = () => uiPage.evaluate(() => {
+  const rgb = (s) => s.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const lum = ([r, g, b]) => {
+    const c = [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  };
+  const ratio = (a, b) => { const [x, y] = [lum(rgb(a)), lum(rgb(b))].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const root = document.getElementById('panopticon-banner').shadowRoot;
+  return [...root.querySelectorAll('.btn')].map((b) => {
+    const s = getComputedStyle(b);
+    return { label: b.textContent, ratio: Math.round(ratio(s.color, s.backgroundColor) * 10) / 10, color: s.color, bg: s.backgroundColor };
+  });
+});
+for (const scheme of ['light', 'dark']) {
+  await uiPage.emulateMedia({ colorScheme: scheme });
+  for (const kind of ['warn', 'block', 'redact']) {
+    await uiPage.evaluate((k) => window.PanopticonUI.show({ kind: k, title: 't', text: 'x', sticky: true, actions: [{ label: 'Primary', primary: true }, { label: 'Cancel' }] }), kind);
+    const buttons = await contrastOf();
+    check(`banner ${scheme} mode, ${kind}: every button readable (contrast ≥ 4.5)`, buttons.length === 2 && buttons.every((b) => b.ratio >= 4.5), buttons);
+  }
+}
+await uiPage.close();
 
 console.log(results.join('\n'));
 process.exitCode = results.some((r) => r.startsWith('FAIL')) ? 1 : 0;

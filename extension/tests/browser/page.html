@@ -38,6 +38,12 @@
     got.uploads.push({ kind: 'bytes', status: r.status });
     return r.status;
   };
+  // A form post with a text field (the prompt part of an upload request).
+  window.postForm = async (text) => {
+    const fd = new FormData(); fd.append('prompt', text);
+    const r = await fetch('/form', { method: 'POST', body: fd });
+    return r.status;
+  };
   // fetch(new Request(...)) with a body, the style of libraries such as ky.
   window.fetchRequest = async (text) => {
     try {
