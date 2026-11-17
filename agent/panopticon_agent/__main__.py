@@ -52,9 +52,17 @@ Verification stays on; ssl_insecure is never set. With the flag, that file
 replaces mitmproxy's default trust list (certifi) instead of adding to it
 (net/tls.py, create_proxy_server_context: certifi is used only when no CA file
 or folder is given; venv source, mitmproxy 12.3.1), so it is not for a laptop.
+
+Only AI hosts are decrypted (T30, A116): the proxy starts with mitmproxy's
+allow_hosts option built from the current policy (proxy_addon.allow_patterns). When
+the sync loop sees a new policy version it hands the new patterns to
+Agent.request_allow_hosts, which passes them to the proxy thread through
+agent.set_allow_hosts (set by run_proxy, like stop_proxy, A92). Until then the old
+list applies: at most one tick.
 """
 import argparse
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -74,7 +82,7 @@ from panopticon_agent.local_ai import Listener, LocalAIWatch
 from panopticon_agent.localscan import serve_localscan
 from panopticon_agent.mcp_scan import McpWatch, mcp_event
 from panopticon_agent.outbox import EventQueue
-from panopticon_agent.proxy_addon import EXAMPLE_POLICY_FILE, PanopticonAddon
+from panopticon_agent.proxy_addon import EXAMPLE_POLICY_FILE, PanopticonAddon, allow_patterns
 from panopticon_agent.sync import HTTP_TIMEOUT, SERVER_URL_DEFAULT, Sync
 
 logger = logging.getLogger(__name__)
@@ -262,6 +270,10 @@ class Agent:
         self._lock = threading.Lock()
         self._stop_proxy: Callable[[], None] | None = None
         self._stop_requested = False
+        # T30 (A116): run_proxy sets set_allow_hosts the same way. Patterns that came
+        # before it was set wait in _pending_allow_hosts, so a new policy is not lost.
+        self._set_allow_hosts: Callable[[list[str]], None] | None = None
+        self._pending_allow_hosts: list[str] | None = None
 
     @property
     def stop_proxy(self) -> Callable[[], None] | None:
@@ -294,6 +306,41 @@ class Agent:
         except Exception as exc:  # noqa: BLE001 - e.g. the loop already closed
             logger.debug("proxy stop: %s", type(exc).__name__)
 
+    @property
+    def set_allow_hosts(self) -> Callable[[list[str]], None] | None:
+        """The callable that sets mitmproxy's allow_hosts, or None while it is not built (T30)."""
+        with self._lock:
+            return self._set_allow_hosts
+
+    @set_allow_hosts.setter
+    def set_allow_hosts(self, fn: Callable[[list[str]], None] | None) -> None:
+        # The proxy is built from proxy_options(), read before this is set. A policy
+        # that changed in between is sent now, so the proxy doesn't keep the old list.
+        with self._lock:
+            self._set_allow_hosts = fn
+            pending = self._pending_allow_hosts if fn is not None else None
+            if pending is not None:
+                self._pending_allow_hosts = None
+        if fn is not None and pending is not None:
+            self._call_set_allow_hosts(fn, pending)
+
+    def request_allow_hosts(self, patterns: list[str]) -> None:
+        """Give the proxy new allow_hosts now, or as soon as run_proxy sets
+        set_allow_hosts (T30, A116). Never raises; the sync loop calls it."""
+        with self._lock:
+            fn = self._set_allow_hosts
+            if fn is None:
+                self._pending_allow_hosts = list(patterns)
+        if fn is not None:
+            self._call_set_allow_hosts(fn, list(patterns))
+
+    @staticmethod
+    def _call_set_allow_hosts(fn: Callable[[list[str]], None], patterns: list[str]) -> None:
+        try:
+            fn(patterns)
+        except Exception as exc:  # noqa: BLE001 - e.g. the loop already closed
+            logger.debug("allow_hosts update: %s", type(exc).__name__)
+
     def current_policy(self) -> dict | None:
         """The synced policy, else the fallback (A10, A51). Same rule as the addon's."""
         policy = self.sync.policy
@@ -307,8 +354,13 @@ class Agent:
         mitmproxy 12.3.1). The file is read on the first upstream TLS connection, not
         here (net/tls.py loads it in create_proxy_server_context, which is cached per
         path). Sure (source), not run live. ssl_insecure is never set (A100).
+
+        allow_hosts (T30, A116): only hosts matching one of these patterns are
+        decrypted; see proxy_addon.allow_patterns for how mitmproxy matches them.
+        Built from current_policy(), the same rule as everywhere (A10, A51).
         """
-        options: dict[str, Any] = {"listen_host": PROXY_HOST, "listen_port": PROXY_PORT}
+        options: dict[str, Any] = {"listen_host": PROXY_HOST, "listen_port": PROXY_PORT,
+                                   "allow_hosts": allow_patterns(self.current_policy())}
         if self._upstream_ca is not None:
             options["ssl_verify_upstream_trusted_ca"] = str(self._upstream_ca)
         return options
@@ -362,19 +414,38 @@ def build_agent(config: Config) -> Agent:
 # --- the three running parts ---
 
 
+def _policy_version(policy: dict | None) -> Any:
+    """The synced policy's version, or None when there is no synced policy yet."""
+    return None if policy is None else policy.get("policy_version")
+
+
 def run_sync_loop(sync: Any, stop: threading.Event, *, interval: float = TICK_SECONDS,
-                  wait: Callable[[float], bool] | None = None) -> None:
+                  wait: Callable[[float], bool] | None = None,
+                  set_allow_hosts: Callable[[list[str]], None] | None = None) -> None:
     """Call sync.tick() every `interval` seconds until `stop` is set (A35, A55).
 
     Any exception from tick() is caught and only its class is logged (B26): the
     message could carry a URL or a server answer. `wait` is stop.wait unless a
     test passes a fake; it returns True when it is time to stop.
+
+    T30 (A116): after each tick, if the synced policy's version is not the one seen
+    before, set_allow_hosts gets allow_patterns(new policy), once per change. The
+    first version seen is the one before the first tick: the proxy is built from
+    that policy (or from the fallback, when there is none yet).
     """
     if wait is None:
         wait = stop.wait
+    # Without set_allow_hosts (tests of the tick loop alone) the policy is never read.
+    seen_version = _policy_version(sync.policy) if set_allow_hosts is not None else None
     while not stop.is_set():
         try:
             sync.tick()
+            if set_allow_hosts is not None:
+                policy = sync.policy
+                version = _policy_version(policy)
+                if policy is not None and version != seen_version:
+                    set_allow_hosts(allow_patterns(policy))
+                seen_version = version
         except Exception as exc:  # noqa: BLE001 - B26: the loop must go on
             logger.warning("sync tick failed: %s", type(exc).__name__)
         if wait(interval):
@@ -512,12 +583,24 @@ def run_proxy(agent: Agent) -> None:
         def stop_proxy() -> None:
             loop.call_soon_threadsafe(master.shutdown)
 
+        def set_allow_hosts(patterns: list[str]) -> None:
+            # T30 (A116): options are changed on mitmproxy's own loop, like shutdown.
+            # OptManager.update sets the option and runs the addons' configure hook;
+            # NextLayer.configure recompiles allow_hosts (addons/next_layer.py:93-99)
+            # and _ignore_connection reads ctx.options.allow_hosts on each new
+            # decision (next_layer.py:245-249). So it applies to the next connection;
+            # an open tunnel keeps what it was given. Sure (source read), not run live.
+            loop.call_soon_threadsafe(functools.partial(master.options.update,
+                                                        allow_hosts=patterns))
+
         logger.info("proxy on %s:%d", PROXY_HOST, PROXY_PORT)
         agent.stop_proxy = stop_proxy  # A92; see the should_exit note above
+        agent.set_allow_hosts = set_allow_hosts  # T30; sends a policy that came early
         try:
             await master.run()
         finally:
-            # The loop closes after this; a later stop would call into a dead loop.
+            # The loop closes after this; a later call would go into a dead loop.
+            agent.set_allow_hosts = None
             agent.stop_proxy = None
 
     asyncio.run(serve())
@@ -642,6 +725,7 @@ def main(argv: list[str] | None = None, *,
 
     stop = threading.Event()
     sync_thread = threading.Thread(target=run_sync_loop, args=(agent.sync, stop),
+                                   kwargs={"set_allow_hosts": agent.request_allow_hosts},
                                    name="panopticon-sync", daemon=True)
     sync_thread.start()
 

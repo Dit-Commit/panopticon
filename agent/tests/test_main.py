@@ -9,6 +9,7 @@ and a fake wait for the sync loop. No test starts mitmproxy, the PAC server, a
 socket or a long-running thread.
 """
 
+import copy
 import inspect
 import json
 import logging
@@ -1222,4 +1223,137 @@ def test_presidio_logger_is_quiet(
         assert presidio_logger.level == logging.ERROR
     finally:
         presidio_logger.setLevel(old_level)
+
+
+# --- T30: allow_hosts in proxy_options(), run_sync_loop(), and Agent.set_allow_hosts (A116) ---
+
+
+def test_proxy_options_have_allow_hosts(tmp_path: Path) -> None:
+    # A2 / A116 / T30: proxy_options() includes allow_hosts=allow_patterns(policy) and keeps A2 values unchanged.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    cfg_with = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "with-policy",
+        fallback_policy_path=EXAMPLE_POLICY_PATH,
+    )
+    opts_with = build_agent(cfg_with).proxy_options()
+    assert opts_with["allow_hosts"] == allow_patterns(POLICY)
+    assert opts_with["listen_host"] == PROXY_HOST
+    assert opts_with["listen_port"] == PROXY_PORT
+
+    cfg_none = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "no-policy",
+        fallback_policy_path=None,
+    )
+    opts_none = build_agent(cfg_none).proxy_options()
+    assert opts_none["allow_hosts"] == allow_patterns(None)
+    assert opts_none["listen_host"] == PROXY_HOST
+    assert opts_none["listen_port"] == PROXY_PORT
+
+
+def test_sync_loop_updates_allow_hosts_on_new_policy() -> None:
+    # A116 / T30: run_sync_loop calls set_allow_hosts once on policy_version change, not while version stays.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    v4 = copy.deepcopy(POLICY)
+    v5 = copy.deepcopy(POLICY)
+    v5["policy_version"] = 5
+    v5["ai_tool_domains"] = dict(POLICY["ai_tool_domains"])
+    v5["ai_tool_domains"]["CustomAI"] = ["custom-ai.example"]
+
+    ticks = 0
+
+    class _FakeSync:
+        def __init__(self) -> None:
+            self.policy: dict | None = v4
+
+        def tick(self) -> None:
+            nonlocal ticks
+            ticks += 1
+            if ticks >= 2:
+                self.policy = v5
+
+    allow_calls: list[list[str]] = []
+
+    def fake_set_allow_hosts(patterns: list[str]) -> None:
+        allow_calls.append(list(patterns))
+
+    stop = threading.Event()
+    wait_calls = 0
+
+    def fake_wait(_timeout: float) -> bool:
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls >= 3:
+            stop.set()
+            return True
+        return False
+
+    run_sync_loop(_FakeSync(), stop, wait=fake_wait, set_allow_hosts=fake_set_allow_hosts)
+
+    assert ticks == 3
+    assert allow_calls == [allow_patterns(v5)]
+
+
+def test_set_allow_hosts_before_proxy_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A116 / T30: policy changing while set_allow_hosts is None raises nothing; proxy starts with new patterns.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    _isolate_home(tmp_path, monkeypatch)
+
+    v4 = copy.deepcopy(POLICY)
+    v5 = copy.deepcopy(POLICY)
+    v5["policy_version"] = 5
+    v5["ai_tool_domains"] = dict(POLICY["ai_tool_domains"])
+    v5["ai_tool_domains"]["CustomAI"] = ["custom-ai.example"]
+
+    class _FakeSync:
+        def __init__(self, **_kwargs) -> None:
+            self.agent_id = None
+            self.hash_key = None
+            self.policy: dict | None = v4
+
+        def tick(self) -> None:
+            self.policy = v5
+
+    monkeypatch.setattr(main_mod, "Sync", _FakeSync)
+
+    first_tick_handled = threading.Event()
+    orig_sync_loop = main_mod.run_sync_loop
+
+    def spy_sync_loop(sync, stop, **kwargs):
+        def wait(timeout: float) -> bool:
+            first_tick_handled.set()
+            return stop.wait(min(timeout, 0.01))
+
+        kwargs.setdefault("wait", wait)
+        return orig_sync_loop(sync, stop, **kwargs)
+
+    monkeypatch.setattr(main_mod, "run_sync_loop", spy_sync_loop)
+
+    captured_allow_hosts: list[list[str]] = []
+
+    def fake_run_proxy(agent: Agent) -> None:
+        assert agent.set_allow_hosts is None
+        assert first_tick_handled.wait(timeout=2.0)
+        assert agent.set_allow_hosts is None
+        captured_allow_hosts.append(agent.proxy_options()["allow_hosts"])
+
+    with caplog.at_level(logging.WARNING):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=fake_run_proxy,
+        )
+
+    assert rc == 0
+    assert captured_allow_hosts == [allow_patterns(v5)]
+    assert [
+        r for r in caplog.records
+        if r.name == main_mod.__name__ and r.levelno >= logging.WARNING
+    ] == []
 
