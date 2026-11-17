@@ -85,14 +85,16 @@ protected data the same counts, masked snippet and keyed hash as `dlp_match` (th
 it 15 + the data's weight + the tool's risk). Decisions are remembered by the file's SHA-256 for
 10 minutes, so the request hook doesn't check or report the same file twice.
 
-**The backstop.** `hook.js` runs in the page's own world and wraps `fetch`, `XMLHttpRequest` and `WebSocket.send`. Every POST/PUT/PATCH and every WebSocket text message to the **site's own origin** is checked before it leaves (every supported AI site sends prompts to its own origin, so no per-site URL list is needed). Form-encoded bodies (Gemini) are decoded before scanning and re-encoded after masking. JSON bodies are reduced to their string values before scanning (keys and numbers are skipped, so a telemetry float is never a card number) and masked inside those strings only. This catches text that skipped the composer (voice input, "edit message", regenerate) and composers the content script didn't recognise: block → a 403 without touching the network; redact → the masked body; warn → the request is held while the banner offers *Send anyway* / *Cancel* (closed or ignored for 2 minutes → not sent). FormData and binary bodies (Blob, File, ArrayBuffer) are checked too: text fields like a text body, files like an attachment. A File, or FormData holding one, is checked on **any** host (ChatGPT and Gemini upload attachments to storage hosts), everything else only on the site's own origin. Anonymous bytes that aren't text, a PDF or an Office file (protobuf, a chunk of an upload) pass untouched, so the site's own traffic never breaks. Streamed bodies and binary WebSocket messages aren't inspected.
+**The backstop.** `hook.js` runs in the page's own world and wraps `fetch`, `XMLHttpRequest` and `WebSocket.send`. Every POST/PUT/PATCH and every WebSocket text message to the **site's own origin** is checked before it leaves (every supported AI site sends prompts to its own origin, so no per-site URL list is needed). Form-encoded bodies (Gemini) are decoded before scanning and re-encoded after masking. JSON bodies are reduced to their string values before scanning (keys and numbers are skipped, so a telemetry float is never a card number) and masked inside those strings only. This catches text that skipped the composer (voice input, "edit message", regenerate) and composers the content script didn't recognise: block → a 403 without touching the network (for `XMLHttpRequest` too: the request finishes with status 403 and its `load`/`loadend` events, so the site's code always hears back); redact → the masked body; warn → the request is held while the banner offers *Send anyway* / *Cancel* (closed or ignored for 2 minutes → not sent). FormData and binary bodies (Blob, File, ArrayBuffer) are checked too: text fields like a text body, files like an attachment. A File, or FormData holding one, is checked on **any** host (ChatGPT and Gemini upload attachments to storage hosts), everything else only on the site's own origin. Anonymous bytes that aren't text, a PDF or an Office file (protobuf, a chunk of an upload) pass untouched, so the site's own traffic never breaks. Streamed bodies, binary WebSocket messages and synchronous XHRs (which can't wait for a verdict; sites don't send prompts that way) aren't inspected. The banner never takes keyboard focus, so "Enter again" works and a stray Enter can't press *Send anyway*; its buttons are reachable with Tab, and Escape dismisses it.
 
 **Talking to the server.** `sw.js` does exactly what the desktop agent's `sync.py` does, with
 the same four calls, so the server treats both alike (`kind: "extension"`, `os_user` = the work
 email, hostname `browser-<id>`). The policy is pulled when the heartbeat answer names a newer
 version; network rules are rebuilt from it. Events queue in `chrome.storage` and go out in
 batches of ≤50, 5 s after the first; failures back off 5 s → 5 min; `429` honours `Retry-After`;
-`401` drops the token and re-enrolls.
+`401` drops the token and re-enrolls. Queue changes run one at a time and a sent batch leaves the
+queue by event id, so events reported together, or while a batch is on its way, are never lost,
+and only one batch is in flight, so nothing is sent twice.
 
 **Working with the desktop agent.** Every request to an AI domain carries `X-Panopticon-Ext: 1`
 (a `declarativeNetRequest` header rule), so the agent's proxy skips what the extension already
@@ -137,8 +139,10 @@ node extension/tests/browser/uploads.mjs    # from the repo root; needs the dash
 `tests/files.test.mjs` builds DOCX/XLSX/PPTX and PDFs in the test, and reads
 `tests/fixtures/chrome-print.pdf`, a real Chromium "print to PDF" (subset fonts, ToUnicode maps,
 kerning moves inside numbers). `tests/browser/uploads.mjs` loads the extension into Chromium,
-writes a policy into its storage (no server needed) and checks 18 cases on a page that takes
-files the way the AI sites do, reading the events back from the extension's queue.
+writes a policy into its storage (no server needed) and checks 34 cases on a page that takes
+files the way the AI sites do, reading the events back from the extension's queue: uploads,
+typed text in warn mode ("Enter again"), `fetch(new Request(…))`, blocked and synchronous XHRs,
+and the event queue under load (events reported at once, or while a batch is being sent).
 
 `tests/prompts.jsonl` is the shared detection set: one line per prompt with the expected
 categories. The agent team can run the same file through their `dlp/` so both sensors stay in
