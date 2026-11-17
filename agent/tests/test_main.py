@@ -9,6 +9,7 @@ and a fake wait for the sync loop. No test starts mitmproxy, the PAC server, a
 socket or a long-running thread.
 """
 
+import copy
 import inspect
 import json
 import logging
@@ -572,7 +573,9 @@ def test_scanner_tick_survives_errors(tmp_path: Path, caplog: pytest.LogCaptureF
         )
 
     assert len(mcp_watch.calls) == 1
-    assert mcp_watch.calls[0] == [McpServer("Claude Desktop", "fs", "stdio", "npx")]
+    assert mcp_watch.calls[0] == [
+        McpServer("Claude Desktop", "fs", "stdio", "npx", allowed=False, has_secret=False)
+    ]
     assert any("RuntimeError" in r.getMessage() for r in caplog.records)
     assert all("SECRET" not in r.getMessage() for r in caplog.records)
 
@@ -641,9 +644,9 @@ def test_code_dirs_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_send_mcp_events_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A84 / T22b: --send-mcp-events defaults to False and is True when passed.
+    # A98 / T24 (was A84 / T22b): sending MCP events defaults to True and --send-mcp-events is True.
     _isolate_home(tmp_path, monkeypatch)
-    assert parse_args([]).send_mcp_events is False
+    assert parse_args([]).send_mcp_events is True
     assert parse_args(["--send-mcp-events"]).send_mcp_events is True
 
 
@@ -677,12 +680,10 @@ def test_scanner_tick_sends_mcp_events_when_enabled(tmp_path: Path) -> None:
     assert event["event_type"] == "mcp_server"
     assert event["agent_id"] == AGENT_ID
     assert event["policy_version"] == POLICY["policy_version"]
-    assert event["mcp"] == {
-        "client": "Claude Desktop",
-        "name": "fs",
-        "transport": "stdio",
-        "target": "npx",
-    }
+    assert event["mcp"]["client"] == "Claude Desktop"
+    assert event["mcp"]["name"] == "fs"
+    assert event["mcp"]["transport"] == "stdio"
+    assert event["mcp"]["target"] == "npx"
 
 
 def test_scanner_tick_no_mcp_events_by_default(
@@ -1105,4 +1106,254 @@ def test_main_outside_the_repo_has_no_fallback_policy(
     assert "FileNotFoundError" in msg
     assert str(missing) not in msg
     assert missing.name not in msg
+
+
+# --- T24: MCP allow-list wiring and default-on events (A94, A96, A98) ---
+
+
+def test_scanner_tick_passes_policy_list(tmp_path: Path) -> None:
+    # A94 / A96 / T24: scanner_tick passes policy.allowed_mcp_servers so mcp.allowed reflects the list.
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "allowed_srv": {"command": "npx"},
+                    "blocked_srv": {"command": "uvx"},
+                }
+            }
+        )
+    )
+    policy = dict(POLICY, allowed_mcp_servers=["allowed_srv"])
+    sync = _FakeSyncState(agent_id=AGENT_ID, policy=policy)
+    outbox = _FakeOutbox()
+
+    main_mod.scanner_tick(
+        sync=sync,
+        outbox=outbox,
+        local_watch=LocalAIWatch(),
+        mcp_watch=McpWatch(),
+        list_listeners=lambda: [],
+        mcp_paths=[("Claude Desktop", cfg)],
+        send_mcp_events=True,
+    )
+
+    by_name = {e["mcp"]["name"]: e for e in outbox.events}
+    assert set(by_name) == {"allowed_srv", "blocked_srv"}
+    assert by_name["allowed_srv"]["mcp"]["allowed"] is True
+    assert by_name["blocked_srv"]["mcp"]["allowed"] is False
+
+
+def test_mcp_events_on_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A98 / T24: mcp_server events are enabled by default; --no-mcp-events disables, --send-mcp-events keeps True.
+    _isolate_home(tmp_path, monkeypatch)
+    assert parse_args([]).send_mcp_events is True
+    assert parse_args(["--no-mcp-events"]).send_mcp_events is False
+    assert parse_args(["--send-mcp-events"]).send_mcp_events is True
+
+
+# --- T23: tier-2 start-up log and presidio logger level (A113) ----------------
+
+
+def test_start_logs_tier2_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A113 / T23: build_agent logs one INFO line stating whether tier 2 is ready or not.
+    _isolate_home(tmp_path, monkeypatch)
+
+    class _ReadyTier2:
+        ready = True
+
+    class _NotReadyTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _ReadyTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _ReadyTier2, raising=False)
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "ready",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+    ready_infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert len(ready_infos) == 1
+    assert "tier 2 ready" in ready_infos[0].lower()
+
+    caplog.clear()
+    monkeypatch.setattr(tier2_mod, "Tier2", _NotReadyTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _NotReadyTier2, raising=False)
+    with caplog.at_level(logging.INFO, logger=main_mod.__name__):
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "not-ready",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+    not_ready_infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert len(not_ready_infos) == 1
+    assert "tier 2 not ready" in not_ready_infos[0].lower()
+
+
+def test_presidio_logger_is_quiet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A113 / T23: after build_agent, the presidio-analyzer logger level is ERROR.
+    _isolate_home(tmp_path, monkeypatch)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    presidio_logger = logging.getLogger("presidio-analyzer")
+    old_level = presidio_logger.level
+    presidio_logger.setLevel(logging.NOTSET)
+    try:
+        build_agent(
+            Config(
+                server_url="http://localhost:3000",
+                data_dir=tmp_path / "data",
+                fallback_policy_path=EXAMPLE_POLICY_PATH,
+            )
+        )
+        assert presidio_logger.level == logging.ERROR
+    finally:
+        presidio_logger.setLevel(old_level)
+
+
+# --- T30: allow_hosts in proxy_options(), run_sync_loop(), and Agent.set_allow_hosts (A116) ---
+
+
+def test_proxy_options_have_allow_hosts(tmp_path: Path) -> None:
+    # A2 / A116 / T30: proxy_options() includes allow_hosts=allow_patterns(policy) and keeps A2 values unchanged.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    cfg_with = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "with-policy",
+        fallback_policy_path=EXAMPLE_POLICY_PATH,
+    )
+    opts_with = build_agent(cfg_with).proxy_options()
+    assert opts_with["allow_hosts"] == allow_patterns(POLICY)
+    assert opts_with["listen_host"] == PROXY_HOST
+    assert opts_with["listen_port"] == PROXY_PORT
+
+    cfg_none = Config(
+        server_url="http://localhost:3000",
+        data_dir=tmp_path / "no-policy",
+        fallback_policy_path=None,
+    )
+    opts_none = build_agent(cfg_none).proxy_options()
+    assert opts_none["allow_hosts"] == allow_patterns(None)
+    assert opts_none["listen_host"] == PROXY_HOST
+    assert opts_none["listen_port"] == PROXY_PORT
+
+
+def test_sync_loop_updates_allow_hosts_on_new_policy() -> None:
+    # A116 / T30: run_sync_loop calls set_allow_hosts once on policy_version change, not while version stays.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    v4 = copy.deepcopy(POLICY)
+    v5 = copy.deepcopy(POLICY)
+    v5["policy_version"] = 5
+    v5["ai_tool_domains"] = dict(POLICY["ai_tool_domains"])
+    v5["ai_tool_domains"]["CustomAI"] = ["custom-ai.example"]
+
+    ticks = 0
+
+    class _FakeSync:
+        def __init__(self) -> None:
+            self.policy: dict | None = v4
+
+        def tick(self) -> None:
+            nonlocal ticks
+            ticks += 1
+            if ticks >= 2:
+                self.policy = v5
+
+    allow_calls: list[list[str]] = []
+
+    def fake_set_allow_hosts(patterns: list[str]) -> None:
+        allow_calls.append(list(patterns))
+
+    stop = threading.Event()
+    wait_calls = 0
+
+    def fake_wait(_timeout: float) -> bool:
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls >= 3:
+            stop.set()
+            return True
+        return False
+
+    run_sync_loop(_FakeSync(), stop, wait=fake_wait, set_allow_hosts=fake_set_allow_hosts)
+
+    assert ticks == 3
+    assert allow_calls == [allow_patterns(v5)]
+
+
+def test_set_allow_hosts_before_proxy_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A116 / T30: policy changing while set_allow_hosts is None raises nothing; proxy starts with new patterns.
+    from panopticon_agent.proxy_addon import allow_patterns
+
+    _isolate_home(tmp_path, monkeypatch)
+
+    v4 = copy.deepcopy(POLICY)
+    v5 = copy.deepcopy(POLICY)
+    v5["policy_version"] = 5
+    v5["ai_tool_domains"] = dict(POLICY["ai_tool_domains"])
+    v5["ai_tool_domains"]["CustomAI"] = ["custom-ai.example"]
+
+    class _FakeSync:
+        def __init__(self, **_kwargs) -> None:
+            self.agent_id = None
+            self.hash_key = None
+            self.policy: dict | None = v4
+
+        def tick(self) -> None:
+            self.policy = v5
+
+    monkeypatch.setattr(main_mod, "Sync", _FakeSync)
+
+    first_tick_handled = threading.Event()
+    orig_sync_loop = main_mod.run_sync_loop
+
+    def spy_sync_loop(sync, stop, **kwargs):
+        def wait(timeout: float) -> bool:
+            first_tick_handled.set()
+            return stop.wait(min(timeout, 0.01))
+
+        kwargs.setdefault("wait", wait)
+        return orig_sync_loop(sync, stop, **kwargs)
+
+    monkeypatch.setattr(main_mod, "run_sync_loop", spy_sync_loop)
+
+    captured_allow_hosts: list[list[str]] = []
+
+    def fake_run_proxy(agent: Agent) -> None:
+        assert agent.set_allow_hosts is None
+        assert first_tick_handled.wait(timeout=2.0)
+        assert agent.set_allow_hosts is None
+        captured_allow_hosts.append(agent.proxy_options()["allow_hosts"])
+
+    with caplog.at_level(logging.WARNING):
+        rc = main(
+            ["--data-dir", str(tmp_path / "data"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=fake_run_proxy,
+        )
+
+    assert rc == 0
+    assert captured_allow_hosts == [allow_patterns(v5)]
+    assert [
+        r for r in caplog.records
+        if r.name == main_mod.__name__ and r.levelno >= logging.WARNING
+    ] == []
 

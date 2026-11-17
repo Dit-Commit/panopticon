@@ -38,14 +38,14 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T21 | Redacted images `extract/image_redact.py` (A85) | review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22a | Tier 2 + redacted images in proxy and `:8897` (A91, A93) | review: changes needed; fix round (A93); re-review: approve; **merged** | | Antigravity (Hydrogen) | Claude Code |
 | T22b | Tray on the main thread, Presidio load, flags (A92) | review: approve; **merged**; leftovers → T23 after the live run | | Antigravity (Hydrogen) | Claude Code |
-| T23 | Tier 2 on each extracted string, not the joined text (smoke run: false name, missed name, redact → block); second redaction pass; tier-2 start line, quiet Presidio log | test list approved (Mon 16 Nov), A113; branch `agent/T23-tier2-per-piece`; tests | | | |
-| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98, A107; contract part done (Dimitris merged `server/mcp-align-t24`, which follows our draft); agent part: branch `agent/T24-mcp-flags`; tests `1dc00c8`, `2c1a6ec` (Antigravity; 20 fail, the contract test passes already; one old assertion that pinned the four `mcp` keys loosened); five older tests brought in line with the card (`f49a9be`, `cf74801`); code `48d560d` (Claude Code, Opus 5.5); fix round (A110–A112): tests `5232491`, code `1db7292`, 537 passed; review by Antigravity running | | | |
+| T23 | Tier 2 on each extracted string, not the joined text (smoke run: false name, missed name, redact → block); second redaction pass; tier-2 start line, quiet Presidio log | test list approved (Mon 16 Nov), A113; branch `agent/T23-tier2-per-piece`; tests `bad6906`, `4c6f049` (Antigravity; 13 fail; the tail limit corrected to A91's 8 KB); code `e6027d4` (Claude Code, Opus 5.5), 532 passed; checked by the advisor with the real Presidio model (the four smoke-run prompts: false name gone, name and phone found); reviewed by Antigravity: approve with leftovers (B62); **merged Tue 17 Nov** | | | |
+| T24 | MCP allow-list and secret flag: contract (`allowed_mcp_servers`, `mcp.allowed`, `mcp.has_secret`) + agent (asked by Dimitris for the two +20s) | test list approved (Mon 16 Nov), A94–A98, A107; contract part done (Dimitris merged `server/mcp-align-t24`, which follows our draft); agent part: branch `agent/T24-mcp-flags`; tests `1dc00c8`, `2c1a6ec` (Antigravity; 20 fail, the contract test passes already; one old assertion that pinned the four `mcp` keys loosened); five older tests brought in line with the card (`f49a9be`, `cf74801`); code `48d560d` (Claude Code, Opus 5.5); fix round (A110–A112): tests `5232491`, code `1db7292`, 537 passed; reviewed by Antigravity (Hydrogen): approve, open questions to B60; main merged in (548 passed); **merged Tue 17 Nov** | | | |
 | T25 | Demo services in Compose: `mock-ai`, `agent-headless`, `traffic-gen` (asked by Dimitris; due Wed 18 Nov) | test list approved (Mon 16 Nov), A99–A103; tests `01fa537` (Antigravity, Hydrogen); code `6c576a3` (Claude Code, Opus), 506 passed; A104–A106 from the code report; reviewed by Antigravity (Hydrogen): approve with leftovers; fix round (five tests, approved Mon 16 Nov): tests `a936d49`, code `1cf81ad`, 511 passed; re-review by Antigravity (Hydrogen): approve, leftovers to the backlog; **merged Mon 16 Nov (`bcbbfb7`)**. Run by Dimitris under podman on Mon 16 Nov with a `contract/examples` mount (see T27): `demo-linux-01` registers, traffic-gen 5 tp / 6 tn / 0 fp / 0 fn; the shared network namespace works there (A99). Docker on the clean VM: Thursday | "Mock AI" is in the catalog (migration 009, on main); still open with Dimitris: the demo policy must block all six tier-1 categories (A105) | | |
 | T26 | `enroll_code` at register (D3): adopt Dimitris's proposal branch `agent/d3-enroll-code` | test list approved (Mon 16 Nov), A108; branch `agent/T26-enroll-code` (starts from Dimitris's `agent/d3-enroll-code`); tests `c3fbe78`, `ab19881` (Antigravity); Compose line `b74475c` (Claude Code); main merged in (`5766223`); 518 passed; reviewed by Antigravity (Hydrogen): approve with leftovers; proposal note dropped (`4fe3634`); **merged Mon 16 Nov (`270230a`)**; Compose conflict with Dimitris's `USER: demo` resolved by keeping both variables | | proposal: Claude (for Dimitris) | proposal: the same agent, so it needs an independent review |
 | T27 | The agent package imports without the repo around it (B38, first half): no file read at import in `proxy_addon.py`. Dimitris hit the crash under podman and works around it with a read-only mount of `contract/examples` on agent-headless | test list approved (Mon 16 Nov), A109; tests `037ef3f` (Antigravity); code `576414c` (Claude Code, Opus 5.5), 522 passed; reviewed by Antigravity (Hydrogen): approve with leftovers (docs only); **merged Mon 16 Nov**. For Dimitris: the reviewer advises removing the `contract/examples` mount (the example policy has no `mock-ai`, so it doesn't help before the first sync); its comment is out of date either way | | | |
-| T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests | | | |
+| T28 | Separators inside numbers (B9): grouped ΑΦΜ/ΑΜΚΑ, non-breaking space, tab, en dash, dots, zero-width and full-width characters | test list approved (Mon 16 Nov), A114; branch `agent/T28-separators`; tests `cd84426` (Antigravity; 9 fail, 5 guards pass); code `cd0ff2f` (Claude Code, Opus 5.5); review: **changes needed** (26 card regressions); fix round approved (A117): tests | | | |
 | T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; starts when T28 is merged | T28 (same file) | | |
-| T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests | | | |
+| T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
 | T31 | Tray "last action" wiring, macOS Ctrl+C under pystray, start-race and cleanup gaps (T22b review) | card after the live run | live run | | |
 
 ---
@@ -1743,7 +1743,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 
 **Status:** card drafted by the advisor, Mon 16 Nov, from the smoke run. **Approved by Evgenii, Mon 16 Nov (A113).** Branch `agent/T23-tier2-per-piece`. The tray and shutdown leftovers of the T22b review moved to T31 (they still need the live run).
 **Files:** `agent/panopticon_agent/extract/body.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/__main__.py` (two log lines), `agent/tests/test_body_text.py`, `agent/tests/test_proxy_addon.py`, `agent/tests/test_main.py`. `localscan.py` is not touched: `/scan` gets one text from the extension, not a body.
-**Relies on:** A62 (redact, then scan again), A80, A91 (tier 2 on the last 64 KB in the proxy), A93 (a tier-2 fault never changes the action), A48 (the JSON walk).
+**Relies on:** A62 (redact, then scan again), A80, A91 (tier 2 on the last 8 KB in the proxy, `PROXY_TIER2_TAIL`), A93 (a tier-2 fault never changes the action), A48 (the JSON walk).
 
 **What is wrong (smoke run, reproduced offline):** `body_text` joins the JSON strings with `\n` and tier 2 reads the joined text, so the model sees `user\nSummarise the Q3 marketing plan…`:
 - "Summarise the Q3 marketing plan in three bullets." → `person_name` = "Summarise" (a false warning). Alone, the sentence gives nothing.
@@ -1756,7 +1756,7 @@ handle(..., tier2: Tier2 | None = None, redact_image_fn=None)
 |---|---|---|
 | 1 | What does tier 2 read? | Each extracted string on its own. `body.py` gets `body_pieces(content_type, body) -> list[str]`; `body_text` stays and is exactly `"\n".join(body_pieces(...))`, so tier 1, the snippet, the hash and redaction are unchanged. The proxy runs tier 2 per piece and shifts each match by the piece's offset in the joined text. |
 | 2 | Which pieces? | Only pieces that contain whitespace between two non-space characters (a sentence, "Maria Papadopoulou"). A single token (`user`, a model name, a UUID) is skipped: it is where the false names came from, and it keeps the cost down on bodies with dozens of short fields. Trade-off: a surname alone in its own field is not found. |
-| 3 | A91's 64 KB limit | Kept, counted from the end: pieces are taken from the last one backwards until 64 KB of text has been read; a piece that crosses the limit is read from its tail. |
+| 3 | A91's 8 KB limit (`PROXY_TIER2_TAIL`) | Kept, counted from the end: pieces are taken from the last one backwards until 8 KB of piece text has been read (the `\n` joiners are not counted); a piece that crosses the limit is read from its tail. (The card first said 64 KB, the advisor's mistake: that was A80's old figure, which A91 replaced. Caught by the test writer.) |
 | 4 | The re-scan after redaction finds something new | Tier 2 depends on the words around a name, so replacing one value can still uncover another. Redact what the re-scan found too and scan once more; only if policy matches are left after that second pass does `fail_mode` apply. The event counts every match redacted in either pass. |
 | 5 | Logging | One line at start: "tier 2 ready" or "tier 2 not ready: tier 1 only" (it was silently off in the main venv). The `presidio-analyzer` logger goes to ERROR: its 15 start-up warnings and the per-scan "Entity CARDINAL is not mapped" line bury our own. |
 
@@ -1779,7 +1779,7 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None) -> list[Match]          
 | `test_tier2_runs_per_piece` | fake Tier2 recording its inputs; pieces `["user", "call Maria Papadopoulou now"]` | called once, with the second piece only, never with a text containing `"user\n"` |
 | `test_tier2_skips_single_tokens` | pieces `["user", "gpt-4o", "3f2a…uuid", "  x  "]` | Tier2 never called |
 | `test_tier2_match_offsets_are_in_the_joined_text` | fake Tier2 returning a match at (5, 23) in piece 2 | the `Match` has `start`/`end` shifted by the length of piece 1 plus 1; `joined[start:end]` is the value |
-| `test_tier2_tail_limit_counts_from_the_end` | three pieces of 40 KB each | the last piece whole, the last 24 KB of the middle one, nothing of the first; offsets still right |
+| `test_tier2_tail_limit_counts_from_the_end` | three pieces of 5 KB each | the last piece whole, the last 3 KB of the middle one, nothing of the first; offsets still right |
 | `test_tier2_fault_in_one_piece_keeps_the_others` | fake Tier2 raising on piece 1, one match in piece 2 | that match returned, nothing raised (A93) |
 | `test_request_scans_per_piece` | a flow with the "Summarise…" chat body; fake Tier2 that reports a person only when its text starts with `user\n` | action `logged`, no event |
 | `test_redact_second_pass_takes_a_new_match` | `redact` mode; fake Tier2 that reports the phone first and the name only once the phone is replaced | upstream body has both tokens; action `redacted`; the event counts `phone` and `person_name` |
@@ -2039,6 +2039,28 @@ class Sync:
 | `test_look_alikes_still_rejected` | every look-alike already in `test_scan.py` / `test_dlp.py` (wrong check digit, phone numbers, order numbers) | unchanged: not matched |
 | `test_published_values_unchanged` | the four published test values as written in `dev/test-chat/README.md` | same matches, values and spans as before |
 
+Code `cd0ff2f` (Claude Code, Opus 5.5), 532 passed. Review (Antigravity, Hydrogen, Mon 16 Nov): **changes needed** (`.worktrees/T28-review.md`). Measured on 73 realistic sentences and table rows: 24 cards that `main` finds are missed and 2 come out corrupted (`Card 4111111111111111. 42 items.` → value `411111111111111142`, snippet shows `11. 42`), because `.`, tab and two-character separators like `. ` let a card candidate run into the number next to it (`1. <card>`, `<card>. 123`, `v2024.<card>`, TSV columns). Also: a zero-width character next to a digit defeats the digit boundary (`123456783\u200b000` is an ΑΦΜ); 3-3-3 accepts mixed separators and slices of longer grouped numbers (IPs, dotted prices): 12 new ΑΦΜ false alarms in 230 ordinary numbers. Linear time and positions are fine.
+
+**Fix round (approved by Evgenii, Tue 17 Nov; A117, narrowing A114):**
+
+| # | Rule | Why |
+|---|---|---|
+| 1 | Between two digits of a card: exactly one of space, U+00A0, U+202F, `-`, en dash (mixing them allowed, as `main` allowed space and dash), **or** `.` only when every separator in that card is `.`. No tab, no two separators in a row, for cards. IBAN unchanged. | Stops a card joining the number before or after it on `.`, `. ` and tab, while `4111.1111.1111.1111` and `4111 1111-1111 1111` still match |
+| 2 | A zero-width character next to a digit counts as part of the number for the boundary checks (card, IBAN, ΑΦΜ, ΑΜΚΑ) | `123456783\u200b000` is one longer number, not an ΑΦΜ |
+| 3 | Grouped ΑΦΜ (3-3-3) needs the same separator twice; grouped ΑΦΜ and ΑΜΚΑ (6-5) are not matched when that separator and a digit continue on either side | `123 456-783`, `10.123.456.783`, an IP: not an ΑΦΜ. Plain 9 and 11 digits keep today's rule (T29 deals with them) |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_card_cases_from_the_t28_review` | the 26 inputs listed in `.worktrees/T28-review.md`, section 2, "Where `main` found the value and the branch did not" (copied into the test as a table) | exactly one `credit_card` each, value `4111111111111111`, and `text[start:end]` is the card as typed |
+| `test_card_dotted_only_when_all_dots` | `4111.1111.1111.1111`; `4111.1111 1111 1111` | a card; no card |
+| `test_card_space_and_dash_may_mix` | `4111-1111 1111-1111` | a card (as on `main`) |
+| `test_card_tab_and_double_separators_not_joined` | `4111\t1111\t1111\t1111`; `4111  1111  1111  1111` | no card |
+| `test_zero_width_next_to_a_digit_extends_the_number` | `ref 123456783\u200b000`, `1\u200b123456783`, `4111111111111111\u200b12345` | no `afm`, no `credit_card` |
+| `test_grouped_afm_needs_the_same_separator` | `ΑΦΜ 123 456 783`, `ΑΦΜ 123-456-783`; `ΑΦΜ 123 456-783`, `ΑΦΜ 123.456 783` | an `afm` for the first two; none for the last two |
+| `test_grouped_afm_inside_a_longer_group_not_matched` | `10.123.456.783`, `00 123 456 783`, `123 456 783 001`, `118.115.158.117`; and `ΑΦΜ 123 456 783, τηλ 210 1234567` | no `afm` for the first four; one for the last |
+| `test_grouped_amka_inside_a_longer_group_not_matched` | `150385-00003-12`; `ΑΜΚΑ 150385-00003.` | no `amka`; one `amka` |
+| `test_snippet_of_a_card_before_a_number` | `events` snippet for `Card 4111111111111111. 42 items.` | the whole card masked, `. 42 items.` unchanged |
+
 ### T29: fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10)
 
 **Status:** card drafted by the advisor, Mon 16 Nov. **Approved by Evgenii, Mon 16 Nov (A115).** After T28 (same file).
@@ -2111,6 +2133,14 @@ def allow_patterns(policy: dict | None) -> list[str]
 | `test_sync_loop_updates_allow_hosts_on_new_policy` | fake sync whose policy version goes 4 → 5 with a new domain; fake `set_allow_hosts` | called once, with the new patterns; not called while the version stays |
 | `test_set_allow_hosts_before_proxy_is_built` | policy changes while `set_allow_hosts` is still `None` | nothing raised; the proxy starts with the current policy's patterns |
 | `test_blocked_tool_domain_stays_in_the_list` | policy with DeepSeek blocked | its domain is matched by the patterns |
+
+Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host written with the DNS root dot (`chatgpt.com.`) is the same site and `match_host` treats it so (A47), but mitmproxy matches `allow_hosts` against the raw `host:port`, so `chatgpt.com.:443` was passed through undecrypted: the one way T30 scanned less than before. Other leftovers to B61.
+
+**Fix round (approved by Evgenii, Tue 17 Nov):**
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_allow_patterns_match_a_trailing_dot_host` | example policy | the patterns match `chatgpt.com.`, `chatgpt.com.:443` and `api.chatgpt.com.:443`, and still match none of `chatgpt.com.evil.org:443`, `chatgpt.com..:443`, `evilchatgpt.com.:443` |
 
 ### T31: tray and shutdown leftovers of the T22b review (card still to write)
 
