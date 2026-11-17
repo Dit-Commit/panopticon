@@ -706,3 +706,48 @@ def test_windows_command_path_with_spaces():
     data = {"mcpServers": {"fs": {"command": r"C:\Program Files\node\npx.cmd"}}}
     servers = parse_config("Claude Desktop", data)
     assert servers == [McpServer("Claude Desktop", "fs", "stdio", "npx.cmd")]
+
+
+# --- T65 fix round ---
+
+
+def test_windows_command_argument_never_target():
+    # T65 fix round: Windows commands with positional path arguments keep the executable name as target.
+    cases = [
+        (r"C:\node\python.exe C:\Users\alice\secret.py", "python.exe"),
+        (r"C:\Program Files\nodejs\node.exe C:\srv\index.js", "node.exe"),
+    ]
+    for command, expected_target in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", expected_target)]
+
+
+def test_windows_quoted_and_forward_slash_paths():
+    # T65 fix round: quoted Windows drive paths and forward-slash drive paths extract the executable name.
+    cases = [
+        r'"C:\Program Files\nodejs\node.exe" server.js',
+        r"C:/Program Files/nodejs/node.exe",
+    ]
+    for command in cases:
+        data = {"mcpServers": {"srv": {"command": command}}}
+        servers = parse_config("Claude Desktop", data)
+        assert servers == [McpServer("Claude Desktop", "srv", "stdio", "node.exe")]
+
+
+def test_secret_key_names_with_qualifiers():
+    # T65 fix round: secret key words with qualifiers, numbers, or acronym/camelCase splits flag has_secret.
+    for key in ("AUTH_TOKEN_V2", "KEY_1", "APIKey", "apiKey", "API_KEY"):
+        data = {"mcpServers": {"srv": {"command": "npx", "env": {key: "abc123"}}}}
+        servers = parse_config("Claude Desktop", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is True, f"missed secret for env key {key!r}"
+
+
+def test_secret_key_names_not_secret():
+    # T65 fix round: non-secret suffixes, PUBLIC_KEY, and substrings inside other words do not flag has_secret.
+    for key in ("KEY_FILE", "TOKEN_EXPIRY", "PUBLIC_KEY", "MONKEY", "KEY_PATH", "TOKEN_URL"):
+        data = {"mcpServers": {"srv": {"command": "npx", "env": {key: "abc123"}}}}
+        servers = parse_config("Claude Desktop", data)
+        assert len(servers) == 1
+        assert servers[0].has_secret is False, f"unexpected secret for env key {key!r}"
