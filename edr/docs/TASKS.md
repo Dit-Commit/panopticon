@@ -1029,6 +1029,8 @@ Why: the busy benign trees in T56 make few connections; Rule 1 fired on a real b
 | `test_t56b_new_families` | headers | 4 distinct families, none equal to an existing family (including T56's) |
 | `test_t56b_request_budget` | each new script, `--plan-only`, seeds 1-3 | the plan lists its URLs; <= 300 per run and every host is outside the AI domain list |
 
+Decided (Marios, Wed 18 ~00:30): `post-install.sh --scenarios` installs `unzip` and `file` (commit 49a7d7f on `edr/T56-busy-scenarios`, lands with T56), so `fetch-and-unpack.sh` runs the real helpers instead of its fallbacks.
+
 ## T55: tune the agent-loop threshold h on the tune split (core; E146, E147; task and rows approved by Marios Tue 17 ~23:55: Q-a `real`, Q-b {2, 3, 4})
 Why: `config/agent_loop.toml` still has `h = 4` "judgement until T26 tunes it". The `b23b-brain` diagnosis: `agent_detected` today is exactly an agent-loop alarm; Copilot's burst-pause-burst rhythm peaks at S = 3.0 or 4.0 and the alarm needs S > 4. Branch `edr/T55-tune-h` from main. Files: new `edr/tools/tune_agent_loop.py`, new `edr/tests/test_tune_agent_loop.py`; `edr/config/agent_loop.toml` only through `--write-config` (the advisor commits the written value after Marios's OK). Nothing in `sentinel_edr/` changes.
 Interface:
