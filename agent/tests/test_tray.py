@@ -720,3 +720,20 @@ def test_tray_running_line_really_logged(caplog: pytest.LogCaptureFixture) -> No
         or matching[0].name.startswith("panopticon_agent.")
     )
     assert f"INFO {matching[0].name}: tray icon running" in buf.getvalue()
+
+
+# --- T62 ---
+
+
+def test_notify_send_body_starting_with_dash() -> None:
+    # B51: command_for on Linux places "--" before title and body so a body starting with "-" is not parsed as a flag.
+    title = "Panopticon: ChatGPT warning"
+    body = "-x"
+    assert command_for("Linux", title, body) == [
+        "notify-send",
+        "--app-name=Panopticon",
+        "--",
+        title,
+        body,
+    ]
+

@@ -1790,3 +1790,121 @@ def test_main_local_clients_without_extension_id(
     assert localscan_server.shutdown_called is True
 
 
+# --- T62 ---
+
+
+def test_servers_closed_if_startup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B69: if make_tray raises after PAC and localscan servers start, both are shut down and closed.
+    _isolate_home(tmp_path, monkeypatch)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _ClosingFakeServer:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def shutdown(self) -> None:
+            self.calls.append("shutdown")
+
+        def server_close(self) -> None:
+            self.calls.append("server_close")
+
+    pac_server = _ClosingFakeServer()
+    localscan_server = _ClosingFakeServer()
+    monkeypatch.setattr(main_mod, "serve_localscan", lambda **_kwargs: localscan_server)
+
+    def failing_make_tray(**_kwargs):
+        raise RuntimeError("tray init failed")
+
+    with pytest.raises(RuntimeError, match="tray init failed"):
+        main(
+            [
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--fallback-policy",
+                str(EXAMPLE_POLICY_PATH),
+                "--extension-id",
+                "abcdefghijklmnopabcdefghijklmnop",
+            ],
+            serve_pac=lambda _get_policy: pac_server,
+            run_proxy=lambda _agent: None,
+            make_tray=failing_make_tray,
+        )
+
+    assert pac_server.calls == ["shutdown", "server_close"]
+    assert localscan_server.calls == ["shutdown", "server_close"]
+
+
+def test_tray_record_called_directly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B64: main() reads tray_icon.record directly with no getattr fallback, and works when fakes define record().
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    recorded: list[tuple[str, str, list[str]]] = []
+    created_trays: list[object] = []
+
+    class _TrayWithRecord:
+        def __init__(self, *, on_quit, status) -> None:
+            created_trays.append(self)
+
+        def run(self) -> bool:
+            return True
+
+        def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            recorded.append((tool, action, list(categories)))
+
+    seen_record_action: list[object] = []
+
+    def fake_run_proxy(agent: Agent) -> None:
+        seen_record_action.append(agent.record_action)
+        if agent.record_action is not None:
+            agent.record_action("Claude", "blocked", ["credit_card"])
+
+    rc = main(
+        ["--data-dir", str(tmp_path / "data-with"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=fake_run_proxy,
+        make_tray=_TrayWithRecord,
+    )
+
+    assert rc == 0
+    assert len(created_trays) == 1
+    assert seen_record_action == [created_trays[0].record]
+    assert recorded == [("Claude", "blocked", ["credit_card"])]
+
+    class _TrayWithoutRecord:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            return True
+
+        def stop(self) -> None:
+            pass
+
+    with pytest.raises(AttributeError):
+        main(
+            ["--data-dir", str(tmp_path / "data-without"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=lambda _agent: None,
+            make_tray=_TrayWithoutRecord,
+        )
+
+

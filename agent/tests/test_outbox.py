@@ -569,3 +569,18 @@ def test_duplicate_put_at_the_cap(
     batches: list[list[dict]] = []
     assert queue.flush(ok_sender(batches)) == 3
     assert batches == [events]
+
+
+# --- T62 ---
+
+
+def test_put_refuses_empty_event_id(tmp_path: Path):
+    # B69: put() refuses an event with an empty-string event_id with ValueError and stores nothing.
+    queue = EventQueue(tmp_path / "events.db", now=Clock(0.0))
+
+    empty_id = make_event()
+    empty_id["event_id"] = ""
+    with pytest.raises(ValueError):
+        queue.put(empty_id)
+    assert queue.pending_count() == 0
+

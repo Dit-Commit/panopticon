@@ -1339,3 +1339,101 @@ def test_reregister_forgets_tried_version(tmp_path: Path):
     assert len([c for c in transport.calls if c.method == "GET"]) == 2
     assert sync.policy == v6_policy
 
+
+# --- T62 ---
+
+
+def test_empty_approved_alternative_becomes_null(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    # B69: an empty string approved_alternative is coerced to None with one warning while the policy is used.
+    state_path = tmp_path / "state.json"
+    write_state(state_path, policy_version=4, policy=POLICY_EFFECTIVE)
+    empty_alt_policy = dict(POLICY_EFFECTIVE, policy_version=5, approved_alternative="")
+
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+    )
+    transport.on("GET", "/policy", (200, empty_alt_policy))
+
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+    with caplog.at_level(logging.WARNING):
+        sync.tick()
+
+    expected = dict(POLICY_EFFECTIVE, policy_version=5, approved_alternative=None)
+    assert sync.policy == expected
+    assert sync.policy["approved_alternative"] is None
+    assert json.loads(state_path.read_text())["policy"] == expected
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+def test_cleaned_cached_policy_saved(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    # B69: loading state.json with a malformed approved_alternative cleans it and rewrites state.json.
+    state_path = tmp_path / "state.json"
+    bad_cached = dict(POLICY_EFFECTIVE, policy_version=4, approved_alternative=5)
+    write_state(state_path, policy_version=4, policy=bad_cached)
+
+    with caplog.at_level(logging.WARNING):
+        sync, _, _, _, _ = make_sync(tmp_path)
+
+    expected = dict(POLICY_EFFECTIVE, policy_version=4, approved_alternative=None)
+    assert sync.policy == expected
+    assert json.loads(state_path.read_text())["policy"] == expected
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+def test_policy_401_and_invalid_retry(tmp_path: Path):
+    # B70: a 401 or invalid policy on pull leaves tried-version unset so the next heartbeat retries until OK.
+    v5_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+    v6_policy = dict(POLICY_EFFECTIVE, policy_version=6)
+    invalid_policy = dict(POLICY_EFFECTIVE, policy_version=6, mode="broken")
+    write_state(tmp_path / "state.json", policy_version=5, policy=v5_policy)
+    new_token = "stk_new_token_111111111111111111111111"
+
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:00:00Z"}),
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:00:30Z"}),
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:01:00Z"}),
+    )
+    transport.on(
+        "GET",
+        "/policy",
+        (401, {"error": "unauthorized"}),
+        (200, invalid_policy),
+        (200, v6_policy),
+    )
+    transport.on(
+        "POST",
+        "/api/agents/register",
+        (201, dict(REGISTER_RESPONSE, token=new_token)),
+    )
+
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 1
+    assert sync.policy == v5_policy
+
+    clock.t = 30.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/api/agents/register")]) == 1
+    assert len([c for c in transport.calls if c.method == "GET"]) == 2
+    assert sync.policy == v5_policy
+
+    clock.t = 60.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.method == "GET"]) == 3
+    assert sync.policy == v6_policy
+
+
