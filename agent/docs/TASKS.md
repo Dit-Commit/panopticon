@@ -2981,6 +2981,15 @@ All commands mocked (AGENTS.md: no real `certutil`).
 |---|---|---|
 | `test_windows_unsafe_split_gives_empty_target` | `C:\node\python C:\Users\alice\evil.exe`; `C:\node\script.py C:\Users\alice\secret.exe`; `C:\node\python C:\Users\alice\secret.bat`; `C:\node\curl https://secret.example.com`; `C:\node\npx --url https://internal.corp.com`; `C:\my.exe dir\python.exe` | target `""`; no argument, path folder or URL host in the event |
 | (round 1 tests) | | still pass |
+
+**Fix round 3 (re-review 3 of Wed 18 Nov; Evgenii chose option B).** An unquoted Windows command with spaces keeps a name only when it starts with a known install folder (`C:\Program Files\` or `C:\Program Files (x86)\`, any drive letter, any case); every other unquoted Windows command with spaces gives an empty target (as on `main` before T65). Quoted paths and paths without spaces are unchanged.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_relative_or_unc_argument_not_target` | `C:\node\python foo\evil.exe`; `C:\node\python \\server\share\evil.exe` | target `""` |
+| `test_windows_program_files_keeps_name` | `C:\Program Files\nodejs\node.exe server.js`; `D:\PROGRAM FILES (X86)\tool\run.exe -x` | target `node.exe`, `run.exe` |
+| `test_windows_other_folder_with_space_empty` | `C:\Users\Jane Doe\AppData\npx.cmd -y pkg` | target `""` |
+| (round 1 and 2 tests) | | still pass |
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
