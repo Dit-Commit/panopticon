@@ -39,6 +39,7 @@ from sentinel_edr.enroll import (
     MODEL_FILE,
     AiSignalRules,
     Enrollment,
+    FileReader,
     Signal,
     load_ai_signal_rules,
 )
@@ -87,10 +88,17 @@ class Pipeline:
         agent_id: str,
         policy_version: Callable[[], int],
         config_dir: Path | None = None,
+        manifest_path: Path | None = None,
         detectors: Sequence[Detector] = (),
         prune_every_ns: int = DEFAULT_PRUNE_EVERY_NS,
         prune_grace_ns: int = DEFAULT_PRUNE_GRACE_NS,
+        read_file: FileReader | None = None,
     ) -> None:
+        """Initialise the detection pipeline.
+
+        ``read_file`` is passed by live sources so ``Enrollment`` verifies model-file magic
+        bytes (at most 8 bytes); replays pass ``None`` so replays stay deterministic (E39, E126).
+        """
         self._agent_id = agent_id
         self._policy_version = policy_version
         self._prune_every_ns = prune_every_ns
@@ -101,12 +109,15 @@ class Pipeline:
                 path=config_dir / "ai_signals.toml",
                 domains_path=config_dir / "ai_domains.toml",
             )
-            canary_rules = load_canary_rules(path=config_dir / "canaries.toml")
+            canary_rules = load_canary_rules(
+                path=config_dir / "canaries.toml",
+                manifest_path=manifest_path,
+            )
             sensitive_rules = load_sensitive_rules(path=config_dir / "sensitive.toml")
             fusion_cfg = load_fusion_config(path=config_dir / "fusion.toml")
         else:
             ai_rules = load_ai_signal_rules()
-            canary_rules = load_canary_rules()
+            canary_rules = load_canary_rules(manifest_path=manifest_path)
             sensitive_rules = load_sensitive_rules()
             fusion_cfg = load_fusion_config()
 
@@ -118,7 +129,12 @@ class Pipeline:
         self.tree = ProcessTree()
         # E66: protect every AI destination (including enroll=false shared Google domains).
         self._netmap = NetMap(protect=lambda name: ai_rules.ai_destination_for(name) is not None)
-        self._enroll = Enrollment(self.tree, self._netmap, ai_rules)
+        self._enroll = Enrollment(
+            self.tree,
+            self._netmap,
+            ai_rules,
+            read_file=read_file,
+        )
         self._canary = CanaryWatch(canary_rules, self.tree, root_of=self._enroll.root_of)
         self._taint = TaintWatch(
             sensitive_rules,

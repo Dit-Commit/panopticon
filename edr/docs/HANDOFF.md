@@ -2,57 +2,35 @@
 
 For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E131**), and only the `TASKS.md` cards you need. **Everything older is in `HANDOFF-history.md`** (sessions 9-10 archived at its end): open it only to look something up.
 
-## State (Tue 17 Nov 2026, ~13:20, end of advisor session 11)
+## Update 13:41 (read first)
+All agents idle, results waiting: **T39b review (Gemini): approve** → rebase on main, full suite, VM ebpf + policy block, land. **T26 final review (Opus): code approve, "changes needed before any slide" (data/labelling findings 1-3)** in `../panopticon-T26/edr/docs/REVIEW-latest.md`. **T49 review (Gemini): changes needed** (`../panopticon-T49/edr/docs/REVIEW-latest.md`; impl f1f530e). **T47-C report** ready: `../panopticon-T47/scratch/T47-C-report.md`. VM queue PASSED (main as pushed: default canary +92 s, ebpf taint x2 + agent_detected; T42: default canary, ebpf taint). **T42+T44 landed c729e7c** (test_pipeline.py conflict with T40b: kept both); full suite on main running/ran in background (check). Local main 6 ahead of origin; push on Marios's word.
 
-**Git:** `main` is 30+ commits ahead of `origin/main`, **not pushed**: push only when Marios says (merge origin first, `python contract/validate.py`, EDR schema tests). Landed this session: **T25** b5e66cd, **T45** 7de2c1a (+ E127 stopgap), Copilot inventory f84bf70, docs (T47, T42f2+T44, T40b fix, T26 f2, T38 f3, T48 cards; E128-E131; B23-B25).
+## State (Tue 17 Nov 2026, ~13:20, advisor session 12; Claude 5-h window ~90%, resets 15:40)
 
-**Full suite on main after T25+T45:** 568 passed, 7 skipped, 1 known flaky (`test_agy_scenarios::test_timeout_kill_137_maps_to_124`, passes alone).
+**Git:** `origin/main` = fa01480 (pushed 12:58: merge of origin + root `include: edr/compose.yaml` line, which Marios OK'd). Local `main` ahead: 0ace78d (E134, B26), 71faaf9 (**T40b landed**). Landed this session: T48 c0cc6ff, T38 b474abe (detector not wired yet), T40b. Recordings `_night-claude-v0/` and `_copilot-v0/` moved back to `recordings/` (57 files). Full suite on main before T40b: 607 passed, 7 skipped.
 
-**Fresh-clone acceptance of `main` PASSED both ways** (`.advisor/tools/accept-main.sh`, logs `.advisor/reviews/accept-main/`, VM `compose-test`, snapshot `pre-main-accept`): default (no privileges, `/proc`) `canary_touch` after 92 s (4 benign "registration failed, retrying" lines while the server starts); `--profile ebpf` 5 events (2 `taint_flow`, 2 `agent_detected`, 1 `canary_touch`) after 31 s. Uses a LOCAL `include:` line in the VM clone only (teammate still has to add it to the root file).
+**Decided this session:** E132 (Q-70 B: Haiku odd seed tune / even report, Sonnet report), E133 (Q-10: policy domains = taint destinations only; card T50), E134 (T39b Q3: no freeze until a policy is read; backlog B26). Rows approved: T26 f2 (+E132 row), T40b f2, T49 (B23).
 
-**Quota (Tue ~11:20):** Claude Code week 5% used (resets Tue 24 02:00). Copilot (Student plan, Fusion only, cannot pick a model): ~15 of 200 AI credits used, resets in ~13 days. Gemini week ~22% left (Tue 00:55).
+**VM queue running** (`.advisor/tools/vm-queue.sh`, background): `accept-main.sh` now takes `BR=` and `TAG=` (logs `.advisor/reviews/accept-<TAG>/run.log`); runs main (TAG main-pushed) then `edr/T42-canary-manifest` (TAG T42f2). Snapshot `pre-main-accept` on `compose-test`.
 
-**Disk:** 20 GB free after Marios deleted winboat (was 98%). Check `df -h /` before VM work.
+**Tooling fixed (Marios: loops were stuck):** approve/agy loops ignore fake homes (`/home/agent|dev|user`) and allow read-only reads of main's `edr/docs`, `edr/config`, `.advisor/reviews`; `rearm-approve.sh` handles Claude + agy and doesn't restart on an identical stopped screen; `launch-agy.sh` starts a rearm; **`watch-agents.sh`** (run in background) exits when an agent is blocked >= 45 s or idle >= 60 s: re-arm it after each wake. `rev-on-commit.sh WT BASE NAME LABEL PROMPT` launches a Gemini reviewer when a branch moves. Never `pkill -f`/`pgrep -f | kill` with a pattern that is in your own command line (killed the advisor shell twice). Gemini 4 Hydrogen (agy) is the default for new roles (Gemini weekly ~20% at 12:20, Argon spent).
 
-## Agents running (herdr workspace w7; keep its first tab `1` open)
+## Agents (herdr w7)
 
-Each has `approve-loop.sh` plus **`rearm-approve.sh NAME WT STOPFILE`** (new: restarts the approve loop whenever the agent is blocked; it runs until `.advisor/logs/<name>.stop` exists: **touch that file when an agent is finished** and close its tab).
-
-| Agent | Worktree / branch | Doing | Next |
+| Agent | Worktree | Doing | Next |
 |---|---|---|---|
-| `t39b-tests` (Sonnet) | `panopticon-T39b` / `edr/T39b-freeze-wiring` | the 9 approved rows with E131's interfaces (answers sent ~13:15) | read report → implementer (different agent; Opus or agy) → reviewer of another model |
-| `t42f2-tests` (Sonnet) | `panopticon-T42` / `edr/T42-canary-manifest` (rebased on main) | 8 rows committed a815002 (all fail right); now editing the old corrupt-manifest test (advisor decision, E76) | implementer → review → VM acceptance (`accept-main.sh` with `BR=edr/T42-canary-manifest`) → land T42 + T44 together |
-| `t40bf-impl` (Sonnet) | `panopticon-T40b` / `edr/T40b-gguf` | FIFO fix; test 7d50688 by `t40bf-tests` (closed) | short review (Opus) → rebase on main → land T40b (whole branch: 3ca20fd + tests + fix) |
-| `t38f3-tests` (Sonnet) | `panopticon-T38` / `edr/T38-lineage` (rebased on main ~12:30) | 3 approved rows (LOSO at the chosen point) | implementer → review → full suite → land T38; then wiring rows and `lineage.toml` from the E122 grid |
-| `t48-tests` (Sonnet) | `panopticon-T48` / `edr/T48-thread-exit` (new) | 3 approved rows (E130) | implementer → land → **move `recordings/_night-claude-v0/` and `_copilot-v0/` back into `recordings/`** → full suite |
+| `t39b-rev` (Gemini) | T39b | reviewing 607f7a2 (+ 526e974 demo toml/README, 3d7d6b6 test-setup fixes) | if approve: rebase T39b on main (gets T48 → the 2 late_events recording tests pass), full suite, VM `--profile ebpf` with policy `block` (needs a script: set policy mode via API), also default stack once (canary blamed on PID 1 → expect `logged`) → land |
+| `t26f2-rev` (Opus) | T26 | FINAL review (Marios asked Opus) of e729751 incl. real-recording split table | land T26 → rerun evaluation → numbers to Marios before any slide |
+| `t49-impl` (Sonnet) | T49 | tools/behav_enroll.py (B23); reviewer `t49-rev` (Gemini) starts on commit | advisor runs the experiment on recordings → report to Marios |
+| `t47c` (Opus) | T47 | second opinion on default stack: measured runs incl. canary + freeze target | `scratch/T47-C-report.md` → Marios decides T47 |
 
-Implementers must be different agents from the test writers; reviewers a different model from the implementer.
+T42 + T44: Gemini review **approve** (95928f5); waiting on the VM queue's T42f2 run → land. Docs: README draft in `../panopticon-DOCS/scratch/README-draft.md` (merge with T51 after T42); JUDGE-QA.md additions copied into main's (private, never commit: memory).
 
-## Waiting on Marios (in the order that unblocks most)
+## Waiting on Marios
+1. T47 choice after T47-C's report. 2. B23 numbers when T49 runs. 3. T26 evaluation numbers. 4. Push main when he says (local main ahead of origin).
 
-1. **T26 fix round 2 rows** (card at the end of TASKS.md: unlabelled excluded, headline = report split, delay per split, test-split line, Copilot → `test` (E128), probes excluded). Then rebase T26 on main, tests, impl, rerun the evaluation after T48.
-2. **T47 default-stack choice.** Reports: `../panopticon-T47/scratch/T47-A-report.md`, `T47-B-report.md`. Default `/proc` mode: 0/27 runs give taint or `agent_detected` (commands live ~3.6 ms, in-process read ~0.06 ms, poll gap up to 1 s). Both recommend **inotify on sensitive files (live `taint_flow` 6/6, 0.35% CPU) + the E88 labelled replay service (for `agent_detected`; compose has none today; contract has no replay flag, label = hostname) + honest README**. **Check first (advisor):** in `/proc` mode inotify events are attributed to the container root `bash:loop` (PID 1), an ancestor of the enrolled `python3:agent_sim`: taint may not fire in compose, and the freeze can't signal PID 1 (`response.py` excludes it; kernel ignores SIGSTOP to a namespace's init from inside, unverified). T39b's VM acceptance should use `--profile ebpf`.
-3. **Q-70's remaining part (B):** split of the Claude Haiku runs tune/report. Copilot is decided (E128: never tuned on, own line).
-4. Tell the teammate the root `include:` line can go in (verified on main in the VM). Steve: dashboard display of `taint_flow`, `canary_touch`, `action_taken: blocked`.
-5. Push `main`.
-6. Copilot cleanup when done with it: revoke the "GitHub Copilot CLI" OAuth app on GitHub, then roll `sim-1` back to `pre-copilot` (plaintext token in `/home/agent/.copilot/config.json`, mode 0600). Don't snapshot `sim-1` before that.
-
-## Results this session
-
-- **Copilot CLI (unseen agent, E128):** 3 probes + 30 runs on `sim-1` (runner COPILOT-V0, untracked in `../panopticon-claude-night`: `eval/edr/scenarios/agent/copilot/`, batches `copilot-probe.toml`, `copilot-tue.toml`, schema.toml allows `copilot` there only). Before inventory: 0/33 enrolled. After f84bf70 (preliminary, unreviewed, not for slides until T26 f2 + T48): 33/33 enrolled, `agent_detected` 31/33 (Wilson 80-98%), `taint_flow` 14/14 exfil runs (79-100%), ≥1 event 32/33. All 33 used `gpt-5.6-luna`: "any model" can't be claimed with this plan. Recordings in `recordings/_copilot-v0/` (3 had `late_events=1`, E130). Product findings: Copilot stores its login in plaintext without a keyring; its API host is a GitHub load balancer shared with other GitHub hosts (works because of E89).
-- **Tracee permissions:** Gemini claimed BPF+PERFMON suffice; our S1 measurement says Tracee 0.24.1 on kernel 6.8 dies without SYS_ADMIN (`createNewInnerMap ... operation not permitted`); our set (4 caps, no seccomp/apparmor exceptions, no debugfs mounts) is smaller than Gemini's recipe. README should explain SYS_ADMIN.
-- **`vm.sh fetch` re-copies everything in the VM's `~/recordings`**: it brought the 24 moved Claude runs back to top level (removed after `cmp`). Put a fix in card T46.
-
-## Queued (not started)
-
-- **Small glue card after T42 lands** (touches compose.yaml): README `down -v` after the ebpf profile (stale `tracee.ndjson` makes `auto` pick Tracee), SELinux `:z` on tracee's policy mount, README sentences on the 443 sysctl, PID 1 = bash, and why SYS_ADMIN.
-- **T46**: proper `run-task.sh --agent claude|copilot` (fold NIGHT-CLAUDE-V0 and COPILOT-V0), header schema `copilot`, `vm.sh fetch` trap, `tracee.sh` name-wait fix.
-- Backlog B23 (offline behavioural-enrollment experiment, priority 1), B24 (EDR takes `ai_tool_domains` from the policy), B25.
-- Compose env line `SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}` (T43 follow-up).
-
-## Progress estimate (advisor, Tue 13:20; a judgement, not a measurement)
-
-About **75% of the freeze scope**. Detection core (tree, enrollment, canaries, taint, agent loop, fusion, reporting, `/proc` fallback, compose) is landed and passes a judge-like clone both ways. Left: lineage land (T38 f3), freeze wiring (T39b), T40b FIFO, T42+T44, T48, evaluation fix + rerun (T26 f2), the default-stack demo fix (T47), final fresh-clone run, README/judge docs. Weakest point: the default stack shows only a canary.
+## Queued
+T50 (policy domains, after T39b), T51 (glue, after T42), T38 wiring rows + `lineage.toml` from the E122 grid, T46, B25 (behavioural enrollment live, off by default, only if B23 is good).
 
 ## Standing rules (also in memory and CLAUDE.local.md)
 - Advisor may run `dev/vm/vm.sh`; snapshot before any VM change; sub-agents never run vm.sh, ssh, sudo or docker.
