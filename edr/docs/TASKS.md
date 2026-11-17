@@ -917,3 +917,31 @@ Branch `edr/T49-behav-enroll` (f1f530e). Files: `edr/tools/behav_enroll.py`, `ed
 | `test_pass2_has_no_vendor_signals` | a fixture whose tree opens `~/.copilot/config.json`, with parameters that give 0 candidates | `enrolled=False` (no `ai_config`/`env_key` vendor rules in pass 2) |
 | `test_replay_payloads_validate` | a fixture that makes a `taint_flow` in pass 2 | payloads are produced (not dropped) and validate against the contract |
 | `test_host_hours_from_meta` | meta `started_at`/`ended_at` 1 h apart, events spanning 10 min | `duration_s == 3600` |
+
+## T49 extension: Rule 1 as a candidate rule (core; Marios Tue 17 ~18:25 "start b"; E138 deadline Wed 18 12:00, E139)
+Source: `b23-brain` (Gemini) found that B23 fails because agents reuse HTTPS connections; its **Rule 1**: the candidate root is a process that itself makes ≥ 1 external TCP:443 `Connect` (not loopback, private or link-local; merged upward if an ancestor also does), and whose subtree's child `Exec`s show **≥ 2 gaps ≥ 1.0 s** (think → act). Offline only, `tools/behav_enroll.py`; no `sentinel_edr/` change. Pass 2 is unchanged (the candidate root's 443 hosts become the experiment's domains). CLI `--rule {b23,rule1}`, default `b23`. Thresholds are the brainstorm's (set on the tune split, never on Copilot, E128), unverified.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_rule1_connecting_process_is_root` | process P connects to 203.0.113.5:443; its children exec in 3 bursts separated by 1.5 s gaps; P's parent `bash` makes no connect | candidate root P (not `bash`), host `203.0.113.5` |
+| `test_rule1_needs_two_gaps` | same, 2 bursts (one gap) | not a candidate |
+| `test_rule1_continuous_spawns_not_candidate` | P connects once; 20 child execs 0.1 s apart (a build) | not a candidate |
+| `test_rule1_private_and_loopback_ignored` | the same bursts, P connects only to 10.0.0.5:443 and 127.0.0.1:443 | not a candidate |
+| `test_rule1_merges_upward` | P and its parent Q both connect to external :443; bursts under P | one candidate root, Q |
+| `test_report_names_rule` | `--rule rule1` on a small fixture | the report's first line names the rule and its thresholds |
+
+After it lands: advisor runs `--rule rule1` on the E135 split (after T26 fix round 3) → end-to-end `agent_detected` for Copilot and false alarms per host-hour, with and without idle runs; the audit `scratch/b23-audit.md` (Sonnet) is read first.
+
+## T53: desktop-session recording kit for teammates (tooling; advisor approves rows, E76; Marios Tue 17 ~18:25)
+Goal: any teammate with a **Linux laptop and Docker** records 30-60 min of their normal developer work with the same Tracee and labels, for the benign false-alarm test of behavioural enrollment (T49 extension). Files: `dev/record/desktop-session.sh` (new; wraps `dev/vm/tracee.sh`, does not copy it), `dev/record/README.md` (new), `edr/tests/test_desktop_session.py` (new).
+- `desktop-session.sh check` → runs `tracee.sh check`, prints distro, kernel, Docker version; says clearly if Tracee cannot run (no BTF, no Docker, macOS/Windows: unsupported).
+- `desktop-session.sh start --who NAME --apps "vscode,firefox,docker,..." [--minutes 60]` → `tracee.sh record desktop-<who>-<UTC date> <seconds>` with `META_EXTRA` = `{"class":"benign","family":"desktop","driver":"human","scenario":"hand/desktop","ai_agent":"none","net":"open","apps":[...],"recorded_by":NAME}`. Asks for explicit consent first (prints what is recorded: every program started with its arguments, every file opened, every connection, on the whole machine), unless `--yes`.
+- `desktop-session.sh stop` → `tracee.sh stop`; then `pack`: one `.tar.zst` (or `.tar.gz` if zstd is missing) of `NAME.ndjson` + `NAME.meta.json`, with size and SHA-256 printed, and the line "send this file to Marios directly (not git, not a shared drive)".
+- The README: who can run it (Linux + Docker + sudo; not macOS/Windows), the privacy checklist (close password managers' unlocked views, private chats; no AI agents during the session, because it must be a benign recording; if you used one, say so in `--apps` and Marios will relabel it), what to do for 30-60 min (normal work: IDE with extensions, browser, git, docker, terminal), and that raw recordings never go in git (AGENTS.md).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_meta_extra_is_valid_json` | `desktop-session.sh start --dry-run --who ana --apps "vscode,firefox"` | prints the `tracee.sh record` command and a `META_EXTRA` that parses as JSON with `class` `benign`, `family` `desktop`, `driver` `human`, `apps` `["vscode","firefox"]`, `recorded_by` `ana` |
+| `test_name_is_safe` | `--who "Ana Maria/../x"` | refused (only `[a-z0-9-]`, 1-20 chars) |
+| `test_start_requires_consent` | `start --dry-run` without `--yes`, stdin "n" | exits non-zero, records nothing |
+| `test_pack_dry_run` | `pack --dry-run` with a fake `NAME.ndjson` + meta in a tmp `REC_DIR` | prints the archive name, both member files, and the "send to Marios directly" line |
