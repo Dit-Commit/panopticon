@@ -57,13 +57,13 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T39 | Linux NSS database checked by `cert9.db`, not the folder (B40) | test list approved (Tue 17 Nov); branch `agent/T39-nssdb-file`; tests `c835374` (Antigravity); code `9e54e0d` (Claude Code, Opus 5.5), 690 passed; reviewed by Antigravity (Hydrogen): approve (leftovers B70); **merged Tue 17 Nov** | | | |
 | T40 | `X-Panopticon-Ext` honoured only from a browser process (B31, A128) | test list approved (Tue 17 Nov); branch `agent/T40-ext-header-browser`; tests `bf8eb39`, `7e71367` (Antigravity; the old header test now comes from a browser); code `fd18b9e` (Claude Code, Opus 5.5), 719 passed; reviewed by Antigravity (Hydrogen): approve with leftovers (B72); **merged Tue 17 Nov**; browser names to check in the smoke run | T33 (same file) | | |
 | T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | test list approved (Tue 17 Nov); branch `agent/T41-policy-version-differs`; tests `e33b2a2` (Antigravity); code `e95c511` (Claude Code, Opus 5.5), 688 passed; reviewed by Antigravity (Hydrogen): approve (leftovers B70); **merged Tue 17 Nov**; contract text ("higher" → "different") still to start (Evgenii) | contract change (Evgenii) | | |
-| T42 | demo MCP config for agent-headless (NEXT_STEPS 4.6) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T43 | CI for the agent and the contract (NEXT_STEPS 4.7, B74) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T42 | demo MCP config for agent-headless (NEXT_STEPS 4.6) | test list approved (Tue 17 Nov); branch `agent/T42-demo-mcp`; tests, code and review all by Antigravity (Gemini) to save Claude usage | | | |
+| T43 | CI for the agent and the contract (NEXT_STEPS 4.7, B74) | test list approved (Tue 17 Nov); branch `agent/T43-ci`; tests, code and review all by Antigravity (Gemini) to save Claude usage | | | |
 | T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T45 | pinned apps reported (B2, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini) to save Claude usage | | | |
 | T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T50 | Windows OS setup (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
