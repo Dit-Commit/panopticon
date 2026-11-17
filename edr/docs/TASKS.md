@@ -769,3 +769,10 @@ Files: `sentinel_edr/canaries_admin.py`, `sentinel_edr/canary.py` (manifest load
 | `test_agent_sim_image_can_plant` (compose) | `edr/demo/agent-sim/Dockerfile` | the image copies `edr/sentinel_edr` where `plant-canaries.sh` puts it on `PYTHONPATH` (`/opt/plant/edr/sentinel_edr`), with `edr/config/canaries.toml` |
 
 Acceptance (advisor, VM clone `compose-test`): `.advisor/tools/accept-main.sh` on this branch: default stack still sends `canary_touch`; the manifest in `canary-state` lists the decoys. Unverified until then: that `edr` sees the same `st_dev`/inode for `/home/agent` files as agent-sim (same named volume, same kernel; expected).
+
+## T40b fix round: FIFO must not block the sensor (core; row approved by Marios Tue 17 ~12:05; review `t40b-rev` finding 2a)
+`read_file_head`'s `open(path, "rb")` blocks forever on a FIFO named `*.gguf` with no writer (reviewer reproduced it), so one `mkfifo` blinds the live sensor. Fix: open with `O_RDONLY | O_NONBLOCK` (`os.open`), `fstat` the fd, and read only if `S_ISREG`; anything else → `None` (the path rule then applies, E126's one warning). Branch `edr/T40b-gguf`. Files: `sentinel_edr/enroll.py` (`read_file_head` only), `tests/test_enroll.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_read_file_head_fifo_returns_none` | `os.mkfifo(tmp/x.gguf)`, no writer; `read_file_head` run in a daemon thread | returns `None` within 2 s (the test fails, not hangs, if it blocks) |
