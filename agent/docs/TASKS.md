@@ -47,7 +47,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T29 | Fewer false ΑΦΜ and ΑΜΚΑ alarms (B8, B10): decimals dropped, context words | test list approved (Mon 16 Nov), A115; tests `bdcbe9f`, `e71d3df` (Antigravity; two older tests given a context word); code `e3350aa` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (false alarms on 300 ordinary numbers 205 → 0; recall on 75 realistic texts 75 → 62, 5 of the misses the accepted trade-off; B65); **merged Tue 17 Nov** | T28 (same file) | | |
 | T30 | Only AI hosts are decrypted: mitmproxy `allow_hosts` from the policy (B3) | test list approved (Mon 16 Nov), A116; branch `agent/T30-allow-hosts`; tests `4fbeb9d` (Antigravity; 8 fail); code `5ab3dfd` (Claude Code, Opus 5.5), 526 passed; reviewed by Antigravity: approve with leftovers; fix round (trailing dot, approved Tue 17 Nov): test `7dd1f29`, code `832c1ca`; re-review by Antigravity: approve; **merged Tue 17 Nov** | | | |
 | T31 | Tray "last action" line wired (never fed today); log whether the tray is up (so a smoke run can tell if Ctrl+C was tested under pystray) | test list approved (Tue 17 Nov), A118; tests `951baf2`, `2760d8a` (Antigravity; one older notifier test now checks behaviour, not the type); code `3658e23` (Claude Code, Opus 5.5); reviewed by Antigravity: approve with leftovers (B64); merged Tue 17 Nov, then **reverted** (`a218f98`): the smoke run crashed on the first warn on macOS (SIGTRAP: `record()` calls pystray `update_menu()` from the proxy thread, AppKit sets the status menu off the main thread); fix round next | | | |
-| T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | card drafted; decisions and test list wait for Evgenii | | | |
+| T32 | More ΑΦΜ/ΑΜΚΑ context words (Latin dotted, `Tax-ID`, nominative, `SSN`, combining accents) and `drop_overlaps` in linear time (B65) | test list approved (Tue 17 Nov), A119; branch `agent/T32-words-overlaps`; tests | | | |
 
 ---
 
@@ -2184,7 +2184,7 @@ Review (Antigravity, Hydrogen, Mon 16 Nov): approve with leftovers. A host writt
 
 ### T32: more ΑΦΜ/ΑΜΚΑ words, and `drop_overlaps` in linear time (B65)
 
-**Status:** card drafted by the advisor, Tue 17 Nov, from the T29 review. **Decisions and test list wait for Evgenii.**
+**Status:** approved by Evgenii, Tue 17 Nov (A119). Branch `agent/T32-words-overlaps`.
 **Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/tests/test_scan.py`.
 **Relies on:** A27 (overlaps), A115, A117; B65. Steve's `dlp.js` must follow the word lists.
 
