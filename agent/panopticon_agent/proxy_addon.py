@@ -73,6 +73,14 @@ Why it is built this way:
   tool, the policy's domain and the process name are used, never anything else of
   the handshake.
 
+- A 403 looks like the provider's own error (T47): a JSON request gets
+  {"error": {"message": ..., "type": "panopticon_blocked"}}, the shape OpenAI,
+  Anthropic and Google errors share, so the app shows the message instead of failing
+  to parse our body; any other request gets the message as plain text. A DLP block's
+  message is the policy's coach_message. Apps retry a refused prompt, so the same
+  content_hash blocked again on the same tool within BLOCK_REPEAT_EVERY gives no new
+  event: the server sees one event per prompt, not one per retry.
+
 Hooks used: client_connected, client_disconnected, http_connect, tls_failed_client,
 request, done. websocket_message (Q-3) is not used.
 
@@ -107,7 +115,7 @@ else:  # pragma: no cover
 
 from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.tier2 import Tier2
-from panopticon_agent.events import ai_access_event, dlp_match_event
+from panopticon_agent.events import ai_access_event, content_hash, dlp_match_event
 from panopticon_agent.extract.body import body_pieces
 from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
@@ -122,6 +130,14 @@ MAX_SCAN_BYTES = 10 * 1024 * 1024
 
 # A43: at most one allowed-use ai_access event per tool every 5 minutes. Sure (decided).
 AI_ACCESS_EVERY = 300.0
+
+# T47 card row 2: the same content_hash blocked again by the same tool within this many
+# seconds is the app retrying: no new event. Counted from the last event queued for it,
+# like A43's cap. Sure (decided, card); the value is a choice, not measured.
+BLOCK_REPEAT_EVERY = 60.0
+
+# T47 card row 1: error.type in the JSON body of our 403. Sure (decided, card).
+BLOCK_ERROR_TYPE = "panopticon_blocked"
 
 # A45 / architecture doc ("Working with the agent"): the browser extension sets this
 # header when it has already scanned and reported the prompt. Header names in
@@ -547,20 +563,49 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
     return drop_overlaps(scan("\n".join(pieces)) + tier2_piece_matches(pieces, tier2))
 
 
-def refuse(flow: http.HTTPFlow, reason: str) -> None:
+def refuse(flow: http.HTTPFlow, message: str) -> None:
     """Answer the request ourselves with a 403, so it never reaches the AI server.
+
+    T47: shaped like the provider's own error, so the app shows `message`. When the
+    request was JSON (its first Content-Type, A50 (6)): {"error": {"message": message,
+    "type": "panopticon_blocked"}}. The OpenAI, Anthropic and Google APIs all answer
+    errors as a JSON object whose "error" holds a "message" (their public API error
+    docs; from memory, not re-checked here, so unverified in detail: Anthropic also
+    puts "type": "error" at the top level). Anything else (a form, a CONNECT with no
+    body) gets the message as text/plain.
 
     Setting flow.response in a request or http_connect hook makes mitmproxy answer
     the client without contacting the server (mitmproxy docs, "Event Hooks"; the
     T1 addon already blocked this way). Not re-checked against a live mitmdump in
     T6b (AGENTS.md: no long-running proxy); the tests only see flow.response set.
-    reason must never contain content from the body.
+    message must never contain content from the body. Never raises on a broken
+    request: _scan_failed's last line of defence calls it, so if the Content-Type
+    can't be read the answer is plain text.
     """
-    flow.response = http.Response.make(
-        403,
-        json.dumps({"error": f"Blocked by Panopticon: {reason}"}),
-        {"Content-Type": "application/json"},
-    )
+    try:
+        as_json = is_json_type(first_content_type(flow.request))
+    except Exception:  # noqa: BLE001 - see docstring; a 403 must still be set
+        as_json = False
+    if as_json:
+        flow.response = http.Response.make(
+            403,
+            json.dumps({"error": {"message": message, "type": BLOCK_ERROR_TYPE}}),
+            {"Content-Type": "application/json"},
+        )
+    else:
+        flow.response = http.Response.make(
+            403, message, {"Content-Type": "text/plain; charset=utf-8"},
+        )
+
+
+def coach_or(policy: dict, fallback: str) -> str:
+    """The policy's coach_message (T47), or fallback when it is missing or empty.
+
+    The schema requires coach_message as a string but allows "" (policy.schema.json);
+    an empty 403 would tell the employee nothing, so the reason is shown instead.
+    """
+    coach = policy.get("coach_message")
+    return coach if isinstance(coach, str) and coach.strip() else fallback
 
 
 class PanopticonAddon:
@@ -601,6 +646,9 @@ class PanopticonAddon:
         # a time, as before. The thread starts on the first request (concurrent.futures
         # starts workers on submit); done() shuts it down.
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="panopticon-scan")
+        # (tool, content_hash) -> when its last blocked dlp_match event was queued (T47).
+        # Only touched on the worker thread, so no lock.
+        self._last_block: dict[tuple[str, str], float] = {}
 
     # --- helpers ---
 
@@ -677,6 +725,27 @@ class PanopticonAddon:
             logger.info("[%s] %s %s -> logged", tool, what, domain)
             self._queue_access(policy, tool, domain, "logged", process)
 
+    def _is_retry(self, tool: str, matches: list[Match]) -> bool:
+        """True if this block repeats one reported within BLOCK_REPEAT_EVERY (T47 row 2).
+
+        The key is the tool and the event's own content_hash (events.content_hash,
+        Q-9), so "the same prompt" means the same matched values, as the server sees
+        it. Not registered yet (no hash_key): False; _match_event then skips the event
+        anyway (A42). Entries older than the window are dropped here, so the dict
+        holds at most the prompts blocked in the last minute.
+        """
+        hash_key = self._sync.hash_key if self._sync is not None else None
+        if hash_key is None:
+            return False
+        now = self._now()
+        self._last_block = {k: t for k, t in self._last_block.items()
+                            if now - t < BLOCK_REPEAT_EVERY}
+        key = (tool, content_hash(matches, hash_key))
+        if key in self._last_block:
+            return True
+        self._last_block[key] = now
+        return False
+
     def _match_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str, action: str,
                      text: str, matches: list[Match], others: list[Match]) -> None:
         """Queue a dlp_match event: counts, masked snippet, keyed hash (events.py).
@@ -719,13 +788,13 @@ class PanopticonAddon:
             action = decide(policy, tool, [], scan_failed=True)
             logger.info("[%s] %s %s -> %s (scan failed: %s)", tool, hook, domain, action, why)
             if action == "blocked":
-                refuse(flow, "the request could not be scanned")
+                refuse(flow, "Blocked by Panopticon: the request could not be scanned")
             self._tell(tool, action, [])
             self._access_event(flow, policy, tool, domain, action)
         except Exception as exc:  # noqa: BLE001 - last line of defence, see docstring
             logger.error("%s hook: fail_mode handling failed (%s); request refused",
                          hook, type(exc).__name__)
-            refuse(flow, "the request could not be scanned")
+            refuse(flow, "Blocked by Panopticon: the request could not be scanned")
 
     # --- hooks: each one wraps its body so nothing reaches mitmproxy's error handler ---
 
@@ -876,7 +945,7 @@ class PanopticonAddon:
 
         action = decide(policy, tool, [])
         if action == "blocked":
-            refuse(flow, f"{tool} is not allowed")
+            refuse(flow, f"Blocked by Panopticon: {tool} is not allowed")
             logger.info("[%s] CONNECT %s -> blocked", tool, domain)
             self._tell(tool, "blocked", [])
             self._access_event(flow, policy, tool, domain, "blocked")  # every time (A43)
@@ -898,7 +967,7 @@ class PanopticonAddon:
         # A50 (5): the tool may have been blocked after its tunnel opened (a new
         # policy mid-session). Refuse anything on it: any method, header or not.
         if decide(policy, tool, []) == "blocked":
-            refuse(flow, f"{tool} is not allowed")
+            refuse(flow, f"Blocked by Panopticon: {tool} is not allowed")
             logger.info("[%s] %s %s -> blocked (tool)", tool, req.method, domain)
             self._tell(tool, "blocked", [])
             self._access_event(flow, policy, tool, domain, "blocked")
@@ -959,12 +1028,17 @@ class PanopticonAddon:
         logger.info("[%s] %s %s -> %s %s", tool, req.method, domain, action, counts)
 
         if action == "blocked":
-            refuse(flow, f"{tool} / {', '.join(categories)}")
+            # T47: the coach message, so the app shows the company's advice.
+            refuse(flow, coach_or(policy, f"Blocked by Panopticon: {tool} / {', '.join(categories)}"))
         # "warned", "redacted" and "logged" pass (A61, A62).
 
         self._tell(tool, action, categories)
 
-        if matches:
+        if matches and action == "blocked" and self._is_retry(tool, matches):
+            # T47: the app retried a refused prompt; it was reported already.
+            logger.info("[%s] %s %s -> blocked again within %ds: no new event",
+                        tool, req.method, domain, int(BLOCK_REPEAT_EVERY))
+        elif matches:
             # Built from the original text and matches: the event describes what was
             # found, the snippet masks it (events.py). The rewritten body is not used.
             self._match_event(flow, policy, tool, domain, action, text, matches, others)

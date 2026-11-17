@@ -2746,3 +2746,97 @@ def test_tls_failed_client_other_host_ignored(tmp_path: Path):
     addon.tls_failed_client(tls_failed_data("example.org"))
 
     assert outbox.pending_count() == 0
+
+
+# --- T47 ---
+
+
+def test_block_json_error_shape(tmp_path: Path):
+    # T47: a blocked JSON request returns 403 with JSON {"error": {"message": <coach_message>, "type": "panopticon_blocked"}}.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="block")
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    ct = flow.response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    assert ct == "application/json"
+    body = json.loads(flow.response.text)
+    assert isinstance(body.get("error"), dict)
+    assert body["error"].get("message") == policy["coach_message"]
+    assert body["error"].get("type") == "panopticon_blocked"
+
+
+def test_block_plain_when_not_json(tmp_path: Path):
+    # T47: a blocked non-JSON (form) request returns 403 with a plain text body instead of JSON.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="block")
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body="prompt=4111+1111+1111+1111",
+        content_type="application/x-www-form-urlencoded",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    ct = flow.response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    assert ct == "text/plain"
+    assert flow.response.text
+    assert not flow.response.text.lstrip().startswith("{")
+
+
+def test_retry_within_minute_one_event(tmp_path: Path):
+    # T47: blocking the same prompt twice on the same tool within 60 s (at 0 s and 30 s) emits one event.
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+
+    for t in (0.0, 30.0):
+        clock.t = t
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+            content_type="application/json",
+        )
+        run_request(addon, flow)
+        assert flow.response is not None
+        assert flow.response.status_code == 403
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+
+
+def test_retry_after_minute_new_event(tmp_path: Path):
+    # T47: blocking the same prompt again after 60 s (at 61 s) emits a second event.
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="block")), outbox=outbox, now=clock)
+
+    for t in (0.0, 61.0):
+        clock.t = t
+        flow = request_flow(
+            "chatgpt.com",
+            body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+            content_type="application/json",
+        )
+        run_request(addon, flow)
+        assert flow.response is not None
+        assert flow.response.status_code == 403
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 2
+    assert all(ev["event_type"] == "dlp_match" and ev["action_taken"] == "blocked" for ev in events)
