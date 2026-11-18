@@ -3,24 +3,21 @@
 Status: `blocked` (waiting for a decision or recording) → `ready` (test list approved) → `tests` → `code` → `review` → `done`.
 Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.md` (decided `E-n`, open `Q-n`).
 
-**Board updated Wed 18 ~15:00 (advisor session 18).** Approval of test lists follows E76: core = Marios, glue and tooling = advisor. Done cards are in `TASKS-done.md`. `origin/main` = e9b49db (pushed Wed 01:10). Agent-team task numbers (`agent/T62`...) are a separate namespace.
+**Board updated Wed 18 ~23:35 (advisor session 20).** Approval of test lists follows E76: core = Marios, glue and tooling = advisor. Done cards are in `TASKS-done.md`. `origin/main` = 2b9f653 (pushed Wed 18 ~22:20 after acceptance run 5 on 540369c: default + edr-replay + ebpf block/thaw green). Many old `edr/T*` branches show as unmerged only because they were squash-landed.
 
-| # | Task | Class | Status (Wed 18 ~15:00) | Next |
+| # | Task | Class | Status (Wed 18 ~23:35) | Next |
 |---|---|---|---|---|
-| T1-T54 except below | sensor, detectors, fusion, freeze, sources, evaluation, kits | - | **done**, on main (latest: T50 + T54 f438239, T26b, T47b, T51, T38w, T39b/c, T53b) | - |
-| T15, T43 | realism report; `enroll_code` (D3) | tooling; glue | branches not merged (`edr/T15-compare` 26 ahead; `edr/T43-enroll-code` 1 ahead): status not tracked since Mon, check | Marios: still wanted? |
-| T49 grid | Rule 1 tune-split grid (E143) | tooling | a22d283, review done | land (queue) |
-| T55 | tune agent-loop h (E146) | core | 6157030, tests 2c103cf + 61231ef | land; replace T59's skipped `tune_agent_loop` placeholder with a real test (E154) |
-| T56 / T56b | busy + internet-heavy hard negatives | tooling | recorded overnight (145 runs); fix 9375ac3 | land (queue) |
-| E151 | `chatgpt.com` in `ai_domains.toml` | config | branch `edr/E151-chatgpt-domain` 2950bbb | land (queue) |
-| T57 | CODEX-V0 runner | advisor tooling | **done** (untracked, `../panopticon-prosp`); 30 prospective Codex runs in main, labelled | score at E153 |
-| T58 | shell-probing hard negatives | tooling | review: changes needed -> fix 4e8b37e; smoke verified (edges inside enrolled trees; 4/4 fire under primary) | **recording on sim-1** (24, prospective) -> land |
-| T59 | prospective split + lineage rule + replay wiring #4/#8 | core (method) | tests round 4 1885091; Codex impl running | advisor review -> Marios -> land -> `fit_lineage --tune-dir` -> **freeze config** |
-| T60 | scripted dev-desktop negatives | tooling | tests c6147f2, impl 61f8bb5 (both Codex) | **recording on sim-1** after T58 (30, prospective); Claude review -> land |
-| T61 | real third-party agent, no vendor signal | tooling (spike) | spike OK on sim-2 (aider 0.86.2 + Qwen2.5-Coder-3B via llama.cpp b12292) | runner `agent/localai` + batch 34xxx |
-| T62 | Tracee source race / stale file (fresh-clone review) | glue | approved (Marios ~15:05: opt-in wait via `EDR_TRACEE_WAIT_S`, default 0) | tests (Codex) -> impl (Codex) -> Claude review |
-| B25x | behavioural enrollment, downstream | research | **NO-GO** (pre-registered; Copilot 2/90 behaviour-only) | slide only |
-| B25y | behavioural enrollment via parent file access | research | Codex running (`../panopticon-b25y`) | read verdict; held-out scoring after the freeze |
+| T1-T71 except below | sensor, detectors, fusion, freeze, sources, evaluation, scoring, kits | - | **done**, on main (latest landing `land/wed18b`: T63, T64, T66-T71; before it `land/wed18`: T49 grid, T55, T56/T56b, T59, T62, E151) | - |
+| Score of record | E153 / E157 / E161 on the held-out set (174 public runs + 3 private Ubuntu packs, 7.72 h) | method | **done**: run 1 (E153: **fallback ships**, both configs alarm on T58), run 2 (E157: **B25y off**, M2 adds 32 VS Code + 1 desktop alarms; E161: **WorkspaceJoint off**), run 3 exploratory (primary's variants); outputs `.advisor/reviews/score-run{1,2,2b,3-exploratory}/` | run 2b (= run 2 + `m0`, formal E157 reason line) running; write up for README; diagnostic: Haiku combined 23/30 primary vs 30/30 fallback (unexplained) |
+| Winner into `edr/config` | fallback = landed config except h's `source` string | config | ready | Thu: update the `source` line (E153 fallback), demo overlay unchanged (E157/E161 off) -> final acceptance (`accept-main4-run.sh`, `TAG=main-6`) |
+| T58, T60, T65 | held-out scenario scripts (shell-probing AI scripts, scripted desktop, real VS Code) | tooling | committed and used for recording, **not on main** (2-3 commits each) | Thu: land (scenario library tests), so the scripts that produced the held-out data are in the repo |
+| T57, T61 runners | `agent/codex` (CODEX-V0), `agent/localai` (aider + llama.cpp) | tooling | **untracked** in `../panopticon-prosp` | Thu: copy into `eval/edr/scenarios/agent/`, card + tests (tooling, E76) or document as not shipped |
+| perf-main | CPU/memory of the final build, default + ebpf | eval | not run on final main | Thu, after the final acceptance |
+| README results | numbers of record, E159 leak disclosure, development vs held-out | docs | draft `.advisor/reviews/codex-readme/draft.md` | Thu |
+| T15, T43 | realism report; `enroll_code` (D3) | tooling; glue | branches not merged since Mon (`edr/T15-compare` 26 ahead; `edr/T43-enroll-code` 1 ahead) | Marios: still wanted? |
+| B29 | vendor AND B25y enrollment (was E158) | research | backlog (needs an AND mode + fresh held-out data); run 2/3: blind B25y gives 0 T58 alarms but enrolls VS Code | accelerator |
+| B25x/y/z/w/v | behavioural enrollment research | research | done: x, z, w NO-GO; y GO on scripted data, then **off on held-out** (run 2); v WorkspaceJoint off (run 2) | slide: "finds agents vendor-blind, cannot yet tell them from an IDE" |
+| Lineage | E153 primary only | core | fitted 0.29 bits; did not ship (fallback) | JUDGE-QA negative result; backlog redesign |
 
 ---
 
