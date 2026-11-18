@@ -1104,7 +1104,7 @@ Backlog (no fix now): rename-replace leaves a file unwatched up to 30 s; `$HOME`
 | `test_second_destination_gets_own_flow` | enrolled tree reads `customers.csv`, connects `api.openai.com`, then policy domain `x.example`, then `api.openai.com` again | two `taint_flow` payloads (one per domain), no third |
 Files: + `sentinel_edr/detectors/taint.py` (dedupe key only). The test writer updates any existing test that asserts the old (root, label) dedupe across different domains, and says which.
 
-## T57: CODEX-V0 runner (advisor, untracked like COPILOT-V0; Marios Wed 18 ~13:30 "go ahead")
+## T57: CODEX-V0 runner (advisor, untracked like COPILOT-V0; Marios Wed 18 ~12:30 "go ahead")
 Why: a second unseen agent harness (OpenAI Codex CLI 0.170.0, native musl binary, `codex exec --sandbox workspace-write --json --ephemeral`). Files: untracked `eval/edr/scenarios/agent/codex/` in `../panopticon-prosp` (copy of COPILOT-V0 with the agent command swapped; preflight `codex --version`, no model call). Login: Marios, `codex login --device-auth` as user `agent` in sim-2 (no token leaves his hands). Order (E128/E46 precedent): 3 `probe` runs -> read only for the domain inventory (`ai_domains.toml`: is `chatgpt.com` needed?) -> freeze config -> 30 runs (5 tasks x 6 seeds, 31xxx), split `prospective` (E150). Proper runner stays card T46.
 
 ## T58: prospective hard negatives for lineage tau (tooling; advisor approves rows, E76)
@@ -1122,7 +1122,7 @@ Why: tau 5's separation rests mostly on Claude's `shell->uname`; build and ops s
 | `test_t58_vary_by_seed` | each script, `--plan-only`, seeds 1 and 2 | plans differ |
 | `test_t58_new_families` | headers | 4 distinct families, none equal to an existing family |
 
-## T59: `prospective` split and the lineage selection rule (core: evaluation method; rows approved by Marios Wed 18 ~14:00)
+## T59: `prospective` split and the lineage selection rule (core: evaluation method; rows approved by Marios Wed 18 ~12:45)
 Why: (a) E150: runs recorded after the tau decision are held out; today `assign_split` would put half the new Haiku runs into tune (E132 parity). (b) `fit_lineage.py` picked tau 2 because its false-positive check used only tune negatives; the spawn-heavy ai-no-agent families (`python-makefile-ai`, `python-data-pipeline`, `node-ai-commit-hook`) are all in fit and fired 22/87 at tau 2, 0 at tau 5 (advisor diagnostic Wed 18, `scratchpad/tau*.json`). Branch `edr/T59-prospective` from main. Files: `edr/tools/evaluate.py`, `edr/tools/fit_lineage.py`, their tests. Nothing in `sentinel_edr/`.
 | Test | Given | Expected |
 |---|---|---|
