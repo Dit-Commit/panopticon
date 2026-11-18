@@ -474,4 +474,20 @@ def test_unknown_key_snippet_shows_last_four_only():
     assert redacted_snippet(known_text, [known_match]) == "key sk-****-*******************fXYZ ok"
 
 
+# --- T55 ---
+
+
+def test_codename_masked_fully():
+    # T55: redacted_snippet hides a codename completely so nothing of it is visible
+    codename = "Project Atlas"
+    text = f"the {codename} deal"
+    match = Match(category="codename", value=codename, start=4, end=4 + len(codename))
+    snippet = redacted_snippet(text, [match])
+    assert "Project" not in snippet
+    assert "Atlas" not in snippet
+    assert "tlas" not in snippet
+    assert snippet in ("the ******* ***** deal", "the [CODENAME] deal")
+
+
+
 
