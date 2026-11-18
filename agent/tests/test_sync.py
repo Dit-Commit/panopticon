@@ -1734,3 +1734,202 @@ def test_token_never_in_argv(
         assert TOKEN not in state_path.read_text(encoding="utf-8")
 
 
+# --- T53 fix round 2 ---
+
+
+def test_keyring_non_utf8_output_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53 fix round 2: invalid UTF-8 bytes from the keyring command never raise; token stays in state.json.
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        shutil, "which", lambda name: "/usr/bin/security" if name == "security" else None
+    )
+
+    def _fake_non_utf8_run(
+        cmd: list[str] | tuple[str, ...], *args: Any, **kwargs: Any
+    ) -> subprocess.CompletedProcess[Any]:
+        argv = [str(part) for part in cmd]
+        is_text = bool(
+            kwargs.get("text")
+            or kwargs.get("encoding")
+            or kwargs.get("universal_newlines")
+            or kwargs.get("errors")
+        )
+        raw_bytes = b"\xff\xfe"
+        if is_text:
+            encoding = kwargs.get("encoding") or "utf-8"
+            errors = kwargs.get("errors") or "strict"
+            out: Any = raw_bytes.decode(encoding, errors=errors)
+            err: Any = raw_bytes.decode(encoding, errors=errors)
+        else:
+            out = raw_bytes
+            err = raw_bytes
+        return subprocess.CompletedProcess(
+            args=argv, returncode=0, stdout=out, stderr=err
+        )
+
+    monkeypatch.setattr(subprocess, "run", _fake_non_utf8_run)
+
+    sync, _, _, _, state_path = make_sync(tmp_path)
+    sync.tick()
+
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["token"] == TOKEN
+    assert saved["agent_id"] == AGENT_ID
+
+
+def test_existing_state_token_moved_to_keyring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53 fix round 2: a pre-T53 state.json token is moved to the keyring on start and replaced with null.
+    _, store = _mock_macos_security(monkeypatch)
+    clock = Clock(0.0)
+    transport = FakeTransport()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    state_path = tmp_path / "state.json"
+    write_state(state_path)
+
+    sync = Sync(
+        server_url=SERVER_URL_DEFAULT,
+        state_path=state_path,
+        outbox=outbox,
+        transport=transport,
+        now=clock,
+        monotonic=clock,
+        identity=REGISTER_REQUEST,
+    )
+
+    assert store[("panopticon-agent", AGENT_ID)] == TOKEN
+    raw_state = state_path.read_text(encoding="utf-8")
+    assert TOKEN not in raw_state
+    saved = json.loads(raw_state)
+    assert "token" in saved and saved["token"] is None
+    assert sync.agent_id == AGENT_ID
+
+
+def test_keyring_failure_keeps_token_in_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53 fix round 2: exit 1, timeout, OSError, and read-back mismatch all fall back to keeping token in state.json.
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        shutil, "which", lambda name: "/usr/bin/security" if name == "security" else None
+    )
+
+    for mode in ("exit_1", "timeout", "oserror", "readback_mismatch"):
+        workdir = tmp_path / mode
+        workdir.mkdir()
+
+        def _fake_fail_run(
+            cmd: list[str] | tuple[str, ...],
+            *args: Any,
+            _mode: str = mode,
+            **kwargs: Any,
+        ) -> subprocess.CompletedProcess[Any]:
+            argv = [str(part) for part in cmd]
+            is_text = bool(
+                kwargs.get("text")
+                or kwargs.get("encoding")
+                or kwargs.get("universal_newlines")
+            )
+            if _mode == "timeout":
+                raise subprocess.TimeoutExpired(cmd=argv, timeout=5.0)
+            if _mode == "oserror":
+                raise OSError("keyring exec failed")
+            if _mode == "exit_1":
+                out: Any = "" if is_text else b""
+                err: Any = "security failed\n" if is_text else b"security failed\n"
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=1, stdout=out, stderr=err
+                )
+            # readback_mismatch: write claims success, read-back returns a different string
+            if "-i" in argv:
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout="" if is_text else b"",
+                    stderr="" if is_text else b"",
+                )
+            mismatch = "wrong-token-readback\n"
+            return subprocess.CompletedProcess(
+                args=argv,
+                returncode=0,
+                stdout=mismatch if is_text else mismatch.encode("utf-8"),
+                stderr="" if is_text else b"",
+            )
+
+        monkeypatch.setattr(subprocess, "run", _fake_fail_run)
+        sync, _, _, _, state_path = make_sync(workdir)
+        sync.tick()
+
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        assert saved["token"] == TOKEN, mode
+        assert saved["agent_id"] == AGENT_ID, mode
+
+
+def test_reregister_after_401_overwrites_keyring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53 fix round 2: after a 401 and re-registration, the keyring is updated (-U) with the new token.
+    calls, store = _mock_macos_security(monkeypatch)
+    new_token = "stk_new_token_111111111111111111111111"
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/api/agents/register",
+        (201, dict(REGISTER_RESPONSE)),
+        (201, dict(REGISTER_RESPONSE, token=new_token)),
+    )
+    transport.on("POST", "/heartbeat", (401, {"error": "invalid token"}))
+
+    sync, _, clock, _, state_path = make_sync(tmp_path, transport=transport)
+    sync.tick()
+    assert store[("panopticon-agent", AGENT_ID)] == TOKEN
+
+    clock.t = 30.0
+    sync.tick()
+
+    assert store[("panopticon-agent", AGENT_ID)] == new_token
+    add_calls = [c for c in calls if "add-generic-password" in c]
+    assert len(add_calls) == 2
+    assert "-U" in add_calls[-1]
+    raw_state = state_path.read_text(encoding="utf-8")
+    assert new_token not in raw_state
+    assert json.loads(raw_state).get("token") is None
+
+
+def test_linux_restart_reads_token_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53 fix round 2: on Linux, restarting with token=null reads the same token back via secret-tool lookup.
+    recorded = _mock_keyring_capture(monkeypatch, os_kind="Linux")
+    sync, _, clock, outbox, state_path = make_sync(tmp_path)
+    sync.tick()
+
+    assert TOKEN not in state_path.read_text(encoding="utf-8")
+    before_restart = len(recorded)
+
+    restarted_transport = FakeTransport()
+    restarted = Sync(
+        server_url=SERVER_URL_DEFAULT,
+        state_path=state_path,
+        outbox=outbox,
+        transport=restarted_transport,
+        now=clock,
+        monotonic=clock,
+        identity=REGISTER_REQUEST,
+    )
+    restarted.tick()
+
+    restart_calls = recorded[before_restart:]
+    assert any(argv[:2] == ["secret-tool", "lookup"] for argv, _ in restart_calls)
+    assert [c for c in restarted_transport.calls if c.url.endswith("/api/agents/register")] == []
+    hb_calls = [c for c in restarted_transport.calls if c.url.endswith(f"/api/agents/{AGENT_ID}/heartbeat")]
+    assert len(hb_calls) == 1
+    assert hb_calls[0].token == TOKEN
+
+
+
