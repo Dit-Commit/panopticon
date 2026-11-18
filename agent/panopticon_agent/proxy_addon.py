@@ -101,8 +101,17 @@ Why it is built this way:
   warn notifies; messages from the server and binary messages are left alone. A
   socket whose handshake carried X-Panopticon-Ext from a browser is skipped (A128).
 
+- Company vs personal accounts (T54, tenants.py): when the policy names a
+  tenant-restriction header for the tool (policy["tenants"]), the request hook removes
+  any copy the client sent and sets the policy's, on every request to that tool, before
+  the scan and also when the extension header skips the scan. The response hook reads
+  the outcome (status code and error code only, the body is never kept): the
+  provider's tenant refusal makes the tool "personal", a 2xx answer "corporate".
+  Events from decrypted flows of that tool carry that `account`; without a tenant
+  header, or before any answer, the field is left out (T54 card).
+
 Hooks used: client_connected, client_disconnected, http_connect, next_layer,
-tls_failed_client, request, websocket_message, done.
+tls_failed_client, request, response, websocket_message, done.
 
 This module reads no file when it is imported (A109): the installed agent has only
 the package, not contract/examples, so an import-time read crashed
@@ -147,6 +156,7 @@ from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
 from panopticon_agent.redact import RedactFailed, redact_body
+from panopticon_agent.tenants import is_tenant_refusal, set_tenant_header, tenant_for
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +196,15 @@ BROWSER_PROCESSES = frozenset(name.lower() for name in (
 # T44 (A128): the key in flow.metadata that marks a WebSocket whose handshake carried
 # EXT_HEADER from a browser; its messages are not scanned. Our own name. Sure.
 EXT_SKIP_KEY = "panopticon_ext_skip"
+
+# T54: the key in flow.metadata that marks a request on which we set the tenant header;
+# only those responses say anything about the account. Our own name. Sure.
+TENANT_KEY = "panopticon_tenant"
+
+# T54: a refusal is a short JSON error; a response body bigger than this (raw or
+# decompressed) is not read for an error code. Keeps the response hook, which runs on
+# mitmproxy's event loop, cheap. Our choice, not measured. Sure (choice).
+MAX_REFUSAL_BYTES = 64 * 1024
 
 # A91: tier 2 runs on at most the last 8 KB (characters) of the extracted text in the
 # proxy; Presidio takes ~20 ms on 1 KB and ~2 s on 64 KB (T18 re-review). Sure (decided).
@@ -778,6 +797,10 @@ class PanopticonAddon:
         # (tool, source, content_hash) -> when its last blocked event was queued (T47, T46).
         # Only touched on the worker thread, so no lock.
         self._last_block: dict[tuple[str, str, str], float] = {}
+        # T54: tool -> "corporate" or "personal", from the last answer to a request that
+        # carried the tenant header. Written by the response hook (event loop), read by
+        # the worker; single dict get/set, atomic in CPython (GIL), so no lock.
+        self._accounts: dict[str, str] = {}
 
     # --- helpers ---
 
@@ -797,6 +820,16 @@ class PanopticonAddon:
             logger.warning("%s event for %s skipped: agent not registered or no outbox", kind, tool)
             return None
         return agent_id, hash_key
+
+    def _account(self, policy: dict, tool: str) -> str | None:
+        """The account for this tool's events (T54), or None to leave the field out.
+
+        Only while the policy still sets a tenant header for the tool: what we saw
+        under an old policy says nothing once the header is gone.
+        """
+        if tenant_for(policy, tool) is None:
+            return None
+        return self._accounts.get(tool)
 
     def _process_of(self, flow: http.HTTPFlow) -> str | None:
         """The process name found for this flow's client connection, or None."""
@@ -820,11 +853,16 @@ class PanopticonAddon:
     def _access_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str,
                       action: str) -> None:
         """Queue an ai_access event (no DLP fields)."""
-        self._queue_access(policy, tool, domain, action, self._process_of(flow))
+        self._queue_access(policy, tool, domain, action, self._process_of(flow),
+                           self._account(policy, tool))
 
     def _queue_access(self, policy: dict, tool: str, domain: str, action: str,
-                      process: str | None) -> None:
-        """Queue an ai_access event for a known process name (or None)."""
+                      process: str | None, account: str | None = None) -> None:
+        """Queue an ai_access event for a known process name (or None).
+
+        account (T54): None (CONNECT and failed handshakes, nothing decrypted) leaves
+        it out.
+        """
         creds = self._credentials("ai_access", tool)
         if creds is None or self._outbox is None:
             return
@@ -836,6 +874,7 @@ class PanopticonAddon:
             domain=domain,
             action_taken=action,
             process=process,
+            account=account,
         ))
 
     def _allowed_use(self, policy: dict, tool: str, domain: str, process: str | None,
@@ -898,6 +937,7 @@ class PanopticonAddon:
             matches=matches,
             also_mask=others,
             process=self._process_of(flow),
+            account=self._account(policy, tool),
         ))
 
     def _upload_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str,
@@ -911,17 +951,19 @@ class PanopticonAddon:
         if creds is None or self._outbox is None:
             return
         agent_id, hash_key = creds
+        account = self._account(policy, tool)
         if upload.matches:
             event = dlp_match_event(
                 agent_id=agent_id, policy_version=policy["policy_version"],
                 hash_key=hash_key, ai_tool=tool, domain=domain, action_taken=action,
                 text=upload.text, matches=upload.matches, also_mask=upload.others,
-                process=self._process_of(flow),
+                process=self._process_of(flow), account=account,
             )
         else:
             event = ai_access_event(
                 agent_id=agent_id, policy_version=policy["policy_version"], ai_tool=tool,
                 domain=domain, action_taken=action, process=self._process_of(flow),
+                account=account,
             )
         self._outbox.put(upload_event(event, upload.part, upload.scanned))
 
@@ -1193,6 +1235,19 @@ class PanopticonAddon:
                          type(exc).__name__)
             message.drop()
 
+    def response(self, flow: http.HTTPFlow) -> None:
+        """The server answered a decrypted request: read the account outcome (T54).
+
+        Runs on mitmproxy's event loop (a plain function, not the worker): it only
+        looks at the status code and, for a small error body, its JSON error code.
+        Never raises (A50 (1)); an error leaves the account as it was, logged by class
+        name. The body is never kept, logged or sent.
+        """
+        try:
+            self._response(flow)
+        except Exception as exc:  # noqa: BLE001 - A50 (1); only the class is logged
+            logger.warning("response hook failed (%s)", type(exc).__name__)
+
     def done(self) -> None:
         """mitmproxy is shutting down (or the addon is removed): stop the worker (T33).
 
@@ -1249,6 +1304,14 @@ class PanopticonAddon:
             self._tell(tool, "blocked", [])
             self._access_event(flow, policy, tool, domain, "blocked")
             return
+
+        # T54: the policy's tenant header, set on every request to the tool, before the
+        # scan and before the extension header is looked at (card row 2: also when the
+        # extension scanned it). Any copy the client sent is removed first.
+        tenant = tenant_for(policy, tool)
+        if tenant is not None:
+            set_tenant_header(req.headers, tenant)
+            flow.metadata[TENANT_KEY] = True
 
         # A45: the extension sets this header on a prompt it already scanned and
         # reported. It is removed from every request, any method (T60, B72: a GET used
@@ -1406,6 +1469,49 @@ class PanopticonAddon:
                                   upload.matches, upload.others)
             else:
                 self._upload_event(flow, policy, tool, domain, upload_action, upload)
+
+    def _response(self, flow: http.HTTPFlow) -> None:
+        """T54 card row 2: a tenant refusal -> personal; any 2xx -> corporate.
+
+        Only for requests that carried our tenant header (TENANT_KEY, set in _request),
+        so a tool without one never gets an account. Other answers (3xx, 5xx, a 4xx
+        that isn't a tenant refusal) change nothing.
+        """
+        if not flow.metadata.get(TENANT_KEY) or flow.response is None:
+            return
+        policy = self._policy()
+        if policy is None:
+            return
+        found = find_tool(flow.request, policy)
+        if found is None:
+            return
+        tool, domain = found
+        status = flow.response.status_code
+        if 200 <= status < 300:
+            account = "corporate"
+        elif is_tenant_refusal(status, self._small_body(flow.response)):
+            account = "personal"
+        else:
+            return
+        if self._accounts.get(tool) != account:
+            logger.info("[%s] %s -> account %s (HTTP %d)", tool, domain, account, status)
+        self._accounts[tool] = account
+
+    @staticmethod
+    def _small_body(response: http.Response) -> bytes | None:
+        """The response body, decompressed, if it is at most MAX_REFUSAL_BYTES; else None.
+
+        raw_content is None for a streamed body (mitmproxy http.Message.raw_content).
+        decompress_capped never holds more than about MAX_SCAN_BYTES (T33).
+        """
+        raw = response.raw_content
+        if raw is None or len(raw) > MAX_REFUSAL_BYTES:
+            return None
+        try:
+            body = decompress_capped(raw, response.headers.get("content-encoding", ""))
+        except ScanFailed:
+            return None
+        return body if len(body) <= MAX_REFUSAL_BYTES else None
 
     def _ws_message(self, flow: http.HTTPFlow, message: Any) -> None:
         """One client text message on a WebSocket (T44): scan, decide, act, report.
