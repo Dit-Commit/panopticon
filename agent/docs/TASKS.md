@@ -71,7 +71,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
 | T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: changes needed; fix round (A143, A144); re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`6f93981`); Google/ChatGPT refusal bodies after the smoke run | | | |
 | T55 | codenames (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: approve with leftovers; fix round (A145); re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`40f3036`) | | | |
-| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: privacy issue in snippets; fix round (A146, wired into proxy and local scan); re-review: approve with leftovers; fix round 2 (merge with T55, local scan wiring in `__main__.py`) running; needs server storage (Dimitris) | | | |
+| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: privacy issue in snippets; fix round (A146, wired into proxy and local scan); fix round 2 (merge with T55, `__main__.py` wiring); review 3: approve; **merged Wed 18 Nov** (`a3bd678`); leftovers B94; needs server storage (Dimitris) | | | |
 | T57 | addresses (NEXT_STEPS roadmap; contract first) | contract and card approved Wed 18 Nov; review: approve with leftovers; fix round (A147): 0/50 false alarms; re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`161597b`) | | | |
 | T58 | unknown API keys by entropy (B7) | **merged Wed 18 Nov**; one fix round; leftovers B76 | | | |
 | T59 | the local scan API for local tools such as `clipctl` | **merged Wed 18 Nov**; one fix round; A133, leftovers B80 | | | |
@@ -2866,7 +2866,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T56: document fingerprints (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still needs **server storage** (Dimitris).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still needs **server storage** (Dimitris).
 **Files:** `fingerprint.py` (new, CLI and matcher), `dlp/__init__.py`, tests.
 
 | # | Question | Proposal |
