@@ -40,7 +40,9 @@ Why it is built this way:
 
 Two more subcommands (T10, A57): `install` / `uninstall` set and undo the system
 proxy and the CA trust once, through osconf; they never start the proxy or the PAC
-server. The default run never touches OS settings.
+server. The default run never touches OS settings. `install` also points command-line
+tools at the proxy (T49); `install --service` also runs the agent as a per-user
+service that starts at login (T52), and `uninstall` stops and removes it.
 
 Local AI events are queued only once the agent is registered (A42). MCP servers
 send an mcp_server event by default (A98; it was opt-in with --send-mcp-events under
@@ -166,6 +168,8 @@ class Config:
     data_dir: Path
     fallback_policy_path: Path | None
     command: str = "run"  # "run" (default), "install" or "uninstall" (T10)
+    # T52: `install --service` also installs the agent as a per-user service
+    service: bool = False
     # Browser extension ids allowed to call the local scan API (A67); empty and
     # local_clients off = API off
     extension_ids: tuple[str, ...] = ()
@@ -236,6 +240,9 @@ def parse_args(argv: list[str]) -> Config:
     parser.add_argument("--upstream-ca", type=_upstream_ca, default=None, metavar="FILE",
                         help="PEM file mitmproxy trusts for the AI server's certificate, "
                              "instead of the usual CA list. Demo only (T25, A100)")
+    parser.add_argument("--service", action="store_true", default=False,
+                        help="with install: also run the agent as a per-user service "
+                             "that starts at login (T52)")
     # Optional positional, so `python -m panopticon_agent [flags]` still means "run".
     parser.add_argument("command", nargs="?", default="run",
                         choices=["run", "install", "uninstall"],
@@ -251,6 +258,7 @@ def parse_args(argv: list[str]) -> Config:
         code_dirs = mcp_scan.default_code_dirs(Path.home())
     return Config(server_url=args.server, data_dir=data_dir,
                   fallback_policy_path=args.fallback_policy, command=args.command,
+                  service=args.service,
                   extension_ids=tuple(args.extension_ids),
                   local_clients=args.local_clients, code_dirs=tuple(code_dirs),
                   send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca)
@@ -698,7 +706,7 @@ def run_osconf(config: Config) -> int:
     home = Path.home()
     if config.command == "install":
         problems = osconf.install(data_dir=config.data_dir, ca_cert=default_ca_cert(home),
-                                  pac_url=PAC_URL, home=home)
+                                  pac_url=PAC_URL, home=home, service=config.service)
     else:
         problems = osconf.uninstall(data_dir=config.data_dir, home=home)
     for problem in problems:
