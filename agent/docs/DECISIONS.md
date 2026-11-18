@@ -150,6 +150,8 @@ A1–A10 were written down on Sun 15 Nov from what the code on `main` and the ar
 | A138 | T53: the token reaches `security` and `secret-tool` only on stdin (`security -i`), never in argv | argv is visible to `ps`. (Evgenii, Wed 18 Nov) |
 | A139 | T51: Firefox gets the CA through per-profile `user.js` only; `policies.json` in the app bundle is left out (B87) | Editing the app bundle is overwritten by updates and needs merging with a company file. (Evgenii, Wed 18 Nov, option a) |
 | A140 | T51: on Linux, where Mozilla documents no enterprise roots, `install` still writes the line and adds a problem line asking the user to import the CA in Firefox by hand; `certutil -A` into each profile's NSS db is a later card (B87) | Honest about what works today. (Evgenii, Wed 18 Nov, option a) |
+| A141 | T50: `test_other_systems_do_nothing` loops over FreeBSD only; `UNSUPPORTED` says "only macOS, Linux (GNOME) and Windows are supported for now" | Windows is supported after T50. (Evgenii, Wed 18 Nov, option a) |
+| A142 | T50: `install --service` on Windows installs everything else and adds one problem line (service not supported on Windows yet); never falls into the Linux path. A Windows service (Task Scheduler) is B90 | Keeps T50 small. (Evgenii, Wed 18 Nov) |
 
 ## Open
 

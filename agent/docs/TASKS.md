@@ -65,7 +65,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
 | T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
 | T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52); review approve with leftovers; fix round; re-review: approve with leftovers; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
-| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov; T49 merged, **ready to start** | | | |
+| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov; tests `ae39e5c`; implementer stopped (old test contradicts the card); fix round approved (A141, A142), running | | | |
 | T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round (A139, A140); re-review: approve with leftovers; **merged Wed 18 Nov** (`441d4d6`, conflict with T49 in `osconf/__init__.py` resolved: Firefox before the service); leftovers B87 | | | |
 | T52 | the agent runs as a service (NEXT_STEPS 4.3) | on the T49 branch; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
 | T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
@@ -2715,6 +2715,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_windows_install_trusts_ca_user_store` | mocked `certutil` | `-user -addstore Root` |
 | `test_windows_uninstall_restores` | saved state | old value back, CA removed |
 | `test_windows_missing_command_reported` | `reg` not found | a problem line, nothing else changed |
+
+**Fix round (implementer stopped, review of the tests; approved by Evgenii, Wed 18 Nov).** A141, A142. Test writer: change `test_other_systems_do_nothing` to FreeBSD only with the new `UNSUPPORTED` text (A141), and add:
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_install_sets_cli_env_with_setx` | install (mocked) | `setx` for T49's variable set incl. `NO_PROXY`; saved in `osconf.json` |
+| `test_windows_uninstall_removes_cli_env` | saved state | each variable removed (`reg delete HKCU\Environment /v <name> /f`) |
+| `test_windows_absent_autoconfig_deleted_on_uninstall` | no `AutoConfigURL` before install | uninstall deletes the value, doesn't set it to empty |
+| `test_windows_refresh_is_injected` | install / uninstall with a fake refresh function | the fake is called after each change; `ctypes.windll` is never touched |
+| `test_windows_service_not_supported` | `install --service` on Windows | no `systemctl`, no `launchctl`, no unit file; one problem line; the rest installed |
 
 ---
 
