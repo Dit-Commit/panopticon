@@ -1287,3 +1287,10 @@ Why: E88 promised a one-shot labelled replay in the default stack that shows the
 | `test_replay_service_unprivileged` | `edr/compose.yaml` | `edr-replay` has no `privileged`, `pid`, `cap_add`, and is not in a profile (runs by default) |
 | `test_replay_service_one_shot_and_named` | same | `restart: "no"`, `hostname` contains `replay`, its own state volume, `--source replay` and `--replay` pointing at a file that exists in the image's copy list |
 | `test_replay_sample_yields_taint` | replay the packaged sample through `Pipeline` with the default config | at least one `taint_flow`, every payload validates against the contract |
+
+## T71: one build per image tag in `edr/compose.yaml` (glue; advisor approves rows, E76; found by the Wed 18 ~21:57 acceptance)
+Why: `edr-mock-ai`, `edr` and (since T70) `edr-replay` all have `build:` with the same `image: sentinel-edr`. Compose builds them in parallel and containerd's unpack raced: `failed to prepare extraction snapshot ... parent snapshot ... does not exist: not found` (`.advisor/reviews/accept-main-4/run.log`, Docker 29.1.3 / Compose 2.40.3). Before T70 two builders shared the tag and three acceptances passed by luck. Branch `edr/T71-one-build` from main. Files: `edr/compose.yaml`, `edr/tests/test_compose.py`. Change: only `edr` keeps `build:`; every other service with `image: sentinel-edr` has no `build:` and `pull_policy: never` (Compose builds all images before creating containers; advisor's understanding, verified by the next acceptance run, not by docs).
+| Test | Given | Expected |
+|---|---|---|
+| `test_each_image_built_by_one_service` | `edr/compose.yaml` | for every `image:` value, at most one service has a `build:` section |
+| `test_shared_image_services_never_pull` | same | every service with `image: sentinel-edr` and no `build:` has `pull_policy: never` (so Compose never tries docker.io) |
