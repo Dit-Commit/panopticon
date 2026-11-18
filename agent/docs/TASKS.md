@@ -81,7 +81,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | **merged Wed 18 Nov**; one fix round; leftovers B81 | | | |
 | T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
 | T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
-| T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | card drafted (Wed 18 Nov); **waiting for approval** | | | |
+| T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; branch `agent/T66-predemo-cleanups`; running | | | |
 
 ---
 
@@ -3056,7 +3056,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T66: pre-demo cleanups: flaky timing tests, PAC host case (B74, B85, B78)
 
-**Status:** drafted Wed 18 Nov. **Not approved yet.**
+**Status:** drafted Wed 18 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `agent/tests/test_scan.py` (one budget), `agent/panopticon_agent/pac.py`, `agent/panopticon_agent/proxy_addon.py` (`normalise_host` only), `agent/tests/test_pac.py`, `agent/tests/test_proxy_addon.py`; advisor: `.worktrees/gen-prompts.sh` / `gen-fix.sh` (agents run pytest with `PANOPTICON_TEST_SLOWDOWN=3`).
 **Relies on:** A116, T43 (`_slowdown()`), T60.
 
