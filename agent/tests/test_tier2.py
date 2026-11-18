@@ -335,3 +335,111 @@ def test_address_masked_fully() -> None:
     snippet = redacted_snippet(text, [match])
     assert snippet == "Deliver to [ADDRESS] today"
 
+
+# --- T57 fix round ---
+
+
+def test_amount_near_city_not_address(real_tier2: Tier2) -> None:
+    # T57 fix round (A147): a 5-digit amount near a city is not an address.
+    assert real_tier2.scan("Paid 12000 euros in Athens") == []
+
+
+def test_saint_not_address(real_tier2: Tier2) -> None:
+    # T57 fix round (A147): "St." as Saint or "street" in prose without a house number is not an address.
+    for text in ("St. Andrew's day in London", "the street was busy in Paris"):
+        assert real_tier2.scan(text) == []
+
+
+def test_postcode_next_to_place_found(real_tier2: Tier2) -> None:
+    # T57 fix round (A147): a 5-digit postcode right next to a place name counts as an address.
+    for text in ("11526 Αθήνα", "Athens 11526"):
+        matches = real_tier2.scan(text)
+        assert any(m.category == "address" for m in matches), (
+            f"no address in {text!r}: {matches}"
+        )
+
+
+def test_missed_formats_found(real_tier2: Tier2) -> None:
+    # T57 fix round: missed real address formats listed in T57-review.md finding 4 are detected as address.
+    formats = (
+        "Deliver to 221 Baker Street",
+        "10 Downing Street",
+        "123 Main Street",
+        "Οδός Ερμού 5",
+        "Λεωφόρος Κηφισίας 12",
+        "Deliver to 221 Baker St, London",
+        "ΟΔΟΣ ΕΡΜΟΥ 5, Αθήνα",
+        "Επί της οδού Ερμού 5, Αθήνα",
+        "Οδός 28ης Οκτωβρίου 15, Αθήνα",
+    )
+    for text in formats:
+        matches = real_tier2.scan(text)
+        assert any(m.category == "address" for m in matches), (
+            f"no address in {text!r}: {matches}"
+        )
+
+
+def test_ordinary_sentences_no_address(real_tier2: Tier2) -> None:
+    # T57 fix round (A147): 50 ordinary English and Greek sentences naming places (including the 5 review false alarms) yield 0 address matches.
+    sentences = (
+        # 25 English (first 4 are the English false alarms from T57-review.md findings 1 & 2)
+        "Order 45678 was shipped from Rotterdam to Antwerp yesterday.",
+        "The museum is located 10 minutes from St. Pancras in London.",
+        "We walked 50 meters down the main street in Vienna.",
+        "St. Petersburg has more than 300 bridges across the river.",
+        "The conference in Madrid starts on 14 May 2025 with 400 guests.",
+        "We paid 18500 dollars for the equipment in Chicago last month.",
+        "Her flight from Frankfurt to Tokyo takes 12 hours.",
+        "The cathedral near St. Stephen's Square in Vienna dates back to 1137.",
+        "Around 25000 runners finished the marathon in Berlin on Sunday.",
+        "They booked 3 nights at a quiet street hotel in Lisbon.",
+        "Ticket 98765 was issued in Dublin on 3 November 2024.",
+        "The ferry from Piraeus to Heraklion carries 1200 passengers.",
+        "Traffic along the narrow street in Bruges stopped for 20 minutes.",
+        "Annual rainfall in Bergen reached 2250 millimeters in 2023.",
+        "The exhibition near St. Giles in Edinburgh closes at 6 pm.",
+        "Invoice 30412 covers three shipments sent through Hamburg.",
+        "Over 15000 students live in Leuven during the academic year.",
+        "We found a small bakery on a side street in Prague.",
+        "The train from Milan to Florence departed 5 minutes late on 9 June.",
+        "Restoration of St. Paul's dome in London cost 40 million pounds.",
+        "About 12000 visitors toured the castle in Osaka in April.",
+        "Every street in Seville fills up with tourists by 11 am.",
+        "Contract 67890 was signed in Zurich on 22 January 2026.",
+        "The bridge in Porto stands 60 meters above the Douro river.",
+        "Heavy snow delayed 14 flights in Oslo on 18 December.",
+        # 25 Greek (first is the Greek false alarm from T57-review.md finding 1)
+        "Η παραγγελία 54321 στάλθηκε από τη Θεσσαλονίκη χθες.",
+        "Πληρώσαμε 12000 ευρώ στην Αθήνα για τον εξοπλισμό.",
+        "Το συνέδριο στην Πάτρα ξεκινά στις 15 Μαρτίου 2025.",
+        "Περίπου 35000 θεατές παρακολούθησαν τον αγώνα στον Πειραιά.",
+        "Η πτήση από τη Ρόδο προς το Ηράκλειο διαρκεί 55 λεπτά.",
+        "Το τιμολόγιο 76543 εκδόθηκε στη Λάρισα την περασμένη εβδομάδα.",
+        "Η κεντρική οδός στην Πάτρα ήταν κλειστή για 2 ώρες.",
+        "Η έκθεση στο Μουσείο της Ακρόπολης στην Αθήνα κλείνει στις 8.",
+        "Πάνω από 18000 φοιτητές σπουδάζουν στα Ιωάννινα φέτος.",
+        "Το πλοίο από τον Βόλο για τη Σκιάθο αναχωρεί στις 10 το πρωί.",
+        "Ο δρόμος δίπλα στη θάλασσα στο Ναύπλιο ήταν γεμάτος κόσμο.",
+        "Αγοράσαμε 150 κιλά ελαιόλαδο από την Καλαμάτα τον Νοέμβριο.",
+        "Η γέφυρα στο Ρίο έχει μήκος 2883 μέτρα από το 2004.",
+        "Το πακέτο 24680 έφτασε στα Χανιά στις 12 Απριλίου.",
+        "Συνολικά 45000 δρομείς συμμετείχαν στον μαραθώνιο της Αθήνας.",
+        "Η θερμοκρασία στην Κοζάνη έπεσε στους 3 βαθμούς τον Ιανουάριο.",
+        "Μετά από 30 λεπτά οδήγησης φτάσαμε στην Καβάλα.",
+        "Η σύμβαση 13579 υπογράφηκε στην Κόρινθο το 2024.",
+        "Ο ναός του Αγίου Δημητρίου στη Θεσσαλονίκη δέχεται 500 επισκέπτες την ημέρα.",
+        "Η πορεία στον πεζόδρομο της Ξάνθης κράτησε 2 ώρες.",
+        "Εκδόθηκαν 11000 εισιτήρια για το φεστιβάλ στην Επίδαυρο.",
+        "Το ξενοδοχείο στην Αλεξανδρούπολη έχει 80 δωμάτια.",
+        "Η απόσταση από τη Λαμία μέχρι τα Τρίκαλα είναι 125 χιλιόμετρα.",
+        "Στις 28 Οκτωβρίου 2025 έγινε παρέλαση στο κέντρο των Σερρών.",
+        "Κόστισε 27000 ευρώ η ανακαίνιση του κτιρίου στο Ρέθυμνο.",
+    )
+    address_hits = [
+        (text, match)
+        for text in sentences
+        for match in real_tier2.scan(text)
+        if match.category == "address"
+    ]
+    assert address_hits == []
+
