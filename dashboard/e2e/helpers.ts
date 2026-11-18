@@ -25,8 +25,8 @@ export const test = base.extend<{ errors: string[] }>({
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
-        // A deliberate 500 from ?mock=error or a 404 test is expected noise in the console.
-        if (/status of (404|409|500)/.test(t)) return;
+        // A deliberate 500 from ?mock=error, a 404 test, or a 401 before signing in (login tests) is expected noise.
+        if (/status of (401|404|409|500)/.test(t)) return;
         errors.push(`console: ${t}`);
       });
       await use(errors);

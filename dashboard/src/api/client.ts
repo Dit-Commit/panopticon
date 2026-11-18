@@ -20,10 +20,20 @@ export function qs(params?: Query): string {
   return s ? `?${s}` : '';
 }
 
-type Init = Omit<RequestInit, 'body'> & { json?: unknown };
+/**
+ * Fired on any 401 from a dashboard route: the session ended (logout elsewhere, expiry, server
+ * restart) or login was switched on. SessionGate listens and shows the sign-in page.
+ */
+export const UNAUTHORIZED_EVENT = 'panopticon:unauthorized';
+
+type Init = Omit<RequestInit, 'body'> & {
+  json?: unknown;
+  /** A 401 here is an answer, not a lost session (wrong password, the session probe itself). */
+  expect401?: boolean;
+};
 
 export async function api<T>(path: string, init: Init = {}): Promise<T> {
-  const { json, headers, ...rest } = init;
+  const { json, headers, expect401, ...rest } = init;
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
@@ -47,6 +57,7 @@ export async function api<T>(path: string, init: Init = {}): Promise<T> {
     // non-JSON body
   }
   if (!res.ok) {
+    if (res.status === 401 && !expect401 && typeof window !== 'undefined') window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     const err = (body as { error?: unknown } | null)?.error;
     throw new ApiError(res.status, typeof err === 'string' ? err : `Request failed (${res.status})`);
   }

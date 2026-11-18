@@ -61,7 +61,37 @@ describe('policy validation', () => {
   });
 
   it('the suggested alternative cannot be a blocked tool', () => {
-    expect(validateDraft({ ...draftOf(def), approved_alternative: 'DeepSeek' }, true)[0]).toMatch(/also blocked/);
+    expect(validateDraft({ ...draftOf(def), approved_alternative: 'DeepSeek' }, true)[0]).toMatch(/\(DeepSeek\) is blocked/);
+  });
+
+  // Review 2026-11-18: these used to pass, because only the override's own fields were checked.
+  const financePerson: PolicyRecord = { ...nikos, scope_id: 'someone-in-finance', scope_name: 'Finance person' };
+  const inheritedFor = (p: PolicyRecord) => resolve(chainFor(p, all, () => 'Finance').slice(1));
+
+  it("an override can't suggest a tool its department blocks", () => {
+    const d = { ...draftOf(financePerson), approved_alternative: 'Gemini' };
+    const errors = validateDraft(d, false, inheritedFor(financePerson));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/\(Gemini\) is blocked \(inherited from Finance\)/);
+  });
+
+  it("an override can't allow a tool its department blocks", () => {
+    const d = { ...draftOf(financePerson), allowed_ai_tools: ['Gemini'] };
+    expect(validateDraft(d, false, inheritedFor(financePerson))[0]).toMatch(/both allowed and blocked: Gemini\. Blocked \(inherited from Finance\)/);
+  });
+
+  it("an inherited suggestion that the override itself blocks is caught", () => {
+    const d = { ...draftOf(financePerson), blocked_ai_tools: ['Microsoft Copilot'], approved_alternative: null };
+    const errors = validateDraft(d, false, inheritedFor(financePerson));
+    // Two problems: Copilot is also on the inherited allow list, and it's the inherited suggestion.
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toMatch(/both allowed and blocked: Microsoft Copilot\. Allowed \(inherited from Everyone\)/);
+    expect(errors[1]).toMatch(/\(Microsoft Copilot \(inherited from Everyone\)\) is blocked/);
+  });
+
+  it('an override that only inherits is fine', () => {
+    const d = { ...draftOf(financePerson), allowed_ai_tools: null, blocked_ai_tools: null, approved_alternative: null };
+    expect(validateDraft(d, false, inheritedFor(financePerson))).toEqual([]);
   });
 
   it('detects changes', () => {

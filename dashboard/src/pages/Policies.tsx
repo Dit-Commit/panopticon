@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useBlocker, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import {
   useAiTools,
@@ -86,13 +86,21 @@ export default function Policies() {
   const selectedId = params.get('id') ?? list.find((p) => p.scope === 'default')?.id ?? null;
   const selected = list.find((p) => p.id === selectedId);
 
-  // Leaving the page with unsaved edits asks first.
+  // Leaving the page with unsaved edits asks first: reload or closing the tab (beforeunload),
+  // and any link inside the app (the sidebar, "Employee page →", back/forward). Switching
+  // between policies on this page stays on /policies and has its own question (select()).
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return;
+    if (window.confirm('You have unsaved policy changes. Leave this page and discard them?')) blocker.proceed();
+    else blocker.reset();
+  }, [blocker]);
 
   const select = (id: string) => {
     if (id === selectedId) return;
@@ -325,7 +333,7 @@ function PolicyEditor({
   const parents = chain.slice(1);
   const inherited = resolve(parents); // what each field would be if this scope inherited it
   const effective = resolve([{ ...policy, ...draft }, ...parents]);
-  const errors = validateDraft(draft, isDefault);
+  const errors = validateDraft(draft, isDefault, inherited);
   const conflict = update.error instanceof ApiError && update.error.status === 409;
   const parentName = parents[0]?.scope_name ?? 'Everyone';
 

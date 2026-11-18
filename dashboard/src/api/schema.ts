@@ -44,3 +44,9 @@ export const SENSOR_KINDS: SensorKind[] = ['agent', 'extension', 'demo', 'edr'];
 export const ACCOUNTS: Account[] = ['corporate', 'personal', 'anonymous', 'unknown'];
 export const ENDPOINT_STATUSES: EndpointStatus[] = ['online', 'degraded', 'offline'];
 export const EDR_EVENT_TYPES: EventType[] = ['agent_detected', 'taint_flow', 'canary_touch', 'local_model'];
+
+// Dashboard login (D4): off by default; GET /api/session says which.
+export type Session = S['session'];
+export type LoginRequest = S['login_request'];
+export type EmployeeReveal = S['employee_reveal'];
+export type DashboardRole = NonNullable<Session['role']>;

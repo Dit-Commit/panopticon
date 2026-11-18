@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useLogout, useSession } from '../api/hooks';
 
 const NAV = [
   { to: '/', label: 'Overview', end: true },
@@ -24,6 +25,30 @@ function useTheme() {
     }
   }, [dark]);
   return [dark, setDark] as const;
+}
+
+/** Who is signed in, and Sign out. Only when the server has dashboard login on (D4). */
+function Account() {
+  const session = useSession();
+  const logout = useLogout();
+  const s = session.data;
+  if (!s?.login_required) return null;
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-md border border-line px-2.5 py-2">
+      <span className="min-w-0 text-xs">
+        <span className="block truncate font-medium text-ink">{s.username}</span>
+        <span className="block text-ink-3">{s.role === 'reviewer' ? 'Reviewer' : 'Analyst'}</span>
+      </span>
+      <button
+        type="button"
+        onClick={() => logout.mutate()}
+        disabled={logout.isPending}
+        className="shrink-0 rounded-md border border-line px-2 py-1 text-xs font-medium text-ink-2 hover:bg-surface-2"
+      >
+        Sign out
+      </button>
+    </div>
+  );
 }
 
 function Brand() {
@@ -112,6 +137,9 @@ export default function Layout() {
       {open && (
         <div id="mobile-nav" className="sticky top-[53px] z-20 border-b border-line bg-surface p-3 shadow-md lg:hidden">
           {nav}
+          <div className="mt-3">
+            <Account />
+          </div>
         </div>
       )}
 
@@ -121,6 +149,7 @@ export default function Layout() {
           <Brand />
         </div>
         <div className="flex-1">{nav}</div>
+        <Account />
         <div className="flex items-center justify-between px-1 pt-4">
           <span className="text-xs text-ink-3">v0.1.0</span>
           {themeButton}

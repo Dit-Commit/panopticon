@@ -18,6 +18,7 @@ import {
   label,
   toIso,
   useNow,
+  validDateInput,
 } from '../lib/format';
 
 const EVENT_TYPES: EventType[] = [
@@ -51,8 +52,10 @@ function timeRange(p: URLSearchParams): { from?: string; to?: string } {
   if (range === '30d') return { from: toIso(athensStartOfDay(Date.now(), -29)) };
   if (range === 'all') return { from: '2000-01-01T00:00:00Z' };
   if (range === 'custom') {
-    const a = p.get('from_date');
-    const b = p.get('to_date');
+    // A hand-edited or truncated link may carry anything; a value that isn't a real date is
+    // ignored (it used to throw "Invalid time value" and blank the page).
+    const a = validDateInput(p.get('from_date'));
+    const b = validDateInput(p.get('to_date'));
     return {
       from: a ? toIso(athensDateInputToUtc(a)) : '2000-01-01T00:00:00Z',
       to: b ? toIso(athensDateInputToUtc(b, 1)) : undefined,

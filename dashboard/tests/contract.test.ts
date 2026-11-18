@@ -248,3 +248,19 @@ describe('mock switches', () => {
     }
   });
 });
+
+describe('dashboard login (D4), off by default like the server', () => {
+  it('GET /session says login is off', async () => {
+    const r = await get('/session');
+    expect(r.status).toBe(200);
+    expectShape('session', r.json);
+    expect(r.json).toEqual({ login_required: false, username: null, role: null });
+  });
+
+  it('login is 404, logout is 204, reveal is 404 while login is off', async () => {
+    expect((await call('POST', '/login', { username: 'reviewer', password: 'reviewer-demo' })).status).toBe(404);
+    expect((await call('POST', '/logout')).status).toBe(204);
+    const emp = (await get('/employees')).json[0];
+    expect((await call('POST', `/employees/${emp.id}/reveal`)).status).toBe(404);
+  });
+});

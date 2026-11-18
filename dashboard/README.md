@@ -31,7 +31,7 @@ npm run dev
 Open http://localhost:5173. All `/api` calls are answered by MSW from `src/mocks/data/*.json`
 (copies of `contract/examples`). The live feed adds events every few seconds.
 
-Add `?mock=error` or `?mock=empty` to any page URL to see the error and empty states.
+Add `?mock=error` or `?mock=empty` to any page URL to see the error and empty states. Add `?mock=login` to try dashboard login (decision D4) with the mocks: the sign-in page, pseudonymized employees and Reveal. Demo accounts `analyst` / `analyst-demo` and `reviewer` / `reviewer-demo` (as in `.env.example`); it stays on for that tab until `?mock=nologin`. Against the real server, login follows `DASHBOARD_LOGIN`: the dashboard asks `GET /api/session` and needs no setting of its own.
 
 ## Run against the real backend
 

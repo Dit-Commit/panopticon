@@ -29,6 +29,8 @@ export const SHAPES = {
   breakdown: 'dashboard.schema.json#/$defs/breakdown',
   policy_record: 'policy.schema.json#/$defs/record',
   policy_effective: 'policy.schema.json#/$defs/effective',
+  session: 'dashboard.schema.json#/$defs/session',
+  employee_reveal: 'dashboard.schema.json#/$defs/employee_reveal',
   register_response: 'register-response.schema.json',
   heartbeat_response: 'heartbeat.schema.json#/$defs/response',
   events_batch_response: 'events-batch.schema.json#/$defs/response',

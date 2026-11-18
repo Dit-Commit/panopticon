@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
-import { useEmployee, useMcpServers } from '../api/hooks';
+import { useEmployee, useMcpServers, useRevealEmployee, useSession } from '../api/hooks';
 import type { EmployeeDetail as Detail } from '../api/schema';
 import { StatusBadge } from '../components/Badges';
 import { Card } from '../components/Card';
@@ -61,9 +61,17 @@ export default function EmployeeDetail() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold text-ink sm:text-2xl">{e.name}</h1>
-            <p className="mt-0.5 text-sm break-all text-ink-2">{e.email}</p>
+            <p className="mt-0.5 text-sm break-all text-ink-2">{e.email ?? <span className="text-ink-3">Email hidden (pseudonymized)</span>}</p>
+            <Reveal employeeId={e.id} pseudonymized={e.email === null} />
             <p className="mt-1 text-xs text-ink-3">
-              {e.department} · login <span className="font-mono">{e.os_username}</span> · last event{' '}
+              {e.department}
+              {e.os_username && (
+                <>
+                  {' '}
+                  · login <span className="font-mono">{e.os_username}</span>
+                </>
+              )}{' '}
+              · last event{' '}
               <time dateTime={e.last_event_at ?? undefined} title={formatDateTime(e.last_event_at)}>
                 {timeAgo(e.last_event_at, now)}
               </time>
@@ -241,5 +249,44 @@ function PolicyCard({ policy: p }: { policy: Detail['effective_policy'] }) {
         <Row name="Version">v{p.policy_version}</Row>
       </dl>
     </Card>
+  );
+}
+
+/**
+ * With dashboard login on, employees are pseudonyms (emp-xxxx, no email or OS user). A reviewer
+ * can reveal who it is; the server logs every reveal with who and when. Analysts see why not.
+ */
+function Reveal({ employeeId, pseudonymized }: { employeeId: string; pseudonymized: boolean }) {
+  const session = useSession();
+  const reveal = useRevealEmployee();
+  if (!session.data?.login_required || !pseudonymized) return null;
+  if (session.data.role !== 'reviewer') {
+    return <p className="mt-1 text-xs text-ink-3">Only a reviewer can see who this is.</p>;
+  }
+  if (reveal.data) {
+    return (
+      <div className="mt-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-sm" role="status">
+        <p className="font-medium text-ink">{reveal.data.name}</p>
+        <p className="break-all text-ink-2">{reveal.data.email}</p>
+        <p className="text-xs text-ink-3">
+          login <span className="font-mono">{reveal.data.os_username}</span> · this reveal was logged under your name
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        className="rounded-md border border-line px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-surface-2 disabled:opacity-50"
+        disabled={reveal.isPending}
+        onClick={() => {
+          if (window.confirm('Reveal who this employee is? The server logs every reveal with your name.')) reveal.mutate(employeeId);
+        }}
+      >
+        {reveal.isPending ? 'Revealing…' : 'Reveal name'}
+      </button>
+      {reveal.isError && <p className="mt-1 text-xs text-ink" role="alert">⚠ {reveal.error.message}</p>}
+    </div>
   );
 }

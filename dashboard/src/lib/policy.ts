@@ -69,8 +69,13 @@ export function resolve(chain: Pick<PolicyRecord, PolicyField | 'scope_name'>[])
   return out as Resolved;
 }
 
-/** Problems that would make the server reject the save, or make the policy contradict itself. */
-export function validateDraft(d: PolicyDraft, isDefault: boolean): string[] {
+/**
+ * Problems that would make the server reject the save, or make the policy contradict itself.
+ * `inherited` (an override's parents, resolved): what a field left on "inherit" gets. The
+ * contradictions are checked on what will actually apply, so an override can't, for example,
+ * suggest a tool its department blocks.
+ */
+export function validateDraft(d: PolicyDraft, isDefault: boolean, inherited?: Resolved): string[] {
   const errors: string[] = [];
   if (isDefault) {
     for (const f of POLICY_FIELDS) {
@@ -81,11 +86,20 @@ export function validateDraft(d: PolicyDraft, isDefault: boolean): string[] {
   if (mcp.length > MCP_LIST_MAX) errors.push(`The MCP allow list can hold at most ${MCP_LIST_MAX} entries.`);
   if (mcp.some((m) => !m || m.length > MCP_ENTRY_MAX)) errors.push(`MCP allow list entries must be 1–${MCP_ENTRY_MAX} characters.`);
   if (new Set(mcp).size !== mcp.length) errors.push('The MCP allow list has the same entry twice.');
-  const both = (d.allowed_ai_tools ?? []).filter((t) => (d.blocked_ai_tools ?? []).includes(t));
-  if (both.length) errors.push(`A tool can't be both allowed and blocked: ${both.join(', ')}.`);
+  // What applies: the draft's own value, or (an override's null) the inherited one.
+  const from = (f: 'allowed_ai_tools' | 'blocked_ai_tools' | 'approved_alternative') =>
+    !isDefault && d[f] === null && inherited?.[f].value != null ? ` (inherited from ${inherited[f].from})` : '';
+  const allowed = d.allowed_ai_tools ?? (isDefault ? null : inherited?.allowed_ai_tools.value) ?? [];
+  const blocked = d.blocked_ai_tools ?? (isDefault ? null : inherited?.blocked_ai_tools.value) ?? [];
+  const alternative = d.approved_alternative ?? (isDefault ? null : inherited?.approved_alternative.value) ?? null;
+  const both = allowed.filter((t) => blocked.includes(t));
+  if (both.length) {
+    const where = from('allowed_ai_tools') ? ` Allowed${from('allowed_ai_tools')}.` : from('blocked_ai_tools') ? ` Blocked${from('blocked_ai_tools')}.` : '';
+    errors.push(`A tool can't be both allowed and blocked: ${both.join(', ')}.${where}`);
+  }
   if ((d.coach_message ?? '').length > 280) errors.push('The message can be at most 280 characters.');
-  if (d.approved_alternative && (d.blocked_ai_tools ?? []).includes(d.approved_alternative))
-    errors.push(`The suggested alternative (${d.approved_alternative}) is also blocked.`);
+  if (alternative && blocked.includes(alternative))
+    errors.push(`The suggested alternative (${alternative}${from('approved_alternative')}) is blocked${from('blocked_ai_tools')}. Suggest another tool or unblock it.`);
   return errors;
 }
 
