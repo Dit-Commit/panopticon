@@ -7,8 +7,8 @@ policy.schema.json tenant_map). This module holds the pure parts:
 
 - tenant_for(policy, tool): the {"header", "value"} pair for a tool, or None.
 - set_tenant_header(headers, tenant): remove every copy the client sent, set ours once.
-- is_tenant_refusal(status, body): did the provider refuse the request because of
-  the tenant header?
+- is_tenant_refusal(header, status, body): did the provider whose header we set
+  refuse the request because of it? Only that provider's error code counts (A143).
 
 Why it is built this way:
 - Overwrite, never append (architecture doc): Claude rejects a request that carries
@@ -32,15 +32,21 @@ logger = logging.getLogger(__name__)
 # local fallback file; a header we can't set safely is skipped. Sure (contract).
 HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 MAX_VALUE = 512
-# A value with a control character (CR, LF, ...) could split the header; never set it.
-# Our own rule; the contract doesn't forbid them. Sure.
-CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+# A143: the value must be printable ASCII (space to "~"). A control character (CR,
+# LF, ...) could split the header, and HTTP header values are ASCII; anything else is
+# never set. Our own rule; the contract doesn't forbid them. Sure (decided).
+PRINTABLE_ASCII = re.compile(r"[\x20-\x7e]+")
 
-# Claude's refusal: an error with error_code "tenant_restriction_violation"
-# (architecture doc, "Company accounts" table). Where the key sits in the JSON is not
-# documented there, so both the top level and inside "error" are checked.
-# Unverified against a live Claude response.
-TENANT_ERROR_CODES = frozenset({"tenant_restriction_violation"})
+# The refusal error codes, per tenant header (lowercase), A143: a refusal counts only
+# from the provider whose header we set. Claude: error_code
+# "tenant_restriction_violation" (architecture doc, "Company accounts" table). Where
+# the key sits in the JSON is not documented there, so both the top level and inside
+# "error" are checked. Unverified against a live Claude response. Google's and
+# ChatGPT's refusals are not machine-readable as far as documented; they are left out
+# until the smoke run shows real answers.
+TENANT_ERROR_CODES: dict[str, frozenset[str]] = {
+    "anthropic-allowed-org-ids": frozenset({"tenant_restriction_violation"}),
+}
 
 # Refusals come as client errors (Claude: an error response; 403 assumed, unverified).
 # Any 4xx with the error code counts; nothing else is read.
@@ -64,8 +70,8 @@ def tenant_for(policy: dict, tool: str) -> dict | None:
     if not isinstance(header, str) or not HEADER_NAME.fullmatch(header):
         logger.warning("[%s] tenant header skipped: bad header name", tool)
         return None
-    if (not isinstance(value, str) or not value or len(value) > MAX_VALUE
-            or CONTROL_CHARS.search(value)):
+    if (not isinstance(value, str) or len(value) > MAX_VALUE
+            or not PRINTABLE_ASCII.fullmatch(value)):
         logger.warning("[%s] tenant header skipped: bad value", tool)
         return None
     return {"header": header, "value": value}
@@ -84,13 +90,16 @@ def set_tenant_header(headers: Any, tenant: dict) -> None:
     headers[name] = tenant["value"]
 
 
-def is_tenant_refusal(status: int, body: bytes | None) -> bool:
+def is_tenant_refusal(header: str, status: int, body: bytes | None) -> bool:
     """True if this response is the provider refusing our tenant header.
 
-    Reads only the status code and the JSON error code; anything that isn't JSON,
-    or has no such code, is not a refusal. Never raises.
+    header is the tenant header we set on the request; only the error codes of that
+    provider count (TENANT_ERROR_CODES, A143), so a header with no known codes never
+    gives a refusal. Reads only the status code and the JSON error code; anything that
+    isn't JSON, or has no such code, is not a refusal. Never raises.
     """
-    if status not in REFUSAL_STATUS or not body:
+    codes_for = TENANT_ERROR_CODES.get(header.lower())
+    if codes_for is None or status not in REFUSAL_STATUS or not body:
         return False
     try:
         data = json.loads(body)
@@ -102,4 +111,4 @@ def is_tenant_refusal(status: int, body: bytes | None) -> bool:
     error = data.get("error")
     if isinstance(error, dict):
         codes.append(error.get("error_code"))
-    return any(isinstance(c, str) and c in TENANT_ERROR_CODES for c in codes)
+    return any(isinstance(c, str) and c in codes_for for c in codes)
