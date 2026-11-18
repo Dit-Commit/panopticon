@@ -1,4 +1,4 @@
-"""Tier 2 DLP: names and phone numbers found by Presidio (T18, A80, A86, A87).
+"""Tier 2 DLP: names, phone numbers and addresses found by Presidio (T18, A80, A86, A87, T57).
 
 Tier 1 (dlp/__init__.py) finds things with a fixed shape and a checksum: cards, IBANs,
 AFM, AMKA, keys, emails. A person's name has no shape, so tier 2 asks Presidio, which
@@ -31,6 +31,12 @@ Fix round (A87, from the T18 review):
 T61 (B58): a PERSON result that is a Greek label word (NOT_A_PERSON, e.g. "Τηλέφωνο")
 is dropped. Keeping the English model off mostly-Greek text (A87 (3)) did not stop it:
 the small Greek model can call such a word a person too.
+
+T57: a LOCATION result counts as an `address` only with a street pattern next to it
+(STREET_BEFORE_NUMBER, NUMBER_BEFORE_STREET or POSTCODE within ADDRESS_WINDOW); a bare
+city ("I live in Athens") is dropped, which was A80's reason to leave LOCATION out. The
+match is widened over those patterns (_address_span), so the street and postcode are
+masked with the city, not only the word Presidio tagged.
 """
 
 import logging
@@ -43,13 +49,16 @@ from . import Match
 log = logging.getLogger(__name__)
 
 # Presidio entity type -> our dlp_category (A80; categories drafted in the contract, A84).
-# LOCATION is deliberately not here: too noisy (A80).
-ENTITIES = {"PERSON": "person_name", "PHONE_NUMBER": "phone"}
+# LOCATION alone is too noisy (A80); T57 keeps it only next to a street pattern
+# (_address_span). "address" is in the contract's dlp_category since Wed 18 Nov.
+ENTITIES = {"PERSON": "person_name", "PHONE_NUMBER": "phone", "LOCATION": "address"}
 
 # Lowest Presidio score kept, per entity (A86, which replaces A80's single 0.6).
 # PHONE_NUMBER 0.4: Presidio's score for a phone number without a context word,
 # measured by Evgenii on Mon 16 Nov (A86). Sure for that version, unverified for others.
-SCORE_MIN = {"PERSON": 0.6, "PHONE_NUMBER": 0.4}
+# LOCATION 0.6: A80's original single cutoff; the T57 card sets none. Presidio gave
+# "Αθήνα" and "Athens" 0.85 (T57 tests report, this venv). Unverified as the right value.
+SCORE_MIN = {"PERSON": 0.6, "PHONE_NUMBER": 0.4, "LOCATION": 0.6}
 
 # Longest text handed to Presidio in one call (A87 (2)). spaCy refuses a text longer
 # than nlp.max_length, 1,000,000 characters by default (spaCy docs, Language.max_length;
@@ -110,6 +119,48 @@ PHONE_WORD_WINDOW = 20
 # Longest word in PHONE_WORDS ("telephone", 9): how far before the window to start
 # looking, so a word that ends inside the window is found whole.
 _LONGEST_PHONE_WORD = 9
+
+# Address patterns (T57 card): a LOCATION counts only with one of these next to it.
+# Street words from the card: οδός / οδ. / Λεωφ. (Λεωφόρος) / street / St. / Ave, plus
+# the spelled-out "avenue". IGNORECASE does not drop accents, so "ΟΔΟΣ" without its
+# accent misses "οδός" (as PHONE_WORDS); "\b" in front, so "first" is not "st".
+_STREET_WORD = r"\b(?:οδός|οδ\.|λεωφόρος|λεωφ\.|street|st\.|avenue|ave\b\.?)"
+# Greek order: the word, the street name, then the number ("Λεωφ. Κηφισίας 12").
+# The name is 1-40 characters without a digit, comma or line break (our choice).
+STREET_BEFORE_NUMBER = re.compile(_STREET_WORD + r"[^\d,\n]{1,40}?\d{1,4}\b", re.IGNORECASE)
+# English order: the number, the street name, then the word ("221 Baker Street").
+NUMBER_BEFORE_STREET = re.compile(r"\b\d{1,4}[a-zA-Z]?\s[^\d,\n]{1,40}?" + _STREET_WORD, re.IGNORECASE)
+# A 5-digit postcode: Greek postcodes are 5 digits (ΕΛΤΑ, written "11526" or "115 26";
+# only the first form, as the card says). Sure for the format.
+POSTCODE = re.compile(r"(?<!\d)\d{5}(?!\d)")
+ADDRESS_PATTERNS = (STREET_BEFORE_NUMBER, NUMBER_BEFORE_STREET, POSTCODE)
+# A pattern counts as "next to" the address when at most this many characters lie
+# between them (our choice, as PHONE_WORD_WINDOW). Unverified as the best value.
+ADDRESS_WINDOW = 20
+
+
+def _address_span(text: str, start: int, end: int) -> tuple[int, int] | None:
+    """The address around the LOCATION text[start:end], or None when no street pattern
+    is next to it (T57). The span grows over each pattern within ADDRESS_WINDOW of it,
+    until none is left, so "Οδός Ερμού 5, 10563 Αθήνα" is covered whole."""
+    lo = max(0, start - 200)
+    hi = min(len(text), end + 200)
+    # Pattern hits in a stretch of 200 characters each side only (our choice: room for
+    # a few patterns at ADDRESS_WINDOW apart), so a long text costs no more
+    spans = [(m.start(), m.end()) for p in ADDRESS_PATTERNS for m in p.finditer(text, lo, hi)]
+    s, e = start, end
+    grown = True
+    while grown:
+        grown = False
+        for a, b in spans:
+            # Next to [s, e): ends at most ADDRESS_WINDOW before it or starts at most
+            # ADDRESS_WINDOW after it (overlapping counts too), and not yet inside it
+            near = a - ADDRESS_WINDOW <= e and s <= b + ADDRESS_WINDOW
+            if near and (a < s or b > e):
+                s, e = min(s, a), max(e, b)
+                grown = True
+    return (s, e) if (s, e) != (start, end) else None
+
 
 # Regions python-phonenumbers reads a number without "+" for (A87): Greece, UK, US.
 # Presidio's default list (US, GB, DE, FR, IL, IN, CA, BR; phone_recognizer.py in
@@ -256,7 +307,7 @@ class Tier2:
         self.ready = True
 
     def scan(self, text: str) -> list[Match]:
-        """Names and phone numbers in text, sorted by start. Not ready or any error -> []."""
+        """Names, phone numbers and addresses in text, sorted by start. Not ready or any error -> []."""
         if not self.ready:
             return []
         try:
@@ -289,6 +340,12 @@ class Tier2:
                             text, start, end
                         ):
                             continue
+                        # A place counts only as part of a street address (T57)
+                        if r.entity_type == "LOCATION":
+                            span = _address_span(text, start, end)
+                            if span is None:
+                                continue
+                            start, end = span
                         found.append((r.entity_type, start, end, r.score))
             kept = _drop_overlaps(found)
             return [Match(ENTITIES[e], text[s:end], s, end) for e, s, end, _ in kept]
