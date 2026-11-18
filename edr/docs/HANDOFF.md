@@ -1,8 +1,41 @@
 # Handoff: EDR advisor session
 
-For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E152**), and only the `TASKS.md` cards you need (T57-T59 at the end). Older handoffs are in `HANDOFF-history.md`.
+For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E163**), and only the `TASKS.md` cards you need (T59-T70 at the end). Older handoffs are in `HANDOFF-history.md`.
 
-## Session 18 summary (Wed 18, 13:20-16:30) - START HERE
+## Session 19 summary (Wed 18, 16:40-19:50) - START HERE
+**Running independently (survive this session; check, don't restart):**
+| What | Where | Check | When done |
+|---|---|---|---|
+| T65 VS Code batch sim-1 (35001-35025) | `nohup setsid .advisor/tools/t65-batch.sh sim-1 ...`, log `.advisor/logs/t65-batch-sim1.log` | `tail` the log | ~23:00; script stops the VM and moves runs to `edr/recordings-heldout/` |
+| T65 VS Code batch sim-2 (35026-35050) | `.advisor/tools/t65-sim2.sh` -> `t65-batch.sh`, log `.advisor/logs/t65-batch-sim2.log` | `tail` | ~23:30-00:00, same |
+| T69 implementer (Codex) | herdr workspace `w7`, tab `codex-t69` (pane `w7:p2W`), worktree `../panopticon-T69` | report `.advisor/reviews/codex-t69/impl-report.md` (first stop: `report-stop1.md`, private `_reads` access, now approved) | ~20:15; advisor reviews the diff and commits (Codex git is read-only) |
+After both batches: `python3 .advisor/tools/relabel.py edr/recordings-heldout` (relabel now takes a dir), then re-run the held-out integrity check (meta+ndjson pairs, outcome ok, events > 0, split prospective; all 124 passed at 19:35). **Never put held-out runs in `edr/recordings/` (E159).**
+
+**Committed task branches, reviewed, waiting for one landing (`land/wed18b` = main + all, in this order):**
+| Task | Branch @ commit | What |
+|---|---|---|
+| T63 (+round 2 + E163) | `edr/T63-score-of-record` @ db46473 | scoring of record; `--variant NAME=CFGDIR`, E157/E161 lines, T65 group, private packs scored regardless of split, refuses empty/no-Codex; 18/18 tests |
+| T64 | `edr/T64-behav-live` @ 3d50572 | B25y enrollment + WorkspaceJoint (`loop_context`), both OFF (`config/behaviour.toml`, demo overlay too); 20/20; full suite NOT run yet |
+| T66 | `edr/T66-tail-tick` @ 9271740 | replay ticks one agent-loop window past EOF (E162) |
+| T67 | `edr/T67-tests-skip-heldout` @ 58c5ad7 | `tests/recordings.py`; replay tests skip `split: prospective` (188/188) |
+| T68 | `edr/T68-freeze-proc` @ e29a32e | freeze works in /proc mode (since-boot vs epoch start times; comb #1, verified by advisor) |
+| T69 | `edr/T69-taint-dedup` tests @ da25e6e | impl running (above) |
+| T70 | `edr/T70-replay-service` @ 6bb3287 | E88 one-shot `edr-replay` service (hostname edr-replay-demo, base config = never freezes). Risk: may start before the server is ready (server has no healthcheck); verify in Thursday's fresh clone that its taint_flow reaches the dashboard, else add a wait on /api/health. `edr/compose.yaml` alone no longer starts (depends_on server); root stack only |
+Landing: new worktree from main, merge in table order, link `edr/recordings` (main's), full suite `timeout 5400 nice -n 15 .venv/bin/python -m pytest -q -rs` (~40 min; expect only net-open/pytest-missing skips), then Marios OK -> ff main (merge main's docs first if main moved). Local main is ~70 commits ahead of origin; **push only with Marios's OK, after Thursday's fresh-clone acceptance**.
+
+**Freeze configs (built, NOT yet hashed):** `.advisor/reviews/tau-freeze/configs/{primary,fallback}`. Primary = h 2, lineage tau 5 / min_edges 3 / **0.29 bits** (fit by E152/E160 rule, tune fp 0/109 = E153 check passed), lineage in fusion counts, E151. Fallback = h 4, lineage off. After landing: copy main's new config files (`behaviour.toml`, `ai_loop.toml` from T63) into both; build variant folders on top of EACH (m0 = that config; m2-b25y = behaviour enabled; m1-b25y-blind = enabled + vendor domains/signals emptied, see `../panopticon-b25v/edr/scratch/b25v/configs-blind` for how B25 blinded them; m2-joint / m1-joint-blind = also `loop_context = ["workspace"]` AND enabled); hash every folder into one keyed manifest; THEN score. Scoring = run 1 (primary+fallback, no variants) -> E153 verdict -> run 2 with the winner's variants (`--recordings edr/recordings-heldout --private <extracted packs dir, delete after>`). Read the per-group count lines first. Disclose the E159 leak in the report.
+
+**Lineage:** dead in practice (0.29 bits). Astra (`gpt-6.2-astra`) independent check: `../panopticon-lincheck/edr/scratch/lincheck/report.md`: in-sample zero fit alarms but leave-one-scenario-out 38-59/316; mechanism = rare tools in a few script families (other->head/sort/cat), agents' key edge shell->uname; tune negatives had 0 eligible edges (0/109 tested nothing). My "tree size" explanation to Marios was partly wrong (corrected to him). Accelerator item.
+
+**Decided this session:** E159 (leak record), E160 (lineage tune positives = real agents), E161 (WorkspaceJoint option + gate, needs B25y), E162 (T66 before scoring), E163 (Codex gate = agent_detected only; T69 rows). T64/T66/T67/T68/T70 rows approved. `translate-convert-batch-s9762` -> `_discarded/` (110 late events).
+
+**Open for Marios:** (1) AI-LOOP-LABELS table approval (E156; `ai_loop.toml` says pending; it is hashed into the freeze); (2) E153 "both configs alarm" rule (as written = fallback, or fewer FA/h); (3) T65 counts in E153 (advisor: yes); (4) freeze-config OK after landing; (5) slide line for lineage; (6) E158 (not decided; low priority); (7) push timing.
+
+**Comb-through (Codex, `.advisor/reviews/codex-comb/review.md`):** fixed tonight #1 (T68), #3 (T66), #6 (T69), E88 replay (T70); #4 checked by hand on held-out data (clean). Still open, for Thursday/backlog: #2 canary inode re-check, #7 stale agent UUID after server DB reset, #8 attribution by chain, #9 node --require identity, #5/#10 tool validation; backlog table. Teammates' items to pass on (Marios): root README has no quickstart (Compose >= 2.24, :3000), Go builder pin, agent cold-build pins, startup healthchecks.
+
+**Thursday:** land -> freeze configs -> score once -> E153/E157/E161 verdicts -> write winner into `edr/config` (+ demo overlay per E157/E161) -> fresh-clone acceptance default + ebpf (`accept-main*` scripts; check edr-replay events) -> perf-main -> README results section (draft `.advisor/reviews/codex-readme/draft.md`, fix "immediate child branches" wording) -> second short comb on final main -> push (Marios) -> freeze evening. JUDGE-QA entries still to write: lineage negative result (with astra's mechanism), leak disclosure, why Copilot is not a headline number, dataset needs (B25v report `## Dataset`), T64 parts to explain (`Behaviour.observe`, `_behavioural_enrollment`, `LoopContext.adjust`).
+
+## Session 18 summary (Wed 18, 13:20-16:30)
 **Quota (16:25):** Claude 5-h window 91% (reset 16:30), week 54% (reset Mon 24 02:00). **Codex 5% left, resets ~17:25: no Codex jobs before then.** Codex sandbox git is read-only: the advisor commits Codex work. Codex has no free usage command (Marios checks `/status`).
 **Decided:** E154 (T59 defers tune_agent_loop test to T55; Ubuntu sessions held out), E155 (T60/T61/Ubuntu count in E153), E156 (broad `ai_loop` label, 3 conditions; table `docs/AI-LOOP-LABELS.md` **awaits Marios's approval**), E157 (+amendment: behavioural enrollment = B25y locked rule, built off by default as T64; ships ON in eBPF/demo only if held-out: 0 extra FA on T58/T60/desktop AND vendor-blind Codex >= 24/30). T62 opt-in wait (`EDR_TRACEE_WAIT_S`). T63 rows approved.
 **Behavioural enrollment results (scripted report/test, locked once each):** B25x NO-GO (connect timing; Copilot 2/90). **B25y GO** (parent reads >= 8 source files + >= 3 branches/30 s; M1 Copilot 88/90; **vendor-blind 79/90**, Claude 19/19, 0/97 FA; lock `../panopticon-b25y/edr/scratch/b25y/lock.json`, code uncommitted there). B25z (argv grammar) NO-GO alone (best 49/90); OR with B25y = 79/90 = no gain. B25w (reaction time) NO-GO (36/97 report negatives alarm). **Conclusion: B25y alone is the candidate; combining added nothing.** Desktop check for B25y (Marios's 2 Ubuntu sessions + h1/h2 = 2.52 h, scored once, `scratchpad/b25y_desktop.sh` filter shows M1/M2/M2-M0 only): **0 alarms** (rule-of-three <= 1.2/h); VS Code was open but idle in those sessions. Dimitris's session useless for B25y (no file_open events).
