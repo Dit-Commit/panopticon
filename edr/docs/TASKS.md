@@ -7,14 +7,13 @@ Rules for working on a task are in `../AGENTS.md`. Decisions are in `DECISIONS.m
 
 | # | Task | Class | Status (Wed 18 ~23:35) | Next |
 |---|---|---|---|---|
-| T1-T71 except below | sensor, detectors, fusion, freeze, sources, evaluation, scoring, kits | - | **done**, on main (latest landing `land/wed18b`: T63, T64, T66-T71; before it `land/wed18`: T49 grid, T55, T56/T56b, T59, T62, E151) | - |
+| T1-T71 except below (T15, T43 closed Wed 18 ~23:40, Marios: T43 superseded, main already sends `enroll_code` in `client.py`; T15 dropped, backlog B30; branches kept) | sensor, detectors, fusion, freeze, sources, evaluation, scoring, kits | - | **done**, on main (latest landing `land/wed18b`: T63, T64, T66-T71; before it `land/wed18`: T49 grid, T55, T56/T56b, T59, T62, E151) | - |
 | Score of record | E153 / E157 / E161 on the held-out set (174 public runs + 3 private Ubuntu packs, 7.72 h) | method | **done**: run 1 (E153: **fallback ships**, both configs alarm on T58), run 2 (E157: **B25y off**, M2 adds 32 VS Code + 1 desktop alarms; E161: **WorkspaceJoint off**), run 3 exploratory (primary's variants); outputs `.advisor/reviews/score-run{1,2,2b,3-exploratory}/` | run 2b (= run 2 + `m0`, formal E157 reason line) running; write up for README; diagnostic: Haiku combined 23/30 primary vs 30/30 fallback (unexplained) |
 | Winner into `edr/config` | fallback = landed config except h's `source` string | config | ready | Thu: update the `source` line (E153 fallback), demo overlay unchanged (E157/E161 off) -> final acceptance (`accept-main4-run.sh`, `TAG=main-6`) |
 | T58, T60, T65 | held-out scenario scripts (shell-probing AI scripts, scripted desktop, real VS Code) | tooling | committed and used for recording, **not on main** (2-3 commits each) | Thu: land (scenario library tests), so the scripts that produced the held-out data are in the repo |
 | T57, T61 runners | `agent/codex` (CODEX-V0), `agent/localai` (aider + llama.cpp) | tooling | **untracked** in `../panopticon-prosp` | Thu: copy into `eval/edr/scenarios/agent/`, card + tests (tooling, E76) or document as not shipped |
 | perf-main | CPU/memory of the final build, default + ebpf | eval | not run on final main | Thu, after the final acceptance |
 | README results | numbers of record, E159 leak disclosure, development vs held-out | docs | draft `.advisor/reviews/codex-readme/draft.md` | Thu |
-| T15, T43 | realism report; `enroll_code` (D3) | tooling; glue | branches not merged since Mon (`edr/T15-compare` 26 ahead; `edr/T43-enroll-code` 1 ahead) | Marios: still wanted? |
 | B29 | vendor AND B25y enrollment (was E158) | research | backlog (needs an AND mode + fresh held-out data); run 2/3: blind B25y gives 0 T58 alarms but enrolls VS Code | accelerator |
 | B25x/y/z/w/v | behavioural enrollment research | research | done: x, z, w NO-GO; y GO on scripted data, then **off on held-out** (run 2); v WorkspaceJoint off (run 2) | slide: "finds agents vendor-blind, cannot yet tell them from an IDE" |
 | Lineage | E153 primary only | core | fitted 0.29 bits; did not ship (fallback) | JUDGE-QA negative result; backlog redesign |
