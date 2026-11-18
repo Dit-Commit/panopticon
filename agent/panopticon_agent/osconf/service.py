@@ -15,6 +15,9 @@ PAC server is down). So the agent should start at login and restart if it stops.
   systemd.unit(5) (user unit folder `~/.config/systemd/user/`), systemd.service(5)
   (`Restart=always`), systemctl(1) (`--user`, `enable --now`, `disable --now`).
   Unverified until run on Linux (A56).
+- Windows: not supported yet (A142; a Task Scheduler entry is B90). install_service
+  returns one problem line and writes or runs nothing, so it never falls into the
+  Linux path.
 
 Per user, not system-wide: no root needed, and the agent runs in the user's session,
 where the tray and the user's own data folder are. The program is the same Python
@@ -40,6 +43,8 @@ UNIT_NAME = "panopticon-agent.service"
 # macOS: the file in the data folder that gets the service's stdout and stderr. Ours.
 # (systemd sends a user service's output to the journal already.)
 SERVICE_LOG = "service.log"
+# Problem line for `install --service` on Windows (A142). Ours.
+WINDOWS_UNSUPPORTED = "the agent service is not supported on Windows yet; start the agent by hand"
 
 
 def agent_argv(data_dir: Path, flags: list[str] | None = None) -> list[str]:
@@ -108,7 +113,10 @@ def install_service(run: Runner, state: dict[str, Any], system: str, home: Path,
                     data_dir: Path, save: Callable[[], None],
                     flags: list[str] | None = None) -> list[str]:
     """Write the service file, record it in state, save(), then load / start it.
-    `flags` are the run flags the service passes to the agent (T49 fix round)."""
+    `flags` are the run flags the service passes to the agent (T49 fix round).
+    Windows: one problem line, nothing written or run (A142)."""
+    if system == "Windows":
+        return [WINDOWS_UNSUPPORTED]
     argv = agent_argv(data_dir, flags)
     path = plist_path(home) if system == "Darwin" else unit_path(home)
     try:
