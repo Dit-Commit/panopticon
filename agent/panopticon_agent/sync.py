@@ -2,7 +2,8 @@
 
 What it does, in the order one tick() runs:
 1. Register (POST /api/agents/register) if there is no token yet. The answer (agent_id,
-   token, hash_key, policy_version) is saved to one state file.
+   token, hash_key, policy_version) is saved to one state file; the token goes to the
+   OS keyring instead when there is one (T53, below).
 2. Heartbeat (POST /api/agents/{agent_id}/heartbeat) when one is due: right after a
    start or a register, then every heartbeat_seconds of the cached policy (else 30).
 3. Policy pull (GET /api/agents/{agent_id}/policy) when there is no cached policy yet,
@@ -20,7 +21,13 @@ Why it is built this way:
 - Server calls never use a proxy (A38): backlog B1 plans HTTPS_PROXY for CLI tools,
   which would otherwise send our own sync through our own mitmproxy.
 - One state file, mode 0600, written via temp file + rename (A33): no new dependency,
-  and a crash never leaves half a file. The OS keyring is in the backlog.
+  and a crash never leaves half a file.
+- The token in the OS keyring (T53): macOS `security`, Linux `secret-tool` when it is
+  installed; no new dependency. Once the keyring holds the token (checked by reading it
+  back), state.json keeps `"token": null`. No keyring, or any keyring error: the token
+  stays in state.json as before (A33). The token reaches the command only on stdin,
+  never in argv, which `ps` shows (A138). A token already in state.json moves to the
+  keyring at the next start.
 - Everything from the server or the state file is checked before it is used (A40):
   register answer and state file (one check for both), heartbeat answer, policy
   (A37, A40), and the 200 answer to an event batch (B20).
@@ -55,7 +62,9 @@ import logging
 import os
 import platform
 import re
+import shutil
 import socket
+import subprocess
 import tempfile
 import time
 import urllib.error
@@ -96,6 +105,19 @@ _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 # The token has at least 32 characters.
 # Source: register-response.schema.json, token "minLength": 32. Sure.
 _TOKEN_MIN_LEN = 32
+
+# T53: where the token lives in the OS keyring. Our own names.
+KEYRING_SERVICE = "panopticon-agent"
+_KEYRING_LABEL = "Panopticon agent token"
+# Seconds one keyring command may take. Our own number: a locked keychain could
+# otherwise hang tick(). Unverified how long a real unlock prompt takes.
+KEYRING_TIMEOUT = 5.0
+# Characters a token may have to be sent through `security -i`. That mode reads a
+# command line and splits it on spaces; quoting rules are not documented (unverified),
+# so a token with other characters simply stays in state.json. Real tokens are
+# expected to be URL-safe (base64url or hex), which this covers. Unverified against
+# server/main.go.
+_KEYRING_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]+$")
 
 # Keys a policy must have before we use it (A37).
 # Source: contract/schemas/policy.schema.json, $defs/effective "required". Sure
@@ -334,6 +356,87 @@ def _valid_batch_answer(body: Any) -> bool:
     return all(isinstance(item, dict) and "event_id" in item for item in rejected)
 
 
+# --- OS keyring (T53, A138) ---
+# Only the command name and the exception class are ever logged: stderr and argv of a
+# failed command are dropped, since stderr could echo what it was given.
+
+
+def _keyring_command() -> str | None:
+    """'security' on macOS, 'secret-tool' on Linux, if the command is installed; else None."""
+    system = platform.system()
+    if system == "Darwin" and shutil.which("security"):
+        return "security"
+    if system == "Linux" and shutil.which("secret-tool"):
+        return "secret-tool"
+    return None
+
+
+def _run_keyring(argv: list[str], stdin: str) -> str | None:
+    """Run one keyring command. Its stdout on exit code 0, else None.
+
+    Output that is not valid UTF-8 is decoded with replacement characters, so it never
+    raises; a mangled token then fails the read-back check and stays in state.json.
+    """
+    try:
+        result = subprocess.run(
+            argv,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=KEYRING_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        logger.warning("keyring: %s failed (%s)", argv[0], type(exc).__name__)
+        return None
+    if result.returncode != 0:
+        logger.warning("keyring: %s exited with %d", argv[0], result.returncode)
+        return None
+    return result.stdout if isinstance(result.stdout, str) else ""
+
+
+def keyring_get(command: str, account: str) -> str | None:
+    """The token stored for this agent_id, or None. The token comes back on stdout."""
+    if command == "security":
+        # find-generic-password -w prints only the password (man security). Sure.
+        argv = ["security", "find-generic-password", "-s", KEYRING_SERVICE, "-a", account, "-w"]
+    else:
+        # secret-tool lookup prints the secret (man secret-tool). Sure.
+        argv = ["secret-tool", "lookup", "service", KEYRING_SERVICE, "account", account]
+    out = _run_keyring(argv, "")
+    if out is None:
+        return None
+    token = out.rstrip("\r\n")
+    return token or None
+
+
+def keyring_set(command: str, account: str, token: str) -> bool:
+    """Store the token, then read it back. True only if the read-back matches, so the
+    token never leaves state.json on a write that did not really happen (`security -i`
+    may exit 0 even when the command inside it failed; unverified, hence the check)."""
+    if command == "security":
+        if not _KEYRING_SAFE_TOKEN_RE.match(token):
+            logger.warning("keyring: token has characters security -i can't take; kept in state file")
+            return False
+        # A138: `security -i` reads the command from stdin, so the token is not in argv.
+        # -U updates an existing item (man security). Sure.
+        argv = ["security", "-i"]
+        stdin = f"add-generic-password -U -s {KEYRING_SERVICE} -a {account} -w {token}\n"
+    else:
+        # secret-tool store reads the secret from stdin (man secret-tool). Sure that it
+        # reads stdin; unverified whether a trailing newline would be kept, so none is sent.
+        argv = ["secret-tool", "store", "--label", _KEYRING_LABEL,
+                "service", KEYRING_SERVICE, "account", account]
+        stdin = token
+    if _run_keyring(argv, stdin) is None:
+        return False
+    if keyring_get(command, account) != token:
+        logger.warning("keyring: %s read-back did not match; kept in state file", command)
+        return False
+    return True
+
+
 class Sync:
     """The agent's link to the server. T13's thread calls tick() about once a second."""
 
@@ -365,6 +468,9 @@ class Sync:
 
         self._agent_id: str | None = None
         self._token: str | None = None
+        # T53: the token the OS keyring is known to hold for this agent_id (written and
+        # read back), so it is not written again on every state save.
+        self._keyring_token: str | None = None
         self._hash_key: str | None = None
         self._policy: dict | None = None
         # The version of the cached policy; before the first pull, the one register named.
@@ -587,6 +693,21 @@ class Sync:
             # Treated as "no state": the agent registers again. No content logged.
             logger.warning("state file unreadable (%s); registering again", type(exc).__name__)
             return
+        # T53: "token": null means the token is in the OS keyring. Read it back before
+        # the A40 check; no keyring or no item there: the check fails and the agent
+        # registers again.
+        in_keyring = False
+        if (
+            isinstance(state, dict)
+            and state.get("token") is None
+            and isinstance(state.get("agent_id"), str)
+            and _UUID_RE.match(state["agent_id"])
+        ):
+            command = _keyring_command()
+            token = keyring_get(command, state["agent_id"]) if command else None
+            if token is not None:
+                state = {**state, "token": token}
+                in_keyring = True
         # A40: the same check as a register answer. An empty token, a hash_key that
         # isn't hex or an agent_id that isn't a UUID would otherwise count as registered.
         if not _valid_credentials(state):
@@ -597,6 +718,13 @@ class Sync:
         self._token = state["token"]
         self._hash_key = state["hash_key"]
         self._policy_version = state["policy_version"]
+        rewrite = False
+        if in_keyring:
+            self._keyring_token = self._token
+        elif _keyring_command():
+            # T53: a token still in state.json (saved before T53, or after a keyring
+            # error) moves to the keyring now; _save_state() stores it and drops it.
+            rewrite = True
         # The cached policy gets the same check as a pulled one (A40). A bad one is
         # left out; the first heartbeat then pulls a fresh one.
         policy = state.get("policy")
@@ -606,21 +734,34 @@ class Sync:
             if self._policy is not policy:
                 # B69: write the cleaned policy back, so state.json doesn't keep the
                 # bad value until the next save. Only when cleaning changed something.
-                try:
-                    self._save_state()
-                except OSError as exc:
-                    # The cleaned policy is still used from memory.
-                    logger.warning("could not rewrite the state file (%s)", type(exc).__name__)
+                rewrite = True
         elif policy is not None:
             logger.warning("cached policy in the state file is invalid; pulling a new one")
+        if rewrite:
+            try:
+                self._save_state()
+            except OSError as exc:
+                # The cleaned policy and the token are still used from memory.
+                logger.warning("could not rewrite the state file (%s)", type(exc).__name__)
 
     def _save_state(self) -> None:
         """Write the whole state to a temp file in the same folder, mode 0600, then
         rename it over the old one: a crash leaves the old file or the new one, never
-        half a file (os.replace is atomic on one filesystem; Python docs. Sure)."""
+        half a file (os.replace is atomic on one filesystem; Python docs. Sure).
+        T53: the token goes to the OS keyring first when there is one; state.json then
+        holds "token": null. Any keyring error keeps it in state.json (A33)."""
+        token_for_file = self._token
+        if self._token is not None and self._agent_id is not None:
+            if self._keyring_token == self._token:
+                token_for_file = None
+            else:
+                command = _keyring_command()
+                if command and keyring_set(command, self._agent_id, self._token):
+                    self._keyring_token = self._token
+                    token_for_file = None
         state = {
             "agent_id": self._agent_id,
-            "token": self._token,
+            "token": token_for_file,
             "hash_key": self._hash_key,
             "policy_version": self._policy_version,
             "policy": self._policy,

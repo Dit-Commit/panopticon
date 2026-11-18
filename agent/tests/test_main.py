@@ -1920,3 +1920,119 @@ def test_tray_record_called_directly(
         )
 
 
+# --- T49 fix round ---
+
+
+def test_service_gets_run_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T49 fix: `install --service` passes run flags (--server, repeated --extension-id, --local-clients, --data-dir) into plist ProgramArguments / unit ExecStart in order.
+    import plistlib
+    import shlex
+    from datetime import datetime, timedelta, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    import panopticon_agent.osconf as osconf
+
+    fake_home = _isolate_home(tmp_path, monkeypatch)
+    ca_cert = fake_home / ".mitmproxy" / "mitmproxy-ca-cert.pem"
+    ca_cert.parent.mkdir(parents=True, exist_ok=True)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Panopticon Test CA")])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    ca_cert.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+
+    def forbid_real_subprocess(*_args, **_kwargs):
+        raise AssertionError("real OS commands must not run in tests")
+
+    monkeypatch.setattr(subprocess, "run", forbid_real_subprocess)
+    orig_install = osconf.install
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("proxy/PAC must not start for install subcommand")
+
+    def find_pair(seq: list[str], flag: str, value: str) -> int:
+        for i in range(len(seq) - 1):
+            if seq[i] == flag and seq[i + 1] == value:
+                return i
+        raise AssertionError(f"{[flag, value]} not found in {seq}")
+
+    for target_system in ("Darwin", "Linux"):
+        data_dir = tmp_path / f"data-{target_system.lower()}"
+        if target_system == "Linux":
+            (fake_home / ".pki" / "nssdb").mkdir(parents=True, exist_ok=True)
+
+        def fake_runner(argv: list[str], _sys: str = target_system) -> tuple[int, str]:
+            if _sys == "Darwin":
+                if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+                    return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+                if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+                    return (0, "URL: (null)\nEnabled: No\n")
+            else:
+                if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+                    return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+            return (0, "")
+
+        monkeypatch.setattr(
+            osconf,
+            "install",
+            lambda _sys=target_system, _run=fake_runner, **kwargs: orig_install(
+                **{**kwargs, "run": _run, "system": _sys}
+            ),
+        )
+
+        rc = main(
+            [
+                "--server",
+                "http://panopticon.example:8000",
+                "--extension-id",
+                "ext-aaa",
+                "--extension-id",
+                "ext-bbb",
+                "--local-clients",
+                "--data-dir",
+                str(data_dir),
+                "install",
+                "--service",
+            ],
+            serve_pac=fail_if_called,
+            run_proxy=fail_if_called,
+        )
+        assert rc == 0
+
+        if target_system == "Darwin":
+            plist_path = fake_home / "Library" / "LaunchAgents" / "gr.panopticon.agent.plist"
+            prog_args = plistlib.loads(plist_path.read_bytes())["ProgramArguments"]
+        else:
+            unit_path = fake_home / ".config" / "systemd" / "user" / "panopticon-agent.service"
+            exec_lines = [
+                line for line in unit_path.read_text(encoding="utf-8").splitlines()
+                if line.startswith("ExecStart=")
+            ]
+            assert len(exec_lines) == 1
+            prog_args = shlex.split(exec_lines[0].removeprefix("ExecStart="))
+
+        assert prog_args[:3] == [sys.executable, "-m", "panopticon_agent"]
+        rest = prog_args[3:]
+        find_pair(rest, "--data-dir", str(data_dir.absolute()))
+        i_srv = find_pair(rest, "--server", "http://panopticon.example:8000")
+        i_ext1 = find_pair(rest, "--extension-id", "ext-aaa")
+        i_ext2 = find_pair(rest, "--extension-id", "ext-bbb")
+        assert "--local-clients" in rest
+        i_local = rest.index("--local-clients")
+        assert i_srv < i_ext1 < i_ext2 < i_local
+
+
