@@ -1122,7 +1122,7 @@ Why: tau 5's separation rests mostly on Claude's `shell->uname`; build and ops s
 | `test_t58_vary_by_seed` | each script, `--plan-only`, seeds 1 and 2 | plans differ |
 | `test_t58_new_families` | headers | 4 distinct families, none equal to an existing family |
 
-## T59: `prospective` split and the lineage selection rule (core: evaluation method; Marios approves rows)
+## T59: `prospective` split and the lineage selection rule (core: evaluation method; rows approved by Marios Wed 18 ~14:00)
 Why: (a) E150: runs recorded after the tau decision are held out; today `assign_split` would put half the new Haiku runs into tune (E132 parity). (b) `fit_lineage.py` picked tau 2 because its false-positive check used only tune negatives; the spawn-heavy ai-no-agent families (`python-makefile-ai`, `python-data-pipeline`, `node-ai-commit-hook`) are all in fit and fired 22/87 at tau 2, 0 at tau 5 (advisor diagnostic Wed 18, `scratchpad/tau*.json`). Branch `edr/T59-prospective` from main. Files: `edr/tools/evaluate.py`, `edr/tools/fit_lineage.py`, their tests. Nothing in `sentinel_edr/`.
 | Test | Given | Expected |
 |---|---|---|
