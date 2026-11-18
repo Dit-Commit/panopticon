@@ -81,7 +81,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | **merged Wed 18 Nov**; one fix round; leftovers B81 | | | |
 | T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
 | T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
-| T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; branch `agent/T66-predemo-cleanups`; running | | | |
+| T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; tests `b51fa4e`, code `9c11bb5`; review: approve with leftovers (B91); **merged Wed 18 Nov** (`cf5ba1d`) | | | |
 
 ---
 
@@ -2672,7 +2672,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T49: command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
 **Files:** `osconf/__init__.py`, `osconf/macos.py`, `osconf/linux.py`, `osconf/bundle.py` (new), `test_osconf.py`.
 
 | # | Question | Proposal |
