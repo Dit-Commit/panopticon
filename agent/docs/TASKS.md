@@ -2672,7 +2672,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T49: command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
 **Files:** `osconf/__init__.py`, `osconf/macos.py`, `osconf/linux.py`, `osconf/bundle.py` (new), `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -3066,7 +3066,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T66: pre-demo cleanups: flaky timing tests, PAC host case (B74, B85, B78)
 
-**Status:** drafted Wed 18 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
+**Status:** drafted Wed 18 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `agent/tests/test_scan.py` (one budget), `agent/panopticon_agent/pac.py`, `agent/panopticon_agent/proxy_addon.py` (`normalise_host` only), `agent/tests/test_pac.py`, `agent/tests/test_proxy_addon.py`; advisor: `.worktrees/gen-prompts.sh` / `gen-fix.sh` (agents run pytest with `PANOPTICON_TEST_SLOWDOWN=3`).
 **Relies on:** A116, T43 (`_slowdown()`), T60.
 
