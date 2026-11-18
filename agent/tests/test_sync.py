@@ -11,6 +11,10 @@ come from contract/examples/.
 import inspect
 import json
 import logging
+import platform
+import shlex
+import shutil
+import subprocess
 import sys
 import time
 import urllib.request
@@ -1435,5 +1439,195 @@ def test_policy_401_and_invalid_retry(tmp_path: Path):
     sync.tick()
     assert len([c for c in transport.calls if c.method == "GET"]) == 3
     assert sync.policy == v6_policy
+
+
+# --- T53 ---
+
+
+def _mock_macos_security(
+    monkeypatch: pytest.MonkeyPatch, *, fail: bool = False
+) -> tuple[list[list[str]], dict[tuple[str, str], str]]:
+    """Mock macOS `security` keychain commands in memory without touching the real keychain."""
+    calls: list[list[str]] = []
+    store: dict[tuple[str, str], str] = {}
+
+    def _flag_value(tokens: list[str], flag: str) -> str:
+        if flag in tokens:
+            idx = tokens.index(flag)
+            if idx + 1 < len(tokens):
+                return tokens[idx + 1]
+        return ""
+
+    def _fake_run(
+        cmd: list[str] | tuple[str, ...], *args: Any, **kwargs: Any
+    ) -> subprocess.CompletedProcess[Any]:
+        argv = [str(part) for part in cmd]
+
+        is_text = bool(
+            kwargs.get("text")
+            or kwargs.get("encoding")
+            or kwargs.get("universal_newlines")
+        )
+        raw_input = kwargs.get("input")
+        if isinstance(raw_input, bytes):
+            stdin_text = raw_input.decode("utf-8", errors="replace")
+        elif isinstance(raw_input, str):
+            stdin_text = raw_input
+        else:
+            stdin_text = ""
+
+        def _result(returncode: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[Any]:
+            stdout_val: Any = out if is_text else out.encode("utf-8")
+            stderr_val: Any = err if is_text else err.encode("utf-8")
+            if returncode != 0 and kwargs.get("check"):
+                raise subprocess.CalledProcessError(
+                    returncode, argv, output=stdout_val, stderr=stderr_val
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=returncode, stdout=stdout_val, stderr=stderr_val
+            )
+
+        if fail:
+            calls.append(argv)
+            return _result(1, "", f"security: keychain error for token {TOKEN}\n")
+
+        tokens = shlex.split(stdin_text) if "-i" in argv and stdin_text else argv
+        calls.append(tokens)
+        key = (_flag_value(tokens, "-s"), _flag_value(tokens, "-a"))
+
+        if "add-generic-password" in tokens:
+            secret = _flag_value(tokens, "-w") or stdin_text.strip()
+            store[key] = secret
+            return _result(0)
+        if "find-generic-password" in tokens:
+            if key in store:
+                return _result(0, f"{store[key]}\n")
+            return _result(44, "", "security: The specified item could not be found in the keychain.\n")
+        if "delete-generic-password" in tokens:
+            if key in store:
+                del store[key]
+                return _result(0)
+            return _result(44, "", "security: The specified item could not be found in the keychain.\n")
+        return _result(1, "", "unexpected security command\n")
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/security" if name == "security" else None)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    return calls, store
+
+
+def test_token_saved_to_keychain_on_macos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53: on macOS with mocked `security`, register saves the token to Keychain and omits it from state.json.
+    calls, store = _mock_macos_security(monkeypatch)
+    sync, _, _, _, state_path = make_sync(tmp_path)
+    sync.tick()
+
+    assert sync.agent_id == AGENT_ID
+    assert sync.hash_key == HASH_KEY
+    assert calls
+    assert TOKEN in store.values()
+    raw_state = state_path.read_text(encoding="utf-8")
+    assert TOKEN not in raw_state
+    saved = json.loads(raw_state)
+    assert saved.get("token") is None
+    assert saved["agent_id"] == AGENT_ID
+    assert saved["hash_key"] == HASH_KEY
+
+
+def test_token_read_back_from_keychain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53: after restart with token only in mocked Keychain, Sync reads back the same token without re-registering.
+    calls, _ = _mock_macos_security(monkeypatch)
+    sync, _, clock, outbox, state_path = make_sync(tmp_path)
+    sync.tick()
+
+    assert TOKEN not in state_path.read_text(encoding="utf-8")
+
+    restarted_transport = FakeTransport()
+    restarted = Sync(
+        server_url=SERVER_URL_DEFAULT,
+        state_path=state_path,
+        outbox=outbox,
+        transport=restarted_transport,
+        now=clock,
+        monotonic=clock,
+        identity=REGISTER_REQUEST,
+    )
+    restarted.tick()
+
+    assert restarted.agent_id == AGENT_ID
+    assert restarted.hash_key == HASH_KEY
+    assert [c for c in restarted_transport.calls if c.url.endswith("/api/agents/register")] == []
+    hb_calls = [c for c in restarted_transport.calls if c.url.endswith(f"/api/agents/{AGENT_ID}/heartbeat")]
+    assert len(hb_calls) == 1
+    assert hb_calls[0].token == TOKEN
+    assert any("find-generic-password" in " ".join(c) for c in calls)
+
+
+def test_no_keyring_falls_back_to_state_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53: when no keyring command is installed, Sync falls back to storing and reloading the token in state.json.
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+
+    def _missing(*args: Any, **kwargs: Any) -> Any:
+        raise FileNotFoundError("secret-tool")
+
+    monkeypatch.setattr(subprocess, "run", _missing)
+
+    sync, _, clock, outbox, state_path = make_sync(tmp_path)
+    sync.tick()
+
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["token"] == TOKEN
+    assert saved["agent_id"] == AGENT_ID
+    assert saved["hash_key"] == HASH_KEY
+
+    restarted_transport = FakeTransport()
+    restarted = Sync(
+        server_url=SERVER_URL_DEFAULT,
+        state_path=state_path,
+        outbox=outbox,
+        transport=restarted_transport,
+        now=clock,
+        monotonic=clock,
+        identity=REGISTER_REQUEST,
+    )
+    restarted.tick()
+
+    assert [c for c in restarted_transport.calls if c.url.endswith("/api/agents/register")] == []
+    hb_calls = [c for c in restarted_transport.calls if c.url.endswith(f"/api/agents/{AGENT_ID}/heartbeat")]
+    assert len(hb_calls) == 1
+    assert hb_calls[0].token == TOKEN
+
+
+def test_keyring_error_never_logs_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    # T53: when the mocked keyring command fails, no log line ever contains the token.
+    calls, _ = _mock_macos_security(monkeypatch, fail=True)
+    sync, _, clock, outbox, state_path = make_sync(tmp_path)
+
+    with caplog.at_level(logging.DEBUG):
+        sync.tick()
+        Sync(
+            server_url=SERVER_URL_DEFAULT,
+            state_path=state_path,
+            outbox=outbox,
+            transport=FakeTransport(),
+            now=clock,
+            monotonic=clock,
+            identity=REGISTER_REQUEST,
+        )
+
+    assert calls
+    assert TOKEN not in caplog.text
+    assert all(TOKEN not in record.getMessage() for record in caplog.records)
 
 
