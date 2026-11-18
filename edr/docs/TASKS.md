@@ -1262,3 +1262,27 @@ CLI change: replace `--b25y-lock` with repeatable `--variant NAME=CFGDIR` (repor
 | `test_refuses_empty_or_missing_group` | `--recordings` dir with no prospective runs (e.g. `edr/recordings` instead of `recordings-heldout`), or with no Codex runs | exits non-zero; never prints a verdict |
 | `test_prints_run_counts_per_group` | normal fixture | first lines list runs and host-hours per group before any result |
 **Advisor review of T63 (Wed 18 ~19:25):** today the scorer (a) skips Marios's private packs silently, because their metas have no `split` (checked: `split: null`), which would drop the Ubuntu sessions that E155 counts in E153; (b) on an empty directory prints "E153 verdict: primary ships with zero strict false alarms". Both are fixed by the three rows above. Run it with `--recordings edr/recordings-heldout`, and the packs extracted into a temporary dir (deleted after).
+
+## T68: freeze works in `/proc` mode (start-time bases) (glue in the response; advisor approves rows, E76; Marios "yes" Wed 18 ~19:45)
+Why: comb-through #1 (`.advisor/reviews/codex-comb/review.md`), verified by the advisor: `procsource.py:600` keys processes by `starttime_ticks * _NS_PER_TICK` (since boot), while `response.py` `_read_stat` returns `btime + ticks` (since 1970), so `_start_matches` never matches in `/proc` mode and every freeze is skipped ("start time mismatch"); Tracee keys match. Branch `edr/T68-freeze-proc` from main. Files: `edr/sentinel_edr/response.py`, `edr/tests/test_response.py`. Change: `_read_stat` also returns the since-boot value; `_start_matches` accepts the key if it matches **either** base within the tolerance (since-boot values are < 10^17 ns for any uptime under ~3 years, epoch values > 10^18, so they cannot be confused; comment says so). No change to `procsource.py` or `events.py`.
+| Test | Given | Expected |
+|---|---|---|
+| `test_freeze_accepts_boot_relative_key` | fake `/proc` root (stat starttime ticks + btime); key with start = ticks x ns-per-tick | process is stopped (`SIGSTOP` sent to that pid) |
+| `test_freeze_accepts_epoch_key` | same, key with start = btime + ticks (Tracee) | stopped (unchanged behaviour) |
+| `test_freeze_refuses_reused_pid_in_both_bases` | stat starttime differs from the key by more than the tolerance in both bases | not stopped; the mismatch is logged |
+
+## T69: taint keeps a deduped read for a later destination (core: taint; **rows need Marios's approval**)
+Why: comb-through #6: in `taint.py` `_observe_open`, when the read's flow to the live destination A is deduped, the function returns before remembering the read (`# unchanged: a deduped read is not remembered (T18)`), so if the earlier read of that label has aged out of the 120 s look-back, a connection to destination B a second later produces no flow. E141 already says a read is remembered after a live flow so a different destination still counts; the deduped branch contradicts it. Branch `edr/T69-taint-dedup` from main. Files: `edr/sentinel_edr/detectors/taint.py`, `edr/tests/test_taint.py`. Change: the deduped branch still appends the pending read (no flow emitted for A).
+| Test | Given | Expected |
+|---|---|---|
+| `test_deduped_read_still_counts_for_new_destination` | enrolled tree: read label L, connect A (flow), 130 s later read L again while connected to A (deduped), 1 s later connect B | exactly one new `taint_flow` to B |
+| `test_deduped_read_emits_nothing_for_same_destination` | as above without the connect to B | no second flow to A (dedupe unchanged) |
+| `test_pending_reads_stay_bounded` | 10,000 deduped reads of the same label in an hour | pending reads stay within the existing look-back/prune bounds |
+
+## T70: one-shot labelled replay in the default stack (E88; tooling; advisor approves rows, E76; Marios "yes" Wed 18 ~19:45)
+Why: E88 promised a one-shot labelled replay in the default stack that shows the detections `/proc` polling cannot (taint, agent loop); it was never wired (comb-through question). Branch `edr/T70-replay-service` from main. Files: `edr/compose.yaml`, `edr/README.md`, `edr/tests/test_compose.py`. Service `edr-replay`: same `sentinel-edr` image, **no extra privileges**, `restart: "no"`, `depends_on` the server, runs `python -m sentinel_edr run --source replay --replay /app/<packaged sample> --server-url http://server:8080` with its own state volume and `hostname: edr-replay-demo` so it registers as its own, clearly named sensor; log-only (no freeze). Uses the packaged `eval/edr/samples/claude-taint-sample.ndjson` (yields one `taint_flow` with the default config; checked by the advisor).
+| Test | Given | Expected |
+|---|---|---|
+| `test_replay_service_unprivileged` | `edr/compose.yaml` | `edr-replay` has no `privileged`, `pid`, `cap_add`, and is not in a profile (runs by default) |
+| `test_replay_service_one_shot_and_named` | same | `restart: "no"`, `hostname` contains `replay`, its own state volume, `--source replay` and `--replay` pointing at a file that exists in the image's copy list |
+| `test_replay_sample_yields_taint` | replay the packaged sample through `Pipeline` with the default config | at least one `taint_flow`, every payload validates against the contract |
