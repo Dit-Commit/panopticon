@@ -1,4 +1,5 @@
-"""macOS commands for T10: the auto-proxy (PAC) URL of each network service, and the CA.
+"""macOS commands for T10 and T49: the auto-proxy (PAC) URL of each network service,
+the CA, and the proxy / CA variables for command-line tools.
 
 What `install` does on a Mac:
 1. `networksetup -listallnetworkservices`: every enabled network service (Wi-Fi,
@@ -7,6 +8,13 @@ What `install` does on a Mac:
    and that goes into osconf.json, then `-setautoproxyurl` sets ours (and turns it on).
 3. `security add-trusted-cert` trusts the CA in the user's login keychain; its
    SHA-1 goes into osconf.json, so uninstall can delete exactly that certificate.
+4. T49: `launchctl setenv NAME value` for each variable (apps started by launchd
+   from then on see it), plus a marked block in `~/.zprofile` (new terminals:
+   zsh is the default shell since macOS 10.15). The names go into osconf.json.
+   `launchctl setenv` lasts until logout / reboot only (man launchctl: it sets the
+   variable in launchd's own environment); after a reboot the block in
+   ~/.zprofile still covers terminals, but apps started from the Dock no longer
+   see the variables. Fairly sure (man page); not run.
 
 How each flag was checked (Sun 15 Nov, on macOS 27, without running the tools;
 AGENTS.md forbids running them):
@@ -37,11 +45,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from panopticon_agent.osconf import CommandFailed, Runner
+from panopticon_agent.osconf import CommandFailed, Runner, remove_profile_block, write_profile_block
 
 # The user's login keychain, where the CA is trusted (architecture doc, OS setup).
 # The "-db" file name is the one macOS has used since 10.12. Sure.
 LOGIN_KEYCHAIN = Path("Library/Keychains/login.keychain-db")
+
+# zsh's login-shell profile, read by every new Terminal window (man zsh, STARTUP
+# FILES: .zprofile for login shells; Terminal.app opens login shells). Sure.
+ZPROFILE = ".zprofile"
 
 
 def list_services(run: Runner) -> list[str]:
@@ -181,4 +193,45 @@ def untrust_ca(run: Runner, state: dict[str, Any], home: Path) -> list[str]:
             hashes.remove(sha1)
     if not hashes:
         state.pop("ca_sha1", None)
+    return problems
+
+
+# --- command-line tools (T49) ---
+
+
+def set_env(run: Runner, state: dict[str, Any], env: dict[str, str], home: Path,
+            save: Callable[[], None]) -> list[str]:
+    """Save the names in state, save(), then `launchctl setenv` each and write the block."""
+    # Only the names are needed to undo; the values go in too so osconf.json shows
+    # what was set. Our own values, never the user's.
+    state["env"] = dict(env)
+    save()
+    problems: list[str] = []
+    for name, value in env.items():
+        code, _ = run(["launchctl", "setenv", name, value])
+        if code != 0:
+            problems.append(f"launchctl setenv failed for {name}")
+    try:
+        write_profile_block(home / ZPROFILE, env)
+    except OSError:
+        problems.append("could not write the block in ~/.zprofile")
+    return problems
+
+
+def unset_env(run: Runner, state: dict[str, Any], home: Path) -> list[str]:
+    """`launchctl unsetenv` each saved name and take our block out of ~/.zprofile."""
+    saved: dict[str, str] = state.get("env", {})
+    if not saved:
+        return []
+    problems: list[str] = []
+    for name in list(saved):
+        code, _ = run(["launchctl", "unsetenv", name])
+        if code != 0:
+            problems.append(f"launchctl unsetenv failed for {name}")
+    try:
+        remove_profile_block(home / ZPROFILE)
+    except OSError:
+        problems.append("could not remove the block from ~/.zprofile")
+    if not problems:
+        del state["env"]
     return problems

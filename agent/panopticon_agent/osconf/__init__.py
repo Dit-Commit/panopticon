@@ -13,15 +13,22 @@ Why it is built this way:
 - One failed step never stops the others; each one becomes a short problem line.
   Command output never goes into a problem or a log line: it can hold paths and names.
 - The per-OS commands live in `macos.py` and `linux.py`; this file only checks the
-  OS, makes sure the CA file exists (A60) and loads / saves the state file.
+  OS, makes sure the CA file exists (A60), loads / saves the state file and edits
+  the marked block in a shell profile (shared by both OSes).
 
-Not here (A56, A59): Windows, KDE and other Linux desktops, the Linux system-wide
-CA store, proxy environment variables and the CA bundle for command-line tools,
-Firefox's own certificate store.
+T49 (B1): command-line tools ignore the PAC file, so install also sets
+`HTTPS_PROXY` / `HTTP_PROXY` to the proxy, `NO_PROXY` to the local addresses and
+four CA variables to a combined CA bundle (`bundle.py`). Only AI hosts are decrypted (A116); the rest passes through.
+T52: `install --service` also runs the agent as a per-user service (`service.py`),
+because those tools cannot connect while the agent is down.
+
+Not here (A56): Windows, KDE and other Linux desktops, the Linux system-wide CA
+store, Firefox's own certificate store.
 """
 import json
 import logging
 import platform
+import shlex
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -45,6 +52,25 @@ TIMED_OUT = 124
 COMMAND_TIMEOUT = 60
 
 UNSUPPORTED = "only macOS and Linux (GNOME) are supported for now"
+
+# T49: the proxy that command-line tools are pointed at (A2: mitmproxy on
+# 127.0.0.1:8899; plain http://, the tools then send CONNECT for HTTPS).
+PROXY_URL = "http://127.0.0.1:8899"
+PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY")
+# T49 card: the variables that point a tool at a CA file. NODE_EXTRA_CA_CERTS adds
+# to Node's list; REQUESTS_CA_BUNDLE (requests), SSL_CERT_FILE (OpenSSL-based tools,
+# Python's ssl), CURL_CA_BUNDLE (curl) replace the list, hence roots + our CA.
+# Which tool reads which: their docs, from memory. Fairly sure; not run.
+CA_VARS = ("NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "CURL_CA_BUNDLE")
+# T49 fix round: local addresses skip the proxy (the local scan API on :8897, local
+# dev servers). Comma list of host names / IPs, as curl, requests and Node read it.
+NO_PROXY_VAR = "NO_PROXY"
+NO_PROXY_VALUE = "localhost,127.0.0.1,::1"
+
+# The lines around our block in ~/.zprofile / ~/.profile. Ours. They name no
+# variable, so a profile holds each variable name exactly once.
+BLOCK_START = "# >>> panopticon agent (added by install; removed by uninstall) >>>"
+BLOCK_END = "# <<< panopticon agent <<<"
 
 
 class CommandFailed(Exception):
@@ -143,15 +169,79 @@ def ensure_ca(ca_cert: Path) -> str | None:
     return None
 
 
+# --- the environment variables for command-line tools (T49) ---
+
+
+def cli_env(bundle: Path) -> dict[str, str]:
+    """The seven variables: the two proxy ones, NO_PROXY, and the four CA ones -> the bundle."""
+    env = {var: PROXY_URL for var in PROXY_VARS}
+    env[NO_PROXY_VAR] = NO_PROXY_VALUE
+    # absolute(): a relative --data-dir would mean a different file in each folder.
+    env.update({var: str(bundle.absolute()) for var in CA_VARS})
+    return env
+
+
+def _without_block(lines: list[str]) -> list[str]:
+    """The lines with our block (start marker to end marker, both included) taken out."""
+    out: list[str] = []
+    inside = False
+    for line in lines:
+        if line.strip() == BLOCK_START:
+            inside = True
+        elif inside and line.strip() == BLOCK_END:
+            inside = False
+        elif not inside:
+            out.append(line)
+    return out
+
+
+def write_profile_block(profile: Path, env: dict[str, str]) -> None:
+    """Put `export NAME=value` lines between our markers at the end of a shell profile.
+
+    An old block is taken out first, so a second install leaves one block. Every
+    other line stays as it was. Values are quoted with shlex.quote (POSIX sh
+    quoting, which zsh and sh both read), e.g. a data folder with a space.
+    Raises OSError; the caller turns it into a problem line.
+    """
+    try:
+        lines = profile.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    lines = _without_block(lines)
+    block = [BLOCK_START] + [f"export {k}={shlex.quote(v)}" for k, v in env.items()] + [BLOCK_END]
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text("\n".join(lines + block) + "\n", encoding="utf-8")
+
+
+def remove_profile_block(profile: Path) -> None:
+    """Take our block out of a shell profile; every other line stays. Raises OSError."""
+    try:
+        text = profile.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    lines = text.splitlines()
+    kept = _without_block(lines)
+    if kept == lines:
+        return  # no block: leave the file untouched
+    profile.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+
+
 # --- install / uninstall ---
 
 
 def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
-            run: Runner = run_command, system: str = platform.system()) -> list[str]:
-    """Set the system proxy to `pac_url` and trust the CA. Returns problems; [] = all done.
+            run: Runner = run_command, system: str = platform.system(),
+            service: bool = False, service_flags: list[str] | None = None) -> list[str]:
+    """Set the system proxy to `pac_url`, trust the CA, point command-line tools at
+    the proxy (T49) and, with `service`, run the agent as a service (T52) with
+    `service_flags` (run flags such as --server) after its --data-dir.
+    Returns problems; [] = all done.
 
     Order: save the current settings to osconf.json, then change them, then make
-    sure the CA exists and trust it, then save again (with what was trusted).
+    sure the CA exists and trust it, then build the CA bundle and set the
+    variables, then the service, then save again. The variables and the service need
+    the CA (the bundle holds it; the proxy serves it), so both are skipped when the
+    CA is missing. The service comes last, so it starts with the CA already in place.
     """
     if system == "Darwin":
         from panopticon_agent.osconf import macos as osmod
@@ -168,16 +258,38 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     # are on disk before anything changes, then sets ours.
     problems = osmod.set_proxy(run, state, pac_url, lambda: _save_state(data_dir, state))
 
+    def save() -> None:
+        _save_state(data_dir, state)
+
     ca_problem = ensure_ca(ca_cert)
     if ca_problem:
         problems.append(ca_problem)
     else:
         problems += osmod.trust_ca(run, state, ca_cert, home)
-    _save_state(data_dir, state)  # again: now with what trust_ca added
+        problems += _set_cli_env(osmod, run, state, data_dir, ca_cert, home, save)
+        if service:
+            from panopticon_agent.osconf.service import install_service
+
+            problems += install_service(run, state, system, home, data_dir, save,
+                                        service_flags or [])
+    save()  # again: now with what trust_ca and the later steps added
 
     for problem in problems:
         logger.warning("install: %s", problem)
     return problems
+
+
+def _set_cli_env(osmod: Any, run: Runner, state: dict[str, Any], data_dir: Path,
+                 ca_cert: Path, home: Path, save: Callable[[], None]) -> list[str]:
+    """T49: build the CA bundle, then let the OS module set the seven variables."""
+    from panopticon_agent.osconf.bundle import build_bundle
+
+    try:
+        bundle = build_bundle(data_dir=data_dir, ca_cert=ca_cert)
+    except OSError as exc:
+        logger.warning("CA bundle not written (%s)", type(exc).__name__)
+        return ["could not write the CA bundle; proxy variables not set"]
+    return osmod.set_env(run, state, cli_env(bundle), home, save)
 
 
 def uninstall(*, data_dir: Path, home: Path,
@@ -198,7 +310,13 @@ def uninstall(*, data_dir: Path, home: Path,
     if state is None:
         return [f"nothing to undo: no {OSCONF_STATE} in the data folder"]
 
-    problems = osmod.restore_proxy(run, state) + osmod.untrust_ca(run, state, home)
+    from panopticon_agent.osconf.service import uninstall_service
+
+    # The service first: stopped, it can't be restarted by launchd / systemd while
+    # the rest is undone. Then the variables, the proxy and the CA.
+    problems = uninstall_service(run, state, system)
+    problems += osmod.unset_env(run, state, home)
+    problems += osmod.restore_proxy(run, state) + osmod.untrust_ca(run, state, home)
 
     if problems:
         _save_state(data_dir, state)

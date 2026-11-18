@@ -1,4 +1,5 @@
-"""Linux (GNOME) commands for T10: GNOME's proxy settings, and the CA in Chrome's NSS store.
+"""Linux (GNOME) commands for T10 and T49: GNOME's proxy settings, the CA in Chrome's
+NSS store, and the proxy / CA variables for command-line tools.
 
 Everything in this file is UNVERIFIED until it runs on a GNOME machine (A56):
 Evgenii's Mac has neither `gsettings` nor `certutil`, and AGENTS.md forbids
@@ -14,6 +15,10 @@ What `install` does on Linux:
    trusted for TLS servers). If the database file `cert9.db` isn't a file it is
    created empty first (T39, T63): a folder alone isn't a database, e.g. after an
    earlier `certutil -N` failed.
+3. T49: the variables go into `~/.config/environment.d/panopticon.conf` (read by
+   the systemd user manager at login, so the GNOME session and user services see
+   them; environment.d(5)) and into a marked block in `~/.profile` (login shells).
+   The names go into osconf.json. Unverified until run on Linux (A56).
 
 Only GNOME (A56): KDE and other desktops keep their proxy settings elsewhere.
 Not here: the system-wide CA store (needs root) and Firefox's own store.
@@ -22,13 +27,21 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from panopticon_agent.osconf import NOT_FOUND, CommandFailed, Runner
+from panopticon_agent.osconf import (NOT_FOUND, CommandFailed, Runner, remove_profile_block,
+                                     write_profile_block)
 
 # The certificate's name in the NSS store, used to delete it again. T10 card.
 NSS_NICKNAME = "Panopticon"
 
 # GNOME's proxy schema (architecture doc, Linux row). Unverified until run on GNOME.
 SCHEMA = "org.gnome.system.proxy"
+
+# T49: our own file in the user's environment.d folder (environment.d(5): files
+# `~/.config/environment.d/*.conf`, lines `NAME=VALUE`). Unverified until run.
+ENV_CONF = Path(".config") / "environment.d" / "panopticon.conf"
+# The POSIX login-shell profile (bash reads it when there is no ~/.bash_profile,
+# dash/sh always). Fairly sure (bash(1), INVOCATION); not run.
+PROFILE = ".profile"
 
 GNOME_MISSING = "GNOME settings not found (only GNOME is supported)"
 CERTUTIL_MISSING = "certutil not found (install libnss3-tools)"
@@ -161,3 +174,50 @@ def untrust_ca(run: Runner, state: dict[str, Any], home: Path) -> list[str]:
         return [_certutil_problem(code, "-D")]
     del state["nss_added"]
     return []
+
+
+# --- command-line tools (T49) ---
+
+
+def set_env(run: Runner, state: dict[str, Any], env: dict[str, str], home: Path,
+            save: Callable[[], None]) -> list[str]:
+    """Save the names in state, save(), then write panopticon.conf and the ~/.profile block.
+
+    `run` is unused: on Linux this is files only. Kept so both OS modules match.
+    """
+    state["env"] = dict(env)
+    save()
+    problems: list[str] = []
+    conf = home / ENV_CONF
+    try:
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        # Our own file, rewritten whole, so a second install leaves one line each.
+        # Values unquoted: ours have no spaces on Linux (data folder under
+        # ~/.local/share); environment.d(5) quoting is unverified.
+        conf.write_text("# Added by panopticon install; removed by uninstall.\n"
+                        + "".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8")
+    except OSError:
+        problems.append("could not write ~/.config/environment.d/panopticon.conf")
+    try:
+        write_profile_block(home / PROFILE, env)
+    except OSError:
+        problems.append("could not write the block in ~/.profile")
+    return problems
+
+
+def unset_env(run: Runner, state: dict[str, Any], home: Path) -> list[str]:
+    """Delete panopticon.conf and take our block out of ~/.profile."""
+    if not state.get("env"):
+        return []
+    problems: list[str] = []
+    try:
+        (home / ENV_CONF).unlink(missing_ok=True)
+    except OSError:
+        problems.append("could not delete ~/.config/environment.d/panopticon.conf")
+    try:
+        remove_profile_block(home / PROFILE)
+    except OSError:
+        problems.append("could not remove the block from ~/.profile")
+    if not problems:
+        del state["env"]
+    return problems
