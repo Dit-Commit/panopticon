@@ -1,8 +1,14 @@
 # Handoff: EDR advisor session
 
-For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E163**), and only the `TASKS.md` cards you need (T59-T70 at the end). Older handoffs are in `HANDOFF-history.md`.
+For the next advisor session. Read this file, then `../AGENTS.md`, `DECISIONS.md` (up to **E166**), and only the `TASKS.md` cards you need (T59-T70 at the end). Older handoffs are in `HANDOFF-history.md`.
 
-## Session 19 summary (Wed 18, 16:40-19:50) - START HERE
+## Session 20 summary (Wed 18, 19:45-22:30) - START HERE
+**Running:** scoring **run 1** (E153: primary vs fallback, frozen E166 configs) since 22:21, detached: `.advisor/reviews/score-run1/run.sh`; output `report.txt` (aggregates only), `stderr.txt`, `manifest.txt` (held-out set: 174 public runs, metas-list sha256 21901bba..., + 3 private Ubuntu packs extracted in `edr/recordings-private/_score-run1/`; `exit` line when done). First attempt 22:20 failed at import (needs `python -m tools.score_of_record` from `edr/`), nothing scored. **Read the per-group count lines first, with Marios, then the E153 verdict.** Delete `_score-run1/` after run 2 (2.6 GB; disk 96% full). `_score2/` = symlinks to h1/h2 (seen data): never pass it as `--private`.
+**Run 2 (Thu morning):** same command + `--frozen-hashes eval/edr/freeze-wed18/manifest-if-<winner>-wins.json` + `--variant m2-b25y=.../frozen/<winner>/m2-b25y` (and m1-b25y-blind, m2-joint, m1-joint-blind) -> E157/E161 verdict lines.
+**Done:** T69 landed (E164: a deduped read is remembered; T18b test flipped). Landing `land/wed18b` (T63, T64, T66-T70) suite 853 passed / 18 skipped / 2 failed -> fixed (flaky agy timing; identical `demo/config/behaviour.toml` removed). E165 (labels approved, E153 as written, T65 counts). **E166 freeze** committed (`eval/edr/freeze-wed18/`, manifests c0aa5289 / 6e875ef3). E158 -> backlog B29. Merged origin (98 teammate commits; contract policy-version "differs" rule already met by `runner.py:177`). **T71** (acceptance found a containerd race: 3 services built `sentinel-edr`; now only `edr` builds, others `pull_policy: never`). Acceptance run 5 on 540369c **green** (default 61 s + edr-replay taint_flow, ebpf picked tracee, BLOCKED/STOPPED/THAWED). **Pushed origin/main = 2b9f653.** Held-out: T65 50/50 ok, relabelled, integrity 174/174. Marios's idle pack (5.62 h, all 6 event types, 0 bad lines) in `edr/recordings-private/`. Backlog "General TODO" (replace Tracee/Tetragon, new events, Rust later).
+**Thursday (after run 2):** write the winner into `edr/config` (+ demo overlay per E157/E161) -> fresh-clone acceptance on final main (`.advisor/tools/accept-main4-run.sh`, `BR=main TAG=main-6`; kill by PID, never `pkill -f` with the script name in your own command) -> perf-main -> README results (draft `.advisor/reviews/codex-readme/draft.md`; disclose E159) -> JUDGE-QA entries (list in session 19) -> short comb -> push -> freeze. Open for Marios: slide line for lineage.
+
+## Session 19 summary (older) (Wed 18, 16:40-19:50) - START HERE
 **Running independently (survive this session; check, don't restart):**
 | What | Where | Check | When done |
 |---|---|---|---|
