@@ -2895,6 +2895,14 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_invalid_fingerprints_keep_old_set` | invalid JSON / bad hash | old set kept |
 | `test_dlp_match_label_per_document` | passages from two documents | one entry per label |
 
+**Fix round 2 (approved by Evgenii, Wed 18 Nov).** Merge main (T54, T55, T57) into the branch, keeping both codenames and fingerprints everywhere they meet (`dlp/__init__.py`, `events.py`, `localscan.py`, `proxy_addon.py`, `redact.py`); `__main__.py` passes the synced fingerprints and hash key to `serve_localscan`. Up to 3 unmasked words at each end of a redacted passage (1 in 4 shingles kept) and the other re-review leftovers go to B94.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_main_passes_fingerprints_to_localscan` | `main()` with fakes | `serve_localscan` gets callables returning the sync's fingerprints and hash key |
+| `test_codename_and_confidential_together` | one body with a codename and a copied passage, mode redact | both found; `[CODENAME]` and `[CONFIDENTIAL]` in the body; snippet shows no passage text |
+| (all T55 and T56 tests) | | still pass |
+
 ---
 
 ### T57: addresses (NEXT_STEPS roadmap; contract first)
