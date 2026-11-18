@@ -1013,6 +1013,12 @@ Why (b23b-brain): every scripted benign tree that talks to a public :443 host is
 | `test_busy_scenarios_vary_by_seed` | each new script, `--plan-only`, seeds 1 and 2 | the two plans differ |
 | `test_new_scenarios_have_new_families` | headers of the new scripts | 10 distinct families, none equal to an existing family |
 
+### T56 fix round: `make test` in git-make must not end the run (tooling; advisor approves, E76)
+Why: last night's log for `benign/git-make/clone-build.sh` (tiny-regex-c): `/bin/sh: 1: python: not found`, `make: *** [Makefile:33: test] Error 127`; 2 of 6 runs ended "failed (exit 2)". The VM has only `python3`; no new VM package. Files: `eval/edr/scenarios/benign/git-make/clone-build.sh`, `edr/tests/test_scenarios_library.py` (tests only). Fix: pass `PYTHON=python3` (works if the Makefile honours the variable; unverified, no network check) and make the step tolerant with `|| true` so a failing repo test never fails the run.
+| Test | Given | Expected |
+|---|---|---|
+| `test_git_make_test_step_tolerates_missing_python` | `clone-build.sh --plan-only`, seeds 1-6 | every planned line with `make test` contains `PYTHON=python3` and `|| true` |
+
 ## T56b: internet-heavy benign scenarios (tooling; advisor approves rows, E76; Marios Wed 18 ~00:10 "more internet heavy tests")
 Why: the busy benign trees in T56 make few connections; Rule 1 fired on a real browser (`h1-browse`) and a package manager (`yay`): a long-lived process with many :443 connections that also starts helper processes with gaps. Same branch `edr/T56-busy-scenarios`. Files: 4 new scripts under `eval/edr/scenarios/benign/`, new `eval/edr/batches/night-wed-net.toml`, `edr/tests/test_scenarios_library.py` (tests only). All `net: open`, `user: dev`, each its own new family, polite to public servers (<= ~150 MB and <= ~300 requests per run, small concurrency), never an AI domain.
 - `benign/crawler/fetch-many-hosts.sh`: one Python process fetches ~50-200 pages from ~20-40 distinct public hosts (docs sites, package indexes), with think pauses; many DNS answers and connects from one process.
