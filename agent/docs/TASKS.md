@@ -2846,7 +2846,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T56: document fingerprints (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still **and server storage** (Dimitris).
+**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still needs **server storage** (Dimitris).
 **Files:** `fingerprint.py` (new, CLI and matcher), `dlp/__init__.py`, tests.
 
 | # | Question | Proposal |
