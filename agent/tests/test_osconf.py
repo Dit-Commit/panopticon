@@ -10,6 +10,7 @@ that changes the machine, and no test reads ~/.mitmproxy/.
 
 import json
 import logging
+import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -749,3 +750,125 @@ def test_cert9_folder_not_file(tmp_path: Path) -> None:
     assert init_cmd in runner.calls
     assert add_cmd in runner.calls
     assert runner.calls.index(init_cmd) < runner.calls.index(add_cmd)
+
+
+# --- T51 ---
+
+
+def _macos_install_handler(argv: list[str]) -> tuple[int, str]:
+    if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+        return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+    if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+        return (0, "URL: (null)\nEnabled: No\n")
+    return (0, "")
+
+
+def _make_firefox_profile(home: Path, name: str) -> Path:
+    profile = home / "Library" / "Application Support" / "Firefox" / "Profiles" / name
+    profile.mkdir(parents=True)
+    (profile / "prefs.js").write_text("// Mozilla User Preferences\n", encoding="utf-8")
+    return profile
+
+
+def _has_enterprise_roots_pref(text: str) -> bool:
+    return any(
+        re.match(
+            r'^\s*user_pref\(\s*["\']security\.enterprise_roots\.enabled["\']\s*,\s*true\s*\)\s*;',
+            line,
+        )
+        for line in text.splitlines()
+    )
+
+
+def test_firefox_profiles_get_enterprise_roots(tmp_path: Path) -> None:
+    # T51: install writes security.enterprise_roots.enabled = true to user.js in every fake Firefox profile.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    p1 = _make_firefox_profile(home, "aaa.default-release")
+    p2 = _make_firefox_profile(home, "bbb.work")
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+
+    assert problems == []
+    for profile in (p1, p2):
+        user_js = profile / "user.js"
+        assert user_js.is_file()
+        assert _has_enterprise_roots_pref(user_js.read_text(encoding="utf-8"))
+
+
+def test_firefox_uninstall_removes_line(tmp_path: Path) -> None:
+    # T51: uninstall removes only our enterprise-roots line from user.js and keeps existing user lines.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    profile = _make_firefox_profile(home, "aaa.default-release")
+    user_js = profile / "user.js"
+    user_lines = (
+        "// user settings\n"
+        'user_pref("browser.startup.homepage", "https://example.com");\n'
+        'user_pref("toolkit.telemetry.enabled", false);\n'
+    )
+    user_js.write_text(user_lines, encoding="utf-8")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_macos_install_handler),
+            system="Darwin",
+        )
+        == []
+    )
+    assert _has_enterprise_roots_pref(user_js.read_text(encoding="utf-8"))
+
+    problems = uninstall(
+        data_dir=data_dir,
+        home=home,
+        run=_FakeRunner(),
+        system="Darwin",
+    )
+
+    assert problems == []
+    after = user_js.read_text(encoding="utf-8")
+    assert "security.enterprise_roots.enabled" not in after
+    assert "// user settings" in after
+    assert 'user_pref("browser.startup.homepage", "https://example.com");' in after
+    assert 'user_pref("toolkit.telemetry.enabled", false);' in after
+
+
+def test_firefox_absent_is_fine(tmp_path: Path) -> None:
+    # T51: when there are no Firefox profiles, install and uninstall do nothing and report no problem.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    install_problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+    assert install_problems == []
+    assert not (home / "Library" / "Application Support" / "Firefox").exists()
+    assert not (home / ".mozilla").exists()
+
+    uninstall_problems = uninstall(
+        data_dir=data_dir,
+        home=home,
+        run=_FakeRunner(),
+        system="Darwin",
+    )
+    assert uninstall_problems == []
+    assert not (home / "Library" / "Application Support" / "Firefox").exists()
+    assert not (home / ".mozilla").exists()
