@@ -1258,3 +1258,7 @@ CLI change: replace `--b25y-lock` with repeatable `--variant NAME=CFGDIR` (repor
 | `test_e161_joint_needs_b25y` | m2-joint passes its gate, m2-b25y fails | E161 line says WorkspaceJoint off (B25y failed) |
 | `test_t65_group` | prospective benign run with seed 35012 | counted in a "T65 VS Code" negative group |
 | `test_variants_never_change_e153_verdict` | variants with many alarms | E153 verdict line identical to the run without variants |
+| `test_private_runs_scored_without_split_label` | `--private` dir with a benign desktop meta whose `split` is missing (as Marios's packs are) | scored in "Ubuntu private" (everything in `--private` is held out by definition); a private meta labelled fit/tune/report makes it refuse |
+| `test_refuses_empty_or_missing_group` | `--recordings` dir with no prospective runs (e.g. `edr/recordings` instead of `recordings-heldout`), or with no Codex runs | exits non-zero; never prints a verdict |
+| `test_prints_run_counts_per_group` | normal fixture | first lines list runs and host-hours per group before any result |
+**Advisor review of T63 (Wed 18 ~19:25):** today the scorer (a) skips Marios's private packs silently, because their metas have no `split` (checked: `split: null`), which would drop the Ubuntu sessions that E155 counts in E153; (b) on an empty directory prints "E153 verdict: primary ships with zero strict false alarms". Both are fixed by the three rows above. Run it with `--recordings edr/recordings-heldout`, and the packs extracted into a temporary dir (deleted after).
