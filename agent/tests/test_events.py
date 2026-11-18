@@ -474,6 +474,85 @@ def test_unknown_key_snippet_shows_last_four_only():
     assert redacted_snippet(known_text, [known_match]) == "key sk-****-*******************fXYZ ok"
 
 
+# --- T56 fix round ---
+
+
+def test_confidential_snippet_has_no_document_text():
+    # T56 fix round (A146): a confidential_doc match whose first kept shingle starts 3 words in
+    # shows only the document label in redacted_snippet and leaks no word of the passage or prompt.
+    import re
+
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    base_doc = (
+        "During the upcoming fiscal cycle, our European engineering division will consolidate "
+        "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+        "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+        "vendor licenses expire in October. Teams should prioritize database migration milestones, "
+        "automate nightly failover verification, and complete security hardening reviews before "
+        "customer onboarding expands into Nordic markets next spring. Any external partnership "
+        "proposals or procurement schedules must remain strictly internal until executive leadership "
+        "publishes the finalized capital allocation roadmap after the November board session."
+    )
+    label = "Q4 Strategy"
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": label, "hashes": fingerprint_text(base_doc, HASH_KEY)}],
+    }
+    # Drop the first word ("During") so the next 3 words ("the upcoming fiscal ") precede the first kept shingle.
+    passage = base_doc.split(" ", 1)[1]
+    prompt = f"Please summarize this:\n{passage}\nEnd of quote."
+
+    matches = scan(prompt, fingerprints=fp_set, hash_key=HASH_KEY)
+    doc_matches = [m for m in matches if m.category == "confidential_doc"]
+    assert len(doc_matches) == 1
+    assert doc_matches[0].label == label
+    assert prompt[prompt.index(passage) : doc_matches[0].start] == "the upcoming fiscal "
+
+    ev = dlp_match(text=prompt, matches=doc_matches)
+    VALIDATOR.validate(ev)
+    snippet = ev["redacted_snippet"]
+    assert label in snippet
+    assert "*" not in snippet
+    snippet_words = set(re.findall(r"[a-z0-9]+", snippet.lower()))
+    prompt_words = set(re.findall(r"[a-z0-9]+", prompt.lower()))
+    assert snippet_words.isdisjoint(prompt_words)
+    assert snippet_words <= {"confidential", "q4", "strategy"}
+
+
+def test_dlp_match_label_per_document():
+    # T56 fix round: passages from two fingerprinted documents produce one dlp_matches entry per label.
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc1 = (
+        "During the upcoming fiscal cycle, our European engineering division will consolidate "
+        "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+        "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+        "vendor licenses expire in October."
+    )
+    doc2 = (
+        "On Saturday morning we walked through the neighborhood market to buy fresh tomatoes, "
+        "basil leaves, olive oil, and crusty sourdough bread for dinner. Later in the afternoon "
+        "we planted rosemary in ceramic pots on the balcony, watered the lemon tree, and read "
+        "several chapters of a mystery novel while waiting for the evening breeze."
+    )
+    fp_set = {
+        "version": 1,
+        "documents": [
+            {"label": "Q4 Strategy", "hashes": fingerprint_text(doc1, HASH_KEY)},
+            {"label": "M&A Plan", "hashes": fingerprint_text(doc2, HASH_KEY)},
+        ],
+    }
+    prompt = f"{doc1}\n\n{doc2}"
+    matches = [m for m in scan(prompt, fingerprints=fp_set, hash_key=HASH_KEY) if m.category == "confidential_doc"]
+    ev = dlp_match(text=prompt, matches=matches)
+    VALIDATOR.validate(ev)
+    assert ev["dlp_matches"] == [
+        {"category": "confidential_doc", "count": 1, "label": "Q4 Strategy"},
+        {"category": "confidential_doc", "count": 1, "label": "M&A Plan"},
+    ]
+
+
 # --- T55 ---
 
 

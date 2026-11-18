@@ -737,6 +737,51 @@ def test_repeated_or_empty_origin_refused():
         assert "access-control-allow-origin" not in _lower_headers(resp_headers)
 
 
+# --- T56 fix round ---
+
+
+def test_localscan_reports_confidential_doc():
+    # T56 fix round (A146): POST /scan with a copied paragraph reports confidential_doc with the document's label.
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    register = json.loads(
+        (Path(__file__).resolve().parents[2] / "contract/examples/register-response.json").read_text(encoding="utf-8")
+    )
+    hash_key = register["hash_key"]
+    doc_label = "Q4 Strategy"
+    passage = (
+        "During the upcoming fiscal cycle, our European engineering division will consolidate "
+        "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+        "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+        "vendor licenses expire in October. Teams should prioritize database migration milestones, "
+        "automate nightly failover verification, and complete security hardening reviews before "
+        "customer onboarding expands into Nordic markets next spring."
+    )
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": doc_label, "hashes": fingerprint_text(passage, hash_key)}],
+    }
+    policy = {**POLICY, "dlp_categories": [*POLICY["dlp_categories"], "confidential_doc"]}
+    body = json.dumps({"text": f"Summarize this:\n{passage}"}).encode("utf-8")
+
+    status, _, resp_body = localscan.handle(
+        "POST",
+        "/scan",
+        {"Origin": ALLOWED_ORIGIN, "Content-Type": "application/json"},
+        body,
+        extension_ids={ALLOWED_EXT_ID},
+        get_policy=lambda: policy,
+        file_text=_unused_file_text,
+        get_fingerprints=lambda: fp_set,
+        get_hash_key=lambda: hash_key,
+    )
+    assert status == 200
+    data = json.loads(resp_body)
+    assert data["matches"] == [{"category": "confidential_doc", "count": 1, "label": doc_label}]
+    assert "[CONFIDENTIAL]" in data["masked_text"]
+    assert "consolidate" not in data["masked_text"]
+
+
 # --- T55 fix round ---
 
 

@@ -9,11 +9,16 @@ What it does, in the order one tick() runs:
 3. Policy pull (GET /api/agents/{agent_id}/policy) when there is no cached policy yet,
    or the heartbeat answer names a policy_version different from the cached one that
    was not already tried (A129, below).
-4. outbox.flush(self.send): the outbox (outbox.py, T4) sends one batch if one is due,
+4. Fingerprint fetch (GET /api/agents/{agent_id}/fingerprints, T56) when the cached
+   policy's fingerprints_version is different from the set in memory and was not
+   already tried, the same rule as the policy pull (A129). The set lives in memory
+   only and is fetched again after a restart (A146). Its hash index is built here, on
+   the sync thread, so scan() on the proxy thread gets it ready (A146).
+5. outbox.flush(self.send): the outbox (outbox.py, T4) sends one batch if one is due,
    through send() below.
 
 Why it is built this way:
-- Standard library urllib, no HTTP package (A34): four JSON calls need no library.
+- Standard library urllib, no HTTP package (A34): a few JSON calls need no library.
 - tick() only does what is due and returns (A35). The thread that calls it every second
   belongs to T13, so the tests drive it with a fake clock and no threads.
 - HTTP goes through a `transport` function; tests pass a fake one, so no test opens a
@@ -73,6 +78,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from panopticon_agent.fingerprint import build_index
 from panopticon_agent.outbox import BatchRejected, EventQueue
 
 logger = logging.getLogger(__name__)
@@ -101,6 +107,13 @@ _HASH_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 # agent_id is a lowercase UUID.
 # Source: common.schema.json, $defs/uuid "pattern". Sure.
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+# A kept fingerprint hash: 16 lowercase hex characters, and the set's limits.
+# Source: contract/schemas/fingerprints.schema.json ($defs/set). Sure.
+_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16}$")
+FINGERPRINT_MAX_DOCUMENTS = 500
+FINGERPRINT_MAX_HASHES = 20_000
+FINGERPRINT_MAX_LABEL = 120
 
 # The token has at least 32 characters.
 # Source: register-response.schema.json, token "minLength": 32. Sure.
@@ -365,6 +378,29 @@ def _clean_approved_alternative(policy: dict) -> dict:
     return dict(policy, approved_alternative=None)
 
 
+def _valid_fingerprints(body: Any) -> bool:
+    """T56 (as A40): a fetched fingerprint set is used only when it has the shape of
+    fingerprints.schema.json $defs/set: version an int >= 1, at most 500 documents, each
+    a label of 1-120 characters and at most 20,000 hashes of 16 lowercase hex."""
+    if not isinstance(body, dict) or not _is_version(body.get("version")):
+        return False
+    documents = body.get("documents")
+    if not isinstance(documents, list) or len(documents) > FINGERPRINT_MAX_DOCUMENTS:
+        return False
+    for doc in documents:
+        if not isinstance(doc, dict):
+            return False
+        label, hashes = doc.get("label"), doc.get("hashes")
+        if not (isinstance(label, str) and 1 <= len(label) <= FINGERPRINT_MAX_LABEL):
+            return False
+        if not isinstance(hashes, list) or len(hashes) > FINGERPRINT_MAX_HASHES:
+            return False
+        # fullmatch: "$" in match() also accepts a trailing "\n"
+        if not all(isinstance(h, str) and _FINGERPRINT_RE.fullmatch(h) for h in hashes):
+            return False
+    return True
+
+
 def _valid_batch_answer(body: Any) -> bool:
     """B20: the 200 body to POST /api/events, checked before the outbox deletes the batch.
     Shape from events-batch.schema.json, $defs/response."""
@@ -500,6 +536,11 @@ class Sync:
         # A129: the last announced policy_version a pull succeeded for, whatever version
         # that pull returned. Memory only: forgotten on register and on restart.
         self._tried_version: int | None = None
+        # T56: the fingerprint set in use (checked by _valid_fingerprints) and, as A129,
+        # the last fingerprints_version a fetch succeeded for (a 404 counts: no set).
+        # Memory only: fetched again after a restart or a register.
+        self._fingerprints: dict | None = None
+        self._fingerprints_tried: int | None = None
 
         # Earliest times (on the monotonic clock) for the next register and heartbeat
         # attempt. 0.0 here would not mean "at once" on a monotonic clock, whose start
@@ -525,6 +566,11 @@ class Sync:
         in, the example policy stays the fallback (A10)."""
         return self._policy
 
+    @property
+    def fingerprints(self) -> dict | None:
+        """The document fingerprint set for dlp.scan(fingerprints=...), or None (T56)."""
+        return self._fingerprints
+
     # --- the loop body (A35) ---
 
     def tick(self) -> None:
@@ -543,6 +589,9 @@ class Sync:
             announced = self._heartbeat()
             if announced is not None:
                 self._pull_policy(announced)
+            # T56: after the pull, so a new fingerprints_version is fetched in the same tick.
+            if self._token is not None:
+                self._fetch_fingerprints()
             # Scheduled after the pull (A40), so a new heartbeat_seconds applies at once.
             self._next_heartbeat = now + self._heartbeat_interval()
 
@@ -580,6 +629,7 @@ class Sync:
         # A129: a new registration starts with no version tried, so the next heartbeat
         # pulls again for an announced version that differs from the cached one.
         self._tried_version = None
+        self._fingerprints_tried = None
         if self._policy is None:
             # No policy yet: remember the server's version; the heartbeat pulls the policy.
             self._policy_version = answer["policy_version"]
@@ -665,6 +715,54 @@ class Sync:
         self._tried_version = announced
         self._save_state()
         logger.info("policy version %d in use", self._policy_version)
+
+    # --- fingerprint fetch (T56; contract only, unverified against the server) ---
+
+    def _fetch_fingerprints(self) -> None:
+        """GET /api/agents/{agent_id}/fingerprints when the cached policy's
+        fingerprints_version differs from the set in memory and was not already tried
+        (A129's rule). No version in the policy (missing, null or not an int >= 1): no
+        set. A 404 means the server has none for this policy: no set, version tried.
+        Any other failure marks nothing, so the next heartbeat tries again and the old
+        set stays in use."""
+        wanted = self._policy.get("fingerprints_version") if self._policy is not None else None
+        if not _is_version(wanted):
+            # Tried is cleared too, so the same version announced again later is fetched.
+            self._fingerprints = None
+            self._fingerprints_tried = None
+            return
+        have = self._fingerprints["version"] if self._fingerprints is not None else None
+        if wanted == have or wanted == self._fingerprints_tried:
+            return
+
+        url = f"{self._server}/api/agents/{self._agent_id}/fingerprints"
+        try:
+            status, answer = self._transport("GET", url, None, self._token)
+        except Exception as exc:
+            logger.warning("fingerprint fetch: no answer (%s)", type(exc).__name__)
+            return
+        if status == 401:
+            self._drop_token("fingerprint fetch")
+            return
+        if status == 404:
+            self._fingerprints = None
+            self._fingerprints_tried = wanted
+            logger.info("no fingerprints for this policy (404)")
+            return
+        if status != 200:
+            logger.warning("fingerprint fetch failed (status %d)", status)
+            return
+        if not _valid_fingerprints(answer):
+            # The old set stays. No body in the log.
+            logger.warning("fingerprint fetch: answer is not a valid fingerprint set; keeping the old one")
+            return
+        # A146: the hash index is built here on the sync thread, before the set is
+        # handed out, so the first scan() on the proxy thread doesn't build it.
+        build_index(answer)
+        self._fingerprints = answer
+        self._fingerprints_tried = wanted
+        logger.info("fingerprints version %d in use (%d documents)",
+                    answer["version"], len(answer["documents"]))
 
     # --- send, handed to outbox.flush (A28; contract only, unverified against the server) ---
 

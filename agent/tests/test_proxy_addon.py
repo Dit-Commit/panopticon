@@ -3873,6 +3873,94 @@ def test_normalise_host_strips_one_dot():
     assert tool_for_host("chatgpt.com..", policy) is None
 
 
+# --- T56 fix round ---
+
+
+_CONFIDENTIAL_PARAGRAPH = (
+    "During the upcoming fiscal cycle, our European engineering division will consolidate "
+    "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+    "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+    "vendor licenses expire in October. Teams should prioritize database migration milestones, "
+    "automate nightly failover verification, and complete security hardening reviews before "
+    "customer onboarding expands into Nordic markets next spring."
+)
+
+
+def test_proxy_reports_confidential_doc(tmp_path: Path):
+    # T56 fix round (A146): a proxy request carrying a copied paragraph with fingerprints synced
+    # reports a dlp_match event with confidential_doc and the document's label.
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_label = "Q4 Strategy"
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": doc_label, "hashes": fingerprint_text(_CONFIDENTIAL_PARAGRAPH, HASH_KEY)}],
+    }
+    policy = make_policy(mode="warn", dlp_categories=[*BASE_POLICY["dlp_categories"], "confidential_doc"])
+    sync = FakeSync(policy=policy)
+    sync.fingerprints = fp_set  # type: ignore[attr-defined]
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"Please review: {_CONFIDENTIAL_PARAGRAPH}"}),
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    dlp_events = [e for e in events if e["event_type"] == "dlp_match"]
+    assert len(dlp_events) == 1
+    ev = dlp_events[0]
+    EVENT_VALIDATOR.validate(ev)
+    assert ev["action_taken"] == "warned"
+    assert ev["dlp_matches"] == [{"category": "confidential_doc", "count": 1, "label": doc_label}]
+    assert doc_label in ev["redacted_snippet"]
+    assert "consolidate" not in json.dumps(ev)
+
+
+def test_redact_confidential(tmp_path: Path):
+    # T56 fix round (A146): in redact mode, a confidential_doc passage in the request body is replaced by [CONFIDENTIAL].
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_label = "Q4 Strategy"
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": doc_label, "hashes": fingerprint_text(_CONFIDENTIAL_PARAGRAPH, HASH_KEY)}],
+    }
+    policy = make_policy(mode="redact", dlp_categories=[*BASE_POLICY["dlp_categories"], "confidential_doc"])
+    sync = FakeSync(policy=policy)
+    sync.fingerprints = fp_set  # type: ignore[attr-defined]
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"Please review: {_CONFIDENTIAL_PARAGRAPH}"}),
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    rewritten_prompt = json.loads(flow.request.get_text())["prompt"]
+    assert "[CONFIDENTIAL]" in rewritten_prompt
+    assert "[REDACTED:confidential_doc]" not in rewritten_prompt
+    assert rewritten_prompt.startswith("Please review: ")
+    for word in ("consolidate", "infrastructure", "expenditure", "failover"):
+        assert word not in rewritten_prompt
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    EVENT_VALIDATOR.validate(ev)
+    assert ev["action_taken"] == "redacted"
+    assert ev["dlp_matches"] == [{"category": "confidential_doc", "count": 1, "label": doc_label}]
+
+
 # --- T54 ---
 
 
@@ -4277,3 +4365,60 @@ def test_refusal_sends_ai_access_blocked_personal(tmp_path: Path):
     assert ev["account"] == "personal"
 
 
+
+
+# --- T56 fix round 2 ---
+
+
+def test_codename_and_confidential_together(tmp_path: Path):
+    # T56 fix round 2 (A145, A146): one body with a codename and a copied passage, mode redact:
+    # both are found, the body gets [CODENAME] and [CONFIDENTIAL], and the snippet shows no
+    # word of the passage.
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_label = "Q4 Strategy"
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": doc_label, "hashes": fingerprint_text(_CONFIDENTIAL_PARAGRAPH, HASH_KEY)}],
+    }
+    policy = make_policy(
+        mode="redact",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "codename", "confidential_doc"],
+        keywords=["Atlas"],
+    )
+    sync = FakeSync(policy=policy)
+    sync.fingerprints = fp_set  # type: ignore[attr-defined]
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"For the Atlas deal, review: {_CONFIDENTIAL_PARAGRAPH}"}),
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    rewritten_prompt = json.loads(flow.request.get_text())["prompt"]
+    assert "[CODENAME]" in rewritten_prompt
+    assert "[CONFIDENTIAL]" in rewritten_prompt
+    assert "Atlas" not in rewritten_prompt
+    for word in ("consolidate", "infrastructure", "expenditure", "failover"):
+        assert word not in rewritten_prompt
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    EVENT_VALIDATOR.validate(ev)
+    assert ev["action_taken"] == "redacted"
+    categories = {m["category"] for m in ev["dlp_matches"]}
+    assert categories == {"codename", "confidential_doc"}
+    assert {"category": "confidential_doc", "count": 1, "label": doc_label} in ev["dlp_matches"]
+    snippet = ev["redacted_snippet"]
+    assert doc_label in snippet
+    assert "Atlas" not in snippet
+    for word in _CONFIDENTIAL_PARAGRAPH.replace(",", " ").replace(".", " ").split():
+        if len(word) > 3:
+            assert word not in snippet, word
+    assert "consolidate" not in json.dumps(ev)

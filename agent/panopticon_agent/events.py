@@ -58,6 +58,11 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     # client away, as with person_name (A93). Length is kept, like every other mask.
     # Source: T55 card row 1 ("nothing visible"). Sure (decided).
     "codename": (0, 0),
+    # T56: a passage copied from a fingerprinted document keeps nothing visible: any
+    # letters left would be the document's own text. redacted_snippet() shows only the
+    # label for it anyway (A146); this covers any other caller of the masking.
+    # Unverified (implementer's choice, in the T56 report).
+    "confidential_doc": (0, 0),
 }
 
 # An api_key whose value starts with none of dlp.KNOWN_KEY_PREFIXES (found by the T58
@@ -86,12 +91,23 @@ HASH_PREFIX = "hmac:"
 
 
 def count_by_category(matches: list[Match]) -> list[dict]:
-    """[{"category": "credit_card", "count": 2}, ...], categories in order of first appearance."""
-    counts: dict[str, int] = {}
+    """[{"category": "credit_card", "count": 2}, ...], categories in order of first appearance.
+
+    A match with a label (confidential_doc, T56) is counted per (category, label) and its
+    entry carries the label: common.schema.json, dlp_match.label ("Several documents
+    matched = one entry per label"). Only the label goes in, never the document's text."""
+    counts: dict[tuple[str, str | None], int] = {}
     for match in matches:
         # A dict keeps insertion order (Python 3.7+), so the first appearance decides the order
-        counts[match.category] = counts.get(match.category, 0) + 1
-    return [{"category": category, "count": count} for category, count in counts.items()]
+        key = (match.category, match.label)
+        counts[key] = counts.get(key, 0) + 1
+    entries = []
+    for (category, label), count in counts.items():
+        entry: dict = {"category": category, "count": count}
+        if label is not None:
+            entry["label"] = label
+        entries.append(entry)
+    return entries
 
 
 def _check_positions(text: str, match: Match) -> None:
@@ -166,11 +182,21 @@ def redacted_snippet(text: str, matches: list[Match],
     also_mask (A50 (4)): matches that are masked too but never chosen as the centre.
     The window centres on the first of `matches` (A121, B34: the first policy match,
     so an email before a card can't push the card out of the window).
+
+    confidential_doc (A146): when any match is a copied document passage, the snippet
+    is the document label(s) only, "[CONFIDENTIAL: <label>]", with no text around it.
+    Only 1 in 4 shingles is kept, so a match can start a few words after the copied
+    passage really does; a context window would show those words.
     """
     every = matches + (also_mask or [])
     # Step 0: refuse positions that don't fit the text (A15)
     for match in every:
         _check_positions(text, match)
+
+    labels = list(dict.fromkeys(
+        m.label or "" for m in sorted(every, key=lambda m: m.start) if m.category == "confidential_doc"))
+    if labels:
+        return " ".join(f"[CONFIDENTIAL: {label}]" for label in labels)[:MAX_SNIPPET]
 
     # Step 1: collect every position that ANY match masks. Each match is judged on
     # the original text, so the result is the same whatever order the matches come in,

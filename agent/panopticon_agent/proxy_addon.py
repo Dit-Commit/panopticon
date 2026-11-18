@@ -132,7 +132,7 @@ import time
 import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -665,18 +665,24 @@ def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
 
 
 def scan_pieces(pieces: list[str], tier2: Tier2 | None,
-                keywords: list[str] | None = None) -> list[Match]:
+                keywords: list[str] | None = None, fingerprints: dict | None = None,
+                hash_key: str | None = None) -> list[Match]:
     """Tier 1 on the joined text plus tier 2 per piece, overlaps dropped as in tier 1 (A27).
 
     Tier 1 reads the joined text, exactly as before T23 (A113): its regexes don't
     depend on the words around a value. `keywords` is the policy's codename list (T55):
     they are looked for in each piece on its own (piece_keyword_matches), so a
     two-word codename never matches across the "\n" between two fields (T55 fix round).
+    fingerprints and hash_key (T56, A146): the synced document fingerprint set; with
+    both, tier 1 also finds confidential_doc on the joined text.
     """
     joined = "\n".join(pieces)
-    # scan(text) with one argument, exactly as before T55: tests replace scan with
-    # one-argument fakes, and a policy without keywords must behave as it did.
-    found = scan(joined) + piece_keyword_matches(pieces, keywords)
+    # scan(text) with one argument when there is no fingerprint set, exactly as before
+    # T55/T56: tests replace scan with one-argument fakes, and a policy without keywords
+    # or fingerprints must behave as it did. Codenames are never passed to scan() here.
+    found = (scan(joined, fingerprints=fingerprints, hash_key=hash_key)
+             if fingerprints is not None and hash_key is not None else scan(joined))
+    found += piece_keyword_matches(pieces, keywords)
     return drop_overlaps(found + tier2_piece_matches(pieces, tier2))
 
 
@@ -773,7 +779,8 @@ def upload_event(event: dict, part: UploadPart, scanned: bool) -> dict:
 
 def in_segment(matches: list[Match], start: int, length: int) -> list[Match]:
     """The matches that start inside text[start:start + length], moved to offsets there."""
-    return [Match(m.category, m.value, m.start - start, m.end - start)
+    # replace() keeps every other field, the confidential_doc label too (T56)
+    return [replace(m, start=m.start - start, end=m.end - start)
             for m in matches if start <= m.start < start + length]
 
 
@@ -791,7 +798,8 @@ class PanopticonAddon:
         process_for_port: Callable[[int], str | None] | None = None,
         tier2: Tier2 | None = None,
     ) -> None:
-        # sync: anything with .policy, .agent_id and .hash_key (the real Sync, or a fake)
+        # sync: anything with .policy, .agent_id and .hash_key (the real Sync, or a fake);
+        # .fingerprints too for confidential_doc (T56), optional
         self._sync = sync
         self._outbox = outbox
         self._now = now  # the clock for the ai_access cap; tests pass a fake one
@@ -833,6 +841,14 @@ class PanopticonAddon:
         """The synced policy if there is one, else the fallback (A10, A41)."""
         policy = self._sync.policy if self._sync is not None else None
         return policy if policy is not None else self._fallback_policy
+
+    def _fingerprints(self) -> tuple[dict | None, str | None]:
+        """(fingerprint set, hash_key) for scan_pieces (T56, A146), read fresh on every
+        scan so a set the sync thread swaps in is used from the next request. A sync
+        without .fingerprints (an older fake) or not registered yet: (None, None)."""
+        if self._sync is None:
+            return None, None
+        return getattr(self._sync, "fingerprints", None), self._sync.hash_key
 
     def _credentials(self, kind: str, tool: str) -> tuple[str, str] | None:
         """(agent_id, hash_key) if an event can be queued now.
@@ -1008,7 +1024,8 @@ class PanopticonAddon:
         if not read.scanned:
             return _Upload(part, read.kind, False, "", [], [],
                            decide(policy, tool, [], scan_failed=True))
-        found = scan_pieces([read.text], self._tier2, policy.get("keywords"))
+        found = scan_pieces([read.text], self._tier2, policy.get("keywords"),
+                            *self._fingerprints())
         matches = [m for m in found if m.category in policy["dlp_categories"]]
         others = [m for m in found if m.category not in policy["dlp_categories"]]
         action = decide(policy, tool, sorted({m.category for m in matches}))
@@ -1398,7 +1415,8 @@ class PanopticonAddon:
             self._scan_failed(flow, req.method, "too many multipart parts")
             return
         text = "\n".join(pieces)
-        found_matches = scan_pieces(pieces, self._tier2, policy.get("keywords"))
+        found_matches = scan_pieces(pieces, self._tier2, policy.get("keywords"),
+                                    *self._fingerprints())
         # A46: only categories the policy lists are counted and decide the action.
         # A50 (4): the rest are still masked in the snippet.
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
@@ -1421,9 +1439,10 @@ class PanopticonAddon:
             position = 0
             for seg_text, seg_matches, seg_others in segments:
                 starts.append(position)
-                all_matches += [Match(m.category, m.value, m.start + position, m.end + position)
+                # replace() keeps the confidential_doc label (T56)
+                all_matches += [replace(m, start=m.start + position, end=m.end + position)
                                 for m in seg_matches]
-                all_others += [Match(m.category, m.value, m.start + position, m.end + position)
+                all_others += [replace(m, start=m.start + position, end=m.end + position)
                                for m in seg_others]
                 position += len(seg_text) + 1
             joined = "\n".join(seg[0] for seg in segments)
@@ -1595,7 +1614,8 @@ class PanopticonAddon:
         # text frame as UTF-8, so this does not fail on real traffic. If it did, the
         # hook's except makes it scan failed.
         text = message.text
-        found_matches = scan_pieces([text], self._tier2, policy.get("keywords"))
+        found_matches = scan_pieces([text], self._tier2, policy.get("keywords"),
+                                    *self._fingerprints())
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
         others = [m for m in found_matches if m.category not in policy["dlp_categories"]]
         action = decide(policy, tool, sorted({m.category for m in matches}))
@@ -1655,7 +1675,8 @@ class PanopticonAddon:
             # event loop sends message.content only after the hook returns
             # (websocket.py:183-191, venv source, mitmproxy 12.3.1, read).
             message.text = current
-            rescan = scan_pieces([current], self._tier2, policy.get("keywords"))
+            rescan = scan_pieces([current], self._tier2, policy.get("keywords"),
+                                 *self._fingerprints())
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
                 return None
@@ -1756,7 +1777,8 @@ class PanopticonAddon:
                 return None
             pieces = fields + text_file_texts(files)
             current_text = "\n".join(pieces)
-            rescan = scan_pieces(pieces, self._tier2, policy.get("keywords"))
+            rescan = scan_pieces(pieces, self._tier2, policy.get("keywords"),
+                                 *self._fingerprints())
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
                 break  # the last pass failed: nothing to place or count (A121)
@@ -1802,7 +1824,7 @@ def in_original_text(text: str, rewritten: str, found: list[Match],
             end = start + len(value)
             # Skip an occurrence that overlaps a match already counted.
             if not any(t.start < end and start < t.end for t in taken + placed):
-                placed.append(Match(m.category, m.value, start, end))
+                placed.append(replace(m, start=start, end=end))  # keeps the label (T56)
             start = text.find(value, end)
     if missing:
         logger.warning("redaction: %d match(es) not in the original text; left out of the event",
