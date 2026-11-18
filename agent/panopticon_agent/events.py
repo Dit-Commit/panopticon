@@ -247,6 +247,18 @@ def _occurred_at(occurred_at: datetime | None) -> str:
     return occurred_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _with_account(event: dict, account: str | None) -> dict:
+    """Add `account` (T54) only when the sensor knows it.
+
+    The contract (agent-event.schema.json, account): "Leave it out (or null) when the
+    sensor doesn't check accounts", so None leaves the key out and events without a
+    tenant policy look exactly as before.
+    """
+    if account is not None:
+        event["account"] = account
+    return event
+
+
 def _cut_process(process: str | None) -> str | None:
     """Cut to the contract's maxLength 128 so the event always validates (A72, B55)."""
     return process[:128] if process is not None else None
@@ -254,14 +266,17 @@ def _cut_process(process: str | None) -> str | None:
 
 def ai_access_event(*, agent_id: str, policy_version: int, ai_tool: str, domain: str,
                     action_taken: str, process: str | None = None, event_id: str | None = None,
-                    occurred_at: datetime | None = None) -> dict:
-    """Someone used an AI tool. No DLP fields: empty counts, no snippet, no hash."""
+                    occurred_at: datetime | None = None, account: str | None = None) -> dict:
+    """Someone used an AI tool. No DLP fields: empty counts, no snippet, no hash.
+
+    account (T54): corporate / personal / anonymous / unknown, or None to leave it out.
+    """
     # The contract allows "redacted" only on dlp_match (the last rule in agent-event.schema.json)
     if action_taken == "redacted":
         raise ValueError("action_taken 'redacted' is only allowed on dlp_match events")
 
     # Same fields and order as the ai_access event in contract/examples/events-batch-request.json
-    return {
+    return _with_account({
         "event_id": _event_id(event_id),
         "agent_id": agent_id,
         "occurred_at": _occurred_at(occurred_at),
@@ -274,14 +289,15 @@ def ai_access_event(*, agent_id: str, policy_version: int, ai_tool: str, domain:
         "redacted_snippet": None,
         "content_hash": None,
         "policy_version": policy_version,
-    }
+    }, account)
 
 
 def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_tool: str,
                     domain: str, action_taken: str, text: str, matches: list[Match],
                     process: str | None = None, event_id: str | None = None,
                     occurred_at: datetime | None = None,
-                    also_mask: list[Match] | None = None) -> dict:
+                    also_mask: list[Match] | None = None,
+                    account: str | None = None) -> dict:
     """Sensitive data was found in what went to an AI tool.
 
     text and matches stay in memory: only the counts, the masked snippet and the
@@ -290,13 +306,15 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
     also_mask (A50): other matches found in the same text, e.g. categories the
     policy doesn't list (A46). They are masked in redacted_snippet only; the
     counts, content_hash and the snippet's centre (A121) come from matches alone.
+
+    account (T54): as in ai_access_event; None leaves it out.
     """
     # The contract wants at least one entry in dlp_matches for a dlp_match event
     if not matches:
         raise ValueError("dlp_match event needs at least one match")
 
     # Same fields and order as the dlp_match events in contract/examples/events-batch-request.json
-    return {
+    return _with_account({
         "event_id": _event_id(event_id),
         "agent_id": agent_id,
         "occurred_at": _occurred_at(occurred_at),
@@ -309,7 +327,7 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
         "redacted_snippet": redacted_snippet(text, matches, also_mask),
         "content_hash": content_hash(matches, hash_key),
         "policy_version": policy_version,
-    }
+    }, account)
 
 
 def local_ai_event(*, agent_id: str, policy_version: int, exposure: "Exposure",

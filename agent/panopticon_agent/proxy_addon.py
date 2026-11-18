@@ -101,8 +101,20 @@ Why it is built this way:
   warn notifies; messages from the server and binary messages are left alone. A
   socket whose handshake carried X-Panopticon-Ext from a browser is skipped (A128).
 
+- Company vs personal accounts (T54, tenants.py): when the policy names a
+  tenant-restriction header for the tool (policy["tenants"]), the request hook removes
+  any copy the client sent and sets the policy's, on every request to that tool, before
+  the scan and also when the extension header skips the scan; the tenant in force is
+  kept in flow.metadata (A143). The response hook reads the outcome (status code and
+  error code only, at most 64 KB decompressed, the body is never kept): a refusal
+  from the provider whose header was set makes the tool "personal" and sends one
+  ai_access "blocked" (at most once per tool per 5 minutes, A144); a 2xx to a POST
+  makes it "corporate" (A143). Events of that tool carry that `account` while the
+  policy still sets the same tenant; without one, or before any answer, the field is
+  left out (T54 card).
+
 Hooks used: client_connected, client_disconnected, http_connect, next_layer,
-tls_failed_client, request, websocket_message, done.
+tls_failed_client, request, response, websocket_message, done.
 
 This module reads no file when it is imported (A109): the installed agent has only
 the package, not contract/examples, so an import-time read crashed
@@ -147,6 +159,7 @@ from panopticon_agent.localscan import tier2_matches
 from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
 from panopticon_agent.redact import RedactFailed, redact_body
+from panopticon_agent.tenants import is_tenant_refusal, set_tenant_header, tenant_for
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +199,17 @@ BROWSER_PROCESSES = frozenset(name.lower() for name in (
 # T44 (A128): the key in flow.metadata that marks a WebSocket whose handshake carried
 # EXT_HEADER from a browser; its messages are not scanned. Our own name. Sure.
 EXT_SKIP_KEY = "panopticon_ext_skip"
+
+# T54: the key in flow.metadata for a request on which we set the tenant header; holds
+# (tool, domain, (header lowercased, value)) as they were at request time (A143). Only
+# those responses say anything about the account. Our own name. Sure.
+TENANT_KEY = "panopticon_tenant"
+
+# T54, A143: a refusal is a short JSON error; a response body bigger than this (raw or
+# decompressed) is not read for an error code, and decompressing stops at this size.
+# Keeps the response hook, which runs on mitmproxy's event loop, cheap. Our choice,
+# not measured. Sure (decided).
+MAX_REFUSAL_BYTES = 64 * 1024
 
 # A91: tier 2 runs on at most the last 8 KB (characters) of the extracted text in the
 # proxy; Presidio takes ~20 ms on 1 KB and ~2 s on 64 KB (T18 re-review). Sure (decided).
@@ -310,6 +334,11 @@ def tool_for_host(host: str, policy: dict) -> str | None:
     return found[0] if found else None
 
 
+def _tenant_key(tenant: dict) -> tuple[str, str]:
+    """(header lowercased, value): which tenant a request was sent for (T54, A143)."""
+    return tenant["header"].lower(), tenant["value"]
+
+
 def find_tool(request: http.Request, policy: dict) -> tuple[str, str] | None:
     """The (tool, policy domain) of a request, from its real target and its Host header.
 
@@ -341,7 +370,7 @@ def first_content_type(request: http.Request) -> str:
 
 
 # T33 (A120, B32): read_body undoes Content-Encoding itself, asking each decoder for at
-# most this many bytes per call and stopping once the total passes MAX_SCAN_BYTES. A
+# most this many bytes per call and stopping once the total passes its cap. A
 # fixed small step keeps memory near the cap even when a decoder overshoots its limit:
 # brotli 1.2.1's Decompressor.process(..., output_buffer_limit=1000) returned 32,752
 # bytes (run in the venv). Sure (measured); the value itself is a choice, not a limit.
@@ -355,17 +384,17 @@ COMPRESSED = ("gzip", "deflate", "deflateraw", "br", "zstd")
 
 
 class _TooBig(Exception):
-    """Internal: the decompressed body passed MAX_SCAN_BYTES."""
+    """Internal: the decompressed body passed its cap."""
 
 
-def _add(out: bytearray, chunk: bytes) -> None:
-    """Append chunk, stopping as soon as the output passes MAX_SCAN_BYTES."""
+def _add(out: bytearray, chunk: bytes, cap: int) -> None:
+    """Append chunk, stopping as soon as the output passes cap."""
     out += chunk
-    if len(out) > MAX_SCAN_BYTES:
+    if len(out) > cap:
         raise _TooBig()
 
 
-def _inflate(raw: bytes, wbits: int) -> bytes:
+def _inflate(raw: bytes, wbits: int, cap: int) -> bytes:
     """zlib in steps (gzip, zlib or raw deflate, chosen by wbits), capped.
 
     zlib.decompressobj(...).decompress(data, max_length) returns at most max_length
@@ -378,7 +407,7 @@ def _inflate(raw: bytes, wbits: int) -> bytes:
     data = raw
     while not d.eof:
         chunk = d.decompress(data, DECOMPRESS_STEP)  # never 0: 0 would mean "no limit"
-        _add(out, chunk)
+        _add(out, chunk, cap)
         data = d.unconsumed_tail
         if not data and not chunk:
             break  # all input read, nothing more comes out: the stream is cut short
@@ -389,7 +418,7 @@ def _inflate(raw: bytes, wbits: int) -> bytes:
     return bytes(out)
 
 
-def _unbrotli(raw: bytes) -> bytes:
+def _unbrotli(raw: bytes, cap: int) -> bytes:
     """brotli in steps, capped.
 
     brotli 1.2.1 (venv, brotli.py; Decompressor.process docstring read, and run):
@@ -400,16 +429,16 @@ def _unbrotli(raw: bytes) -> bytes:
     """
     d = brotli.Decompressor()
     out = bytearray()
-    _add(out, d.process(raw, output_buffer_limit=DECOMPRESS_STEP))
+    _add(out, d.process(raw, output_buffer_limit=DECOMPRESS_STEP), cap)
     while not d.is_finished():
         chunk = d.process(b"", output_buffer_limit=DECOMPRESS_STEP)
         if not chunk:
             raise ScanFailed()  # all input read and not finished: cut short
-        _add(out, chunk)
+        _add(out, chunk, cap)
     return bytes(out)
 
 
-def _unzstd(raw: bytes) -> bytes:
+def _unzstd(raw: bytes, cap: int) -> bytes:
     """zstd in steps, capped, with the module mitmproxy imports (net/encoding.py:15-18).
 
     ZstdDecompressor.decompress(data, max_length) (venv, Python 3.14.7
@@ -420,21 +449,23 @@ def _unzstd(raw: bytes) -> bytes:
     """
     d = zstd.ZstdDecompressor()
     out = bytearray()
-    _add(out, d.decompress(raw, DECOMPRESS_STEP))
+    _add(out, d.decompress(raw, DECOMPRESS_STEP), cap)
     while not d.eof and not d.needs_input:
-        _add(out, d.decompress(b"", DECOMPRESS_STEP))
+        _add(out, d.decompress(b"", DECOMPRESS_STEP), cap)
     if not d.eof or d.unused_data:
         raise ScanFailed()  # cut short, or bytes after the frame (see _inflate)
     return bytes(out)
 
 
-def decompress_capped(raw: bytes, content_encoding: str) -> bytes:
-    """Undo Content-Encoding without ever holding more than about MAX_SCAN_BYTES.
+def decompress_capped(raw: bytes, content_encoding: str,
+                      cap: int = MAX_SCAN_BYTES) -> bytes:
+    """Undo Content-Encoding without ever holding more than about cap bytes.
 
     T33 (A120, B32): mitmproxy's get_content decompresses the whole body in memory,
     so a 10 MB body could expand to gigabytes before any size check. Here each
     decoder works in steps of DECOMPRESS_STEP and stops once the output passes
-    MAX_SCAN_BYTES. Over the cap, a broken or cut stream, bytes after the end, more
+    cap (MAX_SCAN_BYTES for a request body; MAX_REFUSAL_BYTES for a refusal, T54,
+    A143). Over the cap, a broken or cut stream, bytes after the end, more
     than one encoding ("gzip, br") or an encoding we don't know -> ScanFailed.
 
     content_encoding is mitmproxy's headers.get("content-encoding"): repeated headers
@@ -449,7 +480,7 @@ def decompress_capped(raw: bytes, content_encoding: str) -> bytes:
     """
     ce = content_encoding.strip().lower()
     if ce in NOT_COMPRESSED:
-        if len(raw) > MAX_SCAN_BYTES:
+        if len(raw) > cap:
             raise ScanFailed()
         return raw
     if ce not in COMPRESSED:
@@ -459,16 +490,16 @@ def decompress_capped(raw: bytes, content_encoding: str) -> bytes:
         return b""
     try:
         if ce == "gzip":
-            return _inflate(raw, 47)
+            return _inflate(raw, 47, cap)
         if ce in ("deflate", "deflateraw"):
             try:
-                return _inflate(raw, 15)
+                return _inflate(raw, 15, cap)
             except zlib.error:  # no zlib header: raw deflate, as mitmproxy does
-                return _inflate(raw, -15)
+                return _inflate(raw, -15, cap)
         if ce == "br":
-            return _unbrotli(raw)
+            return _unbrotli(raw, cap)
         if ce == "zstd":
-            return _unzstd(raw)
+            return _unzstd(raw, cap)
     except _TooBig as exc:
         raise ScanFailed() from exc
     except (zlib.error, brotli.error, zstd.ZstdError, EOFError) as exc:
@@ -778,6 +809,14 @@ class PanopticonAddon:
         # (tool, source, content_hash) -> when its last blocked event was queued (T47, T46).
         # Only touched on the worker thread, so no lock.
         self._last_block: dict[tuple[str, str, str], float] = {}
+        # T54: tool -> (tenant, "corporate" or "personal"), from the last answer to a
+        # request that carried the tenant header; tenant is (header lowercased, value)
+        # as sent (A143). Written by the response hook (event loop), read by the
+        # worker; single dict get/set, atomic in CPython (GIL), so no lock.
+        self._accounts: dict[str, tuple[tuple[str, str], str]] = {}
+        # T54, A144: tool -> when its last tenant-refusal ai_access was due (A43 cap).
+        # Only touched on the event loop (response hook), so no lock.
+        self._last_refusal: dict[str, float] = {}
 
     # --- helpers ---
 
@@ -797,6 +836,21 @@ class PanopticonAddon:
             logger.warning("%s event for %s skipped: agent not registered or no outbox", kind, tool)
             return None
         return agent_id, hash_key
+
+    def _account(self, policy: dict, tool: str) -> str | None:
+        """The account for this tool's events (T54), or None to leave the field out.
+
+        Only while the policy still sets the same tenant (header and value) that the
+        answer was for (A143): what we saw under another tenant, or once the header is
+        gone, says nothing.
+        """
+        tenant = tenant_for(policy, tool)
+        if tenant is None:
+            return None
+        seen = self._accounts.get(tool)
+        if seen is None or seen[0] != _tenant_key(tenant):
+            return None
+        return seen[1]
 
     def _process_of(self, flow: http.HTTPFlow) -> str | None:
         """The process name found for this flow's client connection, or None."""
@@ -820,11 +874,16 @@ class PanopticonAddon:
     def _access_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str,
                       action: str) -> None:
         """Queue an ai_access event (no DLP fields)."""
-        self._queue_access(policy, tool, domain, action, self._process_of(flow))
+        self._queue_access(policy, tool, domain, action, self._process_of(flow),
+                           self._account(policy, tool))
 
     def _queue_access(self, policy: dict, tool: str, domain: str, action: str,
-                      process: str | None) -> None:
-        """Queue an ai_access event for a known process name (or None)."""
+                      process: str | None, account: str | None = None) -> None:
+        """Queue an ai_access event for a known process name (or None).
+
+        account (T54): None leaves it out (allowed CONNECT and failed handshakes,
+        nothing decrypted); the tenant refusal passes "personal" (A144).
+        """
         creds = self._credentials("ai_access", tool)
         if creds is None or self._outbox is None:
             return
@@ -836,6 +895,7 @@ class PanopticonAddon:
             domain=domain,
             action_taken=action,
             process=process,
+            account=account,
         ))
 
     def _allowed_use(self, policy: dict, tool: str, domain: str, process: str | None,
@@ -898,6 +958,7 @@ class PanopticonAddon:
             matches=matches,
             also_mask=others,
             process=self._process_of(flow),
+            account=self._account(policy, tool),
         ))
 
     def _upload_event(self, flow: http.HTTPFlow, policy: dict, tool: str, domain: str,
@@ -911,17 +972,19 @@ class PanopticonAddon:
         if creds is None or self._outbox is None:
             return
         agent_id, hash_key = creds
+        account = self._account(policy, tool)
         if upload.matches:
             event = dlp_match_event(
                 agent_id=agent_id, policy_version=policy["policy_version"],
                 hash_key=hash_key, ai_tool=tool, domain=domain, action_taken=action,
                 text=upload.text, matches=upload.matches, also_mask=upload.others,
-                process=self._process_of(flow),
+                process=self._process_of(flow), account=account,
             )
         else:
             event = ai_access_event(
                 agent_id=agent_id, policy_version=policy["policy_version"], ai_tool=tool,
                 domain=domain, action_taken=action, process=self._process_of(flow),
+                account=account,
             )
         self._outbox.put(upload_event(event, upload.part, upload.scanned))
 
@@ -1193,6 +1256,19 @@ class PanopticonAddon:
                          type(exc).__name__)
             message.drop()
 
+    def response(self, flow: http.HTTPFlow) -> None:
+        """The server answered a decrypted request: read the account outcome (T54).
+
+        Runs on mitmproxy's event loop (a plain function, not the worker): it only
+        looks at the status code and, for a small error body, its JSON error code.
+        Never raises (A50 (1)); an error leaves the account as it was, logged by class
+        name. The body is never kept, logged or sent.
+        """
+        try:
+            self._response(flow)
+        except Exception as exc:  # noqa: BLE001 - A50 (1); only the class is logged
+            logger.warning("response hook failed (%s)", type(exc).__name__)
+
     def done(self) -> None:
         """mitmproxy is shutting down (or the addon is removed): stop the worker (T33).
 
@@ -1249,6 +1325,14 @@ class PanopticonAddon:
             self._tell(tool, "blocked", [])
             self._access_event(flow, policy, tool, domain, "blocked")
             return
+
+        # T54: the policy's tenant header, set on every request to the tool, before the
+        # scan and before the extension header is looked at (card row 2: also when the
+        # extension scanned it). Any copy the client sent is removed first.
+        tenant = tenant_for(policy, tool)
+        if tenant is not None:
+            set_tenant_header(req.headers, tenant)
+            flow.metadata[TENANT_KEY] = (tool, domain, _tenant_key(tenant))
 
         # A45: the extension sets this header on a prompt it already scanned and
         # reported. It is removed from every request, any method (T60, B72: a GET used
@@ -1406,6 +1490,66 @@ class PanopticonAddon:
                                   upload.matches, upload.others)
             else:
                 self._upload_event(flow, policy, tool, domain, upload_action, upload)
+
+    def _response(self, flow: http.HTTPFlow) -> None:
+        """T54: a tenant refusal -> personal; a 2xx to a POST -> corporate (A143).
+
+        Only for requests that carried our tenant header (TENANT_KEY, set in _request),
+        so a tool without one never gets an account. The tool and tenant are the ones
+        captured at request time (A143), so a policy change in between can't put this
+        answer on the new tenant. A refusal counts only from the provider whose header
+        was set (tenants.is_tenant_refusal). Other answers (3xx, 5xx, another 4xx, a
+        2xx to anything but a POST) change nothing.
+        """
+        sent = flow.metadata.get(TENANT_KEY)
+        if not sent or flow.response is None:
+            return
+        tool, domain, tenant = sent
+        status = flow.response.status_code
+        if 200 <= status < 300 and flow.request.method.upper() == "POST":
+            account = "corporate"
+        elif is_tenant_refusal(tenant[0], status, self._small_body(flow.response)):
+            account = "personal"
+        else:
+            return
+        old = self._accounts.get(tool)
+        if old != (tenant, account):
+            logger.info("[%s] %s -> account %s (HTTP %d)", tool, domain, account, status)
+        self._accounts[tool] = (tenant, account)
+        if account == "personal":
+            self._refusal_event(flow, tool, domain)
+
+    def _refusal_event(self, flow: http.HTTPFlow, tool: str, domain: str) -> None:
+        """A144: the refusal itself is an ai_access 'blocked' with account 'personal',
+        at most once per tool per AI_ACCESS_EVERY (as A43). Like _allowed_use, the time
+        is recorded when the event is due, even if it is skipped (A49)."""
+        policy = self._policy()
+        if policy is None:
+            return
+        now = self._now()
+        last = self._last_refusal.get(tool)
+        if last is not None and now - last < AI_ACCESS_EVERY:
+            return
+        self._last_refusal[tool] = now
+        self._queue_access(policy, tool, domain, "blocked", self._process_of(flow),
+                           "personal")
+
+    @staticmethod
+    def _small_body(response: http.Response) -> bytes | None:
+        """The response body, decompressed, if it is at most MAX_REFUSAL_BYTES; else None.
+
+        raw_content is None for a streamed body (mitmproxy http.Message.raw_content).
+        Decompressing stops as soon as the output passes MAX_REFUSAL_BYTES (A143), so a
+        small compressed body can't expand to megabytes on the event loop.
+        """
+        raw = response.raw_content
+        if raw is None or len(raw) > MAX_REFUSAL_BYTES:
+            return None
+        try:
+            return decompress_capped(raw, response.headers.get("content-encoding", ""),
+                                     MAX_REFUSAL_BYTES)
+        except ScanFailed:
+            return None
 
     def _ws_message(self, flow: http.HTTPFlow, message: Any) -> None:
         """One client text message on a WebSocket (T44): scan, decide, act, report.
