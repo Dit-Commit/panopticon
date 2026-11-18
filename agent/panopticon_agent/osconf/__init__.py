@@ -18,7 +18,9 @@ Why it is built this way:
 
 Not here (A56, A59): Windows, KDE and other Linux desktops, the Linux system-wide
 CA store, proxy environment variables and the CA bundle for command-line tools,
-Firefox's `policies.json` (T51 writes only the per-profile `user.js`).
+Firefox's `policies.json` (T51 writes only the per-profile `user.js`; A139),
+and importing the CA into Firefox's own store on Linux (asked of the user
+as a problem line instead; A140).
 """
 import json
 import logging
@@ -179,6 +181,7 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
         problems += osmod.trust_ca(run, state, ca_cert, home)
     # Firefox ignores the OS store unless told otherwise (T51). Plain file edits
     # under `home`, no command, so it runs even if the CA step had a problem.
+    # On Linux it also returns the manual Firefox step (A140).
     problems += firefox.enable_enterprise_roots(state, home, system)
     _save_state(data_dir, state)  # again: now with what trust_ca and firefox added
 
