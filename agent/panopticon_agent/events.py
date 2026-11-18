@@ -55,8 +55,9 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     # A93: a phone keeps its last 2 digits, like afm/amka. Sure (decided).
     "phone": (0, 2),
     # T56: a passage copied from a fingerprinted document keeps nothing visible: any
-    # letters left would be the document's own text. Unverified (implementer's choice,
-    # in the T56 report).
+    # letters left would be the document's own text. redacted_snippet() shows only the
+    # label for it anyway (A146); this covers any other caller of the masking.
+    # Unverified (implementer's choice, in the T56 report).
     "confidential_doc": (0, 0),
 }
 
@@ -158,11 +159,21 @@ def redacted_snippet(text: str, matches: list[Match],
     also_mask (A50 (4)): matches that are masked too but never chosen as the centre.
     The window centres on the first of `matches` (A121, B34: the first policy match,
     so an email before a card can't push the card out of the window).
+
+    confidential_doc (A146): when any match is a copied document passage, the snippet
+    is the document label(s) only, "[CONFIDENTIAL: <label>]", with no text around it.
+    Only 1 in 4 shingles is kept, so a match can start a few words after the copied
+    passage really does; a context window would show those words.
     """
     every = matches + (also_mask or [])
     # Step 0: refuse positions that don't fit the text (A15)
     for match in every:
         _check_positions(text, match)
+
+    labels = list(dict.fromkeys(
+        m.label or "" for m in sorted(every, key=lambda m: m.start) if m.category == "confidential_doc"))
+    if labels:
+        return " ".join(f"[CONFIDENTIAL: {label}]" for label in labels)[:MAX_SNIPPET]
 
     # Step 1: collect every position that ANY match masks. Each match is judged on
     # the original text, so the result is the same whatever order the matches come in,

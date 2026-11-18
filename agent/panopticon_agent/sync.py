@@ -12,7 +12,8 @@ What it does, in the order one tick() runs:
 4. Fingerprint fetch (GET /api/agents/{agent_id}/fingerprints, T56) when the cached
    policy's fingerprints_version is different from the set in memory and was not
    already tried, the same rule as the policy pull (A129). The set lives in memory
-   only and is fetched again after a restart.
+   only and is fetched again after a restart (A146). Its hash index is built here, on
+   the sync thread, so scan() on the proxy thread gets it ready (A146).
 5. outbox.flush(self.send): the outbox (outbox.py, T4) sends one batch if one is due,
    through send() below.
 
@@ -77,6 +78,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from panopticon_agent.fingerprint import build_index
 from panopticon_agent.outbox import BatchRejected, EventQueue
 
 logger = logging.getLogger(__name__)
@@ -371,7 +373,8 @@ def _valid_fingerprints(body: Any) -> bool:
             return False
         if not isinstance(hashes, list) or len(hashes) > FINGERPRINT_MAX_HASHES:
             return False
-        if not all(isinstance(h, str) and _FINGERPRINT_RE.match(h) for h in hashes):
+        # fullmatch: "$" in match() also accepts a trailing "\n"
+        if not all(isinstance(h, str) and _FINGERPRINT_RE.fullmatch(h) for h in hashes):
             return False
     return True
 
@@ -702,7 +705,9 @@ class Sync:
         set stays in use."""
         wanted = self._policy.get("fingerprints_version") if self._policy is not None else None
         if not _is_version(wanted):
+            # Tried is cleared too, so the same version announced again later is fetched.
             self._fingerprints = None
+            self._fingerprints_tried = None
             return
         have = self._fingerprints["version"] if self._fingerprints is not None else None
         if wanted == have or wanted == self._fingerprints_tried:
@@ -729,6 +734,9 @@ class Sync:
             # The old set stays. No body in the log.
             logger.warning("fingerprint fetch: answer is not a valid fingerprint set; keeping the old one")
             return
+        # A146: the hash index is built here on the sync thread, before the set is
+        # handed out, so the first scan() on the proxy thread doesn't build it.
+        build_index(answer)
         self._fingerprints = answer
         self._fingerprints_tried = wanted
         logger.info("fingerprints version %d in use (%d documents)",

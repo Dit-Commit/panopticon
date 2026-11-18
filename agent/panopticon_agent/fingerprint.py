@@ -37,7 +37,7 @@ import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 
-from .extract.files import file_text
+from .extract.files import MAX_FILE_BYTES, file_text
 
 log = logging.getLogger(__name__)
 
@@ -115,13 +115,19 @@ def fingerprint_text(text: str, hash_key: str) -> list[str]:
 
 
 # One cached index, rebuilt only when a different fingerprint set is passed in. A set
-# can hold 500 x 20,000 hashes, too many to index again on every scan. The set itself
-# is kept in the tuple, so the `is` check can't match a new dict at a reused id().
+# can hold 500 x 20,000 hashes, too many to index again on every scan (about 0.4 s per
+# 1M hashes, measured once). The set itself is kept in the tuple, so the `is` check
+# can't match a new dict at a reused id(). One tuple assignment, so a scan on another
+# thread sees either the old pair or the new one.
 _index_cache: tuple[dict, dict[str, list[int]]] | None = None
 
 
-def _index(fingerprints: dict) -> dict[str, list[int]]:
-    """hash -> indexes of the documents that hold it."""
+def build_index(fingerprints: dict) -> dict[str, list[int]]:
+    """hash -> indexes of the documents that hold it, cached for this set.
+
+    sync.py calls it on the sync thread when a new set arrives (A146), so the scan()
+    that follows on the proxy thread finds the index ready. find_documents() calls it
+    too and builds it only if the set is not the cached one."""
     global _index_cache
     cached = _index_cache
     if cached is not None and cached[0] is fingerprints:
@@ -141,7 +147,7 @@ def find_documents(text: str, fingerprints: dict, hash_key: str) -> list[tuple[s
 
     `fingerprints` is shaped like fingerprints.schema.json ($defs/set or upload_request);
     sync.py checks a fetched set before it is used."""
-    index = _index(fingerprints)
+    index = build_index(fingerprints)
     hits: dict[int, set[str]] = {}
     spans: dict[int, list[int]] = {}
     for digest, start, end in _kept_shingles(text, hash_key):
@@ -174,17 +180,35 @@ def _files(paths: list[str]) -> list[Path]:
 def build_document(paths: list[str], label: str, hash_key: str) -> dict | None:
     """{"label", "hashes"} for the files under `paths`: the kept hashes of every file,
     each file hashed on its own (no shingle across two files), sorted, without repeats.
-    None when no file gave any text. Text goes through extract.files.file_text()."""
+    None when no file gave any text. Text goes through extract.files.file_text().
+
+    A file that can't be opened (no permission, broken link) or that gives no text is
+    skipped with a warning, not an abort; the number skipped is logged at the end."""
     hashes: set[str] = set()
-    read = 0
+    read = skipped = 0
     for path in _files(paths):
-        result = file_text(path.read_bytes(), path.name)
+        try:
+            # file_text() refuses a file over MAX_FILE_BYTES; the size is checked first
+            # here too, so a huge file is not read into memory just to be refused.
+            if path.stat().st_size > MAX_FILE_BYTES:
+                log.warning("skipped (over %d bytes): %s", MAX_FILE_BYTES, path)
+                skipped += 1
+                continue
+            data = path.read_bytes()
+        except OSError as exc:
+            log.warning("skipped (could not open, %s): %s", type(exc).__name__, path)
+            skipped += 1
+            continue
+        result = file_text(data, path.name)
         if not result.scanned:
             # File name and kind only, never content
             log.warning("skipped (could not read text, kind=%s): %s", result.kind, path)
+            skipped += 1
             continue
         read += 1
         hashes.update(fingerprint_text(result.text, hash_key))
+    if skipped:
+        log.warning("%d file(s) skipped, %d read", skipped, read)
     if read == 0:
         return None
     return {"label": label, "hashes": sorted(hashes)}

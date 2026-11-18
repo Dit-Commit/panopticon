@@ -3,7 +3,8 @@
 Two jobs, both pure (standard library only, no I/O):
 
 - mask_text(text, matches): the text the matches point into, with each match
-  replaced by "[REDACTED:<category>]". The local scan API (T9) returns this to the
+  replaced by "[REDACTED:<category>]" ("[CONFIDENTIAL]" for a passage copied from a
+  fingerprinted document, A146). The local scan API (T9) returns this to the
   browser extension.
 - redact_body(body, text, matches): the decoded request body with each matched
   value replaced by the same token. The proxy (T7b) sends this upstream in
@@ -40,13 +41,20 @@ from .dlp import ZERO_WIDTH, Match
 # The replacement for a matched value. Fixed by A62; T7b and T9 must agree on it.
 REDACT_TOKEN = "[REDACTED:{category}]"
 
+# The replacement for a passage copied from a fingerprinted document (A146). No label:
+# the AI tool doesn't need to learn which document it was.
+CONFIDENTIAL_TOKEN = "[CONFIDENTIAL]"
+
 
 class RedactFailed(Exception):
     """A matched value can't be found in the body. The message never contains the value."""
 
 
 def token(category: str) -> str:
-    """The token that replaces a value of this category: "[REDACTED:credit_card]"."""
+    """The token that replaces a value of this category: "[REDACTED:credit_card]";
+    "[CONFIDENTIAL]" for confidential_doc (A146)."""
+    if category == "confidential_doc":
+        return CONFIDENTIAL_TOKEN
     return REDACT_TOKEN.format(category=category)
 
 
