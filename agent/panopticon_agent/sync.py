@@ -141,6 +141,10 @@ HEARTBEAT_MIN = 30
 HEARTBEAT_MAX = 300
 POLICY_MODES = ("monitor", "warn", "redact", "block")
 FAIL_MODES = ("open", "closed")
+# Codenames: policy.schema.json $defs/keyword_list (T55 fix round). Sure.
+KEYWORDS_MAX = 200
+KEYWORD_MIN_LEN = 2
+KEYWORD_MAX_LEN = 64
 
 # Length limits from the contract; longer values are cut so the body still validates.
 # Source: register-request.schema.json (hostname 128, os_version 64, os_user 254) and
@@ -319,7 +323,25 @@ def _valid_policy(body: Any) -> bool:
     mcp_list = body.get("allowed_mcp_servers")
     if mcp_list is not None and not _is_str_list(mcp_list):
         return False
+    # T55 fix round: optional; missing or null = no codenames, else
+    # policy.schema.json $defs/keyword_list (at most 200 distinct strings of 2-64
+    # characters). A string here would be read as single letters by
+    # dlp.keywords, and a non-string item fails every scan.
+    keywords = body.get("keywords")
+    if keywords is not None and not _valid_keywords(keywords):
+        return False
     return isinstance(body["coach_message"], str)
+
+
+def _valid_keywords(value: Any) -> bool:
+    """policy.schema.json $defs/keyword_list: a list of at most KEYWORDS_MAX distinct
+    strings, each KEYWORD_MIN_LEN to KEYWORD_MAX_LEN characters."""
+    return (
+        _is_str_list(value)
+        and len(value) <= KEYWORDS_MAX
+        and len(set(value)) == len(value)
+        and all(KEYWORD_MIN_LEN <= len(item) <= KEYWORD_MAX_LEN for item in value)
+    )
 
 
 def _clean_approved_alternative(policy: dict) -> dict:

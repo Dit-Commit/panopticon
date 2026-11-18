@@ -3,8 +3,8 @@
 Two jobs, both pure (standard library only, no I/O):
 
 - mask_text(text, matches): the text the matches point into, with each match
-  replaced by "[REDACTED:<category>]". The local scan API (T9) returns this to the
-  browser extension.
+  replaced by "[REDACTED:<category>]" ("[CODENAME]" for a codename, A145). The local
+  scan API (T9) returns this to the browser extension.
 - redact_body(body, text, matches): the decoded request body with each matched
   value replaced by the same token. The proxy (T7b) sends this upstream in
   `redact` mode.
@@ -29,16 +29,33 @@ number). So in "4111111111111111 and 41111111111111112" only the first, the card
 detector found, is replaced; the longer number is not cut into "[REDACTED:...]2". A
 value found only glued to digits raises RedactFailed (fail_mode decides, A62).
 
+Whole words for codenames (T55 fix round): a codename is replaced only where it is a
+whole word in the body, the boundary dlp.keywords uses, so with the keyword "Atlas"
+neither "Atlassian" nor a JSON key "atlas_id" is touched. An escape right next to it
+(JSON "\\n" or "\\u00a0", form "%0A") counts as the character it stands for.
+
 Error messages (RedactFailed, ValueError) carry only categories and numbers, never
 any part of the text or a matched value, because an error can end up in a log.
 """
 
+import re
 import urllib.parse
 
 from .dlp import ZERO_WIDTH, Match
 
 # The replacement for a matched value. Fixed by A62; T7b and T9 must agree on it.
 REDACT_TOKEN = "[REDACTED:{category}]"
+# A codename (T55) is replaced by this instead (A145).
+CODENAME_TOKEN = "[CODENAME]"
+# Categories replaced only where they are a whole word (T55 fix round).
+WHOLE_WORD_CATEGORIES = frozenset({"codename"})
+
+# One escape right before (left) or right after (right) a value in the raw body:
+# JSON "\n" / "\uXXXX", or a form's "%XX". Used by _word_char_at().
+_ESCAPE_BEFORE = re.compile(r"(?:\\u([0-9A-Fa-f]{4})|\\([bfnrt/\"\\])|%([0-9A-Fa-f]{2}))\Z")
+_ESCAPE_AFTER = re.compile(r"\\u([0-9A-Fa-f]{4})|\\([bfnrt/\"\\])|%([0-9A-Fa-f]{2})")
+_JSON_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_WORD = re.compile(r"\w")
 
 
 class RedactFailed(Exception):
@@ -46,7 +63,10 @@ class RedactFailed(Exception):
 
 
 def token(category: str) -> str:
-    """The token that replaces a value of this category: "[REDACTED:credit_card]"."""
+    """The token that replaces a value of this category: "[REDACTED:credit_card]",
+    or "[CODENAME]" for a codename (A145)."""
+    if category == "codename":
+        return CODENAME_TOKEN
     return REDACT_TOKEN.format(category=category)
 
 
@@ -111,12 +131,53 @@ def _glued(body: str, i: int, step: int) -> bool:
     return 0 <= i < len(body) and body[i].isdecimal()
 
 
-def _replace_unglued(body: str, form: str, replacement: str) -> tuple[str, int]:
-    """Replace each occurrence of `form` in body that is not glued to a digit (A121).
+def _escaped_char(groups: tuple[str | None, ...]) -> str:
+    """The character one _ESCAPE_BEFORE / _ESCAPE_AFTER match stands for.
+    A form's %XX is read as one Latin-1 byte: enough to tell a letter or digit
+    ("%41") from a space or newline ("%20", "%0A")."""
+    hex4, simple, hex2 = groups
+    if hex4 is not None:
+        return chr(int(hex4, 16))
+    if simple is not None:
+        return _JSON_ESCAPES.get(simple, simple)
+    return chr(int(hex2, 16))
 
-    Only the sides of `form` that are digits are checked: "a@b.com" is replaced
-    anywhere, "4111111111111111" not inside "41111111111111112". Returns the new body
-    and how many occurrences were replaced.
+
+def _word_char_at(body: str, i: int, step: int) -> bool:
+    """True if the character next to a value, at position i on the left (step -1) or
+    on the right (step +1), is a word character (\\w, as dlp.keywords' boundary).
+
+    An escape there counts as the character it stands for, so "\\nAtlas" in a JSON
+    body is a whole word "Atlas" (the "n" belongs to the newline). On the left a
+    backslash run of even length is itself escaped, so "\\\\nAtlas" stays glued.
+    """
+    if step < 0:
+        escape = _ESCAPE_BEFORE.search(body, max(0, i - 5), i + 1)
+        if escape is not None and escape.group(0).startswith("\\"):
+            # The escape's backslash must not itself be escaped: count the run before it.
+            run = 0
+            j = escape.start() - 1
+            while j >= 0 and body[j] == "\\":
+                run += 1
+                j -= 1
+            if run % 2:
+                escape = None
+    else:
+        escape = _ESCAPE_AFTER.match(body, i)
+    if escape is not None:
+        return bool(_WORD.match(_escaped_char(escape.groups())))
+    return 0 <= i < len(body) and bool(_WORD.match(body[i]))
+
+
+def _replace_unglued(body: str, form: str, replacement: str,
+                     whole_word: bool = False) -> tuple[str, int]:
+    """Replace each occurrence of `form` in body that is not glued to a digit (A121),
+    and, with whole_word, not glued to any word character (codenames, T55 fix round).
+
+    Only the sides of `form` that are digits are checked for digits: "a@b.com" is
+    replaced anywhere, "4111111111111111" not inside "41111111111111112". With
+    whole_word, "Atlas" is not replaced inside "Atlassian" or "atlas_id". Returns the
+    new body and how many occurrences were replaced.
     """
     check_left = form[:1].isdecimal()
     check_right = form[-1:].isdecimal()
@@ -128,8 +189,10 @@ def _replace_unglued(body: str, form: str, replacement: str) -> tuple[str, int]:
         end = start + len(form)
         glued = (check_left and _glued(body, start - 1, -1)) or \
                 (check_right and _glued(body, end, +1))
+        if whole_word and not glued:
+            glued = _word_char_at(body, start - 1, -1) or _word_char_at(body, end, +1)
         if glued:
-            # Part of a longer number: leave it and look further on, one character on,
+            # Part of a longer number or word: leave it and look further on, one character on,
             # so an occurrence that overlaps this one is still seen.
             start = body.find(form, start + 1)
             continue
@@ -147,7 +210,8 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str:
 
     body: the decoded request body (proxy_addon.read_body). text: body_text() of it,
     which the matches point into. Raises RedactFailed if a value is in neither form
-    in the body, or only glued to other digits (A121). No matches: the body unchanged.
+    in the body, or only glued to other digits (A121), or, for a codename, only
+    inside a longer word (T55 fix round). No matches: the body unchanged.
     """
     # One entry per distinct value: the same card twice in the text is one value,
     # and _replace_unglued() below already replaces every occurrence of it.
@@ -168,8 +232,9 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str:
         ]
         # The first form found at a place not glued to a digit (A121) is replaced
         # there, at every such place.
+        whole_word = category in WHOLE_WORD_CATEGORIES
         for form in forms:
-            result, replaced = _replace_unglued(result, form, token(category))
+            result, replaced = _replace_unglued(result, form, token(category), whole_word)
             if replaced:
                 break
         else:

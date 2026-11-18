@@ -17,7 +17,7 @@ from functools import lru_cache
 
 # Imported from the package, which imports this module only inside scan(): by then
 # dlp/__init__.py has finished loading, so there is no import cycle.
-from . import Match, _fold, _is_combining_mark
+from . import Match, _fold, _is_combining_mark, _to_ascii
 
 CATEGORY = "codename"
 
@@ -71,4 +71,25 @@ def keyword_matches(text: str, keywords: list[str] | None) -> list[Match]:
             end += 1
         value = canonical[" ".join(hit.group().split())]
         found.append(Match(category=CATEGORY, value=value, start=start, end=end))
+    return found
+
+
+def piece_keyword_matches(pieces: list[str], keywords: list[str] | None) -> list[Match]:
+    """keyword_matches() over each piece on its own, with start/end moved to positions
+    in "\n".join(pieces) (T55 fix round).
+
+    The proxy joins a body's fields with "\n" (proxy_addon.scan_pieces), and the \\s+
+    between a keyword's words would match that joiner: "Project" in one JSON field and
+    "Atlas" in the next would be a false "Project Atlas", which redact_body then could
+    not find in the body. Per piece, a codename never spans two fields. Each piece gets
+    the full-width mapping scan() applies (A114), which keeps its length.
+    """
+    if not keywords:
+        return []
+    found: list[Match] = []
+    start = 0  # where the piece starts in the joined text
+    for piece in pieces:
+        for m in keyword_matches(_to_ascii(piece), keywords):
+            found.append(Match(m.category, m.value, m.start + start, m.end + start))
+        start += len(piece) + 1
     return found

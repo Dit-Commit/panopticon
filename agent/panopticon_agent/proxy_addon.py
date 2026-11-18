@@ -21,7 +21,8 @@ Why it is built this way:
   notify call: tool, the policy's domain, method, action and category names or
   counts only (AGENTS.md, "Data and privacy"; A50 (3)).
 - "warned" passes and calls notify (A61). "redacted" (A62, replaces A44) replaces
-  each matched value in the body with "[REDACTED:<category>]" (redact.redact_body,
+  each matched value in the body with "[REDACTED:<category>]", or "[CODENAME]" for a
+  codename (A145) (redact.redact_body,
   two body forms only, A70), sets the body back and scans the rewritten body again.
   With tier 2 on, what that re-scan finds is redacted too and the body scanned once
   more (A113: replacing one value can uncover a name). Anything of the policy's
@@ -138,6 +139,7 @@ else:  # pragma: no cover
     from backports import zstd
 
 from panopticon_agent.dlp import Match, drop_overlaps, scan
+from panopticon_agent.dlp.keywords import piece_keyword_matches
 from panopticon_agent.dlp.tier2 import Tier2
 from panopticon_agent.events import ai_access_event, content_hash, dlp_match_event
 # is_json_type lives in extract.body (T64, B35): one rule for the proxy and the extractor.
@@ -636,14 +638,14 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None,
     """Tier 1 on the joined text plus tier 2 per piece, overlaps dropped as in tier 1 (A27).
 
     Tier 1 reads the joined text, exactly as before T23 (A113): its regexes don't
-    depend on the words around a value. `keywords` is the policy's codename list (T55),
-    passed on to scan(). The joined text puts "\n" between pieces, so a two-word
-    codename can match across two fields: rare, and on the safe side.
+    depend on the words around a value. `keywords` is the policy's codename list (T55):
+    they are looked for in each piece on its own (piece_keyword_matches), so a
+    two-word codename never matches across the "\n" between two fields (T55 fix round).
     """
     joined = "\n".join(pieces)
-    # With no codenames, scan(text) exactly as before T55: tests replace scan with
+    # scan(text) with one argument, exactly as before T55: tests replace scan with
     # one-argument fakes, and a policy without keywords must behave as it did.
-    found = scan(joined, keywords) if keywords else scan(joined)
+    found = scan(joined) + piece_keyword_matches(pieces, keywords)
     return drop_overlaps(found + tier2_piece_matches(pieces, tier2))
 
 
@@ -1641,7 +1643,7 @@ def in_original_text(text: str, rewritten: str, found: list[Match],
     already in `taken` (that stretch is already redacted and masked).
 
     A value that is not in the original text at all can only cross one of our
-    "[REDACTED:...]" tokens; it is still redacted, but it can't be placed in the
+    "[REDACTED:...]" / "[CODENAME]" tokens; it is still redacted, but it can't be placed in the
     original text, so it is left out of the event (only a count is logged).
     """
     placed: list[Match] = []

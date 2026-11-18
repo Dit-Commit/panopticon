@@ -281,8 +281,9 @@ def tier2_matches(text: str, tier2: Tier2 | None, offset: int = 0) -> list[Match
 
 def _policy_matches(text: str, policy: dict, tier2: Tier2 | None = None) -> list[Match]:
     """Tier 1 + tier 2 over text (overlaps dropped as in tier 1, A27), keeping only
-    the categories the policy lists (A46)."""
-    found = drop_overlaps(scan(text) + tier2_matches(text, tier2))
+    the categories the policy lists (A46). Tier 1 includes the policy's codenames
+    (`keywords`, T55 fix round): the extension, /scan-file and clipctl find them too."""
+    found = drop_overlaps(scan(text, policy.get("keywords")) + tier2_matches(text, tier2))
     return [m for m in found if m.category in policy["dlp_categories"]]
 
 
