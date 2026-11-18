@@ -2756,6 +2756,13 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_no_keyring_falls_back_to_state_file` | command missing | token in `state.json` |
 | `test_keyring_error_never_logs_token` | command fails | log has no token |
 
+**Fix round (implementer stopped before coding; approved by Evgenii, Wed 18 Nov).** A137, A138.
+
+| Test | Given | Expected |
+|---|---|---|
+| (conftest) autouse fixture | every test | `security` / `secret-tool` unavailable unless the test mocks them; older tests unchanged and passing |
+| `test_token_never_in_argv` | install on macOS and Linux (mocked) | no argv of any call contains the token; it is on stdin |
+
 ---
 
 ### T54: company vs personal accounts (NEXT_STEPS 4.3; contract first)
