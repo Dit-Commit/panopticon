@@ -64,11 +64,11 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; one fix round; leftovers B84 | | | |
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
 | T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
-| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52) | | | |
+| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52); tests, code, review: approve with leftovers; fix round approved Wed 18 Nov, running | | | |
 | T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov (after T49) | | | |
-| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov | | | |
-| T52 | the agent runs as a service (NEXT_STEPS 4.3) | approved Wed 18 Nov (with T49) | | | |
-| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov | | | |
+| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round approved Wed 18 Nov, running | | | |
+| T52 | the agent runs as a service (NEXT_STEPS 4.3) | approved Wed 18 Nov (with T49); on the T49 branch; fix round running | | | |
+| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; implementer stopped (A137, A138), code `1302b32`; review: approve with leftovers; fix round 2 approved Wed 18 Nov, running | | | |
 | T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T55 | codenames (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
@@ -2686,6 +2686,17 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_bundle_has_system_roots_and_our_ca` | a fake roots file + CA | bundle = roots + CA |
 | `test_install_twice_no_duplicate_lines` | install twice | one block |
 
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov; covers T52 too).** (1) `install --service` passes the run flags it was given (`--server`, `--extension-id`, `--local-clients`, `--code-dir`, `--no-mcp-events`, `--data-dir`) into the plist / unit. (2) `NO_PROXY=localhost,127.0.0.1,::1` is set and removed with the other variables. (3) macOS plist: `StandardOutPath` / `StandardErrorPath` in the data folder. (4) `uninstall` deletes the plist / unit and forgets it even when `launchctl bootout` / `systemctl --user disable --now` fails (reported, not retried forever). (5) No service is installed when the CA is missing (problem line). (6) The bundle is read and written as UTF-8. Left for later (B88): `launchctl setenv` lost on reboot; Linux reinstall doesn't restart a running service; unquoted environment.d values; a block start without its end.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_service_gets_run_flags` | `install --service` with `--server`, two `--extension-id`, `--local-clients` (macOS and Linux) | plist `ProgramArguments` / unit `ExecStart` carry them, in order |
+| `test_no_proxy_set_and_removed` | install, then uninstall | `NO_PROXY` set to `localhost,127.0.0.1,::1`; gone after uninstall |
+| `test_macos_service_logs_to_data_dir` | `install --service` on macOS | plist has `StandardOutPath` and `StandardErrorPath` under the data folder |
+| `test_uninstall_service_when_stop_fails` | `bootout` / `disable --now` return non-zero | file removed, `service` gone from `osconf.json`, a problem line |
+| `test_no_service_without_ca` | CA missing, `--service` | no plist / unit, no bootstrap; a problem line |
+| `test_bundle_non_ascii_roots` | a roots file with a UTF-8 comment | bundle written, no exception |
+
 ---
 
 ### T50: Windows OS setup (NEXT_STEPS 4.3)
@@ -2720,6 +2731,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_firefox_profiles_get_enterprise_roots` | two fake profiles | `user.js` line in each |
 | `test_firefox_uninstall_removes_line` | a `user.js` with user lines | only ours removed |
 | `test_firefox_absent_is_fine` | no profiles | nothing done, no problem |
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A139, A140. Profiles are found from `profiles.ini` (macOS `~/Library/Application Support/Firefox`, Linux `~/.mozilla/firefox`). The pref counts as already on only when the **last** uncommented `user_pref` line for it says `true` (ignore `//` lines and `/* … */` blocks). Re-install records each `user.js` once. On Linux, when profiles exist, a problem line asks the user to import the CA in Firefox by hand (no path or user name in it).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_firefox_linux_profiles_from_profiles_ini` | fake `~/.mozilla/firefox/profiles.ini` with two profiles | `user.js` line in each |
+| `test_firefox_linux_manual_step_problem` | Linux with profiles | one problem line about importing the CA by hand; no path or user name in it |
+| `test_firefox_commented_or_overridden_true_not_enabled` | `true` inside `/* */`, after `//`, or followed by a `false` line | our line added |
+| `test_firefox_reinstall_one_state_entry` | install, user deletes our line, install again | one entry per `user.js` in `osconf.json` |
+| `test_firefox_uninstall_deletes_created_file_only_if_ours` | `user.js` created by install; then the same with user prefs added later | first deleted; second kept without our line |
 
 ---
 
@@ -2762,6 +2783,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 |---|---|---|
 | (conftest) autouse fixture | every test | `security` / `secret-tool` unavailable unless the test mocks them; older tests unchanged and passing |
 | `test_token_never_in_argv` | install on macOS and Linux (mocked) | no argv of any call contains the token; it is on stdin |
+
+**Fix round 2 (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** Non-UTF-8 output from `security` / `secret-tool` is decoded with replacement and never escapes `_run_keyring`; tests for the paths the review ran by hand.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_keyring_non_utf8_output_falls_back` | the command prints invalid UTF-8 | no exception; token stays in `state.json` |
+| `test_existing_state_token_moved_to_keyring` | a pre-T53 `state.json` with a token, keyring available | token in the keyring, `"token": null` in the file |
+| `test_keyring_failure_keeps_token_in_state` | exit 1, timeout, `OSError`, read-back mismatch | token in `state.json` each time |
+| `test_reregister_after_401_overwrites_keyring` | 401, register again | keyring holds the new token (`-U`) |
+| `test_linux_restart_reads_token_back` | Linux, restart | same token from `secret-tool lookup` |
 
 ---
 
