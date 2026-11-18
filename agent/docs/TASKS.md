@@ -2809,7 +2809,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T54: company vs personal accounts (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (policy: tenant settings per tool), started by Evgenii.
+**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (policy `tenants`) **merged Wed 18 Nov**.
 **Files:** `proxy_addon.py`, `tenants.py` (new), tests.
 
 | # | Question | Proposal |
@@ -2828,7 +2828,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T55: codenames (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change:** policy `keywords` (list of strings), `dlp_category` gains `codename`.
+**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (policy `keywords`, category `codename`) **merged Wed 18 Nov**.
 **Files:** `dlp/keywords.py` (new), `dlp/__init__.py`, `events.py` (mask), tests.
 
 | # | Question | Proposal |
@@ -2846,7 +2846,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T56: document fingerprints (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (category `confidential_doc` with a `label`, fingerprints delivered with the policy) **and server storage** (Dimitris).
+**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still **and server storage** (Dimitris).
 **Files:** `fingerprint.py` (new, CLI and matcher), `dlp/__init__.py`, tests.
 
 | # | Question | Proposal |
@@ -2865,7 +2865,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T57: addresses (NEXT_STEPS roadmap; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (`address` in `dlp_category`; changes A80).
+**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (`address` in `dlp_category`; changes A80) **merged Wed 18 Nov**.
 **Files:** `dlp/tier2.py`, `events.py`, tests.
 
 | # | Question | Proposal |
