@@ -69,10 +69,10 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round (A139, A140); re-review: approve with leftovers; **merged Wed 18 Nov** (`441d4d6`, conflict with T49 in `osconf/__init__.py` resolved: Firefox before the service); leftovers B87 | | | |
 | T52 | the agent runs as a service (NEXT_STEPS 4.3) | on the T49 branch; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
 | T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
-| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T55 | codenames (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T57 | addresses (NEXT_STEPS roadmap; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | contract merged Wed 18 Nov; card **waiting for approval** | | | |
+| T55 | codenames (NEXT_STEPS 4.3; contract first) | contract merged Wed 18 Nov; card **waiting for approval** | | | |
+| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract merged Wed 18 Nov; card **waiting for approval** | | | |
+| T57 | addresses (NEXT_STEPS roadmap; contract first) | contract merged Wed 18 Nov; card **waiting for approval** | | | |
 | T58 | unknown API keys by entropy (B7) | **merged Wed 18 Nov**; one fix round; leftovers B76 | | | |
 | T59 | the local scan API for local tools such as `clipctl` | **merged Wed 18 Nov**; one fix round; A133, leftovers B80 | | | |
 | T60 | proxy cleanups (B61, B67, B68, B71, B72) | **merged Wed 18 Nov**; leftovers B78 | | | |
