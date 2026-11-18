@@ -66,6 +66,7 @@ from panopticon_agent import localscan  # noqa: E402
 from panopticon_agent.dlp import Match  # noqa: E402
 from panopticon_agent.outbox import BATCH_WAIT, EventQueue  # noqa: E402
 from panopticon_agent.policy import decide  # noqa: E402
+from panopticon_agent.redact import RedactFailed  # noqa: E402
 from panopticon_agent.proxy_addon import (  # noqa: E402
     AI_ACCESS_EVERY,
     MAX_SCAN_BYTES,
@@ -3686,4 +3687,175 @@ def test_ws_error_is_scan_failed(tmp_path: Path, monkeypatch):
     assert events_open[0]["event_type"] == "ai_access"
     assert events_open[0]["action_taken"] == "logged"
 
+
+# --- T44 fix round ---
+
+
+def test_ws_redact_open_partial_pass_is_sent(tmp_path: Path):
+    # T44 fix round / A78: with tier 2 on, redact mode, and fail_mode=open, a pass-2 match sends the partly redacted text, not the original.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="redact",
+        fail_mode="open",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+
+    def always_new_match(t: str) -> list[Match]:
+        for word in ("alpha", "bravo", "charlie"):
+            if word in t:
+                return _match_for_substring(t, "person_name", word)
+        return []
+
+    tier2 = FakeTier2(always_new_match)
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock, tier2=tier2)
+
+    original = f"card {CARD_RAW} alpha bravo charlie"
+    flow = ws_flow("chatgpt.com", content=original, from_client=True)
+    run_ws_message(addon, flow)
+
+    assert len(tier2.seen) == 3  # initial scan + two redaction passes
+    assert flow.websocket is not None
+    msg = flow.websocket.messages[-1]
+    assert msg.dropped is False
+    assert "[REDACTED:credit_card]" in msg.text
+    assert CARD_RAW not in msg.text
+    assert "4111" not in msg.text
+    assert msg.text != original
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "logged"
+
+
+def test_ws_redact_failed_open_passes_original(tmp_path: Path, monkeypatch):
+    # T44 fix round / A78: when redact_body raises RedactFailed under fail_mode=open, the original message passes untouched.
+    def boom(*_args, **_kwargs):
+        raise RedactFailed("not found")
+
+    monkeypatch.setattr(proxy_addon, "redact_body", boom)
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="redact", fail_mode="open")),
+        outbox=outbox,
+        now=clock,
+    )
+
+    original = f"my card is {CARD_RAW}"
+    flow = ws_flow("chatgpt.com", content=original, from_client=True)
+    run_ws_message(addon, flow)
+
+    assert flow.websocket is not None
+    msg = flow.websocket.messages[-1]
+    assert msg.dropped is False
+    assert msg.text == original
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "logged"
+
+
+def test_ws_ext_header_non_browser_logged(tmp_path: Path, caplog):
+    # T44 fix round / A128: a GET handshake with X-Panopticon-Ext from curl strips the header, logs "ignored", and scans later frames.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="block")),
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "curl",
+    )
+
+    flow = ws_flow(
+        "chatgpt.com",
+        content=f"secret prompt card {CARD_RAW}",
+        from_client=True,
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    assert flow.request.method == "GET"
+    ws_data = flow.websocket
+    ws_response = flow.response
+    flow.websocket = None
+    flow.response = None
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+
+    with caplog.at_level(logging.INFO):
+        run_request(addon, flow)
+
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert flow.response is None
+    assert any("ignored" in r.message and "curl" in r.message for r in caplog.records)
+    assert CARD_RAW not in caplog.text
+    assert CARD_DIGITS not in caplog.text
+    assert "secret prompt" not in caplog.text
+
+    flow.response = ws_response
+    flow.websocket = ws_data
+    run_ws_message(addon, flow)
+
+    assert flow.websocket is not None
+    assert flow.websocket.messages[-1].dropped is True
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["action_taken"] == "blocked"
+    assert events[0]["process"] == "curl"
+    assert events[0]["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+
+
+def test_ws_message_warned(tmp_path: Path):
+    # T44 fix round: a from-client WebSocket text message with a card in warn mode is left untouched, notifies, and queues dlp_match warned.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    calls: list[tuple[str, str, list[str]]] = []
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="warn")),
+        outbox=outbox,
+        now=clock,
+        notify=lambda tool, action, cats: calls.append((tool, action, cats)),
+    )
+
+    original = f"my card is {CARD_RAW}"
+    flow = ws_flow("chatgpt.com", content=original, from_client=True)
+    run_ws_message(addon, flow)
+
+    assert flow.websocket is not None
+    msg = flow.websocket.messages[-1]
+    assert msg.dropped is False
+    assert msg.text == original
+    assert calls == [("ChatGPT", "warned", ["credit_card"])]
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["action_taken"] == "warned"
+    assert ev["ai_tool"] == "ChatGPT"
+    assert ev["domain"] == "chatgpt.com"
+    assert ev["dlp_matches"] == [{"category": "credit_card", "count": 1}]
+    assert CARD_RAW not in json.dumps(ev)
+    assert CARD_DIGITS not in json.dumps(ev)
+
+
+def test_ws_message_too_big_is_scan_failed(tmp_path: Path, monkeypatch):
+    # T44 fix round: a WebSocket text message over MAX_SCAN_BYTES with fail_mode=closed is dropped and queues ai_access blocked.
+    monkeypatch.setattr(proxy_addon, "MAX_SCAN_BYTES", 100)
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="warn", fail_mode="closed")),
+        outbox=outbox,
+        now=clock,
+    )
+
+    flow = ws_flow("chatgpt.com", content="x" * 101, from_client=True)
+    run_ws_message(addon, flow)
+
+    assert flow.websocket is not None
+    assert flow.websocket.messages[-1].dropped is True
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ai_access"
+    assert events[0]["action_taken"] == "blocked"
 
