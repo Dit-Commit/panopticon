@@ -12,12 +12,13 @@ Why it is built this way:
   even after a crash halfway through install.
 - One failed step never stops the others; each one becomes a short problem line.
   Command output never goes into a problem or a log line: it can hold paths and names.
-- The per-OS commands live in `macos.py` and `linux.py`; this file only checks the
-  OS, makes sure the CA file exists (A60) and loads / saves the state file.
+- The per-OS commands live in `macos.py` and `linux.py`; Firefox's `user.js` line
+  (T51) lives in `firefox.py`. This file only checks the OS, makes sure the CA file
+  exists (A60), calls them and loads / saves the state file.
 
 Not here (A56, A59): Windows, KDE and other Linux desktops, the Linux system-wide
 CA store, proxy environment variables and the CA bundle for command-line tools,
-Firefox's own certificate store.
+Firefox's `policies.json` (T51 writes only the per-profile `user.js`).
 """
 import json
 import logging
@@ -26,6 +27,8 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from panopticon_agent.osconf import firefox
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +154,8 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     """Set the system proxy to `pac_url` and trust the CA. Returns problems; [] = all done.
 
     Order: save the current settings to osconf.json, then change them, then make
-    sure the CA exists and trust it, then save again (with what was trusted).
+    sure the CA exists and trust it, then tell Firefox to trust the OS store (T51),
+    then save again (with what was trusted and which user.js files changed).
     """
     if system == "Darwin":
         from panopticon_agent.osconf import macos as osmod
@@ -173,7 +177,10 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
         problems.append(ca_problem)
     else:
         problems += osmod.trust_ca(run, state, ca_cert, home)
-    _save_state(data_dir, state)  # again: now with what trust_ca added
+    # Firefox ignores the OS store unless told otherwise (T51). Plain file edits
+    # under `home`, no command, so it runs even if the CA step had a problem.
+    problems += firefox.enable_enterprise_roots(state, home, system)
+    _save_state(data_dir, state)  # again: now with what trust_ca and firefox added
 
     for problem in problems:
         logger.warning("install: %s", problem)
@@ -198,7 +205,8 @@ def uninstall(*, data_dir: Path, home: Path,
     if state is None:
         return [f"nothing to undo: no {OSCONF_STATE} in the data folder"]
 
-    problems = osmod.restore_proxy(run, state) + osmod.untrust_ca(run, state, home)
+    problems = (osmod.restore_proxy(run, state) + osmod.untrust_ca(run, state, home)
+                + firefox.disable_enterprise_roots(state))
 
     if problems:
         _save_state(data_dir, state)
