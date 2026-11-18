@@ -1269,17 +1269,20 @@ class PanopticonAddon:
             # flow.metadata is a plain dict on every mitmproxy flow (flow.py, venv
             # source, mitmproxy 12.3.1, read). Sure.
             flow.metadata[EXT_SKIP_KEY] = True
+        elif ext_header:
+            # Logged before the GET return below (T44 fix round), so a WebSocket
+            # handshake whose header is ignored logs the same line as a POST; its
+            # messages are scanned. Process name and method only, never content
+            # (AGENTS.md privacy rules).
+            logger.info("[%s] %s %s: extension header ignored, process %s is not a browser",
+                        tool, req.method, domain, process or "unknown")
 
         if req.method not in SCANNED_METHODS:
             return  # A9: a GET loads a page, no prompt
 
-        if ext_header:
-            if ext_honoured:
-                logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
-                return
-            # Process name and method only, never content (AGENTS.md privacy rules).
-            logger.info("[%s] %s %s: extension header ignored, process %s is not a browser",
-                        tool, req.method, domain, process or "unknown")
+        if ext_honoured:
+            logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
+            return
 
         content_type = first_content_type(req)
         try:
@@ -1443,11 +1446,14 @@ class PanopticonAddon:
         action = decide(policy, tool, sorted({m.category for m in matches}))
 
         if action == "redacted":
-            redacted = self._redact_text(policy, text, matches, others)
+            # A78: _redact_text sets message.text after each pass, so under fail_mode
+            # "open" a failed redaction sends the partly redacted text (or the
+            # original, if nothing was rewritten yet); "closed" drops the message.
+            redacted = self._redact_text(policy, message, text, matches, others)
             if redacted is None:
-                self._ws_scan_failed(flow, message, "match left after redaction")
+                self._ws_scan_failed(flow, message, "redaction failed or match left")
                 return
-            message.text, matches, found_later = redacted
+            matches, found_later = redacted
             others = others + found_later
 
         categories = sorted({m.category for m in matches})
@@ -1465,16 +1471,21 @@ class PanopticonAddon:
         elif matches:
             self._match_event(flow, policy, tool, domain, action, text, matches, others)
 
-    def _redact_text(self, policy: dict, text: str, matches: list[Match],
-                     others: list[Match]) -> tuple[str, list[Match], list[Match]] | None:
+    def _redact_text(self, policy: dict, message: Any, text: str, matches: list[Match],
+                     others: list[Match]) -> tuple[list[Match], list[Match]] | None:
         """_redact for a WebSocket message (T44): the same passes, on a string.
 
         A message has no body encoding or Content-Type, so the text is rewritten
         with redact_body (body and text are the same string) and scanned again: one
-        pass with tier 1 alone, two with tier 2 (A113). Returns (the new text, every
-        match redacted, other categories first found by a re-scan), the matches with
-        offsets in `text`; or None when a value can't be replaced or a policy match is
-        left (the caller makes it scan failed, A62).
+        pass with tier 1 alone, two with tier 2 (A113). As _redact sets the body on
+        each pass, message.text is set after each successful rewrite (A78, T44 fix
+        round): if a later pass fails, the message holds the partly redacted text,
+        and fail_mode "open" sends that, not the original. After RedactFailed in the
+        first pass nothing was set, so the original is what passes.
+
+        Returns (every match redacted, other categories first found by a re-scan),
+        with offsets in `text`; or None when a value can't be replaced or a policy
+        match is left (the caller makes it scan failed, A62).
         """
         passes = 2 if self._tier2_on() else 1
         current, to_redact = text, matches
@@ -1485,6 +1496,10 @@ class PanopticonAddon:
                 current = redact_body(current, current, to_redact)
             except RedactFailed:
                 return None
+            # Runs on the worker thread, as the old caller's assignment did; the
+            # event loop sends message.content only after the hook returns
+            # (websocket.py:183-191, venv source, mitmproxy 12.3.1, read).
+            message.text = current
             rescan = scan_pieces([current], self._tier2)
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
@@ -1495,7 +1510,7 @@ class PanopticonAddon:
             found_later += in_original_text(text, current, new_others,
                                             redacted + others + found_later)
             if not left:
-                return current, redacted, found_later
+                return redacted, found_later
         return None  # not reached: the last pass returns above
 
     def _tier2_on(self) -> bool:
