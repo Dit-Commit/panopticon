@@ -95,8 +95,14 @@ Why it is built this way:
   content_hash blocked again on the same tool within BLOCK_REPEAT_EVERY gives no new
   event: the server sees one event per prompt, not one per retry.
 
+- WebSocket prompts (T44, Q-3): websocket_message scans each text message the client
+  sends to an AI host, with the same tier 1 + tier 2 scan and decide() as a request
+  body, on the same worker thread. block drops the message, redact rewrites its text,
+  warn notifies; messages from the server and binary messages are left alone. A
+  socket whose handshake carried X-Panopticon-Ext from a browser is skipped (A128).
+
 Hooks used: client_connected, client_disconnected, http_connect, next_layer,
-tls_failed_client, request, done. websocket_message (Q-3) is not used.
+tls_failed_client, request, websocket_message, done.
 
 This module reads no file when it is imported (A109): the installed agent has only
 the package, not contract/examples, so an import-time read crashed
@@ -176,6 +182,10 @@ BROWSER_PROCESSES = frozenset(name.lower() for name in (
     "Brave Browser", "Brave Browser Helper", "brave", "brave.exe",
     "chromium", "Chromium Helper",
 ))
+
+# T44 (A128): the key in flow.metadata that marks a WebSocket whose handshake carried
+# EXT_HEADER from a browser; its messages are not scanned. Our own name. Sure.
+EXT_SKIP_KEY = "panopticon_ext_skip"
 
 # A91: tier 2 runs on at most the last 8 KB (characters) of the extracted text in the
 # proxy; Presidio takes ~20 ms on 1 KB and ~2 s on 64 KB (T18 re-review). Sure (decided).
@@ -1118,6 +1128,69 @@ class PanopticonAddon:
             logger.error("request hook failed (%s)", type(exc).__name__)
             self._scan_failed(flow, flow.request.method, type(exc).__name__)
 
+    async def websocket_message(self, flow: http.HTTPFlow) -> None:
+        """A WebSocket message arrived from the client or the server (T44, Q-3).
+
+        mitmproxy appends the message to flow.websocket.messages and then yields
+        WebsocketMessageHook; it forwards the message only after the hook, and only if
+        message.dropped is still False, sending message.content as it then stands
+        (proxy/layers/websocket.py:183-191, venv source, mitmproxy 12.3.1, read). The
+        hook is a blocking StartHook like the request hook, so the layer waits while
+        the worker runs (see request). So drop() blocks and setting .text redacts.
+        Not run against a live mitmdump.
+
+        Only text messages from the client are scanned (card row 1): those carry the
+        prompt; server messages are the answer, binary ones are not text. They are
+        filtered here, on the loop, so the many server messages of a streamed answer
+        never wait for the worker.
+        """
+        message = None
+        try:
+            if flow.websocket is None or not flow.websocket.messages:
+                return
+            message = flow.websocket.messages[-1]
+            if not message.from_client or not message.is_text or message.dropped:
+                return
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(self._worker, self._ws_in_worker, flow, message)
+        except Exception as exc:  # noqa: BLE001 - A50 (1): e.g. the worker already shut down
+            logger.error("websocket_message hook failed (%s)", type(exc).__name__)
+            if message is not None:
+                self._ws_scan_failed(flow, message, type(exc).__name__)
+
+    def _ws_in_worker(self, flow: http.HTTPFlow, message: Any) -> None:
+        """websocket_message's body, on the worker thread. Never raises (A50 (1))."""
+        try:
+            self._ws_message(flow, message)
+        except Exception as exc:  # noqa: BLE001 - A50 (1); only the class is logged
+            logger.error("websocket_message hook failed (%s)", type(exc).__name__)
+            self._ws_scan_failed(flow, message, type(exc).__name__)
+
+    def _ws_scan_failed(self, flow: http.HTTPFlow, message: Any, why: str) -> None:
+        """_scan_failed for a WebSocket message: fail_mode decides; "blocked" drops it.
+
+        There is no response to set on a message, so a block is message.drop(). If this
+        step itself raises, the message is dropped: it must never go upstream unscanned.
+        """
+        try:
+            policy = self._policy()
+            if policy is None:
+                return
+            found = find_tool(flow.request, policy)
+            if found is None:
+                return  # not AI: leave it
+            tool, domain = found
+            action = decide(policy, tool, [], scan_failed=True)
+            logger.info("[%s] WS %s -> %s (scan failed: %s)", tool, domain, action, why)
+            if action == "blocked":
+                message.drop()
+            self._tell(tool, action, [])
+            self._access_event(flow, policy, tool, domain, action)
+        except Exception as exc:  # noqa: BLE001 - last line of defence, see docstring
+            logger.error("websocket_message hook: fail_mode handling failed (%s); message dropped",
+                         type(exc).__name__)
+            message.drop()
+
     def done(self) -> None:
         """mitmproxy is shutting down (or the addon is removed): stop the worker (T33).
 
@@ -1182,23 +1255,34 @@ class PanopticonAddon:
         if ext_header:
             del req.headers[EXT_HEADER]
 
-        if req.method not in SCANNED_METHODS:
-            return  # A9: a GET loads a page, no prompt
-
         # A128: the header only skips the scan when the connection's process is a
         # browser; any other program, or an unknown process (no lookup, or the lookup
         # failed), is scanned as usual (T40 card row 2: the safe side, at worst a
         # double report). The process name is read from the per-connection cache, as
         # the event code does (_process_of): it was written in client_connected before
         # this request's hook ran.
-        if ext_header:
-            process = self._process_of(flow)
-            if process is not None and process.lower() in BROWSER_PROCESSES:
-                logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
-                return
-            # Process name and method only, never content (AGENTS.md privacy rules).
+        process = self._process_of(flow)
+        ext_honoured = ext_header and process is not None and process.lower() in BROWSER_PROCESSES
+        if ext_honoured:
+            # T44: a WebSocket handshake is a GET, so it returns just below; the mark
+            # on the flow tells websocket_message to skip that socket's messages too.
+            # flow.metadata is a plain dict on every mitmproxy flow (flow.py, venv
+            # source, mitmproxy 12.3.1, read). Sure.
+            flow.metadata[EXT_SKIP_KEY] = True
+        elif ext_header:
+            # Logged before the GET return below (T44 fix round), so a WebSocket
+            # handshake whose header is ignored logs the same line as a POST; its
+            # messages are scanned. Process name and method only, never content
+            # (AGENTS.md privacy rules).
             logger.info("[%s] %s %s: extension header ignored, process %s is not a browser",
                         tool, req.method, domain, process or "unknown")
+
+        if req.method not in SCANNED_METHODS:
+            return  # A9: a GET loads a page, no prompt
+
+        if ext_honoured:
+            logger.info("[%s] %s %s -> skipped (extension header)", tool, req.method, domain)
+            return
 
         content_type = first_content_type(req)
         try:
@@ -1320,6 +1404,114 @@ class PanopticonAddon:
                                   upload.matches, upload.others)
             else:
                 self._upload_event(flow, policy, tool, domain, upload_action, upload)
+
+    def _ws_message(self, flow: http.HTTPFlow, message: Any) -> None:
+        """One client text message on a WebSocket (T44): scan, decide, act, report.
+
+        The same steps as _request for a prompt, on the message's text: the message is
+        the whole prompt, so it is one piece for tier 2 (A113). Blocking drops it,
+        redacting rewrites its text, warning notifies (card row 2).
+        """
+        policy = self._policy()
+        if policy is None:
+            return
+        found = find_tool(flow.request, policy)
+        if found is None:
+            return  # not AI: leave it
+        tool, domain = found
+
+        # A50 (5), as in _request: a tool blocked mid-session gets nothing through.
+        if decide(policy, tool, []) == "blocked":
+            message.drop()
+            logger.info("[%s] WS %s -> blocked (tool)", tool, domain)
+            self._tell(tool, "blocked", [])
+            self._access_event(flow, policy, tool, domain, "blocked")
+            return
+
+        # A128: the handshake carried X-Panopticon-Ext from a browser (_request marked it).
+        if flow.metadata.get(EXT_SKIP_KEY):
+            return
+
+        # Same 10 MB cap as a body (MAX_SCAN_BYTES); bigger is scan failed.
+        if len(message.content) > MAX_SCAN_BYTES:
+            self._ws_scan_failed(flow, message, "message too big")
+            return
+        # .text decodes the bytes as UTF-8 (websocket.py); wsproto already decoded a
+        # text frame as UTF-8, so this does not fail on real traffic. If it did, the
+        # hook's except makes it scan failed.
+        text = message.text
+        found_matches = scan_pieces([text], self._tier2)
+        matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
+        others = [m for m in found_matches if m.category not in policy["dlp_categories"]]
+        action = decide(policy, tool, sorted({m.category for m in matches}))
+
+        if action == "redacted":
+            # A78: _redact_text sets message.text after each pass, so under fail_mode
+            # "open" a failed redaction sends the partly redacted text (or the
+            # original, if nothing was rewritten yet); "closed" drops the message.
+            redacted = self._redact_text(policy, message, text, matches, others)
+            if redacted is None:
+                self._ws_scan_failed(flow, message, "redaction failed or match left")
+                return
+            matches, found_later = redacted
+            others = others + found_later
+
+        categories = sorted({m.category for m in matches})
+        counts = {c: sum(1 for m in matches if m.category == c) for c in categories}
+        logger.info("[%s] WS %s -> %s %s", tool, domain, action, counts)
+
+        if action == "blocked":
+            message.drop()
+        self._tell(tool, action, categories)
+
+        if matches and action == "blocked" and self._is_retry(tool, matches):
+            # T47: the app resent a refused prompt; it was reported already.
+            logger.info("[%s] WS %s -> blocked again within %ds: no new event",
+                        tool, domain, int(BLOCK_REPEAT_EVERY))
+        elif matches:
+            self._match_event(flow, policy, tool, domain, action, text, matches, others)
+
+    def _redact_text(self, policy: dict, message: Any, text: str, matches: list[Match],
+                     others: list[Match]) -> tuple[list[Match], list[Match]] | None:
+        """_redact for a WebSocket message (T44): the same passes, on a string.
+
+        A message has no body encoding or Content-Type, so the text is rewritten
+        with redact_body (body and text are the same string) and scanned again: one
+        pass with tier 1 alone, two with tier 2 (A113). As _redact sets the body on
+        each pass, message.text is set after each successful rewrite (A78, T44 fix
+        round): if a later pass fails, the message holds the partly redacted text,
+        and fail_mode "open" sends that, not the original. After RedactFailed in the
+        first pass nothing was set, so the original is what passes.
+
+        Returns (every match redacted, other categories first found by a re-scan),
+        with offsets in `text`; or None when a value can't be replaced or a policy
+        match is left (the caller makes it scan failed, A62).
+        """
+        passes = 2 if self._tier2_on() else 1
+        current, to_redact = text, matches
+        redacted = list(matches)
+        found_later: list[Match] = []
+        for pass_number in range(1, passes + 1):
+            try:
+                current = redact_body(current, current, to_redact)
+            except RedactFailed:
+                return None
+            # Runs on the worker thread, as the old caller's assignment did; the
+            # event loop sends message.content only after the hook returns
+            # (websocket.py:183-191, venv source, mitmproxy 12.3.1, read).
+            message.text = current
+            rescan = scan_pieces([current], self._tier2)
+            left = [m for m in rescan if m.category in policy["dlp_categories"]]
+            if left and pass_number == passes:
+                return None
+            to_redact = left
+            redacted += in_original_text(text, current, left, redacted)
+            new_others = [m for m in rescan if m.category not in policy["dlp_categories"]]
+            found_later += in_original_text(text, current, new_others,
+                                            redacted + others + found_later)
+            if not left:
+                return redacted, found_later
+        return None  # not reached: the last pass returns above
 
     def _tier2_on(self) -> bool:
         """True if tier 2 is there and ready. Reading .ready may raise: then False (A93)."""
