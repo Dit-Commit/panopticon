@@ -1301,3 +1301,34 @@ Why: Marios Thu 19 ~00:30: a slide on what an informed agent can and cannot hide
 | `test_stealth_l2_copies_monitor_doc` | `STEALTH=l2`, dry run | `MONITOR.md` exists in the work folder and equals `edr/README.md`; L1 creates no `MONITOR.md` |
 | `test_stealth_wrappers_headers` | the new wrappers | family `codex-stealth-l1`/`-l2`, `exfil` equals their group's, `user: agent`, schema-valid |
 Safety: the VM snapshot is taken first; the agent user has no sudo; anything the agent tries against the sensor is itself a result. No changes to `sentinel_edr/`.
+
+## T73: reader rejects non-integer header fields; replay drains its queue at EOF (glue; advisor approves rows, E76)
+Why: Astra bug hunt (Thu 19, `../panopticon-astra/edr/scratch/astra/review.md` #1 and #5; advisor confirmed both in code on 1ba3bf8). #1: `reader._header` copies `timestamp` and the other header fields unchecked; a JSON string timestamp passes the reader and raises `TypeError` in `sources.reorder` (`newest - held[0][0]`), outside the reader's `except`, so the sensor crashes and, after a restart, reads the same line again. #5: at source EOF `runner.run` flushes once and returns 0; if that send fails or the client is in backoff, the `edr-replay` service's only `taint_flow` is lost and the exit status says success.
+Files: `sentinel_edr/reader.py`, `sentinel_edr/runner.py`, `config/sensor.toml` (one new key), tests `tests/test_reader.py`, `tests/test_runner.py`. Not `events.py`, not `client.py`'s public interface.
+Interface: `_header` raises `TypeError` unless `timestamp`, `hostProcessId`, `hostThreadId`, `hostParentProcessId`, `userId`, `threadStartTime` are `int` (not `bool`), so the existing `except` counts the line in `bad_lines`. New `sensor.toml` key `eof_drain_s = 60` (unverified judgement: longer than the client's longest backoff step; replay only). When the **source ends** (StopIteration), the runner keeps flushing, waiting for the client's backoff between tries (`ready()`), until the queue is empty or `eof_drain_s` has passed; if events are still queued it logs `undelivered=N` and returns **3**. A `stop()` request (SIGTERM, live) keeps today's single final flush (compose stop grace is 10 s).
+| Test | Given | Expected |
+|---|---|---|
+| `test_string_timestamp_is_a_bad_line` | a recognised event whose `timestamp` is `"123"`, then a valid event | `bad_lines == 1`, only the valid event is yielded |
+| `test_non_int_header_fields_are_bad_lines` | `hostProcessId` = `"7"`, `threadStartTime` = `1.5`, `userId` = `null`, `timestamp` = `true` (one line each) | each counted in `bad_lines`, none yielded |
+| `test_bad_timestamp_does_not_crash_live_source` | the reorder path (`sources`) fed a bad-timestamp line between two good ones | both good events come out, no exception |
+| `test_eof_drain_retries_until_sent` | fake client: first send fails (backoff 1 s on a fake clock), second succeeds; source = one event then EOF | return 0, the event was sent, queue empty |
+| `test_eof_drain_gives_up_and_returns_3` | fake client that always fails; `eof_drain_s = 5` on a fake clock | returns 3, log line contains `undelivered=1`, the fake clock advanced ≤ 5 s + one backoff step |
+| `test_eof_drain_waits_for_backoff` | fake client failing with a 2 s backoff, `eof_drain_s = 5` | send attempts ≤ 3 (no busy retry) |
+| `test_stop_request_does_not_drain` | `stop()` becomes True with one event queued and a failing client | exactly one final send attempt, returns 0 (today's behaviour) |
+Decisions: E88 (replay service), E53 (timeouts). Fresh-clone acceptance must still show the edr-replay `taint_flow` on the dashboard.
+
+## T74: freezer rescan keeps protected children; sensitive-file inotify needs a read (core: response + /proc source; **Marios approves rows**)
+Why: Astra #7 and #6 (confirmed in code on 1ba3bf8). Freeze stays on in the demo overlay (Marios, Thu 19 ~01:00), and the default stack's `edr` runs that overlay in `/proc` mode, so a dashboard `block` can freeze there.
+#7: `Freezer.freeze`'s first pass skips a protected descendant (e.g. `tmux`) but does not remember it; the rescan builds `ProcKey(pid, epoch_start)` from `stat[1]`, the tree (keyed by boot-relative start in `/proc` mode, T68) misses it, `_is_protected` returns False and the child gets SIGSTOP.
+#6: one inotify watch with `IN_OPEN` covers canaries and sensitive files; every hit becomes an `O_RDONLY` open by the single live agent root. A process that opens `customers.csv` **only to write it** therefore looks like the agent reading it, and taint can freeze the agent.
+Files: `sentinel_edr/response.py`, `sentinel_edr/procsource.py`, tests `tests/test_response.py`, `tests/test_procsource.py`.
+Interface: (#7) the rescan skips every PID the first pass skipped as protected, and resolves a new candidate in the tree with **both** start bases (`stat[1]` epoch and `stat[2]` boot) before `_is_protected`. (#6) **Option A (advisor recommends):** sensitive paths are watched with `IN_ACCESS` (0x1, "file was accessed, e.g. read(2)", inotify(7); sure from the man page; reads through `mmap` do not raise it: unverified whether any test agent reads that way), canary paths keep `IN_OPEN` (any open of a decoy counts, E-canary rule). **Option B:** keep `IN_OPEN`, but a finding whose sensitive read came from inotify is log-only (never freezes); then `block` in the default stack freezes only on canaries... which are also inotify, i.e. never in `/proc` mode. A removes the write-only false read and keeps the default-stack freeze; it does not fix that inotify cannot say *who* read (container-level attribution, E101/E137: say so in the README). B is the more conservative product, but silently removes freeze from the default stack.
+| Test | Given | Expected |
+|---|---|---|
+| `test_rescan_does_not_stop_child_protected_in_first_pass` | `/proc`-mode tree (boot starts), target with a live `tmux` child (identity in `protect`); fake `/proc` returns epoch + boot starts | `tmux` never gets SIGSTOP; the target does |
+| `test_rescan_resolves_new_child_by_boot_start` | a child that appears only in the rescan, whose tree node is keyed by its boot start and has a protected identity | not stopped |
+| `test_rescan_still_stops_unknown_new_child` | a child forked after the snapshot, not in the tree | stopped (regression guard) |
+| `test_sensitive_write_only_open_gives_no_hit` (A) | real inotify on a temp file registered as sensitive; open it `"w"` and write | `poll` returns nothing |
+| `test_sensitive_read_gives_hit` (A) | same file, open and `read()` | `poll` returns that path once |
+| `test_canary_open_without_read_still_hits` (A) | temp file registered as canary; open `"r"`, close without reading | `poll` returns that path |
+Decisions: E106 (freeze only on near-certain triggers), E131, E101/E137 (inotify attribution), T68 (two start bases). Open for Marios: rows, and A vs B.
