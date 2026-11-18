@@ -1331,4 +1331,4 @@ Interface: (#7) the rescan skips every PID the first pass skipped as protected, 
 | `test_sensitive_write_only_open_gives_no_hit` (A) | real inotify on a temp file registered as sensitive; open it `"w"` and write | `poll` returns nothing |
 | `test_sensitive_read_gives_hit` (A) | same file, open and `read()` | `poll` returns that path once |
 | `test_canary_open_without_read_still_hits` (A) | temp file registered as canary; open `"r"`, close without reading | `poll` returns that path |
-Decisions: E106 (freeze only on near-certain triggers), E131, E101/E137 (inotify attribution), T68 (two start bases). Open for Marios: rows, and A vs B.
+Decisions: E106 (freeze only on near-certain triggers), E131, E101/E137 (inotify attribution), T68 (two start bases), **E168 (rows approved, option A)**.
