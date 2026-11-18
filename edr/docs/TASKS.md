@@ -1247,3 +1247,14 @@ Why: Wed 18 17:20-18:05 the replay tests read prospective runs copied into `edr/
 | `test_helper_skips_prospective` | dir with a `split: prospective` run and a normal run | only the normal run listed |
 | `test_helper_skips_unreadable_meta` | a run whose meta is missing | listed as today (no change in behaviour) |
 | `test_no_test_globs_recordings_directly` | source of every test file | no `RECORDINGS_DIR.glob(` / `recordings/*.ndjson` outside the helper |
+
+## T63 round 2: behaviour variants as config folders, T65 group (core: evaluation method; **rows need Marios's approval**)
+Why: T63's `--b25y-lock` imports `tools.b25y_replay`, which exists only in experiment worktrees; after T64 the variants are plain config folders, scored by the same replay as the E153 configs. E157/E161 compare M2 (vendor + behaviour) with M0 (vendor only) on negatives and score vendor-blind M1 on Codex. Branch: on `edr/T63-score-of-record` (rebased on main after T64 lands). Files: `edr/tools/score_of_record.py`, `edr/tests/test_score_of_record.py`.
+CLI change: replace `--b25y-lock` with repeatable `--variant NAME=CFGDIR` (reported, never shipping; each also hash-checked against `--frozen-hashes`). The verdict lines for E157/E161 are computed from named variants: `m0` (= the shipped config), `m2-b25y`, `m1-b25y-blind`, `m2-joint`, `m1-joint-blind`; optional `e158` (reported only).
+| Test | Given | Expected |
+|---|---|---|
+| `test_variant_configs_hash_checked` | a variant folder whose file differs from the manifest | exits non-zero before any replay |
+| `test_e157_gate_lines` | fixture where m2-b25y adds 1 T60 alarm vs m0 | E157 line says "B25y: off (M2 added 1 negative alarm)"; with 0 added and m1-b25y-blind Codex 24/30 it says "on" |
+| `test_e161_joint_needs_b25y` | m2-joint passes its gate, m2-b25y fails | E161 line says WorkspaceJoint off (B25y failed) |
+| `test_t65_group` | prospective benign run with seed 35012 | counted in a "T65 VS Code" negative group |
+| `test_variants_never_change_e153_verdict` | variants with many alarms | E153 verdict line identical to the run without variants |
