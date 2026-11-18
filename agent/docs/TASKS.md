@@ -59,7 +59,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | test list approved (Tue 17 Nov); branch `agent/T41-policy-version-differs`; tests `e33b2a2` (Antigravity); code `e95c511` (Claude Code, Opus 5.5), 688 passed; reviewed by Antigravity (Hydrogen): approve (leftovers B70); **merged Tue 17 Nov**; contract text ("higher" → "different") still to start (Evgenii) | contract change (Evgenii) | | |
 | T42 | demo MCP config for agent-headless (NEXT_STEPS 4.6) | test list approved (Tue 17 Nov); branch `agent/T42-demo-mcp`; tests, code and review all by Antigravity (Gemini); review: approve; **merged Tue 17 Nov** | | | |
 | T43 | CI for the agent and the contract (NEXT_STEPS 4.7, B74) | test list approved (Tue 17 Nov); branch `agent/T43-ci`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (unscaled older timing tests may trip a slow runner); **merged Tue 17 Nov** | | | |
-| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | approved Tue 17 Nov (Opus implementer); branch `agent/T44-websocket`; tests → code → review running Wed 18 Nov | | | |
+| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | approved Tue 17 Nov (Opus implementer); branch `agent/T44-websocket`; tests `7258d70`, code `24d2eaa`, 845 passed; review: approve with leftovers (A78 not kept on WebSockets); fix round approved Wed 18 Nov, running | | | |
 | T45 | pinned apps reported (B2, NEXT_STEPS 4.3) | **merged Tue 17 Nov**; tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B75) | | | |
 | T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; one fix round; leftovers B84 | | | |
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
@@ -2572,6 +2572,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_ws_binary_ignored` | binary message | untouched |
 | `test_ws_ext_header_from_browser_skips` | handshake had the header, browser process | untouched, no event |
 | `test_ws_error_is_scan_failed` | scan raises | `fail_mode` decides; message dropped when closed |
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A78 holds for WebSockets: with `fail_mode: open`, when the rescan after a redaction still finds a policy match, the **partly redacted** text is sent (not the original); after `RedactFailed` nothing was rewritten, so the original passes. A WebSocket handshake (GET) whose `X-Panopticon-Ext` is ignored (not a browser) logs the same "ignored" line as a POST. JSON inside WebSocket messages stays raw text (B86).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_ws_redact_open_partial_pass_is_sent` | tier 2 on (fake), mode redact, `fail_mode: open`, pass 2 still finds a policy match | message text is the pass-1 redacted text (no raw card), not the original |
+| `test_ws_redact_failed_open_passes_original` | `redact_body` raises `RedactFailed`, `fail_mode: open` | message untouched (original), not dropped |
+| `test_ws_ext_header_non_browser_logged` | GET handshake with `X-Panopticon-Ext` from `curl` | header removed, "ignored" log line, later frames scanned |
+| `test_ws_message_warned` | mode warn | message untouched; notify called; `dlp_match` `warned` |
+| `test_ws_message_too_big_is_scan_failed` | text over `MAX_SCAN_BYTES`, `fail_mode: closed` | dropped; `ai_access` `blocked` |
 
 ---
 
