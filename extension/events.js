@@ -184,7 +184,7 @@ function bodyText(body, contentType) {
 const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
 
 /** Mask inside each string literal of a JSON text; numbers, keys' layout and spacing stay byte for byte. */
-function maskJsonText(json, depth) {
+function maskJsonText(json, depth, select) {
   return json.replace(JSON_STRING, (literal) => {
     let s;
     try {
@@ -192,23 +192,30 @@ function maskJsonText(json, depth) {
     } catch {
       return literal;
     }
-    const masked = maskString(s, depth);
+    const masked = maskString(s, depth, select);
     return masked === s ? literal : JSON.stringify(masked);
   });
 }
 
-/** A plain string, or a string that is itself JSON. */
-function maskString(s, depth = 0) {
-  if (depth < MAX_JSON_DEPTH && parseJson(s) !== undefined) return maskJsonText(s, depth + 1);
-  return maskText(s, scanText(s));
+/** A plain string, or a string that is itself JSON. `select(matches)` picks what to mask (all when not given). */
+function maskString(s, depth = 0, select) {
+  if (depth < MAX_JSON_DEPTH && parseJson(s) !== undefined) return maskJsonText(s, depth + 1, select);
+  const found = scanText(s);
+  return maskText(s, select ? select(found) : found);
 }
 
-/** The same body with every match masked, in the body's own encoding (form values are masked one by one, then re-encoded). */
-function maskBody(body, contentType) {
-  if (!isFormBody(contentType, body)) return maskString(body);
+/**
+ * The same body with matches masked, in the body's own encoding (form values are masked one by
+ * one, then re-encoded). `select(matches)` picks which to mask; content.js passes the policy's
+ * own split (policy.js splitByPolicy), so what is sent on redact masks exactly the policy's
+ * categories, as the agent does (A46: "other categories stay as sent"). The event's snippet
+ * still masks everything.
+ */
+function maskBody(body, contentType, select) {
+  if (!isFormBody(contentType, body)) return maskString(body, 0, select);
   const params = new URLSearchParams(body);
   const out = new URLSearchParams();
-  for (const [k, v] of params) out.append(k, maskString(v));
+  for (const [k, v] of params) out.append(k, maskString(v, 0, select));
   return out.toString();
 }
 

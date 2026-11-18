@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { qs, type Query } from '../api/client';
 import { useAiTools, useDebounced, useDepartments, useEmployees, useEventsPaged } from '../api/hooks';
-import { SENSOR_KINDS, SEVERITIES, type ActionTaken, type DlpCategory, type EventType } from '../api/schema';
+import { SENSOR_KINDS, SEVERITIES, type ActionTaken, type EventType } from '../api/schema';
+import { DLP_CATEGORIES } from '../lib/policy'; // the same list the Policies page uses
 import { SeverityToggle } from '../components/Badges';
 import { Card, PageHeader } from '../components/Card';
 import { btn, FilterChip, Select, TextField } from '../components/Controls';
@@ -24,7 +25,6 @@ const EVENT_TYPES: EventType[] = [
   'sensor_silent',
 ];
 const ACTIONS: ActionTaken[] = ['logged', 'warned', 'redacted', 'blocked'];
-const CATEGORIES: DlpCategory[] = ['iban', 'credit_card', 'afm', 'amka', 'api_key', 'email', 'person_name', 'phone', 'source_code'];
 const RANGES = [
   { value: '24h', label: 'Last 24 hours' },
   { value: '7d', label: 'Last 7 days' },
@@ -137,7 +137,7 @@ export default function Logs() {
           <Select id="action" label="Action" value={get('action_taken')} onChange={(v) => set({ action_taken: v })} options={opts(ACTIONS)} />
           <Select id="tool" label="AI tool" value={get('ai_tool')} onChange={(v) => set({ ai_tool: v })}
             options={(tools.data ?? []).map((t) => ({ value: t.name, label: t.name }))} />
-          <Select id="category" label="Data category" value={get('dlp_category')} onChange={(v) => set({ dlp_category: v })} options={opts(CATEGORIES)} />
+          <Select id="category" label="Data category" value={get('dlp_category')} onChange={(v) => set({ dlp_category: v })} options={opts(DLP_CATEGORIES)} />
           <Select id="department" label="Department" value={get('department')} onChange={(v) => set({ department: v })}
             options={(departments.data ?? []).map((d) => ({ value: d.name, label: d.name }))} />
           <Select id="source" label="Source" value={get('source')} onChange={(v) => set({ source: v })} options={opts(SENSOR_KINDS)} />

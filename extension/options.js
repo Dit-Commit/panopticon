@@ -1,6 +1,7 @@
 // options.js — enrollment page: server address + work email → sw.js registers.
-// For a server that isn't localhost:3000 the page asks Chrome for permission to call it
-// (chrome.permissions.request must run from a user gesture, so it happens on Save).
+// On Save the page asks Chrome for permission to call the server (chrome.permissions.request
+// must run during a click, so it is the first thing Save waits for). An address the manifest
+// already grants (http://localhost:3000) is answered yes at once, without a prompt.
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -29,10 +30,18 @@ $('form').addEventListener('submit', async (e) => {
   $('msg').textContent = 'Enrolling…';
   $('save').disabled = true;
   try {
-    if (!/^https?:\/\/(localhost|127\.0\.0\.1):3000$/.test(server)) {
-      const ok = await chrome.permissions.request({ origins: [`${server}/*`] });
-      if (!ok) throw new Error('Permission to reach that server was not granted.');
+    let origin;
+    try {
+      const u = new URL(server);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error();
+      origin = u.origin;
+    } catch {
+      throw new Error('The server address must start with http:// or https:// (for example http://localhost:3000).');
     }
+    // Always ask, by origin: Chrome knows what is granted. (Guessing from the text let
+    // http://127.0.0.1:3000 through without a permission, and enrolling then failed.)
+    const ok = await chrome.permissions.request({ origins: [`${origin}/*`] });
+    if (!ok) throw new Error('Permission to reach that server was not granted.');
     const r = await send({ type: 'enroll', server_url: server, email });
     $('msg').textContent = r && r.agent_id ? '✓ Enrolled. You can close this page.' : `⚠ ${(r && r.status_detail) || 'Could not enroll. Is the server running?'}`;
   } catch (err) {

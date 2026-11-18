@@ -360,20 +360,22 @@ export function makeEvent(r: Rng, timeMs: number, seq: number): StoredEvent {
 export function alertFor(ev: StoredEvent, r: Rng, ageMs: number): Alert {
   const id = uuid(r);
   ev.alert_id = id;
-  const open = ageMs < 30 * 3_600_000 ? r() < 0.6 : ageMs < 72 * 3_600_000 ? r() < 0.15 : false;
-  const status = open ? 'new' : r() < 0.7 ? 'reviewed' : 'dismissed';
+  // Always the same four draws, whatever the alert's age: the number of random values used
+  // must not depend on the clock, or everything generated after this changes with the time.
+  const [openRoll, statusRoll, delayRoll, noteRoll] = [r(), r(), r(), r()];
+  const open = ageMs < 30 * 3_600_000 ? openRoll < 0.6 : ageMs < 72 * 3_600_000 ? openRoll < 0.15 : false;
+  const status = open ? 'new' : statusRoll < 0.7 ? 'reviewed' : 'dismissed';
+  const notes = status === 'dismissed'
+    ? ['Test data, confirmed with the employee.', 'Duplicate of an earlier alert.', null]
+    : ['Spoke to the employee; reminded them of the policy.', 'Real client data. Escalated to the DPO.', null];
   return {
     id,
     status,
     severity: ev.severity,
     created_at: ev.received_at,
     reviewed_by: open ? null : 'analyst',
-    reviewed_at: open ? null : toIso(Date.parse(ev.received_at) + 20 * 60_000 + Math.floor(r() * 3 * 3_600_000)),
-    note: open
-      ? null
-      : status === 'dismissed'
-        ? pick(r, ['Test data, confirmed with the employee.', 'Duplicate of an earlier alert.', null])
-        : pick(r, ['Spoke to the employee; reminded them of the policy.', 'Real client data. Escalated to the DPO.', null]),
+    reviewed_at: open ? null : toIso(Date.parse(ev.received_at) + 20 * 60_000 + Math.floor(delayRoll * 3 * 3_600_000)),
+    note: open ? null : notes[Math.floor(noteRoll * notes.length)],
     event: ev,
   };
 }
@@ -385,12 +387,23 @@ export function alertFor(ev: StoredEvent, r: Rng, ageMs: number): Alert {
   const oldestExample = Math.min(...db.events.map((e) => Date.parse(e.occurred_at)));
   const minSeq = Math.min(...db.events.map((e) => e.seq));
   const N = 420;
+  // Event times over the 14 days before the oldest example, mostly in Athens working hours
+  // (08–19). Exactly four draws per event, whatever the clock: which day, whether it is out of
+  // hours, the hour, the minute. (Rejecting out-of-hours times instead made the number of
+  // draws, and so all the data after them, change with the time of day.)
+  const DAY = 86_400_000;
+  const ATHENS = 2 * 3_600_000; // UTC+2 in November; close enough for mock data
+  const limit = oldestExample - 60_000;
+  const athensMidnight = Math.floor((limit + ATHENS) / DAY) * DAY - ATHENS;
   const times: number[] = [];
-  while (times.length < N) {
-    const t = oldestExample - 60_000 - Math.floor(r() * 14 * 86_400_000);
-    const athensHour = (new Date(t).getUTCHours() + 2) % 24; // close enough for mock data
-    const working = athensHour >= 8 && athensHour < 19;
-    if (working || r() < 0.12) times.push(t);
+  for (let i = 0; i < N; i++) {
+    const daysBack = Math.floor(r() * 14);
+    const outOfHours = r() < 0.12;
+    const hour = outOfHours ? Math.floor(r() * 24) : 8 + Math.floor(r() * 11);
+    const minute = Math.floor(r() * 60);
+    let t = athensMidnight - daysBack * DAY + hour * 3_600_000 + minute * 60_000;
+    if (t > limit) t -= DAY; // later today than the oldest example: the same time a day earlier
+    times.push(t);
   }
   times.sort((a, b) => b - a);
   const now = Date.now();
@@ -399,7 +412,10 @@ export function alertFor(ev: StoredEvent, r: Rng, ageMs: number): Alert {
     if (ev.severity === 'high' || ev.severity === 'critical') db.alerts.push(alertFor(ev, r, now - t));
     db.events.push(ev);
   });
-  seedMcp(r, minSeq - 1 - N, now);
+  // Its own seed: the history above draws a different number of random values depending on
+  // the time of day (it skips most out-of-hours times), so sharing `r` made the MCP inventory
+  // change with the clock, down to no servers at all just after midnight.
+  seedMcp(mulberry32(20261161), minSeq - 1 - N, now); // a seed that gives a full demo inventory (7 servers, both risky examples)
   db.alerts.sort((a, b) => b.created_at.localeCompare(a.created_at));
   db.events.sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
 })();
