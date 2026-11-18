@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import plistlib
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -23,6 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from panopticon_agent.osconf.firefox import OUR_LINE
 from panopticon_agent.osconf import NOT_FOUND, OSCONF_STATE, install, run_command, uninstall
 from panopticon_agent.osconf.linux import CERTUTIL_MISSING, NSS_NICKNAME, read_gnome_proxy
 from panopticon_agent.osconf.macos import cert_sha1, list_services, read_autoproxy
@@ -1373,3 +1375,337 @@ def test_bundle_non_ascii_roots(tmp_path: Path) -> None:
     assert roots_pem.strip() in bundle_text
     assert ca_cert.read_text(encoding="utf-8").strip() in bundle_text
 
+
+# --- T51 ---
+
+
+def _macos_install_handler(argv: list[str]) -> tuple[int, str]:
+    if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+        return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+    if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+        return (0, "URL: (null)\nEnabled: No\n")
+    return (0, "")
+
+
+def _make_firefox_profile(home: Path, name: str) -> Path:
+    profile = home / "Library" / "Application Support" / "Firefox" / "Profiles" / name
+    profile.mkdir(parents=True)
+    (profile / "prefs.js").write_text("// Mozilla User Preferences\n", encoding="utf-8")
+    return profile
+
+
+def _has_enterprise_roots_pref(text: str) -> bool:
+    return any(
+        re.match(
+            r'^\s*user_pref\(\s*["\']security\.enterprise_roots\.enabled["\']\s*,\s*true\s*\)\s*;',
+            line,
+        )
+        for line in text.splitlines()
+    )
+
+
+def test_firefox_profiles_get_enterprise_roots(tmp_path: Path) -> None:
+    # T51: install writes security.enterprise_roots.enabled = true to user.js in every fake Firefox profile.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    p1 = _make_firefox_profile(home, "aaa.default-release")
+    p2 = _make_firefox_profile(home, "bbb.work")
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+
+    assert problems == []
+    for profile in (p1, p2):
+        user_js = profile / "user.js"
+        assert user_js.is_file()
+        assert _has_enterprise_roots_pref(user_js.read_text(encoding="utf-8"))
+
+
+def test_firefox_uninstall_removes_line(tmp_path: Path) -> None:
+    # T51: uninstall removes only our enterprise-roots line from user.js and keeps existing user lines.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    profile = _make_firefox_profile(home, "aaa.default-release")
+    user_js = profile / "user.js"
+    user_lines = (
+        "// user settings\n"
+        'user_pref("browser.startup.homepage", "https://example.com");\n'
+        'user_pref("toolkit.telemetry.enabled", false);\n'
+    )
+    user_js.write_text(user_lines, encoding="utf-8")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_macos_install_handler),
+            system="Darwin",
+        )
+        == []
+    )
+    assert _has_enterprise_roots_pref(user_js.read_text(encoding="utf-8"))
+
+    problems = uninstall(
+        data_dir=data_dir,
+        home=home,
+        run=_FakeRunner(),
+        system="Darwin",
+    )
+
+    assert problems == []
+    after = user_js.read_text(encoding="utf-8")
+    assert "security.enterprise_roots.enabled" not in after
+    assert "// user settings" in after
+    assert 'user_pref("browser.startup.homepage", "https://example.com");' in after
+    assert 'user_pref("toolkit.telemetry.enabled", false);' in after
+
+
+def test_firefox_absent_is_fine(tmp_path: Path) -> None:
+    # T51: when there are no Firefox profiles, install and uninstall do nothing and report no problem.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    install_problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+    assert install_problems == []
+    assert not (home / "Library" / "Application Support" / "Firefox").exists()
+    assert not (home / ".mozilla").exists()
+
+    uninstall_problems = uninstall(
+        data_dir=data_dir,
+        home=home,
+        run=_FakeRunner(),
+        system="Darwin",
+    )
+    assert uninstall_problems == []
+    assert not (home / "Library" / "Application Support" / "Firefox").exists()
+    assert not (home / ".mozilla").exists()
+
+
+# --- T51 fix round ---
+
+
+def _linux_install_handler(argv: list[str]) -> tuple[int, str]:
+    if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+        return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+    return (0, "")
+
+
+def _write_profiles_ini(firefox_dir: Path, entries: list[tuple[bool, str]]) -> None:
+    """Write a Firefox profiles.ini with (is_relative, path) entries."""
+    lines = ["[General]", "StartWithLastProfile=1", ""]
+    for i, (is_relative, rel_or_abs) in enumerate(entries):
+        lines.extend(
+            [
+                f"[Profile{i}]",
+                f"Name=profile{i}",
+                f"IsRelative={1 if is_relative else 0}",
+                f"Path={rel_or_abs}",
+                "",
+            ]
+        )
+    firefox_dir.mkdir(parents=True, exist_ok=True)
+    (firefox_dir / "profiles.ini").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _make_macos_profiles_with_ini(home: Path, names: list[str]) -> list[Path]:
+    """Create macOS Firefox profiles under Profiles/ and list them in profiles.ini."""
+    profiles = [_make_firefox_profile(home, name) for name in names]
+    firefox_dir = home / "Library" / "Application Support" / "Firefox"
+    _write_profiles_ini(firefox_dir, [(True, f"Profiles/{name}") for name in names])
+    return profiles
+
+
+def test_firefox_linux_profiles_from_profiles_ini(tmp_path: Path) -> None:
+    # T51 fix round: Linux profiles listed in ~/.mozilla/firefox/profiles.ini (relative and absolute) get our user.js line.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    firefox_dir = home / ".mozilla" / "firefox"
+    p_rel = firefox_dir / "Profiles" / "aaa.default-release"
+    p_abs = tmp_path / "custom-firefox-profile"
+    for p in (p_rel, p_abs):
+        p.mkdir(parents=True)
+        (p / "prefs.js").write_text("// Mozilla User Preferences\n", encoding="utf-8")
+    _write_profiles_ini(
+        firefox_dir,
+        [(True, "Profiles/aaa.default-release"), (False, str(p_abs))],
+    )
+
+    install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_linux_install_handler),
+        system="Linux",
+    )
+
+    for profile in (p_rel, p_abs):
+        user_js = profile / "user.js"
+        assert user_js.is_file()
+        assert OUR_LINE in user_js.read_text(encoding="utf-8").splitlines()
+
+
+def test_firefox_linux_manual_step_problem(tmp_path: Path) -> None:
+    # T51 fix round (A140): Linux install with Firefox profiles reports one manual-import problem with no path or user name.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "alice_secret"
+    firefox_dir = home / ".mozilla" / "firefox"
+    profile = firefox_dir / "aaa.default-release"
+    profile.mkdir(parents=True)
+    (profile / "prefs.js").write_text("// Mozilla User Preferences\n", encoding="utf-8")
+    _write_profiles_ini(firefox_dir, [(True, "aaa.default-release")])
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_linux_install_handler),
+        system="Linux",
+    )
+
+    assert len(problems) == 1
+    msg = problems[0].lower()
+    assert "firefox" in msg
+    assert "ca" in msg
+    assert "import" in msg
+    assert "hand" in msg or "manual" in msg
+    assert "alice_secret" not in problems[0]
+    assert str(tmp_path) not in problems[0]
+    assert str(ca_cert) not in problems[0]
+    assert "aaa.default-release" not in problems[0]
+    assert ".mozilla" not in problems[0]
+
+
+def test_firefox_commented_or_overridden_true_not_enabled(tmp_path: Path) -> None:
+    # T51 fix round: true inside /* */, after //, or overridden later by false does not count as enabled.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    p_block, p_line, p_overridden = _make_macos_profiles_with_ini(
+        home, ["aaa.block", "bbb.line", "ccc.overridden"]
+    )
+    (p_block / "user.js").write_text(
+        '/*\nuser_pref("security.enterprise_roots.enabled", true);\n*/\n',
+        encoding="utf-8",
+    )
+    (p_line / "user.js").write_text(
+        '// user_pref("security.enterprise_roots.enabled", true);\n'
+        'user_pref("browser.startup.homepage", "https://example.com"); // user_pref("security.enterprise_roots.enabled", true);\n',
+        encoding="utf-8",
+    )
+    (p_overridden / "user.js").write_text(
+        'user_pref("security.enterprise_roots.enabled", true);\n'
+        'user_pref("security.enterprise_roots.enabled", false);\n',
+        encoding="utf-8",
+    )
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+
+    assert problems == []
+    for profile in (p_block, p_line, p_overridden):
+        lines = (profile / "user.js").read_text(encoding="utf-8").splitlines()
+        assert lines[-1] == OUR_LINE
+
+
+def test_firefox_reinstall_one_state_entry(tmp_path: Path) -> None:
+    # T51 fix round: deleting our line and reinstalling keeps a single entry per user.js in osconf.json.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    (profile,) = _make_macos_profiles_with_ini(home, ["aaa.default-release"])
+    user_js = profile / "user.js"
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_macos_install_handler),
+            system="Darwin",
+        )
+        == []
+    )
+    user_js.write_text("", encoding="utf-8")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_macos_install_handler),
+            system="Darwin",
+        )
+        == []
+    )
+
+    assert OUR_LINE in user_js.read_text(encoding="utf-8").splitlines()
+    state = json.loads((data_dir / OSCONF_STATE).read_text(encoding="utf-8"))
+    entries = state["firefox_user_js"]
+    assert len(entries) == 1
+    assert entries[0]["path"] == str(user_js)
+
+
+def test_firefox_uninstall_deletes_created_file_only_if_ours(tmp_path: Path) -> None:
+    # T51 fix round: uninstall deletes an install-created user.js only if no user prefs were added later.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    p_ours, p_edited = _make_macos_profiles_with_ini(home, ["aaa.ours", "bbb.edited"])
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_macos_install_handler),
+            system="Darwin",
+        )
+        == []
+    )
+    edited_user_js = p_edited / "user.js"
+    edited_user_js.write_text(
+        edited_user_js.read_text(encoding="utf-8")
+        + 'user_pref("browser.startup.homepage", "https://example.com");\n',
+        encoding="utf-8",
+    )
+
+    problems = uninstall(
+        data_dir=data_dir,
+        home=home,
+        run=_FakeRunner(),
+        system="Darwin",
+    )
+
+    assert problems == []
+    assert not (p_ours / "user.js").exists()
+    assert edited_user_js.is_file()
+    after = edited_user_js.read_text(encoding="utf-8")
+    assert "security.enterprise_roots.enabled" not in after
+    assert 'user_pref("browser.startup.homepage", "https://example.com");' in after

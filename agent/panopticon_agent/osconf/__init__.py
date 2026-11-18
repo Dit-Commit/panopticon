@@ -12,9 +12,10 @@ Why it is built this way:
   even after a crash halfway through install.
 - One failed step never stops the others; each one becomes a short problem line.
   Command output never goes into a problem or a log line: it can hold paths and names.
-- The per-OS commands live in `macos.py` and `linux.py`; this file only checks the
-  OS, makes sure the CA file exists (A60), loads / saves the state file and edits
-  the marked block in a shell profile (shared by both OSes).
+- The per-OS commands live in `macos.py` and `linux.py`; Firefox's `user.js` line
+  (T51) lives in `firefox.py`. This file only checks the OS, makes sure the CA file
+  exists (A60), calls them, loads / saves the state file and edits the marked block
+  in a shell profile (shared by both OSes).
 
 T49 (B1): command-line tools ignore the PAC file, so install also sets
 `HTTPS_PROXY` / `HTTP_PROXY` to the proxy, `NO_PROXY` to the local addresses and
@@ -23,7 +24,9 @@ T52: `install --service` also runs the agent as a per-user service (`service.py`
 because those tools cannot connect while the agent is down.
 
 Not here (A56): Windows, KDE and other Linux desktops, the Linux system-wide CA
-store, Firefox's own certificate store.
+store, Firefox's `policies.json` (T51 writes only the per-profile `user.js`; A139),
+and importing the CA into Firefox's own store on Linux (asked of the user as a
+problem line instead; A140).
 """
 import json
 import logging
@@ -33,6 +36,8 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from panopticon_agent.osconf import firefox
 
 logger = logging.getLogger(__name__)
 
@@ -239,9 +244,10 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
 
     Order: save the current settings to osconf.json, then change them, then make
     sure the CA exists and trust it, then build the CA bundle and set the
-    variables, then the service, then save again. The variables and the service need
-    the CA (the bundle holds it; the proxy serves it), so both are skipped when the
-    CA is missing. The service comes last, so it starts with the CA already in place.
+    variables, then tell Firefox to trust the OS store (T51), then the service,
+    then save again. The variables and the service need the CA (the bundle holds
+    it; the proxy serves it), so both are skipped when the CA is missing. The
+    service comes last, so it starts with everything else already in place.
     """
     if system == "Darwin":
         from panopticon_agent.osconf import macos as osmod
@@ -267,11 +273,15 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     else:
         problems += osmod.trust_ca(run, state, ca_cert, home)
         problems += _set_cli_env(osmod, run, state, data_dir, ca_cert, home, save)
-        if service:
-            from panopticon_agent.osconf.service import install_service
+    # Firefox ignores the OS store unless told otherwise (T51). Plain file edits
+    # under `home`, no command, so it runs even if the CA step had a problem.
+    # On Linux it also returns the manual Firefox step (A140).
+    problems += firefox.enable_enterprise_roots(state, home, system)
+    if service and not ca_problem:
+        from panopticon_agent.osconf.service import install_service
 
-            problems += install_service(run, state, system, home, data_dir, save,
-                                        service_flags or [])
+        problems += install_service(run, state, system, home, data_dir, save,
+                                    service_flags or [])
     save()  # again: now with what trust_ca and the later steps added
 
     for problem in problems:
@@ -313,10 +323,11 @@ def uninstall(*, data_dir: Path, home: Path,
     from panopticon_agent.osconf.service import uninstall_service
 
     # The service first: stopped, it can't be restarted by launchd / systemd while
-    # the rest is undone. Then the variables, the proxy and the CA.
+    # the rest is undone. Then the variables, the proxy, the CA and Firefox.
     problems = uninstall_service(run, state, system)
     problems += osmod.unset_env(run, state, home)
-    problems += osmod.restore_proxy(run, state) + osmod.untrust_ca(run, state, home)
+    problems += (osmod.restore_proxy(run, state) + osmod.untrust_ca(run, state, home)
+                 + firefox.disable_enterprise_roots(state))
 
     if problems:
         _save_state(data_dir, state)
