@@ -104,10 +104,13 @@ class EventQueue:
         B21 (A123): an event without event_id, or with event_id None, raises ValueError
         and nothing is stored. The pending table's event_id has no NOT NULL, and SQLite
         treats every NULL primary key as different, so such a row would be stored twice
-        and never deleted (flush deletes by event_id). events.py always sets a UUID;
-        this guards against a future caller that doesn't. The message names no value.
+        and never deleted (flush deletes by event_id). B69: the same for an event_id
+        that is not a string, or is "" or only whitespace (0 and "" are not UUIDs, and
+        the server would refuse them). events.py always sets a UUID; this guards
+        against a future caller that doesn't. The message names no value.
         """
-        if event.get("event_id") is None:
+        event_id = event.get("event_id")
+        if not isinstance(event_id, str) or not event_id.strip():
             raise ValueError("event has no event_id")
         now = self._now()
         with self._connect() as conn:

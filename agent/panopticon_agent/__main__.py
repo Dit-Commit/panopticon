@@ -40,7 +40,9 @@ Why it is built this way:
 
 Two more subcommands (T10, A57): `install` / `uninstall` set and undo the system
 proxy and the CA trust once, through osconf; they never start the proxy or the PAC
-server. The default run never touches OS settings.
+server. The default run never touches OS settings. `install` also points command-line
+tools at the proxy (T49); `install --service` also runs the agent as a per-user
+service that starts at login (T52), and `uninstall` stops and removes it.
 
 Local AI events are queued only once the agent is registered (A42). MCP servers
 send an mcp_server event by default (A98; it was opt-in with --send-mcp-events under
@@ -166,6 +168,8 @@ class Config:
     data_dir: Path
     fallback_policy_path: Path | None
     command: str = "run"  # "run" (default), "install" or "uninstall" (T10)
+    # T52: `install --service` also installs the agent as a per-user service
+    service: bool = False
     # Browser extension ids allowed to call the local scan API (A67); empty and
     # local_clients off = API off
     extension_ids: tuple[str, ...] = ()
@@ -177,6 +181,9 @@ class Config:
     send_mcp_events: bool = True
     # Extra CA file for the AI server's certificate (A100, T25 demo); None = mitmproxy's default
     upstream_ca: Path | None = None
+    # T49 fix round: the run flags given on this command line, passed on to the
+    # service that `install --service` writes (--data-dir is added by osconf)
+    service_flags: tuple[str, ...] = ()
 
 
 def _extension_id(value: str) -> str:
@@ -236,6 +243,9 @@ def parse_args(argv: list[str]) -> Config:
     parser.add_argument("--upstream-ca", type=_upstream_ca, default=None, metavar="FILE",
                         help="PEM file mitmproxy trusts for the AI server's certificate, "
                              "instead of the usual CA list. Demo only (T25, A100)")
+    parser.add_argument("--service", action="store_true", default=False,
+                        help="with install: also run the agent as a per-user service "
+                             "that starts at login (T52)")
     # Optional positional, so `python -m panopticon_agent [flags]` still means "run".
     parser.add_argument("command", nargs="?", default="run",
                         choices=["run", "install", "uninstall"],
@@ -251,9 +261,31 @@ def parse_args(argv: list[str]) -> Config:
         code_dirs = mcp_scan.default_code_dirs(Path.home())
     return Config(server_url=args.server, data_dir=data_dir,
                   fallback_policy_path=args.fallback_policy, command=args.command,
+                  service=args.service,
                   extension_ids=tuple(args.extension_ids),
                   local_clients=args.local_clients, code_dirs=tuple(code_dirs),
-                  send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca)
+                  send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca,
+                  service_flags=_service_flags(args))
+
+
+def _service_flags(args: argparse.Namespace) -> tuple[str, ...]:
+    """T49 fix round: the run flags for `install --service`, so the service runs the
+    agent as this command line would. --data-dir is not here: osconf adds it.
+
+    Only flags that were given go in: the --code-dir defaults stay out, so the
+    service still finds folders created later (A83). Paths are made absolute,
+    since launchd / systemd start the service in another working folder.
+    """
+    flags = ["--server", args.server]
+    for ext_id in args.extension_ids:
+        flags += ["--extension-id", ext_id]
+    if args.local_clients:
+        flags.append("--local-clients")
+    for code_dir in args.code_dirs or ():
+        flags += ["--code-dir", str(code_dir.absolute())]
+    if not args.send_mcp_events:
+        flags.append("--no-mcp-events")
+    return tuple(flags)
 
 
 # --- wiring ---
@@ -698,7 +730,8 @@ def run_osconf(config: Config) -> int:
     home = Path.home()
     if config.command == "install":
         problems = osconf.install(data_dir=config.data_dir, ca_cert=default_ca_cert(home),
-                                  pac_url=PAC_URL, home=home)
+                                  pac_url=PAC_URL, home=home, service=config.service,
+                                  service_flags=list(config.service_flags))
     else:
         problems = osconf.uninstall(data_dir=config.data_dir, home=home)
     for problem in problems:
@@ -768,6 +801,10 @@ def main(argv: list[str] | None = None, *,
     the proxy's SystemExit code (mitmproxy startup error) if it had one; 1 if the
     local scan API could not start (the PAC server is shut down first).
 
+    B69: once the PAC server is up, any error before the tray runs (make_tray
+    raising, a tray without record(), Ctrl+C) still shuts down and closes the PAC
+    server and the local scan API, then the error goes on to the caller.
+
     serve_localscan and Tier2 are looked up in this module at call time (imported at
     the top), so a test can replace them with monkeypatch.
     """
@@ -779,108 +816,125 @@ def main(argv: list[str] | None = None, *,
     pac_server = serve_pac(agent.current_policy)
     logger.info("PAC on http://%s:%d/proxy.pac", pac.PAC_HOST, pac.PAC_PORT)
 
-    # A67: no extension id, no local scan API at all, unless --local-clients (T59).
+    # B69: from here on everything runs inside one try, so an error or Ctrl+C before
+    # the tray runs (make_tray raising, a tray without record, ...) still shuts down
+    # and closes the PAC server and the local scan API, and stops started threads.
     localscan_server = None
-    if config.extension_ids or config.local_clients:
-        try:
-            localscan_server = serve_localscan(extension_ids=set(config.extension_ids),
-                                               local_clients=config.local_clients,
-                                               get_policy=agent.current_policy,
-                                               tier2=agent.tier2)
-        except OSError as exc:  # port 8897 taken, for instance
-            # T15 review: don't leave the PAC server running behind a failed start.
-            logger.error("local scan API not started (%s); stopping", type(exc).__name__)
-            _stop_server(pac_server)
-            return 1
-        logger.info("local scan API on http://%s:%d for %d extension id(s)%s",
-                    localscan.LOCALSCAN_HOST, localscan.LOCALSCAN_PORT,
-                    len(config.extension_ids),
-                    " and local clients" if config.local_clients else "")
-
-    def status() -> str:
-        return STATUS_REGISTERED if agent.sync.agent_id is not None else STATUS_WAITING
-
-    def stop_all() -> None:
-        """Quit, SIGINT, SIGTERM, proxy ended: from any thread, any number of times."""
-        tray_icon.stop()
-        agent.request_proxy_stop()
-
-    tray_icon = make_tray(on_quit=stop_all, status=status)
-    # T31 (A118): feed the tray's last-action line. Set here, before the proxy thread
-    # starts (see Agent.__init__). getattr: a tray object without record() (some test
-    # fakes) leaves it None, so only the notices run; the real TrayIcon always has it.
-    agent.record_action = getattr(tray_icon, "record", None)
-    old_handlers = _install_signal_handlers(stop_all)
-
+    old_handlers: dict[int, Any] = {}
     stop = threading.Event()
-    sync_thread = threading.Thread(target=run_sync_loop, args=(agent.sync, stop),
-                                   kwargs={"set_allow_hosts": agent.request_allow_hosts},
-                                   name="panopticon-sync", daemon=True)
-    sync_thread.start()
-
-    local_watch, mcp_watch = LocalAIWatch(), McpWatch()
-    global_mcp_paths = mcp_scan.config_paths(platform.system(), Path.home(), os.environ)
-    code_dirs = list(config.code_dirs)
-
-    def tick() -> None:
-        # Project files are looked for on every round (A83), so a new project shows up.
-        try:
-            mcp_paths = global_mcp_paths + mcp_scan.project_config_paths(code_dirs)
-        except Exception as exc:  # noqa: BLE001 - the scanner loop must go on
-            logger.warning("MCP project walk failed: %s", type(exc).__name__)
-            mcp_paths = list(global_mcp_paths)
-        scanner_tick(sync=agent.sync, outbox=agent.outbox, local_watch=local_watch,
-                     mcp_watch=mcp_watch, list_listeners=local_ai.list_listeners,
-                     mcp_paths=mcp_paths, send_mcp_events=config.send_mcp_events)
-
-    scanner_thread = threading.Thread(target=run_scanner_loop, args=(tick, stop),
-                                      name="panopticon-scanner", daemon=True)
-    scanner_thread.start()
-
-    exit_code = 0
-
-    def proxy_main() -> None:
-        nonlocal exit_code
-        try:
-            run_proxy(agent)
-        except KeyboardInterrupt:
-            pass
-        except SystemExit as exc:  # mitmproxy's errorcheck on a startup error
-            exit_code = exc.code if isinstance(exc.code, int) else 1
-        except Exception as exc:  # noqa: BLE001 - logged, then the agent stops
-            logger.error("proxy failed: %s", type(exc).__name__)
-            exit_code = 1
-        finally:
-            # No proxy, no agent: take the tray (and so main()) down too.
-            stop_all()
-
-    # A daemon like the others: if it is still busy after JOIN_SECONDS the process
-    # exits anyway (the warning below).
-    proxy_thread = threading.Thread(target=proxy_main, name="panopticon-proxy", daemon=True)
-    proxy_thread.start()
-
     try:
-        if not tray_icon.run():
-            # A82: no tray (no GUI): wait for the proxy, as before T22b.
-            # T31 (A118): say so, so a smoke run's log shows whether the icon was up.
-            logger.info("no tray icon: running headless")
-            while proxy_thread.is_alive():
-                proxy_thread.join(HEADLESS_POLL)
-    except KeyboardInterrupt:
-        pass  # Ctrl+C before our handler was in place; still clean up below
-    finally:
-        logger.info("stopping")
-        stop_all()
-        proxy_thread.join(JOIN_SECONDS)
-        if proxy_thread.is_alive():
-            logger.warning("%s still busy after %.0f s; exiting anyway",
-                           proxy_thread.name, JOIN_SECONDS)
-        stop.set()
-        for thread in (sync_thread, scanner_thread):
-            thread.join(JOIN_SECONDS)
-            if thread.is_alive():
+        # A67: no extension id, no local scan API at all, unless --local-clients (T59).
+        if config.extension_ids or config.local_clients:
+            try:
+                localscan_server = serve_localscan(extension_ids=set(config.extension_ids),
+                                                   local_clients=config.local_clients,
+                                                   get_policy=agent.current_policy,
+                                                   tier2=agent.tier2,
+                                                   # T56 fix round 2 (A146): /scan and
+                                                   # /scan-file use the synced set too,
+                                                   # read fresh per request like the proxy.
+                                                   get_fingerprints=lambda: agent.sync.fingerprints,
+                                                   get_hash_key=lambda: agent.sync.hash_key)
+            except OSError as exc:  # port 8897 taken, for instance
+                # T15 review: don't leave the PAC server running behind a failed
+                # start; the finally below shuts it down.
+                logger.error("local scan API not started (%s); stopping", type(exc).__name__)
+                return 1
+            logger.info("local scan API on http://%s:%d for %d extension id(s)%s",
+                        localscan.LOCALSCAN_HOST, localscan.LOCALSCAN_PORT,
+                        len(config.extension_ids),
+                        " and local clients" if config.local_clients else "")
+
+        def status() -> str:
+            return STATUS_REGISTERED if agent.sync.agent_id is not None else STATUS_WAITING
+
+        def stop_all() -> None:
+            """Quit, SIGINT, SIGTERM, proxy ended: from any thread, any number of times."""
+            tray_icon.stop()
+            agent.request_proxy_stop()
+
+        tray_icon = make_tray(on_quit=stop_all, status=status)
+        # T31 (A118): feed the tray's last-action line. Set here, before the proxy
+        # thread starts (see Agent.__init__). B64: read directly; every tray has
+        # record() (a no-op where there is nothing to show), so a tray without it
+        # fails here, loudly, instead of silently showing no last action.
+        agent.record_action = tray_icon.record
+        old_handlers = _install_signal_handlers(stop_all)
+
+        sync_thread = threading.Thread(target=run_sync_loop, args=(agent.sync, stop),
+                                       kwargs={"set_allow_hosts": agent.request_allow_hosts},
+                                       name="panopticon-sync", daemon=True)
+        sync_thread.start()
+
+        local_watch, mcp_watch = LocalAIWatch(), McpWatch()
+        global_mcp_paths = mcp_scan.config_paths(platform.system(), Path.home(), os.environ)
+        code_dirs = list(config.code_dirs)
+
+        def tick() -> None:
+            # Project files are looked for on every round (A83), so a new project shows up.
+            try:
+                mcp_paths = global_mcp_paths + mcp_scan.project_config_paths(code_dirs)
+            except Exception as exc:  # noqa: BLE001 - the scanner loop must go on
+                logger.warning("MCP project walk failed: %s", type(exc).__name__)
+                mcp_paths = list(global_mcp_paths)
+            scanner_tick(sync=agent.sync, outbox=agent.outbox, local_watch=local_watch,
+                         mcp_watch=mcp_watch, list_listeners=local_ai.list_listeners,
+                         mcp_paths=mcp_paths, send_mcp_events=config.send_mcp_events)
+
+        scanner_thread = threading.Thread(target=run_scanner_loop, args=(tick, stop),
+                                          name="panopticon-scanner", daemon=True)
+        scanner_thread.start()
+
+        exit_code = 0
+
+        def proxy_main() -> None:
+            nonlocal exit_code
+            try:
+                run_proxy(agent)
+            except KeyboardInterrupt:
+                pass
+            except SystemExit as exc:  # mitmproxy's errorcheck on a startup error
+                exit_code = exc.code if isinstance(exc.code, int) else 1
+            except Exception as exc:  # noqa: BLE001 - logged, then the agent stops
+                logger.error("proxy failed: %s", type(exc).__name__)
+                exit_code = 1
+            finally:
+                # No proxy, no agent: take the tray (and so main()) down too.
+                stop_all()
+
+        # A daemon like the others: if it is still busy after JOIN_SECONDS the process
+        # exits anyway (the warning below).
+        proxy_thread = threading.Thread(target=proxy_main, name="panopticon-proxy",
+                                        daemon=True)
+        proxy_thread.start()
+
+        try:
+            if not tray_icon.run():
+                # A82: no tray (no GUI): wait for the proxy, as before T22b.
+                # T31 (A118): say so, so a smoke run's log shows whether the icon was up.
+                logger.info("no tray icon: running headless")
+                while proxy_thread.is_alive():
+                    proxy_thread.join(HEADLESS_POLL)
+        except KeyboardInterrupt:
+            pass  # Ctrl+C before our handler was in place; still clean up below
+        finally:
+            logger.info("stopping")
+            stop_all()
+            proxy_thread.join(JOIN_SECONDS)
+            if proxy_thread.is_alive():
                 logger.warning("%s still busy after %.0f s; exiting anyway",
-                               thread.name, JOIN_SECONDS)
+                               proxy_thread.name, JOIN_SECONDS)
+            stop.set()
+            for thread in (sync_thread, scanner_thread):
+                thread.join(JOIN_SECONDS)
+                if thread.is_alive():
+                    logger.warning("%s still busy after %.0f s; exiting anyway",
+                                   thread.name, JOIN_SECONDS)
+        return exit_code
+    finally:
+        # Also reached when start-up failed before the tray ran: wake any sync or
+        # scanner thread already started (both are daemons and stop on this event).
+        stop.set()
         try:
             _stop_server(pac_server)
         finally:
@@ -888,7 +942,6 @@ def main(argv: list[str] | None = None, *,
             if localscan_server is not None:
                 _stop_server(localscan_server)
             _restore_signal_handlers(old_handlers)
-    return exit_code
 
 
 if __name__ == "__main__":

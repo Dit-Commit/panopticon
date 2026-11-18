@@ -1,4 +1,4 @@
-"""Tier 2 DLP: names and phone numbers found by Presidio (T18, A80, A86, A87).
+"""Tier 2 DLP: names, phone numbers and addresses found by Presidio (T18, A80, A86, A87, T57).
 
 Tier 1 (dlp/__init__.py) finds things with a fixed shape and a checksum: cards, IBANs,
 AFM, AMKA, keys, emails. A person's name has no shape, so tier 2 asks Presidio, which
@@ -31,6 +31,16 @@ Fix round (A87, from the T18 review):
 T61 (B58): a PERSON result that is a Greek label word (NOT_A_PERSON, e.g. "Τηλέφωνο")
 is dropped. Keeping the English model off mostly-Greek text (A87 (3)) did not stop it:
 the small Greek model can call such a word a person too.
+
+T57: `address`. A street with a house number (STREET_BEFORE_NUMBER, NUMBER_BEFORE_STREET)
+is an address on its own. A LOCATION result counts only when a street or a 5-digit
+POSTCODE is right next to it (A147); a bare city ("I live in Athens") is dropped, which
+was A80's reason to leave LOCATION out. The parts next to each other are joined into one
+match (_addresses), so the street and postcode are masked with the city, not only the
+word Presidio tagged. Fix round (A147, T57 review): a postcode counts only right next to
+the place, and the street name must be capitalised words, so amounts, order numbers and
+"St." as Saint are not addresses; street without a city, "St" without a period, Greek
+capitals and genitive forms are found.
 """
 
 import logging
@@ -43,13 +53,16 @@ from . import Match
 log = logging.getLogger(__name__)
 
 # Presidio entity type -> our dlp_category (A80; categories drafted in the contract, A84).
-# LOCATION is deliberately not here: too noisy (A80).
-ENTITIES = {"PERSON": "person_name", "PHONE_NUMBER": "phone"}
+# LOCATION alone is too noisy (A80); T57 keeps it only next to a street or a postcode
+# (_addresses). "address" is in the contract's dlp_category since Wed 18 Nov.
+ENTITIES = {"PERSON": "person_name", "PHONE_NUMBER": "phone", "LOCATION": "address"}
 
 # Lowest Presidio score kept, per entity (A86, which replaces A80's single 0.6).
 # PHONE_NUMBER 0.4: Presidio's score for a phone number without a context word,
 # measured by Evgenii on Mon 16 Nov (A86). Sure for that version, unverified for others.
-SCORE_MIN = {"PERSON": 0.6, "PHONE_NUMBER": 0.4}
+# LOCATION 0.6: A80's original single cutoff; the T57 card sets none. Presidio gave
+# "Αθήνα" and "Athens" 0.85 (T57 tests report, this venv). Unverified as the right value.
+SCORE_MIN = {"PERSON": 0.6, "PHONE_NUMBER": 0.4, "LOCATION": 0.6}
 
 # Longest text handed to Presidio in one call (A87 (2)). spaCy refuses a text longer
 # than nlp.max_length, 1,000,000 characters by default (spaCy docs, Language.max_length;
@@ -110,6 +123,90 @@ PHONE_WORD_WINDOW = 20
 # Longest word in PHONE_WORDS ("telephone", 9): how far before the window to start
 # looking, so a word that ends inside the window is found whole.
 _LONGEST_PHONE_WORD = 9
+
+# Address patterns (T57 card; fix round A147). A street counts only with a house number
+# next to it, and the street name between them must be capitalised words, so prose such
+# as "10 minutes from St. Pancras" or "the main street in Vienna" is not an address
+# (T57 review: 5 of 50 ordinary sentences were). A street with its number is an address
+# on its own, with or without a city (T57 review finding 4: "10 Downing Street").
+#
+# Greek street words, in any case and with or without accents: οδός / οδού / οδό / οδ.
+# and λεωφόρος / λεωφόρου / λεωφόρο / λεωφ. (the card's words with their genitive and
+# accusative forms; "ΟΔΟΣ", "οδού" were missed, review finding 4). "(?i:...)" makes only
+# the word ignore case, so the name after it must still start with a capital. "(?<!\w)"
+# in front, so "πεζόδρομο" is not "οδ"; "\b" after the full forms, so "οδήγηση" is not.
+_GREEK_STREET_WORD = (
+    r"(?<!\w)(?i:οδ(?:[οό](?:[σς]|[υύ])?\b|\.)|λεωφ(?:[οό]ρ[οό](?:[σς]|[υύ])?\b|\.))"
+)
+# One word of a Greek street name: a capitalised word, maybe abbreviated ("Αγ."), or an
+# ordinal such as "28ης" ("Οδός 28ης Οκτωβρίου 15", review finding 4). Our choice.
+_GREEK_NAME_WORD = r"(?:[A-ZΑ-ΩΆΈ-Ώ][^\W\d_]*\.?|\d{1,2}(?:ης|ου|η))"
+# Greek order: the word, 1-4 name words, then the house number ("Λεωφ. Κηφισίας 12").
+STREET_BEFORE_NUMBER = re.compile(
+    _GREEK_STREET_WORD + r"\s*(?:" + _GREEK_NAME_WORD + r"[ \t]+){1,4}\d{1,4}(?!\d)"
+)
+# English street words, any case: street / St / St. / avenue / Ave / Ave. (the card's
+# words; "St" without its period was missed, review finding 4). Only after the name, in
+# the English order: "St. Petersburg has more than 300" is not an address.
+_ENGLISH_STREET_WORD = r"(?i:street\b|st\b\.?|avenue\b|ave\b\.?)"
+# English order: the house number (maybe with a letter, "221B"), 1-4 capitalised name
+# words, then the street word ("221 Baker Street", "500 Fifth Ave"). Our choice.
+NUMBER_BEFORE_STREET = re.compile(
+    r"\b\d{1,4}[A-Za-z]?[ \t]+(?:[A-Z][A-Za-z'’-]*\.?[ \t]+){1,4}" + _ENGLISH_STREET_WORD
+)
+STREET_PATTERNS = (STREET_BEFORE_NUMBER, NUMBER_BEFORE_STREET)
+# A 5-digit postcode: Greek postcodes are 5 digits (ΕΛΤΑ, written "11526" or "115 26";
+# only the first form, as the card says). Sure for the format. It counts only right
+# next to a place or a street (A147), never on its own: "Order 45678" is not one.
+POSTCODE = re.compile(r"(?<!\d)\d{5}(?!\d)")
+# "Right next to": only spaces, line breaks and commas between two parts of an address,
+# at most ADDRESS_GAP characters ("12, 11526 Αθήνα", "Athens 11526"). Our choice (A147
+# says "right next to"). Unverified as the best value.
+ADDRESS_GAP = 3
+_GAP = re.compile(r"[\s,]*")
+# Score given to an address: a street pattern or a postcode backs it, so it is surer
+# than any Presidio score; a name inside it ("Baker" in "221 Baker Street") is then
+# folded into the address by _drop_overlaps, not left as the only match.
+ADDRESS_SCORE = 1.0
+
+
+def _addresses(text: str, places: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The addresses in text: the streets with a house number, and the places Presidio
+    tagged (LOCATION) that have a street or a postcode right next to them (T57, A147).
+
+    Streets, postcodes and places are joined into one address while they overlap or
+    only ADDRESS_GAP spaces or commas lie between them, so "Λεωφ. Κηφισίας 12, 11526
+    Αθήνα" is one address. A group counts when it holds a street, or a place and a
+    postcode; a bare city, a bare 5-digit number or both apart are dropped. The patterns
+    run over the whole text, once per scan.
+    """
+    # (start, end, kind): kind 0 street, 1 place, 2 postcode
+    parts = [(m.start(), m.end(), 0) for p in STREET_PATTERNS for m in p.finditer(text)]
+    parts += [(s, e, 1) for s, e in places]
+    parts += [(m.start(), m.end(), 2) for m in POSTCODE.finditer(text)]
+    parts.sort()
+    found: list[tuple[int, int]] = []
+    group: list[tuple[int, int, int]] = []
+    group_end = -1
+
+    def close() -> None:
+        kinds = {k for _, _, k in group}
+        if 0 in kinds or {1, 2} <= kinds:
+            found.append((group[0][0], group_end))
+
+    for s, e, kind in parts:
+        gap = text[group_end:s] if s > group_end else ""
+        if group and len(gap) <= ADDRESS_GAP and _GAP.fullmatch(gap):
+            group.append((s, e, kind))
+            group_end = max(group_end, e)
+            continue
+        if group:
+            close()
+        group, group_end = [(s, e, kind)], e
+    if group:
+        close()
+    return found
+
 
 # Regions python-phonenumbers reads a number without "+" for (A87): Greece, UK, US.
 # Presidio's default list (US, GB, DE, FR, IL, IN, CA, BR; phone_recognizer.py in
@@ -256,11 +353,12 @@ class Tier2:
         self.ready = True
 
     def scan(self, text: str) -> list[Match]:
-        """Names and phone numbers in text, sorted by start. Not ready or any error -> []."""
+        """Names, phone numbers and addresses in text, sorted by start. Not ready or any error -> []."""
         if not self.ready:
             return []
         try:
             found: list[tuple[str, int, int, float]] = []
+            places: list[tuple[int, int]] = []
             # Each chunk is analysed on its own; offset turns its positions into
             # positions in the full text (A87 (2))
             for offset, chunk in _chunks(text):
@@ -289,7 +387,15 @@ class Tier2:
                             text, start, end
                         ):
                             continue
+                        # A place counts only as part of an address, decided below (T57)
+                        if r.entity_type == "LOCATION":
+                            places.append((start, end))
+                            continue
                         found.append((r.entity_type, start, end, r.score))
+            # Streets are found by pattern on the whole text, with or without a place;
+            # a place joins the address next to it or is dropped (T57, A147)
+            for s, e in _addresses(text, places):
+                found.append(("LOCATION", s, e, ADDRESS_SCORE))
             kept = _drop_overlaps(found)
             return [Match(ENTITIES[e], text[s:end], s, end) for e, s, end, _ in kept]
         except Exception as exc:

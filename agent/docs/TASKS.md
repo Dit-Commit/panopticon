@@ -59,28 +59,29 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | test list approved (Tue 17 Nov); branch `agent/T41-policy-version-differs`; tests `e33b2a2` (Antigravity); code `e95c511` (Claude Code, Opus 5.5), 688 passed; reviewed by Antigravity (Hydrogen): approve (leftovers B70); **merged Tue 17 Nov**; contract text ("higher" → "different") still to start (Evgenii) | contract change (Evgenii) | | |
 | T42 | demo MCP config for agent-headless (NEXT_STEPS 4.6) | test list approved (Tue 17 Nov); branch `agent/T42-demo-mcp`; tests, code and review all by Antigravity (Gemini); review: approve; **merged Tue 17 Nov** | | | |
 | T43 | CI for the agent and the contract (NEXT_STEPS 4.7, B74) | test list approved (Tue 17 Nov); branch `agent/T43-ci`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (unscaled older timing tests may trip a slow runner); **merged Tue 17 Nov** | | | |
-| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T45 | pinned apps reported (B2, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | approved Tue 17 Nov (Opus implementer); branch `agent/T44-websocket`; tests `7258d70`, code `24d2eaa`, 845 passed; review: approve with leftovers (A78 not kept on WebSockets); fix round: tests `593290d`, code `1fa3a5e`, 850 passed; re-review: approve; **merged Wed 18 Nov** (`f2ae596`); leftovers B86 | | | |
+| T45 | pinned apps reported (B2, NEXT_STEPS 4.3) | **merged Tue 17 Nov**; tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B75) | | | |
+| T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; one fix round; leftovers B84 | | | |
+| T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
 | T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
-| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T50 | Windows OS setup (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T52 | the agent runs as a service (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T55 | codenames (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T57 | addresses (NEXT_STEPS roadmap; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T58 | unknown API keys by entropy (B7) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T59 | the local scan API for local tools such as `clipctl` | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T60 | proxy cleanups (B61, B67, B68, B71, B72) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T61 | DLP cleanups (B65, B73, B74, B58) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T62 | start-up, sync and tray cleanups (B51, B55, B64, B69, B70) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T64 | file extraction cleanups (B33, B35, B56) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T65 | MCP scan cleanups (B52, B57, B60) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52); review approve with leftovers; fix round; re-review: approve with leftovers; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
+| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov; tests `ae39e5c`; implementer stopped (A141, A142); fix round: tests `0a57138`, code `7bde479`, 890 passed; re-review: approve with leftovers (B92); **merged Wed 18 Nov** (`b082674`); live Windows checks still to do | | | |
+| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round (A139, A140); re-review: approve with leftovers; **merged Wed 18 Nov** (`441d4d6`, conflict with T49 in `osconf/__init__.py` resolved: Firefox before the service); leftovers B87 | | | |
+| T52 | the agent runs as a service (NEXT_STEPS 4.3) | on the T49 branch; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
+| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
+| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: changes needed; fix round (A143, A144); re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`6f93981`); Google/ChatGPT refusal bodies after the smoke run | | | |
+| T55 | codenames (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: approve with leftovers; fix round (A145); re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`40f3036`) | | | |
+| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: privacy issue in snippets; fix round (A146, wired into proxy and local scan); fix round 2 (merge with T55, `__main__.py` wiring); review 3: approve; **merged Wed 18 Nov** (`a3bd678`); leftovers B94; needs server storage (Dimitris) | | | |
+| T57 | addresses (NEXT_STEPS roadmap; contract first) | contract and card approved Wed 18 Nov; review: approve with leftovers; fix round (A147): 0/50 false alarms; re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`161597b`) | | | |
+| T58 | unknown API keys by entropy (B7) | **merged Wed 18 Nov**; one fix round; leftovers B76 | | | |
+| T59 | the local scan API for local tools such as `clipctl` | **merged Wed 18 Nov**; one fix round; A133, leftovers B80 | | | |
+| T60 | proxy cleanups (B61, B67, B68, B71, B72) | **merged Wed 18 Nov**; leftovers B78 | | | |
+| T61 | DLP cleanups (B65, B73, B74, B58) | **merged Wed 18 Nov**; leftovers B79 | | | |
+| T62 | start-up, sync and tray cleanups (B51, B55, B64, B69, B70) | **merged Wed 18 Nov**; one fix round; leftovers B83 | | | |
+| T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | **merged Wed 18 Nov**; one fix round; leftovers B81 | | | |
+| T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
+| T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
+| T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; tests `b51fa4e`, code `9c11bb5`; review: approve with leftovers (B91); **merged Wed 18 Nov** (`cf5ba1d`) | | | |
 
 ---
 
@@ -2555,7 +2556,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T44: WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5). After the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5). **Merged Wed 18 Nov** (one fix round; A136, B86). Originally planned after the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
 **Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
 **Relies on:** A45, A50, A120, A128.
 
@@ -2572,6 +2573,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_ws_binary_ignored` | binary message | untouched |
 | `test_ws_ext_header_from_browser_skips` | handshake had the header, browser process | untouched, no event |
 | `test_ws_error_is_scan_failed` | scan raises | `fail_mode` decides; message dropped when closed |
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A78 holds for WebSockets: with `fail_mode: open`, when the rescan after a redaction still finds a policy match, the **partly redacted** text is sent (not the original); after `RedactFailed` nothing was rewritten, so the original passes. A WebSocket handshake (GET) whose `X-Panopticon-Ext` is ignored (not a browser) logs the same "ignored" line as a POST. JSON inside WebSocket messages stays raw text (B86).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_ws_redact_open_partial_pass_is_sent` | tier 2 on (fake), mode redact, `fail_mode: open`, pass 2 still finds a policy match | message text is the pass-1 redacted text (no raw card), not the original |
+| `test_ws_redact_failed_open_passes_original` | `redact_body` raises `RedactFailed`, `fail_mode: open` | message untouched (original), not dropped |
+| `test_ws_ext_header_non_browser_logged` | GET handshake with `X-Panopticon-Ext` from `curl` | header removed, "ignored" log line, later frames scanned |
+| `test_ws_message_warned` | mode warn | message untouched; notify called; `dlp_match` `warned` |
+| `test_ws_message_too_big_is_scan_failed` | text over `MAX_SCAN_BYTES`, `fail_mode: closed` | dropped; `ai_access` `blocked` |
 
 ---
 
@@ -2594,7 +2605,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T46: file uploads scanned in the proxy (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (nested multipart, parse once, part cap); re-review approve with leftovers (B84); merged Wed 18 Nov. Answers: masked text file → one `dlp_match` `redacted`; refused request → every event `blocked`; nested flood stall accepted for now (B84).
 **Files:** `proxy_addon.py`, `extract/body.py`, `test_proxy_addon.py`, `test_body_text.py`.
 **Relies on:** A66, A74, A81, A85, A120.
 
@@ -2613,6 +2624,15 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_multipart_unreadable_file_fail_mode` | a broken PDF, `fail_mode` closed | 403 |
 | `test_upload_event_validates` | any of the above | validates against the contract |
 
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** Answers: a masked text file gives one `dlp_match` `redacted` event (no `upload` `redacted`, the contract forbids it); in a refused request every event says `blocked`. Non-ASCII values and base64/quoted-printable parts that can't be masked in place: `fail_mode` decides (backlog).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_nested_multipart_mixed_scanned` | a `multipart/form-data` body with a nested `multipart/mixed` part holding a `.txt` file with a card, mode block | 403; the card is found |
+| `test_multipart_part_cap_fails_scan` | a body with more parts than the cap (the implementer names the cap, like `MAX_ZIP_ENTRIES`) | scan failed: `fail_mode` decides (closed → 403) |
+| `test_many_tiny_parts_fast` | a 10 MB multipart just under the cap | scanned once; total time within the T38 budget (× slowdown) |
+| (comment fix) `test_plain_and_multipart_unchanged` | | comment says multipart is unchanged only when no part parses |
 ---
 
 ### T47: blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3)
@@ -2652,7 +2672,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T49: command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
 **Files:** `osconf/__init__.py`, `osconf/macos.py`, `osconf/linux.py`, `osconf/bundle.py` (new), `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2667,11 +2687,22 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_bundle_has_system_roots_and_our_ca` | a fake roots file + CA | bundle = roots + CA |
 | `test_install_twice_no_duplicate_lines` | install twice | one block |
 
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov; covers T52 too).** (1) `install --service` passes the run flags it was given (`--server`, `--extension-id`, `--local-clients`, `--code-dir`, `--no-mcp-events`, `--data-dir`) into the plist / unit. (2) `NO_PROXY=localhost,127.0.0.1,::1` is set and removed with the other variables. (3) macOS plist: `StandardOutPath` / `StandardErrorPath` in the data folder. (4) `uninstall` deletes the plist / unit and forgets it even when `launchctl bootout` / `systemctl --user disable --now` fails (reported, not retried forever). (5) No service is installed when the CA is missing (problem line). (6) The bundle is read and written as UTF-8. Left for later (B88): `launchctl setenv` lost on reboot; Linux reinstall doesn't restart a running service; unquoted environment.d values; a block start without its end.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_service_gets_run_flags` | `install --service` with `--server`, two `--extension-id`, `--local-clients` (macOS and Linux) | plist `ProgramArguments` / unit `ExecStart` carry them, in order |
+| `test_no_proxy_set_and_removed` | install, then uninstall | `NO_PROXY` set to `localhost,127.0.0.1,::1`; gone after uninstall |
+| `test_macos_service_logs_to_data_dir` | `install --service` on macOS | plist has `StandardOutPath` and `StandardErrorPath` under the data folder |
+| `test_uninstall_service_when_stop_fails` | `bootout` / `disable --now` return non-zero | file removed, `service` gone from `osconf.json`, a problem line |
+| `test_no_service_without_ca` | CA missing, `--service` | no plist / unit, no bootstrap; a problem line |
+| `test_bundle_non_ascii_roots` | a roots file with a UTF-8 comment | bundle written, no exception |
+
 ---
 
 ### T50: Windows OS setup (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Commands mocked; never run here.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T49 merges (uses its variable set). Commands mocked; never run here.
 **Files:** `osconf/windows.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2685,11 +2716,21 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_windows_uninstall_restores` | saved state | old value back, CA removed |
 | `test_windows_missing_command_reported` | `reg` not found | a problem line, nothing else changed |
 
+**Fix round (implementer stopped, review of the tests; approved by Evgenii, Wed 18 Nov).** A141, A142. Test writer: change `test_other_systems_do_nothing` to FreeBSD only with the new `UNSUPPORTED` text (A141), and add:
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_install_sets_cli_env_with_setx` | install (mocked) | `setx` for T49's variable set incl. `NO_PROXY`; saved in `osconf.json` |
+| `test_windows_uninstall_removes_cli_env` | saved state | each variable removed (`reg delete HKCU\Environment /v <name> /f`) |
+| `test_windows_absent_autoconfig_deleted_on_uninstall` | no `AutoConfigURL` before install | uninstall deletes the value, doesn't set it to empty |
+| `test_windows_refresh_is_injected` | install / uninstall with a fake refresh function | the fake is called after each change; `ctypes.windll` is never touched |
+| `test_windows_service_not_supported` | `install --service` on Windows | no `systemctl`, no `launchctl`, no unit file; one problem line; the rest installed |
+
 ---
 
 ### T51: Firefox trusts the CA (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `osconf/firefox.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2702,11 +2743,21 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_firefox_uninstall_removes_line` | a `user.js` with user lines | only ours removed |
 | `test_firefox_absent_is_fine` | no profiles | nothing done, no problem |
 
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A139, A140. Profiles are found from `profiles.ini` (macOS `~/Library/Application Support/Firefox`, Linux `~/.mozilla/firefox`). The pref counts as already on only when the **last** uncommented `user_pref` line for it says `true` (ignore `//` lines and `/* … */` blocks). Re-install records each `user.js` once. On Linux, when profiles exist, a problem line asks the user to import the CA in Firefox by hand (no path or user name in it).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_firefox_linux_profiles_from_profiles_ini` | fake `~/.mozilla/firefox/profiles.ini` with two profiles | `user.js` line in each |
+| `test_firefox_linux_manual_step_problem` | Linux with profiles | one problem line about importing the CA by hand; no path or user name in it |
+| `test_firefox_commented_or_overridden_true_not_enabled` | `true` inside `/* */`, after `//`, or followed by a `false` line | our line added |
+| `test_firefox_reinstall_one_state_entry` | install, user deletes our line, install again | one entry per `user.js` in `osconf.json` |
+| `test_firefox_uninstall_deletes_created_file_only_if_ours` | `user.js` created by install; then the same with user prefs added later | first deleted; second kept without our line |
+
 ---
 
 ### T52: the agent runs as a service (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
 **Files:** `osconf/service.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2723,7 +2774,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T53: the token in the OS keyring (NEXT_STEPS 4.3, A33)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Needs a new dependency (`keyring`) or OS commands.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Needs a new dependency (`keyring`) or OS commands.
 **Files:** `sync.py`, `test_sync.py`.
 
 | # | Question | Proposal |
@@ -2737,11 +2788,28 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_no_keyring_falls_back_to_state_file` | command missing | token in `state.json` |
 | `test_keyring_error_never_logs_token` | command fails | log has no token |
 
+**Fix round (implementer stopped before coding; approved by Evgenii, Wed 18 Nov).** A137, A138.
+
+| Test | Given | Expected |
+|---|---|---|
+| (conftest) autouse fixture | every test | `security` / `secret-tool` unavailable unless the test mocks them; older tests unchanged and passing |
+| `test_token_never_in_argv` | install on macOS and Linux (mocked) | no argv of any call contains the token; it is on stdin |
+
+**Fix round 2 (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** Non-UTF-8 output from `security` / `secret-tool` is decoded with replacement and never escapes `_run_keyring`; tests for the paths the review ran by hand.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_keyring_non_utf8_output_falls_back` | the command prints invalid UTF-8 | no exception; token stays in `state.json` |
+| `test_existing_state_token_moved_to_keyring` | a pre-T53 `state.json` with a token, keyring available | token in the keyring, `"token": null` in the file |
+| `test_keyring_failure_keeps_token_in_state` | exit 1, timeout, `OSError`, read-back mismatch | token in `state.json` each time |
+| `test_reregister_after_401_overwrites_keyring` | 401, register again | keyring holds the new token (`-U`) |
+| `test_linux_restart_reads_token_back` | Linux, restart | same token from `secret-tool lookup` |
+
 ---
 
 ### T54: company vs personal accounts (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (policy: tenant settings per tool), started by Evgenii.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (policy `tenants`) **merged Wed 18 Nov**.
 **Files:** `proxy_addon.py`, `tenants.py` (new), tests.
 
 | # | Question | Proposal |
@@ -2756,11 +2824,22 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_tenant_refusal_marks_personal` | provider's refusal response | next event `account: personal` |
 | `test_no_tenant_policy_account_unknown` | no `tenants` | `account` left out |
 
+**Fix round (review of Wed 18 Nov: changes needed; approved by Evgenii, Wed 18 Nov).** A143, A144.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_refusal_from_other_provider_ignored` | ChatGPT's tenant header set; a 403 with Anthropic's refusal body | ChatGPT's account unchanged |
+| `test_get_2xx_does_not_make_corporate` | refusal (personal), then a 200 to a GET | still `personal`; a 200 to a POST → `corporate` |
+| `test_tenant_captured_at_request_time` | policy changes between request and response | the response is judged against the request's tenant |
+| `test_refusal_body_capped` | a small gzip 4xx expanding to 9 MB | at most 64 KB decompressed; no refusal read; no stall |
+| `test_non_ascii_tenant_value_rejected` | value `org-αβγ` | no header set; one log line without the value |
+| `test_refusal_sends_ai_access_blocked_personal` | a refusal, twice within 5 minutes | one `ai_access` `blocked` with `account: personal` |
+
 ---
 
 ### T55: codenames (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change:** policy `keywords` (list of strings), `dlp_category` gains `codename`.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (policy `keywords`, category `codename`) **merged Wed 18 Nov**.
 **Files:** `dlp/keywords.py` (new), `dlp/__init__.py`, `events.py` (mask), tests.
 
 | # | Question | Proposal |
@@ -2774,11 +2853,20 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_codename_greek_accents_and_case` | `Αθηνά`, "αθηνα" | found |
 | `test_codename_masked_fully` | snippet | nothing of it visible |
 
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A145. Files also: `redact.py`, `localscan.py`, `sync.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_codename_whole_word_only` | keyword `Atlas`, body with `Atlas` and `Atlassian` and a JSON key `atlas_id`, mode redact | only the word `Atlas` becomes `[CODENAME]` |
+| `test_redact_multiword_across_fields` | `Project Atlas` split across two JSON fields | no false match, no `RedactFailed` |
+| `test_localscan_finds_codename` | `/scan` with a keyword in the policy | `codename` in the result |
+| `test_policy_keywords_validated` | `keywords` not a list / items not strings / too long | policy rejected as A40, or keywords dropped (as the card's sync rule) |
+
 ---
 
 ### T56: document fingerprints (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (category `confidential_doc` with a `label`, fingerprints delivered with the policy) **and server storage** (Dimitris).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still needs **server storage** (Dimitris).
 **Files:** `fingerprint.py` (new, CLI and matcher), `dlp/__init__.py`, tests.
 
 | # | Question | Proposal |
@@ -2793,11 +2881,33 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_fingerprint_unrelated_text_clean` | ordinary text | nothing |
 | `test_fingerprint_file_has_no_text` | the built file | only hashes and labels |
 
+**Fix round (review of Wed 18 Nov: privacy; approved by Evgenii, Wed 18 Nov).** A146. Files also: `proxy_addon.py`, `localscan.py`, `redact.py`, `events.py`, `sync.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_confidential_snippet_has_no_document_text` | a copied passage whose first kept shingle is 3 words in | snippet shows the label only; no word of the passage |
+| `test_proxy_reports_confidential_doc` | proxy request with a copied paragraph, fingerprints synced | `dlp_match` `confidential_doc` with the label |
+| `test_localscan_reports_confidential_doc` | `/scan` with a copied paragraph | `confidential_doc` with the label |
+| `test_redact_confidential` | mode redact | the matched passage replaced by `[CONFIDENTIAL]` |
+| `test_index_built_on_sync_thread` | a new set fetched | `scan()` gets a ready index; no build inside the scan |
+| `test_fingerprints_fetched_when_version_differs` | announced version 2, held 1 | one GET, new set in use |
+| `test_fingerprints_404_means_none` | 404 | no fingerprints, no crash |
+| `test_invalid_fingerprints_keep_old_set` | invalid JSON / bad hash | old set kept |
+| `test_dlp_match_label_per_document` | passages from two documents | one entry per label |
+
+**Fix round 2 (approved by Evgenii, Wed 18 Nov).** Merge main (T54, T55, T57) into the branch, keeping both codenames and fingerprints everywhere they meet (`dlp/__init__.py`, `events.py`, `localscan.py`, `proxy_addon.py`, `redact.py`); `__main__.py` passes the synced fingerprints and hash key to `serve_localscan`. Up to 3 unmasked words at each end of a redacted passage (1 in 4 shingles kept) and the other re-review leftovers go to B94.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_main_passes_fingerprints_to_localscan` | `main()` with fakes | `serve_localscan` gets callables returning the sync's fingerprints and hash key |
+| `test_codename_and_confidential_together` | one body with a codename and a copied passage, mode redact | both found; `[CODENAME]` and `[CONFIDENTIAL]` in the body; snippet shows no passage text |
+| (all T55 and T56 tests) | | still pass |
+
 ---
 
 ### T57: addresses (NEXT_STEPS roadmap; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (`address` in `dlp_category`; changes A80).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (`address` in `dlp_category`; changes A80) **merged Wed 18 Nov**.
 **Files:** `dlp/tier2.py`, `events.py`, tests.
 
 | # | Question | Proposal |
@@ -2809,6 +2919,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_greek_street_address_found` | "Λεωφ. Κηφισίας 12, 11526 Αθήνα" | `address` |
 | `test_city_alone_not_address` | "I live in Athens" | nothing |
 | `test_address_masked_fully` | snippet | `[ADDRESS]` |
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A147.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_amount_near_city_not_address` | "Paid 12000 euros in Athens" | nothing |
+| `test_saint_not_address` | "St. Andrew's day in London", "the street was busy in Paris" | nothing |
+| `test_postcode_next_to_place_found` | "11526 Αθήνα", "Athens 11526" | `address` |
+| `test_missed_formats_found` | each missed real format listed in the T57 review (finding 4) | `address` |
+| `test_ordinary_sentences_no_address` | the reviewer's 50 ordinary sentences | 0 `address` |
 
 ---
 
@@ -2903,7 +3023,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T62: start-up, sync and tray cleanups (B51, B55, B64, B69, B70)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini; fix round (1a no-op `record` on the test fakes, 2a always `--` for notify-send); re-review approve with leftovers (B83); merged Wed 18 Nov.
 **Files:** `__main__.py`, `sync.py`, `outbox.py`, `tray.py`, `events.py`, `local_ai.py`, tests.
 
 | Test | Given | Expected |
@@ -2917,6 +3037,10 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_lm_studio_detected` | process `lm-studio` (B55) | reported |
 | `test_policy_401_and_invalid_retry` | pull 401 / invalid then OK (B70) | retried, tried-version not set |
 
+
+**Fix round (the implementer's questions, Wed 18 Nov; Evgenii chose 1a and 2a).** Test changes only, then the implementer builds the whole card:
+1. B64: the three older fakes in `tests/test_main.py` (`_FakeTray`, `_UnavailableTray`, `_FakeQuitTray`) get a no-op `record(self, tool, action, categories)`; `main()` then calls `tray_icon.record` directly, with no `getattr` fallback.
+2. B51: on Linux `notify-send` always gets `--` before the title and body; `test_command_linux` expects `--` in the argv.
 ---
 
 ### T63: OS setup cleanups before the first real run (B41, B42, B43, B70)
@@ -2938,7 +3062,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T64: file extraction cleanups (B33, B35, B56)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T46 is merged (same files).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov.** Done: tests Gemini, code Opus 5.5, review Gemini (approve); merged Wed 18 Nov. Kept: text files over MAX_TEXT_CHARS are `scanned False` (fail_mode decides); form-typed JSON decodes `+` to a space. Leftovers B85.
 **Files:** `extract/body.py`, `extract/files.py`, `proxy_addon.py`, tests.
 
 | Test | Given | Expected |
@@ -2990,6 +3114,26 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_windows_program_files_keeps_name` | `C:\Program Files\nodejs\node.exe server.js`; `D:\PROGRAM FILES (X86)\tool\run.exe -x` | target `node.exe`, `run.exe` |
 | `test_windows_other_folder_with_space_empty` | `C:\Users\Jane Doe\AppData\npx.cmd -y pkg` | target `""` |
 | (round 1 and 2 tests) | | still pass |
+---
+
+### T66: pre-demo cleanups: flaky timing tests, PAC host case (B74, B85, B78)
+
+**Status:** drafted Wed 18 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
+**Files:** `agent/tests/test_scan.py` (one budget), `agent/panopticon_agent/pac.py`, `agent/panopticon_agent/proxy_addon.py` (`normalise_host` only), `agent/tests/test_pac.py`, `agent/tests/test_proxy_addon.py`; advisor: `.worktrees/gen-prompts.sh` / `gen-fix.sh` (agents run pytest with `PANOPTICON_TEST_SLOWDOWN=3`).
+**Relies on:** A116, T43 (`_slowdown()`), T60.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Flaky timing | `test_scan_of_many_matches_is_fast` uses `2 * _slowdown()` like the T38 tests (B85). The real budgets stay 2 s; local agent runs set `PANOPTICON_TEST_SLOWDOWN=3` (CI's factor) because five agents share the CPU. `test_long_digit_run_is_fast` stays as it is (B74: real budget). |
+| 2 | PAC case | The PAC compares `host.toLowerCase()` (B78); browsers pass lower case, but a hand-typed or tool-built URL may not. |
+| 3 | Trailing dots | `normalise_host` strips one trailing dot, like `allow_hosts` and the PAC (B78), so `chatgpt.com..` is not an AI host anywhere. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_of_many_matches_budget_scaled` | `PANOPTICON_TEST_SLOWDOWN=3` | the budget is 6 s (read from the test's source, as `test_ci.py` does) |
+| `test_pac_matches_upper_case_host` | `CHATGPT.COM`, `Claude.AI` through the PAC in node | proxy line, not DIRECT |
+| `test_normalise_host_strips_one_dot` | `chatgpt.com.`, `chatgpt.com..` | `chatgpt.com`; `chatgpt.com.` (not an AI host) |
+
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):

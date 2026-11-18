@@ -22,12 +22,16 @@ export const formatDateTime = (isoString: string | null | undefined) =>
 export const formatTime = (isoString: string) => timeFmt.format(new Date(isoString));
 
 export const formatNumber = (n: number) => numberFmt.format(n);
-/** 1,284 / 12.9K / 4.2M. Own suffixes: Intl's compact notation gives "k" or "K" depending on the ICU build. */
+/** 1,284 / 12.9K / 4.2M / 1.5B. Own suffixes: Intl's compact notation gives "k" or "K" depending on the ICU build. */
 export function formatCompact(n: number) {
-  const one = (x: number) => String(Math.round(x * 10) / 10);
+  const one = (x: number) => Math.round(x * 10) / 10;
   if (n < 10_000) return numberFmt.format(n);
-  if (n < 1_000_000) return `${one(n / 1_000)}K`;
-  return `${one(n / 1_000_000)}M`;
+  // Round first, then pick the suffix: 999,960 rounds to 1000K, which is 1M (same one tier up).
+  const thousands = one(n / 1_000);
+  if (thousands < 1_000) return `${thousands}K`;
+  const millions = one(n / 1_000_000);
+  if (millions < 1_000) return `${millions}M`;
+  return `${one(n / 1_000_000_000)}B`;
 }
 
 export function formatBytes(n: number) {

@@ -23,10 +23,6 @@ const PanopticonUI = (() => {
       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
       display: flex; gap: 12px; align-items: flex-start;
     }
-    @media (prefers-color-scheme: dark) {
-      .banner { background: #1a1a19; color: #f2f2ef; border-color: rgba(255,255,255,.14); }
-      .btn { background: #232321; color: #f2f2ef; border-color: rgba(255,255,255,.18); }
-    }
     .banner[hidden] { display: none; }
     .icon { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--c);
       color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 13px; }
@@ -44,6 +40,13 @@ const PanopticonUI = (() => {
       color: inherit; opacity: .6; padding: 0 2px; }
     .close:hover { opacity: 1; }
     .brand { font-size: 11px; opacity: .55; margin-top: 6px; }
+    /* Dark mode last: these rules have the same specificity as the ones above, so they only
+       win when they come after them. (Placed first, the plain button kept its light background
+       but took the white dark-mode text: white on white.) */
+    @media (prefers-color-scheme: dark) {
+      .banner { background: #1a1a19; color: #f2f2ef; border-color: rgba(255,255,255,.14); }
+      .btn { background: #2c2c2a; color: #f2f2ef; border-color: rgba(255,255,255,.22); }
+    }
   `;
 
   const COLOR = { block: '#d03b3b', warn: '#fab219', redact: '#4f46e5', info: '#4f46e5' };

@@ -135,7 +135,7 @@ paths:
   /api/agents/{agent_id}/heartbeat:
     post:
       tags: [sensor]
-      summary: I'm alive; is there a newer policy?
+      summary: I'm alive; has the policy changed?
       description: Every heartbeat_seconds (30). Updates agents.last_seen and status.
       security: [{ sensorToken: [] }]
       parameters: [{ $ref: '#/components/parameters/agentId' }]
@@ -165,6 +165,37 @@ paths:
             application/json:
               schema: { $ref: './schemas/policy.schema.json#/$defs/effective' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/agents/{agent_id}/fingerprints:
+    get:
+      tags: [sensor]
+      summary: Document fingerprints for this sensor's policy (only when fingerprints_version is set)
+      security: [{ sensorToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/agentId' }]
+      responses:
+        '200':
+          description: The fingerprint set (hashes and labels only)
+          content:
+            application/json:
+              schema: { $ref: './schemas/fingerprints.schema.json#/$defs/set' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: 'No fingerprints for this policy' }
+
+  /api/fingerprints:
+    post:
+      tags: [dashboard]
+      summary: Upload a fingerprint file built on an admin's machine; bumps fingerprints_version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: './schemas/fingerprints.schema.json#/$defs/upload_request' }
+      responses:
+        '200':
+          description: Stored; the new version
+          content:
+            application/json:
+              schema: { type: object, required: [version], properties: { version: { type: integer, minimum: 1 } } }
 
   /api/events:
     post:

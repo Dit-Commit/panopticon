@@ -808,6 +808,10 @@ def test_main_runs_tray_on_main_thread(tmp_path: Path, monkeypatch: pytest.Monke
         def stop(self) -> None:
             pass
 
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            # B64: TrayIcon always defines record(); main() reads it without getattr.
+            pass
+
     def fake_run_proxy(_agent: Agent) -> None:
         proxy_threads.append(threading.current_thread())
 
@@ -843,6 +847,10 @@ def test_main_headless_when_tray_cannot_start(
             return False
 
         def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            # B64: TrayIcon always defines record(); main() reads it without getattr.
             pass
 
     def fake_run_proxy(_agent: Agent) -> None:
@@ -910,6 +918,10 @@ def test_quit_stops_everything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             return True
 
         def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            # B64: TrayIcon always defines record(); main() reads it without getattr.
             pass
 
     rc = main(
@@ -1790,3 +1802,276 @@ def test_main_local_clients_without_extension_id(
     assert localscan_server.shutdown_called is True
 
 
+# --- T62 ---
+
+
+def test_servers_closed_if_startup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B69: if make_tray raises after PAC and localscan servers start, both are shut down and closed.
+    _isolate_home(tmp_path, monkeypatch)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _ClosingFakeServer:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def shutdown(self) -> None:
+            self.calls.append("shutdown")
+
+        def server_close(self) -> None:
+            self.calls.append("server_close")
+
+    pac_server = _ClosingFakeServer()
+    localscan_server = _ClosingFakeServer()
+    monkeypatch.setattr(main_mod, "serve_localscan", lambda **_kwargs: localscan_server)
+
+    def failing_make_tray(**_kwargs):
+        raise RuntimeError("tray init failed")
+
+    with pytest.raises(RuntimeError, match="tray init failed"):
+        main(
+            [
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--fallback-policy",
+                str(EXAMPLE_POLICY_PATH),
+                "--extension-id",
+                "abcdefghijklmnopabcdefghijklmnop",
+            ],
+            serve_pac=lambda _get_policy: pac_server,
+            run_proxy=lambda _agent: None,
+            make_tray=failing_make_tray,
+        )
+
+    assert pac_server.calls == ["shutdown", "server_close"]
+    assert localscan_server.calls == ["shutdown", "server_close"]
+
+
+def test_tray_record_called_directly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B64: main() reads tray_icon.record directly with no getattr fallback, and works when fakes define record().
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    recorded: list[tuple[str, str, list[str]]] = []
+    created_trays: list[object] = []
+
+    class _TrayWithRecord:
+        def __init__(self, *, on_quit, status) -> None:
+            created_trays.append(self)
+
+        def run(self) -> bool:
+            return True
+
+        def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            recorded.append((tool, action, list(categories)))
+
+    seen_record_action: list[object] = []
+
+    def fake_run_proxy(agent: Agent) -> None:
+        seen_record_action.append(agent.record_action)
+        if agent.record_action is not None:
+            agent.record_action("Claude", "blocked", ["credit_card"])
+
+    rc = main(
+        ["--data-dir", str(tmp_path / "data-with"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=fake_run_proxy,
+        make_tray=_TrayWithRecord,
+    )
+
+    assert rc == 0
+    assert len(created_trays) == 1
+    assert seen_record_action == [created_trays[0].record]
+    assert recorded == [("Claude", "blocked", ["credit_card"])]
+
+    class _TrayWithoutRecord:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            return True
+
+        def stop(self) -> None:
+            pass
+
+    with pytest.raises(AttributeError):
+        main(
+            ["--data-dir", str(tmp_path / "data-without"), "--fallback-policy", str(EXAMPLE_POLICY_PATH)],
+            serve_pac=lambda _get_policy: _FakePacServer(),
+            run_proxy=lambda _agent: None,
+            make_tray=_TrayWithoutRecord,
+        )
+
+
+# --- T49 fix round ---
+
+
+def test_service_gets_run_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T49 fix: `install --service` passes run flags (--server, repeated --extension-id, --local-clients, --data-dir) into plist ProgramArguments / unit ExecStart in order.
+    import plistlib
+    import shlex
+    from datetime import datetime, timedelta, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    import panopticon_agent.osconf as osconf
+
+    fake_home = _isolate_home(tmp_path, monkeypatch)
+    ca_cert = fake_home / ".mitmproxy" / "mitmproxy-ca-cert.pem"
+    ca_cert.parent.mkdir(parents=True, exist_ok=True)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Panopticon Test CA")])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    ca_cert.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+
+    def forbid_real_subprocess(*_args, **_kwargs):
+        raise AssertionError("real OS commands must not run in tests")
+
+    monkeypatch.setattr(subprocess, "run", forbid_real_subprocess)
+    orig_install = osconf.install
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("proxy/PAC must not start for install subcommand")
+
+    def find_pair(seq: list[str], flag: str, value: str) -> int:
+        for i in range(len(seq) - 1):
+            if seq[i] == flag and seq[i + 1] == value:
+                return i
+        raise AssertionError(f"{[flag, value]} not found in {seq}")
+
+    for target_system in ("Darwin", "Linux"):
+        data_dir = tmp_path / f"data-{target_system.lower()}"
+        if target_system == "Linux":
+            (fake_home / ".pki" / "nssdb").mkdir(parents=True, exist_ok=True)
+
+        def fake_runner(argv: list[str], _sys: str = target_system) -> tuple[int, str]:
+            if _sys == "Darwin":
+                if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+                    return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+                if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+                    return (0, "URL: (null)\nEnabled: No\n")
+            else:
+                if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+                    return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+            return (0, "")
+
+        monkeypatch.setattr(
+            osconf,
+            "install",
+            lambda _sys=target_system, _run=fake_runner, **kwargs: orig_install(
+                **{**kwargs, "run": _run, "system": _sys}
+            ),
+        )
+
+        rc = main(
+            [
+                "--server",
+                "http://panopticon.example:8000",
+                "--extension-id",
+                "ext-aaa",
+                "--extension-id",
+                "ext-bbb",
+                "--local-clients",
+                "--data-dir",
+                str(data_dir),
+                "install",
+                "--service",
+            ],
+            serve_pac=fail_if_called,
+            run_proxy=fail_if_called,
+        )
+        assert rc == 0
+
+        if target_system == "Darwin":
+            plist_path = fake_home / "Library" / "LaunchAgents" / "gr.panopticon.agent.plist"
+            prog_args = plistlib.loads(plist_path.read_bytes())["ProgramArguments"]
+        else:
+            unit_path = fake_home / ".config" / "systemd" / "user" / "panopticon-agent.service"
+            exec_lines = [
+                line for line in unit_path.read_text(encoding="utf-8").splitlines()
+                if line.startswith("ExecStart=")
+            ]
+            assert len(exec_lines) == 1
+            prog_args = shlex.split(exec_lines[0].removeprefix("ExecStart="))
+
+        assert prog_args[:3] == [sys.executable, "-m", "panopticon_agent"]
+        rest = prog_args[3:]
+        find_pair(rest, "--data-dir", str(data_dir.absolute()))
+        i_srv = find_pair(rest, "--server", "http://panopticon.example:8000")
+        i_ext1 = find_pair(rest, "--extension-id", "ext-aaa")
+        i_ext2 = find_pair(rest, "--extension-id", "ext-bbb")
+        assert "--local-clients" in rest
+        i_local = rest.index("--local-clients")
+        assert i_srv < i_ext1 < i_ext2 < i_local
+
+
+
+
+# --- T56 fix round 2 ---
+
+
+def test_main_passes_fingerprints_to_localscan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T56 fix round 2 / A146: main() hands serve_localscan callables that return the sync's
+    # current fingerprint set and hash key, so /scan and /scan-file find confidential_doc.
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+    fp_set = {"version": 7, "documents": [{"label": "Q4 Strategy", "hashes": ["0123456789abcdef"]}]}
+    monkeypatch.setattr(Sync, "fingerprints", property(lambda self: fp_set))
+    monkeypatch.setattr(Sync, "hash_key", property(lambda self: "test-hash-key"))
+    calls: list[dict] = []
+
+    def fake_serve_localscan(**kwargs):
+        calls.append(kwargs)
+        return _FakePacServer()
+
+    monkeypatch.setattr(main_mod, "serve_localscan", fake_serve_localscan)
+
+    rc = main(
+        [
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+            "--extension-id",
+            "abcdefghijklmnopabcdefghijklmnop",
+        ],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=lambda _agent: None,
+    )
+
+    assert rc == 0
+    assert len(calls) == 1
+    assert callable(calls[0]["get_fingerprints"])
+    assert callable(calls[0]["get_hash_key"])
+    assert calls[0]["get_fingerprints"]() is fp_set
+    assert calls[0]["get_hash_key"]() == "test-hash-key"

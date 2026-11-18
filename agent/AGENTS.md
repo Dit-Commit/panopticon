@@ -19,9 +19,9 @@ The full design lives in `docs/Panopticon_Architecture.html`. What goes over the
 | Module | Job | State |
 |---|---|---|
 | `policy.py` | `decide()`: log / warn / redact / block from the effective policy | working, tested |
-| `dlp/` | Tier 1: regex candidates + checksum validators (card, IBAN, ΑΦΜ, ΑΜΚΑ with context words, api_key, email). Tier 2: Presidio (names, phones) | working, tested (T2a, T2b, T18, T28, T29, T32) |
+| `dlp/` | Tier 1: regex candidates + checksum validators (card, IBAN, ΑΦΜ, ΑΜΚΑ with context words, api_key, email); codenames from the policy (`keywords.py`, T55); document fingerprints (`fingerprint.py`, T56). Tier 2: Presidio (names, phones, addresses next to a street pattern, T57) | working, tested (T2a, T2b, T18, T28, T29, T32, T55, T57) |
 | `pac.py` | Builds and serves `proxy.pac` from the policy's AI domains | working, tested |
-| `proxy_addon.py` | mitmproxy hooks: `http_connect`, `request`; `allow_hosts` from the policy | logs, warns, redacts and blocks; sends events (T6b, T7b, T22a, T23, T30) |
+| `proxy_addon.py` | mitmproxy hooks: `http_connect`, `request`, `websocket_message` (T44); `allow_hosts` from the policy | logs, warns, redacts and blocks; sends events (T6b, T7b, T22a, T23, T30, T44) |
 | `events.py`, `outbox.py`, `sync.py` | Build contract events, queue them, talk to the server | working, tested |
 | `localscan.py`, `tray.py`, `proc.py`, `local_ai.py`, `mcp_scan.py`, `extract/`, `osconf/`, `dev_addon.py`, `__main__.py` | See each module's docstring | working, tested; `osconf/` not yet run for real |
 

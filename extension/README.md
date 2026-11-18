@@ -54,6 +54,10 @@ regex candidates confirmed by checksums), `policy.js` applies the policy's four 
 | `redacted` | the composer text is replaced by the masked text; the next Enter sends clean text | `dlp_match` / `redacted` |
 | `blocked` | the send stops; banner with the policy message and the approved alternative | `dlp_match` / `blocked` |
 
+Redact masks only the categories the policy lists, in everything it sends (composer, paste, request
+bodies, file copies); other categories stay as written, as with the agent (A46). The event's masked
+snippet still hides everything it found.
+
 Paste gets the same check: block cancels the paste, redact pastes the masked text, warn and
 monitor let it through (the send check decides). A tool in `blocked_ai_tools` never gets this
 far: a network rule redirects the tab to `blocked.html`. Opening an AI site sends one
@@ -80,10 +84,19 @@ for the agent: *closed* (the seeded default) blocks it, *open* attaches it and r
 `scanned: false`. To let images through in a demo, set "When a scan fails" to *Allow and report*
 on the dashboard's Policies page.
 
+A file with more than 2 million characters of text is read up to that point only (a full scan
+would freeze the AI site's tab). Protected data found in that part decides as usual, except that
+redact becomes block (a masked copy would lose the unread rest). A clean first part proves nothing
+about the rest, so then it is a failed scan and the fail mode decides. Either way the event says
+`scanned: false`: the file was never checked in full.
+
 The `upload` event carries the file's name, size and type, `scanned`, and for a file with
 protected data the same counts, masked snippet and keyed hash as `dlp_match` (the server scores
 it 15 + the data's weight + the tool's risk). Decisions are remembered by the file's SHA-256 for
-10 minutes, so the request hook doesn't check or report the same file twice.
+10 minutes, so the request hook doesn't check or report the same file twice. A redacted file is
+remembered with its masked copy: if a request ever carries the original, the masked copy goes in
+its place. (An upload that declared the original's exact size beforehand will then fail on the
+storage side. That's deliberate: the original never leaves.)
 
 **The backstop.** `hook.js` runs in the page's own world and wraps `fetch`, `XMLHttpRequest` and `WebSocket.send`. Every POST/PUT/PATCH and every WebSocket text message to the **site's own origin** is checked before it leaves (every supported AI site sends prompts to its own origin, so no per-site URL list is needed). Form-encoded bodies (Gemini) are decoded before scanning and re-encoded after masking. JSON bodies are reduced to their string values before scanning (keys and numbers are skipped, so a telemetry float is never a card number) and masked inside those strings only. This catches text that skipped the composer (voice input, "edit message", regenerate) and composers the content script didn't recognise: block → a 403 without touching the network (for `XMLHttpRequest` too: the request finishes with status 403 and its `load`/`loadend` events, so the site's code always hears back); redact → the masked body; warn → the request is held while the banner offers *Send anyway* / *Cancel* (closed or ignored for 2 minutes → not sent). FormData and binary bodies (Blob, File, ArrayBuffer) are checked too: text fields like a text body, files like an attachment. A File, or FormData holding one, is checked on **any** host (ChatGPT and Gemini upload attachments to storage hosts), everything else only on the site's own origin. Anonymous bytes that aren't text, a PDF or an Office file (protobuf, a chunk of an upload) pass untouched, so the site's own traffic never breaks. Streamed bodies, binary WebSocket messages and synchronous XHRs (which can't wait for a verdict; sites don't send prompts that way) aren't inspected. The banner never takes keyboard focus, so "Enter again" works and a stray Enter can't press *Send anyway*; its buttons are reachable with Tab, and Escape dismisses it.
 
@@ -122,7 +135,7 @@ agent's (`agent/panopticon_agent/events.py`), so repeats match across sensors.
 | `policy.js` | `decide()` (port of `policy.py`) and the listed/unlisted split |
 | `ui.js` | The banner, in a closed Shadow DOM |
 | `hook.js` | MAIN-world fetch / XHR / WebSocket wrapper (the backstop): text, FormData and binary bodies |
-| `options.html/js` | Enrollment and status |
+| `options.html/js` | Enrollment and status; asks Chrome for access to any server address (pre-granted for `http://localhost:3000`) |
 | `blocked.html/js` | Shown for a blocked tool; names the approved alternative |
 | `tests/` | `node --test tests/` — validators, the shared prompt set, agent parity, masking, hash, policy rules, file reading |
 | `tests/parity/` | Rebuilds `tests/agent-parity.json` from the agent's own `scan()` |
@@ -139,10 +152,12 @@ node extension/tests/browser/uploads.mjs    # from the repo root; needs the dash
 `tests/files.test.mjs` builds DOCX/XLSX/PPTX and PDFs in the test, and reads
 `tests/fixtures/chrome-print.pdf`, a real Chromium "print to PDF" (subset fonts, ToUnicode maps,
 kerning moves inside numbers). `tests/browser/uploads.mjs` loads the extension into Chromium,
-writes a policy into its storage (no server needed) and checks 34 cases on a page that takes
+writes a policy into its storage (no server needed) and checks 50 cases on a page that takes
 files the way the AI sites do, reading the events back from the extension's queue: uploads,
 typed text in warn mode ("Enter again"), `fetch(new Request(…))`, blocked and synchronous XHRs,
-and the event queue under load (events reported at once, or while a batch is being sent).
+the event queue under load (events reported at once, or while a batch is being sent), redact
+masking only the policy's categories, files too long to read in full, the options page's
+server permission check, and that every banner button is readable in light and dark mode.
 
 `tests/prompts.jsonl` is the shared detection set: one line per prompt with the expected
 categories. The agent team can run the same file through their `dlp/` so both sensors stay in

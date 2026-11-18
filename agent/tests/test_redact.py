@@ -9,7 +9,8 @@ import json
 import pytest
 
 from panopticon_agent.dlp import Match, scan
-from panopticon_agent.extract.body import body_text
+from panopticon_agent.extract.body import body_text, split_body
+from panopticon_agent.proxy_addon import scan_pieces
 from panopticon_agent.redact import RedactFailed, mask_text, redact_body, token
 
 
@@ -141,3 +142,25 @@ def test_redact_glued_value_only_fails():
     for glued_body in ("41111111111111112", "9411111111111111"):
         with pytest.raises(RedactFailed):
             redact_body(glued_body, text, matches)
+
+
+# --- T55 fix round ---
+
+
+def test_redact_codename_whole_word_only():
+    # T55 fix round / A145: redact_body replaces only whole-word codename hits with [CODENAME], leaving longer words and JSON keys untouched.
+    body = json.dumps({"atlas_id": 1, "prompt": "Atlas and Atlassian"})
+    text = body_text("application/json", body)
+    matches = scan(text, keywords=["Atlas"])
+    assert len(matches) == 1
+    result = redact_body(body, text, matches)
+    assert json.loads(result) == {"atlas_id": 1, "prompt": "[CODENAME] and Atlassian"}
+
+
+def test_redact_multiword_across_fields():
+    # T55 fix round: a multi-word codename split across two JSON fields does not false-match or raise RedactFailed.
+    body = json.dumps({"first": "Project", "second": "Atlas"})
+    fields, _ = split_body("application/json", body)
+    matches = scan_pieces(fields, None, ["Project Atlas"])
+    assert matches == []
+    assert redact_body(body, "\n".join(fields), matches) == body

@@ -154,6 +154,8 @@
     const action = listed.length ? decide(state.policy, toolName(), listed.map((m) => m.category)) : 'clean';
     return { matches, listed, other, action };
   }
+  /** The matches the policy protects: what redact masks in what is sent (the same split as check()). */
+  const policyMatches = (matches) => splitByPolicy(state.policy, matches).listed;
 
   // ---------------------------------------------------------------- files
 
@@ -164,26 +166,32 @@
   // event like from the original (React, ProseMirror and drop zones don't check isTrusted).
   //
   // Every decision is remembered by the file's SHA-256 for ten minutes, so the request hook
-  // (hook.js) lets the same file through without a second check or a second event.
+  // (hook.js) lets the same file through without a second check or a second event. A file
+  // that was redacted is remembered with its masked copy: if the original itself ever reaches
+  // a request, the hook sends the masked copy in its place, never the original.
   const replaying = new WeakSet(); // events we dispatched ourselves
-  const decidedFiles = new Map(); // sha256 hex → { action, expires }
+  const decidedFiles = new Map(); // sha256 hex → { action, masked, expires }
   const FILE_DECISION_MS = 10 * 60_000;
 
   async function sha256Hex(blob) {
     const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
     return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  async function remember(blob, action) {
+  async function remember(blob, action, masked = null) {
     try {
-      decidedFiles.set(await sha256Hex(blob), { action, expires: Date.now() + FILE_DECISION_MS });
+      const now = Date.now();
+      // Expired decisions go: they may hold a masked copy (up to 10 MB) the tab doesn't need.
+      for (const [hash, d] of decidedFiles) if (d.expires <= now) decidedFiles.delete(hash);
+      decidedFiles.set(await sha256Hex(blob), { action, masked, expires: now + FILE_DECISION_MS });
     } catch {
       /* hashing failed: the hook simply checks the file again */
     }
   }
+  /** The earlier decision on this exact file, { action, masked }, or null. */
   async function decidedBefore(blob) {
     try {
       const d = decidedFiles.get(await sha256Hex(blob));
-      return d && d.expires > Date.now() ? d.action : null;
+      return d && d.expires > Date.now() ? d : null;
     } catch {
       return null;
     }
@@ -191,23 +199,31 @@
 
   const fileLabel = (files) => (files.length === 1 ? `“${files[0].name || 'file'}”` : `${files.length} files`);
 
-  /** Read, scan and decide one file. `action` may be 'redacted' only for files files.js can rewrite. */
+  /** Read, scan and decide one file. `action` may be 'redacted' only for files files.js can rewrite in full. */
   async function checkFile(file) {
     const ft = await fileText(file);
-    const matches = ft.scanned ? scan(ft.text) : [];
+    // A file too long to read in full (ft.partial) is scanned in its first part.
+    const matches = ft.scanned || ft.partial ? scan(ft.text) : [];
     const { listed, other } = splitByPolicy(state.policy, matches);
-    let action = decide(state.policy, toolName(), listed.map((m) => m.category), !ft.scanned);
+    // Protected data found in that first part decides, as in a full scan. A clean first part
+    // says nothing about the unread rest, so that is a failed scan and fail_mode decides.
+    const scanFailed = !ft.scanned && !(ft.partial && listed.length);
+    let action = decide(state.policy, toolName(), listed.map((m) => m.category), scanFailed);
     let masked = null;
     let unmaskable = false;
     if (action === 'redacted') {
-      if (MASKABLE_KINDS.includes(ft.kind)) {
-        masked = new File([maskText(ft.text, matches)], file.name || 'file.txt', { type: file.type || 'text/plain', lastModified: file.lastModified || Date.now() });
+      if (ft.scanned && MASKABLE_KINDS.includes(ft.kind)) {
+        // Only the policy's categories are masked in what goes out (agent A46); the event's snippet masks all.
+        masked = new File([maskText(ft.text, listed)], file.name || 'file.txt', { type: file.type || 'text/plain', lastModified: file.lastModified || Date.now() });
       } else {
-        action = 'blocked'; // a PDF or Office file can't be rewritten here, so it can't go out masked
+        // A PDF or Office file can't be rewritten here, and a copy of a partly read file would
+        // lose its unread rest: either way it can't go out masked.
+        action = 'blocked';
         unmaskable = true;
       }
     }
-    debug(`file ${ft.kind}, ${file.size} bytes: ${ft.scanned ? (listed.length ? describe(listed) : 'nothing protected') : `not scanned (${ft.reason})`} → ${action}`);
+    const found = listed.length ? describe(listed) : 'nothing protected';
+    debug(`file ${ft.kind}, ${file.size} bytes: ${ft.scanned ? found : ft.partial ? `first part only (${ft.reason}): ${found}` : `not scanned (${ft.reason})`} → ${action}`);
     return { file, ft, matches, listed, other, action, masked, unmaskable };
   }
 
@@ -222,10 +238,14 @@
   /** Why a file was stopped, in one line. */
   function blockReason(r) {
     if (state.policy.blocked_ai_tools.includes(toolName())) return `${toolName()} is blocked by your company’s policy.`;
-    if (!r.ft.scanned) {
+    if (r.unmaskable) {
+      return r.ft.partial
+        ? `It contains ${describe(r.listed)}, and it’s too long to mask.`
+        : `It contains ${describe(r.listed)}, and this kind of file can’t be masked.`;
+    }
+    if (!r.listed.length) {
       return `It couldn’t be checked (${r.ft.reason}), and your company’s policy blocks files that can’t be checked.`;
     }
-    if (r.unmaskable) return `It contains ${describe(r.listed)}, and this kind of file can’t be masked.`;
     return `It contains ${describe(r.listed)}.`;
   }
 
@@ -271,7 +291,7 @@
       else if (r.action === 'redacted') pass.push(r.masked);
       else if (r.action === 'warned' && sendWarned) pass.push(r.file);
       if (r.action !== 'warned' || sendWarned) reportUpload(r, r.action);
-      await remember(r.file, r.action === 'warned' && !sendWarned ? 'cancelled' : r.action);
+      await remember(r.file, r.action === 'warned' && !sendWarned ? 'cancelled' : r.action, r.masked);
       if (r.masked) await remember(r.masked, 'logged'); // the hook will see the masked copy
     }
 
@@ -375,7 +395,7 @@
     if (!isEditable(el)) return;
     const text = e.clipboardData && e.clipboardData.getData('text/plain');
     if (!text) return;
-    const { matches, listed, other, action } = check(text);
+    const { listed, other, action } = check(text);
     debug(`paste: ${text.length} chars → ${listed.length ? describe(listed) : 'nothing protected'} → ${action}`);
 
     if (action === 'blocked') {
@@ -384,7 +404,7 @@
       reportDlp('blocked', text, listed, other);
     } else if (action === 'redacted') {
       stop(e);
-      document.execCommand('insertText', false, maskText(text, matches)); // at the caret, like a normal paste
+      document.execCommand('insertText', false, maskText(text, listed)); // at the caret, like a normal paste; the policy's categories only (A46)
       PanopticonUI.show({ kind: 'redact', title: `Masked ${describe(listed)} in what you pasted.`, text: state.policy.coach_message });
       reportDlp('redacted', text, listed, other);
     }
@@ -397,7 +417,7 @@
     if (!state.policy || !isEditable(el)) return;
     const text = readText(el);
     if (!text || !text.trim()) return;
-    const { matches, listed, other, action } = check(text);
+    const { listed, other, action } = check(text);
     debug(`send (${how}): ${text.length} chars → ${listed.length ? describe(listed) : 'nothing protected'} → ${action}`);
     if (action === 'clean') return;
 
@@ -414,7 +434,7 @@
     }
     if (action === 'redacted') {
       stop(e);
-      replaceText(el, maskText(text, matches));
+      replaceText(el, maskText(text, listed)); // the policy's categories only (A46)
       PanopticonUI.show({ kind: 'redact', title: `Masked ${describe(listed)}. Press Enter to send.`, text: state.policy.coach_message });
       reportDlp('redacted', text, listed, other);
       return;
@@ -503,7 +523,7 @@
     if (action === 'redacted') {
       PanopticonUI.show({ kind: 'redact', title: `Sent with ${describe(listed)} masked.`, text: state.policy.coach_message });
       reportDlp('redacted', text, listed, other);
-      return reply({ action: 'redact', body: maskBody(body, contentType) });
+      return reply({ action: 'redact', body: maskBody(body, contentType, policyMatches) });
     }
     // warned: hold the request; the employee's own click releases or drops it.
     PanopticonUI.show({
@@ -533,6 +553,7 @@
     const path = (() => { try { return new URL(url, location.href).pathname; } catch { return '?'; } })();
     const texts = []; // { i, text, raw, asBlob, listed, other, action, matches }
     const files = []; // { i, r }
+    const swaps = []; // { i, masked }: an original whose masked copy was made when it was attached
     for (let i = 0; i < entries.length; i++) {
       const v = entries[i].value;
       if (typeof v === 'string') {
@@ -544,9 +565,16 @@
       if (!(v instanceof Blob)) continue;
       const prior = await decidedBefore(v);
       if (prior) {
-        if (prior === 'blocked' || prior === 'cancelled') {
+        if (prior.action === 'blocked' || prior.action === 'cancelled') {
           debug(`${kind} ${path}: a file refused when it was attached → block`);
           return reply({ action: 'block' });
+        }
+        // The unmasked original of a file that was redacted: it goes as its masked copy. It was
+        // already reported when attached, so no second event.
+        if (prior.action === 'redacted') {
+          if (!prior.masked) return reply({ action: 'block' }); // no copy to send: never the original
+          debug(`${kind} ${path}: the original of a redacted file → its masked copy`);
+          swaps.push({ i, masked: prior.masked });
         }
         continue;
       }
@@ -562,26 +590,30 @@
         }
         if (k !== 'pdf' && k !== 'zip') continue;
         const r = await checkFile(new File([v], 'upload', { type: v.type }));
-        if (r.ft.scanned) files.push({ i, r }); // an unreadable chunk of something isn't a decision
+        // An unreadable chunk of something isn't a decision; data found, even in the first part
+        // of one too long to read in full, is.
+        if (r.ft.scanned || (r.ft.partial && r.listed.length)) files.push({ i, r });
         continue;
       }
       files.push({ i, r: await checkFile(v) });
     }
-    if (!texts.length && !files.length) return reply({ action: 'allow' });
+    if (!texts.length && !files.length && !swaps.length) return reply({ action: 'allow' });
 
     const all = [...texts.map((t) => t.action), ...files.map((f) => f.r.action)];
-    debug(`${kind} ${path}: ${texts.length} text part(s), ${files.length} file(s) → ${all.join(', ')} (skipped the attach check or the composer)`);
+    if (all.length) debug(`${kind} ${path}: ${texts.length} text part(s), ${files.length} file(s) → ${all.join(', ')} (skipped the attach check or the composer)`);
     // Report each part with its own decision; when the request is blocked, nothing in it went out.
     const done = (wholeBlocked) => {
       for (const t of texts) {
         const action = wholeBlocked ? 'blocked' : t.action;
-        if (action !== 'blocked') approve(t.listed);
+        // Only values that went out as they are (logged, or warned and sent anyway) are approved.
+        // A redacted value went out masked: approving it would let a retry send it raw.
+        if (action === 'logged' || action === 'warned') approve(t.listed);
         reportDlp(action, t.text, t.listed, t.other);
       }
       for (const f of files) {
         const action = wholeBlocked ? 'blocked' : f.r.action;
         reportUpload(f.r, action);
-        remember(f.r.file, action);
+        remember(f.r.file, action, f.r.masked);
         if (f.r.masked) remember(f.r.masked, 'logged');
       }
     };
@@ -602,14 +634,15 @@
       const out = entries.map((p) => ({ name: p.name, value: p.value }));
       for (const t of texts) {
         if (t.action !== 'redacted') continue;
-        const m = maskBody(t.raw, t.asBlob ? contentType : '');
+        const m = maskBody(t.raw, t.asBlob ? contentType : '', policyMatches);
         out[t.i].value = t.asBlob ? new Blob([m], { type: entries[t.i].value.type }) : m;
       }
       for (const f of files) if (f.r.action === 'redacted') out[f.i].value = f.r.masked;
+      for (const s of swaps) out[s.i].value = s.masked;
       return parts ? { action: 'redact', parts: out } : { action: 'redact', blob: out[0].value };
     };
-    const anyRedacted = all.includes('redacted');
-    const send = () => reply(anyRedacted ? masked() : { action: 'allow' });
+    const anyRedacted = all.includes('redacted'); // a new redact decision in this request
+    const send = () => reply(anyRedacted || swaps.length ? masked() : { action: 'allow' });
 
     if (all.includes('warned')) {
       const listed = [...texts.flatMap((t) => t.listed), ...files.flatMap((f) => f.r.listed)];

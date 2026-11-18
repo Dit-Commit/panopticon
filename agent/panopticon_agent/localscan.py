@@ -279,10 +279,16 @@ def tier2_matches(text: str, tier2: Tier2 | None, offset: int = 0) -> list[Match
     return kept
 
 
-def _policy_matches(text: str, policy: dict, tier2: Tier2 | None = None) -> list[Match]:
+def _policy_matches(text: str, policy: dict, tier2: Tier2 | None = None,
+                    fingerprints: dict | None = None, hash_key: str | None = None) -> list[Match]:
     """Tier 1 + tier 2 over text (overlaps dropped as in tier 1, A27), keeping only
-    the categories the policy lists (A46)."""
-    found = drop_overlaps(scan(text) + tier2_matches(text, tier2))
+    the categories the policy lists (A46). Tier 1 includes the policy's codenames
+    (`keywords`, T55 fix round): the extension, /scan-file and clipctl find them too.
+    fingerprints and hash_key (T56, A146): the synced document fingerprint set, for
+    confidential_doc; None for neither."""
+    found = drop_overlaps(scan(text, policy.get("keywords"), fingerprints=fingerprints,
+                               hash_key=hash_key)
+                          + tier2_matches(text, tier2))
     return [m for m in found if m.category in policy["dlp_categories"]]
 
 
@@ -319,8 +325,15 @@ def handle(
     tier2: Tier2 | None = None,
     redact_image_fn: RedactImageFn | None = None,
     local_clients: bool = False,
+    get_fingerprints: Callable[[], dict | None] = lambda: None,
+    get_hash_key: Callable[[], str | None] = lambda: None,
 ) -> Response:
     """Everything the HTTP handler does, minus the socket. Returns (status, headers, body).
+
+    get_fingerprints / get_hash_key (T56, A146): the synced fingerprint set and the
+    deployment hash_key, read on every request like get_policy; with both, a passage
+    copied from a fingerprinted document is a confidential_doc match (masked as
+    "[CONFIDENTIAL]"). The image painter (A85) doesn't look for them.
 
     Checks in the order of the T9 card: Host and Origin (403) -> path (404) ->
     method (405) -> policy (503) -> size (413) -> parse (400) -> scan.
@@ -375,7 +388,8 @@ def handle(
         # 6. Text out of the file (T12). It never raises; "not scanned" means the
         # file type is unknown or the reader gave up.
         result = file_text(body, lower.get("x-file-name"))
-        matches = _policy_matches(result.text, policy, tier2) if result.scanned else []
+        matches = (_policy_matches(result.text, policy, tier2, get_fingerprints(), get_hash_key())
+                   if result.scanned else [])
         answer: dict[str, Any] = {
             "matches": count_by_category(matches),
             "scanned": result.scanned,
@@ -402,7 +416,7 @@ def handle(
     text = payload["text"]
 
     # 7. Scan, then mask only the policy's categories (A46) with the A62 tokens.
-    matches = _policy_matches(text, policy, tier2)
+    matches = _policy_matches(text, policy, tier2, get_fingerprints(), get_hash_key())
     return _json(200, {
         "matches": count_by_category(matches),
         "masked_text": mask_text(text, matches),
@@ -412,8 +426,8 @@ def handle(
 class LocalScanHandler(BaseHTTPRequestHandler):
     """The socket layer: read the request, call handle(), write the answer.
 
-    serve_localscan() makes a subclass with extension_ids, local_clients, get_policy
-    and file_text filled in. Kept at module level so its settings (timeout) are testable.
+    serve_localscan() makes a subclass with extension_ids, local_clients, get_policy,
+    get_fingerprints, get_hash_key and file_text filled in. Kept at module level so its settings (timeout) are testable.
     """
 
     timeout = REQUEST_TIMEOUT  # A76, see REQUEST_TIMEOUT
@@ -423,6 +437,8 @@ class LocalScanHandler(BaseHTTPRequestHandler):
     extension_ids: frozenset[str] = frozenset()
     local_clients: bool = False  # T59: allow requests with no Origin
     get_policy: Callable[[], dict | None] = staticmethod(lambda: None)
+    get_fingerprints: Callable[[], dict | None] = staticmethod(lambda: None)
+    get_hash_key: Callable[[], str | None] = staticmethod(lambda: None)
     file_text: FileTextFn | None = None
     tier2: Tier2 | None = None
     redact_image_fn: RedactImageFn | None = None
@@ -477,6 +493,7 @@ class LocalScanHandler(BaseHTTPRequestHandler):
                     file_text=self.file_text,  # type: ignore[arg-type]  # set by serve_localscan
                     tier2=self.tier2, redact_image_fn=self.redact_image_fn,
                     local_clients=self.local_clients,
+                    get_fingerprints=self.get_fingerprints, get_hash_key=self.get_hash_key,
                 )
             except Exception as exc:  # noqa: BLE001 - a bug must not kill the handler
                 # Only the class: the message could quote the request.
@@ -514,13 +531,16 @@ def serve_localscan(
     tier2: Tier2 | None = None,
     redact_image_fn: RedactImageFn | None = None,
     local_clients: bool = False,
+    get_fingerprints: Callable[[], dict | None] = lambda: None,
+    get_hash_key: Callable[[], str | None] = lambda: None,
 ) -> ThreadingHTTPServer:
     """Start the scan API on 127.0.0.1:8897 in a background thread, like pac.serve_pac.
 
     get_policy is called on every request. file_text=None uses extract.files.file_text
     (T12). tier2: the one Tier2 loaded at start (A80), or None for tier 1 only.
     redact_image_fn=None uses extract.image_redact.redact_image_matches (A85). The caller stops it with .shutdown(). local_clients (T59): also
-    allow requests with no Origin. Starting it is T15 (A67: not at all when no
+    allow requests with no Origin. get_fingerprints / get_hash_key (T56, A146): called
+    on every request, e.g. Sync.fingerprints and Sync.hash_key. Starting it is T15 (A67: not at all when no
     extension id is given, unless --local-clients is on, T59).
     """
     if file_text is None:
@@ -537,6 +557,8 @@ def serve_localscan(
         "extension_ids": frozenset(extension_ids),
         "local_clients": local_clients,
         "get_policy": staticmethod(get_policy),
+        "get_fingerprints": staticmethod(get_fingerprints),
+        "get_hash_key": staticmethod(get_hash_key),
         "file_text": staticmethod(file_text),
         "tier2": tier2,
         "redact_image_fn": staticmethod(redact_image_fn) if redact_image_fn else None,

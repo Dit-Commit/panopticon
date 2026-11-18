@@ -93,4 +93,15 @@ describe('labels and numbers', () => {
     expect(formatCompact(1_284)).toBe('1,284');
     expect(formatCompact(12_900)).toBe('12.9K');
   });
+
+  it('picks K or M after rounding, so a value just under a million reads 1M, not 1000K', () => {
+    expect(formatCompact(9_999)).toBe('9,999');
+    expect(formatCompact(10_000)).toBe('10K');
+    expect(formatCompact(999_940)).toBe('999.9K');
+    expect(formatCompact(999_960)).toBe('1M');
+    expect(formatCompact(1_000_000)).toBe('1M');
+    expect(formatCompact(4_240_000)).toBe('4.2M');
+    expect(formatCompact(999_960_000)).toBe('1B');
+    expect(formatCompact(1_500_000_000)).toBe('1.5B');
+  });
 });

@@ -2,17 +2,23 @@
 
 What it does, in the order one tick() runs:
 1. Register (POST /api/agents/register) if there is no token yet. The answer (agent_id,
-   token, hash_key, policy_version) is saved to one state file.
+   token, hash_key, policy_version) is saved to one state file; the token goes to the
+   OS keyring instead when there is one (T53, below).
 2. Heartbeat (POST /api/agents/{agent_id}/heartbeat) when one is due: right after a
    start or a register, then every heartbeat_seconds of the cached policy (else 30).
 3. Policy pull (GET /api/agents/{agent_id}/policy) when there is no cached policy yet,
    or the heartbeat answer names a policy_version different from the cached one that
    was not already tried (A129, below).
-4. outbox.flush(self.send): the outbox (outbox.py, T4) sends one batch if one is due,
+4. Fingerprint fetch (GET /api/agents/{agent_id}/fingerprints, T56) when the cached
+   policy's fingerprints_version is different from the set in memory and was not
+   already tried, the same rule as the policy pull (A129). The set lives in memory
+   only and is fetched again after a restart (A146). Its hash index is built here, on
+   the sync thread, so scan() on the proxy thread gets it ready (A146).
+5. outbox.flush(self.send): the outbox (outbox.py, T4) sends one batch if one is due,
    through send() below.
 
 Why it is built this way:
-- Standard library urllib, no HTTP package (A34): four JSON calls need no library.
+- Standard library urllib, no HTTP package (A34): a few JSON calls need no library.
 - tick() only does what is due and returns (A35). The thread that calls it every second
   belongs to T13, so the tests drive it with a fake clock and no threads.
 - HTTP goes through a `transport` function; tests pass a fake one, so no test opens a
@@ -20,7 +26,13 @@ Why it is built this way:
 - Server calls never use a proxy (A38): backlog B1 plans HTTPS_PROXY for CLI tools,
   which would otherwise send our own sync through our own mitmproxy.
 - One state file, mode 0600, written via temp file + rename (A33): no new dependency,
-  and a crash never leaves half a file. The OS keyring is in the backlog.
+  and a crash never leaves half a file.
+- The token in the OS keyring (T53): macOS `security`, Linux `secret-tool` when it is
+  installed; no new dependency. Once the keyring holds the token (checked by reading it
+  back), state.json keeps `"token": null`. No keyring, or any keyring error: the token
+  stays in state.json as before (A33). The token reaches the command only on stdin,
+  never in argv, which `ps` shows (A138). A token already in state.json moves to the
+  keyring at the next start.
 - Everything from the server or the state file is checked before it is used (A40):
   register answer and state file (one check for both), heartbeat answer, policy
   (A37, A40), and the 200 answer to an event batch (B20).
@@ -55,7 +67,9 @@ import logging
 import os
 import platform
 import re
+import shutil
 import socket
+import subprocess
 import tempfile
 import time
 import urllib.error
@@ -64,6 +78,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from panopticon_agent.fingerprint import build_index
 from panopticon_agent.outbox import BatchRejected, EventQueue
 
 logger = logging.getLogger(__name__)
@@ -93,9 +108,29 @@ _HASH_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 # Source: common.schema.json, $defs/uuid "pattern". Sure.
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
+# A kept fingerprint hash: 16 lowercase hex characters, and the set's limits.
+# Source: contract/schemas/fingerprints.schema.json ($defs/set). Sure.
+_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16}$")
+FINGERPRINT_MAX_DOCUMENTS = 500
+FINGERPRINT_MAX_HASHES = 20_000
+FINGERPRINT_MAX_LABEL = 120
+
 # The token has at least 32 characters.
 # Source: register-response.schema.json, token "minLength": 32. Sure.
 _TOKEN_MIN_LEN = 32
+
+# T53: where the token lives in the OS keyring. Our own names.
+KEYRING_SERVICE = "panopticon-agent"
+_KEYRING_LABEL = "Panopticon agent token"
+# Seconds one keyring command may take. Our own number: a locked keychain could
+# otherwise hang tick(). Unverified how long a real unlock prompt takes.
+KEYRING_TIMEOUT = 5.0
+# Characters a token may have to be sent through `security -i`. That mode reads a
+# command line and splits it on spaces; quoting rules are not documented (unverified),
+# so a token with other characters simply stays in state.json. Real tokens are
+# expected to be URL-safe (base64url or hex), which this covers. Unverified against
+# server/main.go.
+_KEYRING_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]+$")
 
 # Keys a policy must have before we use it (A37).
 # Source: contract/schemas/policy.schema.json, $defs/effective "required". Sure
@@ -119,6 +154,10 @@ HEARTBEAT_MIN = 30
 HEARTBEAT_MAX = 300
 POLICY_MODES = ("monitor", "warn", "redact", "block")
 FAIL_MODES = ("open", "closed")
+# Codenames: policy.schema.json $defs/keyword_list (T55 fix round). Sure.
+KEYWORDS_MAX = 200
+KEYWORD_MIN_LEN = 2
+KEYWORD_MAX_LEN = 64
 
 # Length limits from the contract; longer values are cut so the body still validates.
 # Source: register-request.schema.json (hostname 128, os_version 64, os_user 254) and
@@ -297,23 +336,69 @@ def _valid_policy(body: Any) -> bool:
     mcp_list = body.get("allowed_mcp_servers")
     if mcp_list is not None and not _is_str_list(mcp_list):
         return False
+    # T55 fix round: optional; missing or null = no codenames, else
+    # policy.schema.json $defs/keyword_list (at most 200 distinct strings of 2-64
+    # characters). A string here would be read as single letters by
+    # dlp.keywords, and a non-string item fails every scan.
+    keywords = body.get("keywords")
+    if keywords is not None and not _valid_keywords(keywords):
+        return False
     return isinstance(body["coach_message"], str)
 
 
+def _valid_keywords(value: Any) -> bool:
+    """policy.schema.json $defs/keyword_list: a list of at most KEYWORDS_MAX distinct
+    strings, each KEYWORD_MIN_LEN to KEYWORD_MAX_LEN characters."""
+    return (
+        _is_str_list(value)
+        and len(value) <= KEYWORDS_MAX
+        and len(set(value)) == len(value)
+        and all(KEYWORD_MIN_LEN <= len(item) <= KEYWORD_MAX_LEN for item in value)
+    )
+
+
 def _clean_approved_alternative(policy: dict) -> dict:
-    """B29 (A123): approved_alternative is optional and must be a string (a tool name)
-    or null (policy.schema.json). Anything else becomes None with one warning, and the
-    rest of the policy is still used: refusing the whole policy over an optional
-    display field would stop every policy update. The value is never logged.
+    """B29 (A123): approved_alternative is optional and must be a non-empty string
+    (a tool name; minLength 1 in common.schema.json) or null (policy.schema.json).
+    Anything else, including "" and a string of only whitespace (B69), becomes None
+    with one warning, and the rest of the policy is still used: refusing the whole
+    policy over an optional display field would stop every policy update. The value
+    is never logged.
     Returns the policy itself when it is fine, else a copy with the field set to None."""
     if "approved_alternative" not in policy:
         return policy
     value = policy["approved_alternative"]
-    if value is None or isinstance(value, str):
+    if value is None or (isinstance(value, str) and value.strip()):
         return policy
-    logger.warning("policy: approved_alternative is a %s, not a string or null; using null",
-                   type(value).__name__)
+    if isinstance(value, str):
+        logger.warning("policy: approved_alternative is an empty string; using null")
+    else:
+        logger.warning("policy: approved_alternative is a %s, not a string or null; using null",
+                       type(value).__name__)
     return dict(policy, approved_alternative=None)
+
+
+def _valid_fingerprints(body: Any) -> bool:
+    """T56 (as A40): a fetched fingerprint set is used only when it has the shape of
+    fingerprints.schema.json $defs/set: version an int >= 1, at most 500 documents, each
+    a label of 1-120 characters and at most 20,000 hashes of 16 lowercase hex."""
+    if not isinstance(body, dict) or not _is_version(body.get("version")):
+        return False
+    documents = body.get("documents")
+    if not isinstance(documents, list) or len(documents) > FINGERPRINT_MAX_DOCUMENTS:
+        return False
+    for doc in documents:
+        if not isinstance(doc, dict):
+            return False
+        label, hashes = doc.get("label"), doc.get("hashes")
+        if not (isinstance(label, str) and 1 <= len(label) <= FINGERPRINT_MAX_LABEL):
+            return False
+        if not isinstance(hashes, list) or len(hashes) > FINGERPRINT_MAX_HASHES:
+            return False
+        # fullmatch: "$" in match() also accepts a trailing "\n"
+        if not all(isinstance(h, str) and _FINGERPRINT_RE.fullmatch(h) for h in hashes):
+            return False
+    return True
 
 
 def _valid_batch_answer(body: Any) -> bool:
@@ -327,6 +412,87 @@ def _valid_batch_answer(body: Any) -> bool:
     if not isinstance(rejected, list):
         return False
     return all(isinstance(item, dict) and "event_id" in item for item in rejected)
+
+
+# --- OS keyring (T53, A138) ---
+# Only the command name and the exception class are ever logged: stderr and argv of a
+# failed command are dropped, since stderr could echo what it was given.
+
+
+def _keyring_command() -> str | None:
+    """'security' on macOS, 'secret-tool' on Linux, if the command is installed; else None."""
+    system = platform.system()
+    if system == "Darwin" and shutil.which("security"):
+        return "security"
+    if system == "Linux" and shutil.which("secret-tool"):
+        return "secret-tool"
+    return None
+
+
+def _run_keyring(argv: list[str], stdin: str) -> str | None:
+    """Run one keyring command. Its stdout on exit code 0, else None.
+
+    Output that is not valid UTF-8 is decoded with replacement characters, so it never
+    raises; a mangled token then fails the read-back check and stays in state.json.
+    """
+    try:
+        result = subprocess.run(
+            argv,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=KEYRING_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        logger.warning("keyring: %s failed (%s)", argv[0], type(exc).__name__)
+        return None
+    if result.returncode != 0:
+        logger.warning("keyring: %s exited with %d", argv[0], result.returncode)
+        return None
+    return result.stdout if isinstance(result.stdout, str) else ""
+
+
+def keyring_get(command: str, account: str) -> str | None:
+    """The token stored for this agent_id, or None. The token comes back on stdout."""
+    if command == "security":
+        # find-generic-password -w prints only the password (man security). Sure.
+        argv = ["security", "find-generic-password", "-s", KEYRING_SERVICE, "-a", account, "-w"]
+    else:
+        # secret-tool lookup prints the secret (man secret-tool). Sure.
+        argv = ["secret-tool", "lookup", "service", KEYRING_SERVICE, "account", account]
+    out = _run_keyring(argv, "")
+    if out is None:
+        return None
+    token = out.rstrip("\r\n")
+    return token or None
+
+
+def keyring_set(command: str, account: str, token: str) -> bool:
+    """Store the token, then read it back. True only if the read-back matches, so the
+    token never leaves state.json on a write that did not really happen (`security -i`
+    may exit 0 even when the command inside it failed; unverified, hence the check)."""
+    if command == "security":
+        if not _KEYRING_SAFE_TOKEN_RE.match(token):
+            logger.warning("keyring: token has characters security -i can't take; kept in state file")
+            return False
+        # A138: `security -i` reads the command from stdin, so the token is not in argv.
+        # -U updates an existing item (man security). Sure.
+        argv = ["security", "-i"]
+        stdin = f"add-generic-password -U -s {KEYRING_SERVICE} -a {account} -w {token}\n"
+    else:
+        # secret-tool store reads the secret from stdin (man secret-tool). Sure that it
+        # reads stdin; unverified whether a trailing newline would be kept, so none is sent.
+        argv = ["secret-tool", "store", "--label", _KEYRING_LABEL,
+                "service", KEYRING_SERVICE, "account", account]
+        stdin = token
+    if _run_keyring(argv, stdin) is None:
+        return False
+    if keyring_get(command, account) != token:
+        logger.warning("keyring: %s read-back did not match; kept in state file", command)
+        return False
+    return True
 
 
 class Sync:
@@ -360,6 +526,9 @@ class Sync:
 
         self._agent_id: str | None = None
         self._token: str | None = None
+        # T53: the token the OS keyring is known to hold for this agent_id (written and
+        # read back), so it is not written again on every state save.
+        self._keyring_token: str | None = None
         self._hash_key: str | None = None
         self._policy: dict | None = None
         # The version of the cached policy; before the first pull, the one register named.
@@ -367,6 +536,11 @@ class Sync:
         # A129: the last announced policy_version a pull succeeded for, whatever version
         # that pull returned. Memory only: forgotten on register and on restart.
         self._tried_version: int | None = None
+        # T56: the fingerprint set in use (checked by _valid_fingerprints) and, as A129,
+        # the last fingerprints_version a fetch succeeded for (a 404 counts: no set).
+        # Memory only: fetched again after a restart or a register.
+        self._fingerprints: dict | None = None
+        self._fingerprints_tried: int | None = None
 
         # Earliest times (on the monotonic clock) for the next register and heartbeat
         # attempt. 0.0 here would not mean "at once" on a monotonic clock, whose start
@@ -392,6 +566,11 @@ class Sync:
         in, the example policy stays the fallback (A10)."""
         return self._policy
 
+    @property
+    def fingerprints(self) -> dict | None:
+        """The document fingerprint set for dlp.scan(fingerprints=...), or None (T56)."""
+        return self._fingerprints
+
     # --- the loop body (A35) ---
 
     def tick(self) -> None:
@@ -410,6 +589,9 @@ class Sync:
             announced = self._heartbeat()
             if announced is not None:
                 self._pull_policy(announced)
+            # T56: after the pull, so a new fingerprints_version is fetched in the same tick.
+            if self._token is not None:
+                self._fetch_fingerprints()
             # Scheduled after the pull (A40), so a new heartbeat_seconds applies at once.
             self._next_heartbeat = now + self._heartbeat_interval()
 
@@ -447,6 +629,7 @@ class Sync:
         # A129: a new registration starts with no version tried, so the next heartbeat
         # pulls again for an announced version that differs from the cached one.
         self._tried_version = None
+        self._fingerprints_tried = None
         if self._policy is None:
             # No policy yet: remember the server's version; the heartbeat pulls the policy.
             self._policy_version = answer["policy_version"]
@@ -533,6 +716,54 @@ class Sync:
         self._save_state()
         logger.info("policy version %d in use", self._policy_version)
 
+    # --- fingerprint fetch (T56; contract only, unverified against the server) ---
+
+    def _fetch_fingerprints(self) -> None:
+        """GET /api/agents/{agent_id}/fingerprints when the cached policy's
+        fingerprints_version differs from the set in memory and was not already tried
+        (A129's rule). No version in the policy (missing, null or not an int >= 1): no
+        set. A 404 means the server has none for this policy: no set, version tried.
+        Any other failure marks nothing, so the next heartbeat tries again and the old
+        set stays in use."""
+        wanted = self._policy.get("fingerprints_version") if self._policy is not None else None
+        if not _is_version(wanted):
+            # Tried is cleared too, so the same version announced again later is fetched.
+            self._fingerprints = None
+            self._fingerprints_tried = None
+            return
+        have = self._fingerprints["version"] if self._fingerprints is not None else None
+        if wanted == have or wanted == self._fingerprints_tried:
+            return
+
+        url = f"{self._server}/api/agents/{self._agent_id}/fingerprints"
+        try:
+            status, answer = self._transport("GET", url, None, self._token)
+        except Exception as exc:
+            logger.warning("fingerprint fetch: no answer (%s)", type(exc).__name__)
+            return
+        if status == 401:
+            self._drop_token("fingerprint fetch")
+            return
+        if status == 404:
+            self._fingerprints = None
+            self._fingerprints_tried = wanted
+            logger.info("no fingerprints for this policy (404)")
+            return
+        if status != 200:
+            logger.warning("fingerprint fetch failed (status %d)", status)
+            return
+        if not _valid_fingerprints(answer):
+            # The old set stays. No body in the log.
+            logger.warning("fingerprint fetch: answer is not a valid fingerprint set; keeping the old one")
+            return
+        # A146: the hash index is built here on the sync thread, before the set is
+        # handed out, so the first scan() on the proxy thread doesn't build it.
+        build_index(answer)
+        self._fingerprints = answer
+        self._fingerprints_tried = wanted
+        logger.info("fingerprints version %d in use (%d documents)",
+                    answer["version"], len(answer["documents"]))
+
     # --- send, handed to outbox.flush (A28; contract only, unverified against the server) ---
 
     def send(self, batch: list[dict]) -> dict:
@@ -582,6 +813,21 @@ class Sync:
             # Treated as "no state": the agent registers again. No content logged.
             logger.warning("state file unreadable (%s); registering again", type(exc).__name__)
             return
+        # T53: "token": null means the token is in the OS keyring. Read it back before
+        # the A40 check; no keyring or no item there: the check fails and the agent
+        # registers again.
+        in_keyring = False
+        if (
+            isinstance(state, dict)
+            and state.get("token") is None
+            and isinstance(state.get("agent_id"), str)
+            and _UUID_RE.match(state["agent_id"])
+        ):
+            command = _keyring_command()
+            token = keyring_get(command, state["agent_id"]) if command else None
+            if token is not None:
+                state = {**state, "token": token}
+                in_keyring = True
         # A40: the same check as a register answer. An empty token, a hash_key that
         # isn't hex or an agent_id that isn't a UUID would otherwise count as registered.
         if not _valid_credentials(state):
@@ -592,22 +838,50 @@ class Sync:
         self._token = state["token"]
         self._hash_key = state["hash_key"]
         self._policy_version = state["policy_version"]
+        rewrite = False
+        if in_keyring:
+            self._keyring_token = self._token
+        elif _keyring_command():
+            # T53: a token still in state.json (saved before T53, or after a keyring
+            # error) moves to the keyring now; _save_state() stores it and drops it.
+            rewrite = True
         # The cached policy gets the same check as a pulled one (A40). A bad one is
         # left out; the first heartbeat then pulls a fresh one.
         policy = state.get("policy")
         if _valid_policy(policy):
             self._policy = _clean_approved_alternative(policy)
             self._policy_version = policy["policy_version"]
+            if self._policy is not policy:
+                # B69: write the cleaned policy back, so state.json doesn't keep the
+                # bad value until the next save. Only when cleaning changed something.
+                rewrite = True
         elif policy is not None:
             logger.warning("cached policy in the state file is invalid; pulling a new one")
+        if rewrite:
+            try:
+                self._save_state()
+            except OSError as exc:
+                # The cleaned policy and the token are still used from memory.
+                logger.warning("could not rewrite the state file (%s)", type(exc).__name__)
 
     def _save_state(self) -> None:
         """Write the whole state to a temp file in the same folder, mode 0600, then
         rename it over the old one: a crash leaves the old file or the new one, never
-        half a file (os.replace is atomic on one filesystem; Python docs. Sure)."""
+        half a file (os.replace is atomic on one filesystem; Python docs. Sure).
+        T53: the token goes to the OS keyring first when there is one; state.json then
+        holds "token": null. Any keyring error keeps it in state.json (A33)."""
+        token_for_file = self._token
+        if self._token is not None and self._agent_id is not None:
+            if self._keyring_token == self._token:
+                token_for_file = None
+            else:
+                command = _keyring_command()
+                if command and keyring_set(command, self._agent_id, self._token):
+                    self._keyring_token = self._token
+                    token_for_file = None
         state = {
             "agent_id": self._agent_id,
-            "token": self._token,
+            "token": token_for_file,
             "hash_key": self._hash_key,
             "policy_version": self._policy_version,
             "policy": self._policy,

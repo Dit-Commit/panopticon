@@ -729,3 +729,21 @@ def test_no_ocr_worker_when_budget_spent(monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls == 1
     assert res.scanned is False
     assert res.kind == "pdf"
+
+
+# --- T64 ---
+
+
+def test_text_file_char_limit() -> None:
+    # B56: a text file past MAX_TEXT_CHARS returns scanned False.
+    size = 3 * 1024 * 1024
+    assert size > files.MAX_TEXT_CHARS
+    res = file_text(b"a" * size)
+    assert res.scanned is False
+
+
+def test_sniff_size_guard() -> None:
+    # B56: a direct sniff() call past MAX_FILE_BYTES is refused as "unknown".
+    size = 20 * 1024 * 1024
+    assert size > MAX_FILE_BYTES
+    assert sniff(b"a" * size) == "unknown"

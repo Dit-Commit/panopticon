@@ -243,3 +243,28 @@ test('upload event: counts, masked snippet and hash when data was found; nothing
   assert.equal(clean.content_hash, null);
   assert.equal(clean.upload.scanned, false);
 });
+
+test('text past the 2M-character limit: "not scanned" but partial, with the first part to decide on (never a cut-off result that looks clean)', async () => {
+  // A card on the first line, then filler past the limit, then an IBAN at the very end.
+  const long = `${CARD}\n${'x'.repeat(FILE_LIMITS.maxTextChars)}\n${IBAN}`;
+  const r = await fileText(blob(long));
+  assert.equal(r.scanned, false); // never claimed as fully checked
+  assert.equal(r.partial, true);
+  assert.match(r.reason, /too long/);
+  assert.equal(r.text.length, FILE_LIMITS.maxTextChars);
+  assert.deepEqual(cats(r.text), ['credit_card']); // the card in the first part is there to decide on; the unread IBAN is not
+  // The same for an Office file whose text is over the limit.
+  const big = await fileText(blob(docx([[`${IBAN} ${'x'.repeat(FILE_LIMITS.maxTextChars + 10)}`]])));
+  assert.equal(big.scanned, false);
+  assert.equal(big.partial, true);
+  assert.deepEqual(cats(big.text), ['iban']);
+  // Just under the limit is still read in full.
+  const ok = await fileText(blob(`${'y'.repeat(FILE_LIMITS.maxTextChars - 40)}\n${CARD}`));
+  assert.equal(ok.scanned, true);
+  assert.equal(ok.partial, false);
+  assert.deepEqual(cats(ok.text), ['credit_card']);
+  // An unreadable file is not partial.
+  const img = await fileText(blob(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])));
+  assert.equal(img.scanned, false);
+  assert.equal(img.partial, false);
+});

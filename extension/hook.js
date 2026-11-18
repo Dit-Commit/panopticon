@@ -144,13 +144,18 @@
     } catch {
       return nativeFetch.call(this, input, init); // invalid arguments: let the browser give its own error
     }
+    // Requests that pass unchanged go out with the page's own arguments, exactly as it made them,
+    // whenever those are still usable. Only when building `req` used them up (a Request with a
+    // body, or a stream body, which the constructor locks) is `req` sent in their place.
+    const reusable = !(input instanceof Request) && !(init && init.body instanceof ReadableStream);
+    const passThrough = () => (reusable ? nativeFetch.call(this, input, init) : nativeFetch.call(this, req));
     let decided = false; // a block or redact verdict is in: from here on, never send the raw body
     try {
-      if (!INSPECT.includes(req.method)) return nativeFetch.call(this, req);
+      if (!INSPECT.includes(req.method)) return passThrough();
       let c;
       if (init && 'body' in init) c = classify(init.body);
       else if (input instanceof Request && sameOrigin(req.url)) c = classify(await req.clone().text());
-      if (!worthChecking(c, req.url)) return nativeFetch.call(this, req);
+      if (!worthChecking(c, req.url)) return passThrough();
 
       const contentType = req.headers.get('content-type');
       const v = c.text !== undefined
@@ -169,7 +174,7 @@
       // here must never break the site). After a redact verdict: refuse it, never the raw body.
       if (decided) return blocked();
     }
-    return nativeFetch.call(this, req);
+    return passThrough();
   };
 
   // ---------------------------------------------------------------- XMLHttpRequest

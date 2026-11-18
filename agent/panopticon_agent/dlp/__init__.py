@@ -13,7 +13,11 @@ get masked, and an api_key is never dropped (A27). After drop_overlaps, scan() a
 back a credit_card or iban that lies wholly inside an email, so a card typed as an
 email's local part still reaches the policy as a card (A122). An AFM or AMKA also needs one of its
 context words near it and must not be part of a decimal number, because their checksums
-are too weak on their own (T29, A115).
+are too weak on their own (T29, A115). The policy's codenames (keywords.py, T55) are
+found as whole words, case and Greek accents ignored, as category "codename". When the
+caller passes the fingerprint set and the hash_key, scan() also looks for passages
+copied from a fingerprinted document (fingerprint.py, T56): one confidential_doc Match
+per document, carrying its label.
 
 find_cards() is the older card-only function; the proxy still calls it until it
 switches to scan() (T6).
@@ -29,6 +33,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
+from ..fingerprint import find_documents
 from .validators import IBAN_LENGTHS, afm_ok, amka_ok, card_ok, iban_ok
 
 
@@ -46,6 +51,9 @@ class Match:
     value: str = field(repr=False)  # the matched value as the detector normalises it (card: digits only). Never leaves the machine.
     start: int      # where the match starts in the scanned text
     end: int        # one past its last character: text[start:end] is the raw match
+    # Only on confidential_doc (T56): the fingerprinted document's label, which the
+    # event reports (common.schema.json, dlp_match.label). None for every other category.
+    label: str | None = None
 
 
 # --- What may sit inside a number (T28, A114) ---
@@ -989,8 +997,9 @@ def _email_matches(text: str) -> list[Match]:
 def drop_overlaps(matches: list[Match]) -> list[Match]:
     """Drop a match only when it lies wholly inside a longer one (A27), or has exactly
     the same span as a match handed over before it. Matches that only partly overlap
-    are both kept; an api_key is never dropped. The result is sorted by start, then
-    longer first.
+    are both kept; an api_key is never dropped, and a confidential_doc is never dropped
+    and never makes another match count as inside it (T56). The result is sorted by
+    start, then longer first.
 
     One sort and one pass, O(n log n) (A119). The T2a version compared every match
     with every kept one, which took minutes at 100,000 matches on mitmproxy's event
@@ -1009,6 +1018,12 @@ def drop_overlaps(matches: list[Match]) -> list[Match]:
     # the largest end over all matches is the same as over the kept ones.
     largest_end = -1
     for match in ordered:
+        # T56: a confidential_doc match spans a whole copied passage. It is about the
+        # document, not a value: always kept (the only report of that document), and its
+        # end is left out of largest_end, so a card or key inside it is not dropped.
+        if match.category == "confidential_doc":
+            kept.append(match)
+            continue
         inside = match.end <= largest_end
         # An api_key is always kept, even inside another match (e.g. a key in a URL
         # credential "user:sk-...@host" that the email regex also takes): the policy
@@ -1037,10 +1052,16 @@ def _tier1(text: str, raw: str | None = None) -> list[Match]:
     )
 
 
-def scan(text: str) -> list[Match]:
+def scan(text: str, keywords: list[str] | None = None, *,
+         fingerprints: dict | None = None, hash_key: str | None = None) -> list[Match]:
     """Every tier 1 detector over the text and over up to three other readings of it,
-    then drop_overlaps (A27), then a credit_card or iban wholly inside a kept email is
-    added back (A122). Sorted by start, then longer first.
+    plus the policy's codenames (`keywords`, T55), then drop_overlaps (A27), then a
+    credit_card or iban wholly inside a kept email is added back (A122). Sorted by
+    start, then longer first.
+
+    `keywords` is the policy's "keywords" list (missing or None: no codenames). They
+    are looked for in the text itself only (after the full-width mapping below), not
+    in the other readings: a codename is a word typed in clear, not an encoded value.
 
     Full-width digits and letters are mapped to ASCII first (A114). The mapped text has
     the same length, so every start/end is also a position in the text as given.
@@ -1056,15 +1077,35 @@ def scan(text: str) -> list[Match]:
     Every Match keeps raw start/end in the text scan() was given (A114), so masking,
     the snippet and the hash need no change. A match found by two readings at the same
     place is kept once (the raw pass's copy), and an api_key wholly inside another
-    api_key is dropped (T58 fix round, _without_nested_keys)."""
+    api_key is dropped (T58 fix round, _without_nested_keys).
+
+    fingerprints and hash_key (T56): the document fingerprint set (fingerprints.schema.json,
+    from sync.py) and the deployment key. With both, every document with 3 or more kept
+    shingle hashes in the text adds one confidential_doc Match (value and label = the
+    document's label; start/end = the copied passage). Without either, no fingerprint
+    check. Done on the text as given, once, after the other readings: decoding base64
+    or look-alikes would not turn text into a copied paragraph."""
+    found_docs = []
+    if fingerprints is not None and hash_key is not None:
+        # value = the label, so content_hash is the same for every copy of the document
+        # and holds no document text.
+        found_docs = [Match("confidential_doc", label, start, end, label=label)
+                      for label, start, end in find_documents(text, fingerprints, hash_key)]
     text = _to_ascii(text)
     matches = _tier1(text)
     matches += _lookalike_matches(text)
     matches += _percent_matches(text)
     matches += _base64_matches(text)
+    # Imported here, not at the top: keywords.py uses _fold and Match from this module
+    from .keywords import keyword_matches
+    matches += keyword_matches(text, keywords)
     matches = _without_nested_keys(_without_repeats(matches))
     kept = drop_overlaps(matches)
-    return _add_back_inside_emails(matches, kept)
+    kept = _add_back_inside_emails(matches, kept)
+    if not found_docs:
+        return kept
+    # Same order as drop_overlaps; added after it, so they never hide a value (T56).
+    return sorted(kept + found_docs, key=lambda m: (m.start, -(m.end - m.start)))
 
 
 def _without_nested_keys(matches: list[Match]) -> list[Match]:
