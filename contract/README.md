@@ -88,4 +88,10 @@ Search the schemas for `OPEN` to find them.
 - `reviewed_by` is free text until there is a login (D4).
 - Scanning file contents on upload: v1 reports name and size only (`upload.scanned: false`).
 - Prompt injection detection (bonus in the brief): no event type yet. Add `prompt_injection` to `event_type` if someone builds it.
-| **DRAFT (agent T54–T57, not agreed yet):** `dlp_category` gains `address`, `codename`, `confidential_doc`; `dlp_match.label` (confidential_doc only); policy gains optional `keywords`, `tenants`, `fingerprints_version`; `fingerprints.schema.json`, `GET /api/agents/{id}/fingerprints`, `POST /api/fingerprints` | The architecture doc's company accounts, codenames, fingerprints and addresses. **Server:** accept the three categories (scores: address 20?, codename 25, confidential_doc 40), store and resolve `keywords` / `tenants` per scope, store fingerprint sets and bump `fingerprints_version`. **Dashboard:** edit keywords and tenants on the Policies page; upload a fingerprint file. **Extension:** may ignore all of it. |
+
+## Agent roadmap additions (T54–T57; approved by Evgenii, Wed 18 Nov)
+
+- `dlp_category` gains `address`, `codename` and `confidential_doc`; `dlp_match` entries for `confidential_doc` carry a `label` (the document's label, never its text).
+- The policy gains optional `keywords` (codenames), `tenants` (per AI tool, the tenant-restriction header the sensor sets) and `fingerprints_version`.
+- `fingerprints.schema.json`, `GET /api/agents/{agent_id}/fingerprints` (sensor) and `POST /api/fingerprints` (dashboard upload; bumps `fingerprints_version`).
+- **Server:** accept the three categories with risk scores address 20, codename 25, confidential_doc 40; store and resolve `keywords` / `tenants` per scope; store fingerprint sets and bump `fingerprints_version`. **Dashboard:** edit keywords and tenants on the Policies page; upload a fingerprint file. **Extension:** may ignore all of it.
