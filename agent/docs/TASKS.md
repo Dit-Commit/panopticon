@@ -69,10 +69,10 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round (A139, A140); re-review: approve with leftovers; **merged Wed 18 Nov** (`441d4d6`, conflict with T49 in `osconf/__init__.py` resolved: Firefox before the service); leftovers B87 | | | |
 | T52 | the agent runs as a service (NEXT_STEPS 4.3) | on the T49 branch; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
 | T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
-| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T54-tenants`; running | | | |
-| T55 | codenames (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T55-codenames`; running | | | |
-| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T56-fingerprints`; running | | | |
-| T57 | addresses (NEXT_STEPS roadmap; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T57-addresses`; running | | | |
+| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T54-tenants`; review done; fix round approved Wed 18 Nov, running | | | |
+| T55 | codenames (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T55-codenames`; review done; fix round approved Wed 18 Nov, running | | | |
+| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T56-fingerprints`; review done; fix round approved Wed 18 Nov, running | | | |
+| T57 | addresses (NEXT_STEPS roadmap; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T57-addresses`; review done; fix round approved Wed 18 Nov, running | | | |
 | T58 | unknown API keys by entropy (B7) | **merged Wed 18 Nov**; one fix round; leftovers B76 | | | |
 | T59 | the local scan API for local tools such as `clipctl` | **merged Wed 18 Nov**; one fix round; A133, leftovers B80 | | | |
 | T60 | proxy cleanups (B61, B67, B68, B71, B72) | **merged Wed 18 Nov**; leftovers B78 | | | |
@@ -2824,6 +2824,17 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_tenant_refusal_marks_personal` | provider's refusal response | next event `account: personal` |
 | `test_no_tenant_policy_account_unknown` | no `tenants` | `account` left out |
 
+**Fix round (review of Wed 18 Nov: changes needed; approved by Evgenii, Wed 18 Nov).** A143, A144.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_refusal_from_other_provider_ignored` | ChatGPT's tenant header set; a 403 with Anthropic's refusal body | ChatGPT's account unchanged |
+| `test_get_2xx_does_not_make_corporate` | refusal (personal), then a 200 to a GET | still `personal`; a 200 to a POST → `corporate` |
+| `test_tenant_captured_at_request_time` | policy changes between request and response | the response is judged against the request's tenant |
+| `test_refusal_body_capped` | a small gzip 4xx expanding to 9 MB | at most 64 KB decompressed; no refusal read; no stall |
+| `test_non_ascii_tenant_value_rejected` | value `org-αβγ` | no header set; one log line without the value |
+| `test_refusal_sends_ai_access_blocked_personal` | a refusal, twice within 5 minutes | one `ai_access` `blocked` with `account: personal` |
+
 ---
 
 ### T55: codenames (NEXT_STEPS 4.3; contract first)
@@ -2841,6 +2852,15 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_codename_not_inside_word` | "Atlassian" | nothing |
 | `test_codename_greek_accents_and_case` | `Αθηνά`, "αθηνα" | found |
 | `test_codename_masked_fully` | snippet | nothing of it visible |
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A145. Files also: `redact.py`, `localscan.py`, `sync.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_codename_whole_word_only` | keyword `Atlas`, body with `Atlas` and `Atlassian` and a JSON key `atlas_id`, mode redact | only the word `Atlas` becomes `[CODENAME]` |
+| `test_redact_multiword_across_fields` | `Project Atlas` split across two JSON fields | no false match, no `RedactFailed` |
+| `test_localscan_finds_codename` | `/scan` with a keyword in the policy | `codename` in the result |
+| `test_policy_keywords_validated` | `keywords` not a list / items not strings / too long | policy rejected as A40, or keywords dropped (as the card's sync rule) |
 
 ---
 
@@ -2861,6 +2881,20 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_fingerprint_unrelated_text_clean` | ordinary text | nothing |
 | `test_fingerprint_file_has_no_text` | the built file | only hashes and labels |
 
+**Fix round (review of Wed 18 Nov: privacy; approved by Evgenii, Wed 18 Nov).** A146. Files also: `proxy_addon.py`, `localscan.py`, `redact.py`, `events.py`, `sync.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_confidential_snippet_has_no_document_text` | a copied passage whose first kept shingle is 3 words in | snippet shows the label only; no word of the passage |
+| `test_proxy_reports_confidential_doc` | proxy request with a copied paragraph, fingerprints synced | `dlp_match` `confidential_doc` with the label |
+| `test_localscan_reports_confidential_doc` | `/scan` with a copied paragraph | `confidential_doc` with the label |
+| `test_redact_confidential` | mode redact | the matched passage replaced by `[CONFIDENTIAL]` |
+| `test_index_built_on_sync_thread` | a new set fetched | `scan()` gets a ready index; no build inside the scan |
+| `test_fingerprints_fetched_when_version_differs` | announced version 2, held 1 | one GET, new set in use |
+| `test_fingerprints_404_means_none` | 404 | no fingerprints, no crash |
+| `test_invalid_fingerprints_keep_old_set` | invalid JSON / bad hash | old set kept |
+| `test_dlp_match_label_per_document` | passages from two documents | one entry per label |
+
 ---
 
 ### T57: addresses (NEXT_STEPS roadmap; contract first)
@@ -2877,6 +2911,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_greek_street_address_found` | "Λεωφ. Κηφισίας 12, 11526 Αθήνα" | `address` |
 | `test_city_alone_not_address` | "I live in Athens" | nothing |
 | `test_address_masked_fully` | snippet | `[ADDRESS]` |
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A147.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_amount_near_city_not_address` | "Paid 12000 euros in Athens" | nothing |
+| `test_saint_not_address` | "St. Andrew's day in London", "the street was busy in Paris" | nothing |
+| `test_postcode_next_to_place_found` | "11526 Αθήνα", "Athens 11526" | `address` |
+| `test_missed_formats_found` | each missed real format listed in the T57 review (finding 4) | `address` |
+| `test_ordinary_sentences_no_address` | the reviewer's 50 ordinary sentences | 0 `address` |
 
 ---
 
