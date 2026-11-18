@@ -81,6 +81,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | **merged Wed 18 Nov**; one fix round; leftovers B81 | | | |
 | T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
 | T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
+| T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | card drafted (Wed 18 Nov); **waiting for approval** | | | |
 
 ---
 
@@ -3051,6 +3052,26 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_windows_program_files_keeps_name` | `C:\Program Files\nodejs\node.exe server.js`; `D:\PROGRAM FILES (X86)\tool\run.exe -x` | target `node.exe`, `run.exe` |
 | `test_windows_other_folder_with_space_empty` | `C:\Users\Jane Doe\AppData\npx.cmd -y pkg` | target `""` |
 | (round 1 and 2 tests) | | still pass |
+---
+
+### T66: pre-demo cleanups: flaky timing tests, PAC host case (B74, B85, B78)
+
+**Status:** drafted Wed 18 Nov. **Not approved yet.**
+**Files:** `agent/tests/test_scan.py` (one budget), `agent/panopticon_agent/pac.py`, `agent/panopticon_agent/proxy_addon.py` (`normalise_host` only), `agent/tests/test_pac.py`, `agent/tests/test_proxy_addon.py`; advisor: `.worktrees/gen-prompts.sh` / `gen-fix.sh` (agents run pytest with `PANOPTICON_TEST_SLOWDOWN=3`).
+**Relies on:** A116, T43 (`_slowdown()`), T60.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Flaky timing | `test_scan_of_many_matches_is_fast` uses `2 * _slowdown()` like the T38 tests (B85). The real budgets stay 2 s; local agent runs set `PANOPTICON_TEST_SLOWDOWN=3` (CI's factor) because five agents share the CPU. `test_long_digit_run_is_fast` stays as it is (B74: real budget). |
+| 2 | PAC case | The PAC compares `host.toLowerCase()` (B78); browsers pass lower case, but a hand-typed or tool-built URL may not. |
+| 3 | Trailing dots | `normalise_host` strips one trailing dot, like `allow_hosts` and the PAC (B78), so `chatgpt.com..` is not an AI host anywhere. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_of_many_matches_budget_scaled` | `PANOPTICON_TEST_SLOWDOWN=3` | the budget is 6 s (read from the test's source, as `test_ci.py` does) |
+| `test_pac_matches_upper_case_host` | `CHATGPT.COM`, `Claude.AI` through the PAC in node | proxy line, not DIRECT |
+| `test_normalise_host_strips_one_dot` | `chatgpt.com.`, `chatgpt.com..` | `chatgpt.com`; `chatgpt.com.` (not an AI host) |
+
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
