@@ -64,11 +64,11 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; one fix round; leftovers B84 | | | |
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
 | T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
-| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52); tests, code, review: approve with leftovers; fix round approved Wed 18 Nov, running | | | |
-| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov (after T49) | | | |
-| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round approved Wed 18 Nov, running | | | |
-| T52 | the agent runs as a service (NEXT_STEPS 4.3) | approved Wed 18 Nov (with T49); on the T49 branch; fix round running | | | |
-| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; implementer stopped (A137, A138), code `1302b32`; review: approve with leftovers; fix round 2 approved Wed 18 Nov, running | | | |
+| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52); review approve with leftovers; fix round; re-review: approve with leftovers; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
+| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov; T49 merged, **ready to start** | | | |
+| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round (A139, A140); re-review: approve with leftovers; **merged Wed 18 Nov** (`441d4d6`, conflict with T49 in `osconf/__init__.py` resolved: Firefox before the service); leftovers B87 | | | |
+| T52 | the agent runs as a service (NEXT_STEPS 4.3) | on the T49 branch; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
+| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
 | T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T55 | codenames (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
@@ -2671,7 +2671,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T49: command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
 **Files:** `osconf/__init__.py`, `osconf/macos.py`, `osconf/linux.py`, `osconf/bundle.py` (new), `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2719,7 +2719,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T51: Firefox trusts the CA (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `osconf/firefox.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2746,7 +2746,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T52: the agent runs as a service (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
 **Files:** `osconf/service.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2763,7 +2763,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T53: the token in the OS keyring (NEXT_STEPS 4.3, A33)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Needs a new dependency (`keyring`) or OS commands.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Needs a new dependency (`keyring`) or OS commands.
 **Files:** `sync.py`, `test_sync.py`.
 
 | # | Question | Proposal |
