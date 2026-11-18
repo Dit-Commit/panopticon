@@ -216,14 +216,16 @@ class ScanFailed(Exception):
 
 
 def normalise_host(host: str) -> str:
-    """'ChatGPT.com.:443' -> 'chatgpt.com' (A47): lowercase, no :port, no trailing dot."""
+    """'ChatGPT.com.:443' -> 'chatgpt.com' (A47): lowercase, no :port, one trailing dot dropped."""
     host = host.strip().lower()
     # Drop a :port. A host with more than one ":" is a bare IPv6 address, which is
     # never an AI domain; leave it as it is.
     if host.count(":") == 1:
         host = host.split(":", 1)[0]
     # A trailing dot is the DNS root: "chatgpt.com." is the same name as "chatgpt.com".
-    return host.rstrip(".")
+    # T66 (B78): only one dot is dropped, like allow_patterns and the PAC, so
+    # "chatgpt.com.." stays "chatgpt.com." and is not an AI host anywhere.
+    return host[:-1] if host.endswith(".") else host
 
 
 def match_host(host: str, policy: dict) -> tuple[str, str] | None:
@@ -264,7 +266,7 @@ def allow_patterns(policy: dict | None) -> list[str]:
     without backslashes; the code builds the same with re.escape): the domain itself
     or any subdomain (A8, the same rule as match_host), with or without one trailing
     DNS root dot, with or without a :port. The domain
-    is normalised like match_host's (A47: lowercase, no trailing dot) and escaped, so
+    is normalised like match_host's (A47: lowercase, one trailing dot dropped) and escaped, so
     its dots match only dots. Empty domains are skipped (B28). No policy, or no
     domain left, gives [NO_HOST_PATTERN]: nothing is decrypted until a policy exists.
 
