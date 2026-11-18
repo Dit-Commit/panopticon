@@ -30,6 +30,7 @@ from pathlib import Path
 import brotli
 import mitmproxy.ctx as mitmproxy_ctx
 import pytest
+from mitmproxy import http
 from mitmproxy.addons.next_layer import NextLayer
 from mitmproxy.master import Master
 from mitmproxy.net import encoding as mitmproxy_encoding
@@ -3870,4 +3871,133 @@ def test_normalise_host_strips_one_dot():
     assert proxy_addon.normalise_host("chatgpt.com..") == "chatgpt.com."
     assert tool_for_host("chatgpt.com.", policy) == "ChatGPT"
     assert tool_for_host("chatgpt.com..", policy) is None
+
+
+# --- T54 ---
+
+
+def run_response(addon: PanopticonAddon, flow) -> None:
+    """Run addon.response(flow) whether the hook is synchronous or a coroutine."""
+    result = addon.response(flow)
+    if inspect.isawaitable(result):
+        asyncio.run(result)
+
+
+def test_client_tenant_header_replaced(tmp_path: Path):
+    # T54: a client-supplied tenant header for a configured AI tool is removed and replaced with the policy's value only.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+        extra_headers={"Anthropic-Allowed-Org-Ids": "org-personal-999"},
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.headers.get_all("anthropic-allowed-org-ids") == ["org-company-123"]
+
+
+def test_tenant_header_set_even_with_ext_header(tmp_path: Path):
+    # T54 / A45 / A128: a browser request carrying X-Panopticon-Ext skips the scan and strips the ext header, but still gets the policy's tenant header.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="block",
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=policy),
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert flow.request.headers.get_all("anthropic-allowed-org-ids") == ["org-company-123"]
+    assert outbox.pending_count() == 0
+
+
+def test_tenant_refusal_marks_personal(tmp_path: Path):
+    # T54: a provider's tenant refusal response marks that tool as personal so the next event carries account="personal".
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow1 = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow1)
+    assert flow1.response is None
+
+    flow1.response = http.Response.make(
+        403,
+        json.dumps({
+            "type": "error",
+            "error": {"type": "permission_error", "message": "Organization not allowed"},
+            "error_code": "tenant_restriction_violation",
+        }),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow1)
+
+    flow2 = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow2)
+
+    events = drain_events(outbox, clock)
+    dlp_events = [ev for ev in events if ev["event_type"] == "dlp_match"]
+    assert len(dlp_events) == 1
+    assert dlp_events[0]["ai_tool"] == "Claude"
+    assert dlp_events[0]["account"] == "personal"
+
+
+def test_no_tenant_policy_account_unknown(tmp_path: Path):
+    # T54: when the policy has no tenants configured, events omit the account field.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="warn")
+    assert "tenants" not in policy
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["ai_tool"] == "Claude"
+    assert "account" not in ev
+
 
