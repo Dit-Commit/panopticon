@@ -372,12 +372,22 @@ def _keyring_command() -> str | None:
 
 
 def _run_keyring(argv: list[str], stdin: str) -> str | None:
-    """Run one keyring command. Its stdout on exit code 0, else None (nothing logged here)."""
+    """Run one keyring command. Its stdout on exit code 0, else None.
+
+    Output that is not valid UTF-8 is decoded with replacement characters, so it never
+    raises; a mangled token then fails the read-back check and stays in state.json.
+    """
     try:
         result = subprocess.run(
-            argv, input=stdin, capture_output=True, text=True, timeout=KEYRING_TIMEOUT
+            argv,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=KEYRING_TIMEOUT,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         logger.warning("keyring: %s failed (%s)", argv[0], type(exc).__name__)
         return None
     if result.returncode != 0:
