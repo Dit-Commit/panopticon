@@ -54,6 +54,10 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     "person_name": (0, 0),
     # A93: a phone keeps its last 2 digits, like afm/amka. Sure (decided).
     "phone": (0, 2),
+    # T55: a codename keeps nothing visible: any letters of it give the project or the
+    # client away, as with person_name (A93). Length is kept, like every other mask.
+    # Source: T55 card row 1 ("nothing visible"). Sure (decided).
+    "codename": (0, 0),
     # T56: a passage copied from a fingerprinted document keeps nothing visible: any
     # letters left would be the document's own text. redacted_snippet() shows only the
     # label for it anyway (A146); this covers any other caller of the masking.
@@ -65,6 +69,11 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
 # entropy rule): its first characters are secret, so none shows; the last 4 as A25.
 # Source: T58 fix round (approved Tue 17 Nov). Sure (decided).
 UNKNOWN_KEY_VISIBLE_ENDS: tuple[int, int] = (0, 4)
+
+# Categories whose match is replaced by a fixed word instead of '*'s, so not even its
+# length or shape shows (T57: an address's shape gives away street and number).
+# Source: the T57 card ("masked [ADDRESS]"), approved Wed 18 Nov. Sure (decided).
+PLACEHOLDERS: dict[str, str] = {"address": "[ADDRESS]"}
 
 # Fallback (visible at start, visible at end) for any category not in VISIBLE_ENDS
 # (e.g. email, which keeps the fallback by A25).
@@ -151,10 +160,24 @@ def _positions_to_mask(text: str, match: Match) -> list[int]:
     return positions[keep_start : len(positions) - keep_end]
 
 
+def _placeholder_runs(every: list[Match]) -> list[tuple[int, int, str]]:
+    """(start, end, word) for each stretch covered by PLACEHOLDERS matches, overlapping
+    or touching ones joined into one (the first one's word), sorted by start (T57)."""
+    runs: list[tuple[int, int, str]] = []
+    for m in sorted((m for m in every if m.category in PLACEHOLDERS), key=lambda m: m.start):
+        if runs and m.start <= runs[-1][1]:
+            s, e, word = runs[-1]
+            runs[-1] = (s, max(e, m.end), word)
+        else:
+            runs.append((m.start, m.end, PLACEHOLDERS[m.category]))
+    return runs
+
+
 def redacted_snippet(text: str, matches: list[Match],
                      also_mask: list[Match] | None = None) -> str:
-    """Mask every match in the text (same length), then cut from 40 characters before
-    the first match to 40 after it. Never longer than 160.
+    """Mask every match in the text, then cut from 40 characters before the first match
+    to 40 after it. Never longer than 160. A category in PLACEHOLDERS becomes its word
+    ("[ADDRESS]", T57); every other match keeps its length, letters and digits as '*'.
 
     also_mask (A50 (4)): matches that are masked too but never chosen as the centre.
     The window centres on the first of `matches` (A121, B34: the first policy match,
@@ -182,15 +205,40 @@ def redacted_snippet(text: str, matches: list[Match],
     for match in every:
         hidden.update(_positions_to_mask(text, match))
 
-    # Write '*' at those positions. Masking keeps the length, so the start/end
-    # positions of the matches still point at the right place.
-    masked = "".join("*" if i in hidden else ch for i, ch in enumerate(text))
+    # Write '*' at those positions, and each placeholder run as its word (T57).
+    # out_at[i] is where text[i] starts in the result and out_end[i] where it ends;
+    # every character of a run gets the whole word, so the window below never cuts
+    # into the word. A placeholder changes the length, hence these two lists.
+    runs = _placeholder_runs(every)
+    pieces: list[str] = []
+    out_at: list[int] = []
+    out_end: list[int] = []
+    length = 0
+    i = 0
+    while i < len(text):
+        run = runs[0] if runs and runs[0][0] == i else None
+        if run is not None:
+            runs.pop(0)
+            start_i, end_i, word = run
+            pieces.append(word)
+            out_at += [length] * (end_i - start_i)
+            out_end += [length + len(word)] * (end_i - start_i)
+            length += len(word)
+            i = end_i
+        else:
+            pieces.append("*" if i in hidden else text[i])
+            out_at.append(length)
+            out_end.append(length + 1)
+            length += 1
+            i += 1
+    masked = "".join(pieces)
 
     # Step 2: cut the window around the first of `matches` in the text (smallest
     # start), whatever order they were handed over in; also_mask is left out (A121).
+    # Counted in characters of the masked result.
     first = min(matches, key=lambda m: m.start)
-    begin = max(0, first.start - CONTEXT_CHARS)
-    end = first.end + CONTEXT_CHARS
+    begin = max(0, out_at[first.start] - CONTEXT_CHARS)
+    end = out_end[first.end - 1] + CONTEXT_CHARS
     snippet = masked[begin:end]
 
     # Step 3: a very long match could still make it longer than the schema allows;
@@ -229,6 +277,18 @@ def _occurred_at(occurred_at: datetime | None) -> str:
     return occurred_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _with_account(event: dict, account: str | None) -> dict:
+    """Add `account` (T54) only when the sensor knows it.
+
+    The contract (agent-event.schema.json, account): "Leave it out (or null) when the
+    sensor doesn't check accounts", so None leaves the key out and events without a
+    tenant policy look exactly as before.
+    """
+    if account is not None:
+        event["account"] = account
+    return event
+
+
 def _cut_process(process: str | None) -> str | None:
     """Cut to the contract's maxLength 128 so the event always validates (A72, B55)."""
     return process[:128] if process is not None else None
@@ -236,14 +296,17 @@ def _cut_process(process: str | None) -> str | None:
 
 def ai_access_event(*, agent_id: str, policy_version: int, ai_tool: str, domain: str,
                     action_taken: str, process: str | None = None, event_id: str | None = None,
-                    occurred_at: datetime | None = None) -> dict:
-    """Someone used an AI tool. No DLP fields: empty counts, no snippet, no hash."""
+                    occurred_at: datetime | None = None, account: str | None = None) -> dict:
+    """Someone used an AI tool. No DLP fields: empty counts, no snippet, no hash.
+
+    account (T54): corporate / personal / anonymous / unknown, or None to leave it out.
+    """
     # The contract allows "redacted" only on dlp_match (the last rule in agent-event.schema.json)
     if action_taken == "redacted":
         raise ValueError("action_taken 'redacted' is only allowed on dlp_match events")
 
     # Same fields and order as the ai_access event in contract/examples/events-batch-request.json
-    return {
+    return _with_account({
         "event_id": _event_id(event_id),
         "agent_id": agent_id,
         "occurred_at": _occurred_at(occurred_at),
@@ -256,14 +319,15 @@ def ai_access_event(*, agent_id: str, policy_version: int, ai_tool: str, domain:
         "redacted_snippet": None,
         "content_hash": None,
         "policy_version": policy_version,
-    }
+    }, account)
 
 
 def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_tool: str,
                     domain: str, action_taken: str, text: str, matches: list[Match],
                     process: str | None = None, event_id: str | None = None,
                     occurred_at: datetime | None = None,
-                    also_mask: list[Match] | None = None) -> dict:
+                    also_mask: list[Match] | None = None,
+                    account: str | None = None) -> dict:
     """Sensitive data was found in what went to an AI tool.
 
     text and matches stay in memory: only the counts, the masked snippet and the
@@ -272,13 +336,15 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
     also_mask (A50): other matches found in the same text, e.g. categories the
     policy doesn't list (A46). They are masked in redacted_snippet only; the
     counts, content_hash and the snippet's centre (A121) come from matches alone.
+
+    account (T54): as in ai_access_event; None leaves it out.
     """
     # The contract wants at least one entry in dlp_matches for a dlp_match event
     if not matches:
         raise ValueError("dlp_match event needs at least one match")
 
     # Same fields and order as the dlp_match events in contract/examples/events-batch-request.json
-    return {
+    return _with_account({
         "event_id": _event_id(event_id),
         "agent_id": agent_id,
         "occurred_at": _occurred_at(occurred_at),
@@ -291,7 +357,7 @@ def dlp_match_event(*, agent_id: str, policy_version: int, hash_key: str, ai_too
         "redacted_snippet": redacted_snippet(text, matches, also_mask),
         "content_hash": content_hash(matches, hash_key),
         "policy_version": policy_version,
-    }
+    }, account)
 
 
 def local_ai_event(*, agent_id: str, policy_version: int, exposure: "Exposure",

@@ -13,9 +13,11 @@ get masked, and an api_key is never dropped (A27). After drop_overlaps, scan() a
 back a credit_card or iban that lies wholly inside an email, so a card typed as an
 email's local part still reaches the policy as a card (A122). An AFM or AMKA also needs one of its
 context words near it and must not be part of a decimal number, because their checksums
-are too weak on their own (T29, A115). When the caller passes the fingerprint set and the
-hash_key, scan() also looks for passages copied from a fingerprinted document
-(fingerprint.py, T56): one confidential_doc Match per document, carrying its label.
+are too weak on their own (T29, A115). The policy's codenames (keywords.py, T55) are
+found as whole words, case and Greek accents ignored, as category "codename". When the
+caller passes the fingerprint set and the hash_key, scan() also looks for passages
+copied from a fingerprinted document (fingerprint.py, T56): one confidential_doc Match
+per document, carrying its label.
 
 find_cards() is the older card-only function; the proxy still calls it until it
 switches to scan() (T6).
@@ -1050,11 +1052,16 @@ def _tier1(text: str, raw: str | None = None) -> list[Match]:
     )
 
 
-def scan(text: str, *, fingerprints: dict | None = None,
-         hash_key: str | None = None) -> list[Match]:
+def scan(text: str, keywords: list[str] | None = None, *,
+         fingerprints: dict | None = None, hash_key: str | None = None) -> list[Match]:
     """Every tier 1 detector over the text and over up to three other readings of it,
-    then drop_overlaps (A27), then a credit_card or iban wholly inside a kept email is
-    added back (A122). Sorted by start, then longer first.
+    plus the policy's codenames (`keywords`, T55), then drop_overlaps (A27), then a
+    credit_card or iban wholly inside a kept email is added back (A122). Sorted by
+    start, then longer first.
+
+    `keywords` is the policy's "keywords" list (missing or None: no codenames). They
+    are looked for in the text itself only (after the full-width mapping below), not
+    in the other readings: a codename is a word typed in clear, not an encoded value.
 
     Full-width digits and letters are mapped to ASCII first (A114). The mapped text has
     the same length, so every start/end is also a position in the text as given.
@@ -1089,6 +1096,9 @@ def scan(text: str, *, fingerprints: dict | None = None,
     matches += _lookalike_matches(text)
     matches += _percent_matches(text)
     matches += _base64_matches(text)
+    # Imported here, not at the top: keywords.py uses _fold and Match from this module
+    from .keywords import keyword_matches
+    matches += keyword_matches(text, keywords)
     matches = _without_nested_keys(_without_repeats(matches))
     kept = drop_overlaps(matches)
     kept = _add_back_inside_emails(matches, kept)

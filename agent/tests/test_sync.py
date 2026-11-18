@@ -2122,5 +2122,71 @@ def test_invalid_fingerprints_keep_old_set(tmp_path: Path):
         assert [m.label for m in matches] == ["Doc V1"]
 
 
+# --- T55 fix round ---
+
+
+def test_policy_keywords_validated(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    # T55 fix round: invalid keywords (not a list, non-string item, >64-char item, >200 items) are rejected (A40) or dropped with a warning; valid ones pass.
+    bad_values: list[Any] = [
+        "Atlas",
+        [123],
+        ["a" * 65],
+        [f"kw{i:03d}" for i in range(201)],
+    ]
+    for i, bad_value in enumerate(bad_values):
+        case_dir = tmp_path / f"bad_{i}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        bad_policy = dict(POLICY_EFFECTIVE, policy_version=5, keywords=bad_value)
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, bad_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            sync.tick()
+
+        assert sync.policy == POLICY_EFFECTIVE or (
+            sync.policy["policy_version"] == 5 and not sync.policy.get("keywords")
+        ), f"accepted invalid keywords={bad_value!r}"
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings, f"missing warning for keywords={bad_value!r}"
+
+    good_variants: list[tuple[str, Any]] = [
+        ("null", None),
+        ("missing", ...),
+        ("list", ["Atlas", "Project Alpha"]),
+    ]
+    for label, value in good_variants:
+        case_dir = tmp_path / f"good_{label}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        good_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+        if value is ...:
+            good_policy.pop("keywords", None)
+        else:
+            good_policy["keywords"] = value
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, good_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        sync.tick()
+
+        assert sync.policy == good_policy, f"rejected valid keywords ({label})"
+
 
 

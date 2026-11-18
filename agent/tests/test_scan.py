@@ -1649,3 +1649,30 @@ def test_scan_of_many_matches_budget_scaled(monkeypatch: pytest.MonkeyPatch):
         test_scan_of_many_matches_is_fast()
 
 
+# --- T55 ---
+
+
+def test_codename_whole_word():
+    # T55: a codename keyword matches as a whole word and produces one codename match
+    text = "the Atlas deal"
+    matches = scan(text, keywords=["Atlas"])
+    assert len(matches) == 1
+    assert matches[0].category == "codename"
+    assert text[matches[0].start:matches[0].end] == "Atlas"
+
+
+def test_codename_not_inside_word():
+    # T55: a codename keyword does not match inside a longer word
+    assert scan("Atlassian", keywords=["Atlas"]) == []
+
+
+def test_codename_greek_accents_and_case():
+    # T55: codename matching ignores case and Greek accents
+    text = "αθηνα"
+    matches = scan(text, keywords=["Αθηνά"])
+    assert len(matches) == 1
+    assert matches[0].category == "codename"
+    assert text[matches[0].start:matches[0].end] == "αθηνα"
+
+
+

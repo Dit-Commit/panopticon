@@ -553,5 +553,20 @@ def test_dlp_match_label_per_document():
     ]
 
 
+# --- T55 ---
+
+
+def test_codename_masked_fully():
+    # T55: redacted_snippet hides a codename completely so nothing of it is visible
+    codename = "Project Atlas"
+    text = f"the {codename} deal"
+    match = Match(category="codename", value=codename, start=4, end=4 + len(codename))
+    snippet = redacted_snippet(text, [match])
+    assert "Project" not in snippet
+    assert "Atlas" not in snippet
+    assert "tlas" not in snippet
+    assert snippet in ("the ******* ***** deal", "the [CODENAME] deal")
+
+
 
 
