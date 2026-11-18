@@ -338,16 +338,16 @@ def test_failed_command_is_reported_and_others_still_run(tmp_path: Path) -> None
 
 
 def test_other_systems_do_nothing(tmp_path: Path) -> None:
-    # A56: unsupported OSes return an explanatory message without calling the runner.
+    # A56, A141: unsupported OSes return an explanatory message without calling the runner.
     ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
-    for system in ("Windows", "FreeBSD"):
+    for system in ("FreeBSD",):
         runner = _FakeRunner()
         assert install(data_dir=tmp_path / "data", ca_cert=ca_cert, pac_url=PAC_URL, home=tmp_path / "home", run=runner, system=system) == [
-            "only macOS and Linux (GNOME) are supported for now"
+            "only macOS, Linux (GNOME) and Windows are supported for now"
         ]
         assert runner.calls == []
         assert uninstall(data_dir=tmp_path / "data", home=tmp_path / "home", run=runner, system=system) == [
-            "only macOS and Linux (GNOME) are supported for now"
+            "only macOS, Linux (GNOME) and Windows are supported for now"
         ]
         assert runner.calls == []
 
@@ -1882,3 +1882,262 @@ def test_windows_missing_command_reported(tmp_path: Path) -> None:
         state_text = state_file.read_text(encoding="utf-8")
         assert "AutoConfigURL" not in state_text
         assert PAC_URL not in state_text
+
+
+# --- T50 fix round ---
+
+
+_WIN_ENV_KEY = r"HKCU\Environment"
+_WIN_ENV_KEY_FULL = r"HKEY_CURRENT_USER\Environment"
+_WIN_CLI_ENV_VARS = (*ALL_ENV_VARS, "NO_PROXY")
+
+
+def test_windows_install_sets_cli_env_with_setx(tmp_path: Path) -> None:
+    # T50 fix: Windows install runs setx for T49's seven variables (incl. NO_PROXY) with the CA bundle and saves them in osconf.json.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["reg", "query"]:
+            return (0, f"\n{_WIN_INET_KEY_FULL}\n    AutoConfigURL    REG_SZ    http://corp/p.pac\n")
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=tmp_path / "home",
+        run=runner,
+        system="Windows",
+    )
+
+    assert problems == []
+    setx_vars = {
+        c[1]: c[2]
+        for c in runner.calls
+        if len(c) == 3 and c[0] == "setx"
+    }
+    assert set(setx_vars) >= set(_WIN_CLI_ENV_VARS)
+    for var in PROXY_ENV_VARS:
+        assert setx_vars[var] == PROXY_URL
+    assert setx_vars["NO_PROXY"] == NO_PROXY_VALUE
+    bundle = Path(setx_vars["REQUESTS_CA_BUNDLE"])
+    assert bundle.parent == data_dir
+    assert bundle.is_file()
+    assert ca_cert.read_text(encoding="utf-8").strip() in bundle.read_text(encoding="utf-8")
+    for var in CA_ENV_VARS:
+        assert setx_vars[var] == str(bundle)
+
+    state_text = (data_dir / OSCONF_STATE).read_text(encoding="utf-8")
+    assert isinstance(json.loads(state_text), dict)
+    for var in _WIN_CLI_ENV_VARS:
+        assert var in state_text
+        assert setx_vars[var] in state_text
+
+
+def test_windows_uninstall_removes_cli_env(tmp_path: Path) -> None:
+    # T50 fix: Windows uninstall deletes each saved CLI env variable via reg delete HKCU\Environment /v <name> /f.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    def install_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["reg", "query"]:
+            return (0, f"\n{_WIN_INET_KEY_FULL}\n    AutoConfigURL    REG_SZ    http://corp/p.pac\n")
+        return (0, "")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(install_handler),
+            system="Windows",
+        )
+        == []
+    )
+
+    uninstall_runner = _FakeRunner()
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Windows")
+
+    assert problems == []
+    for var in _WIN_CLI_ENV_VARS:
+        assert any(
+            c[:2] == ["reg", "delete"]
+            and any(arg in (_WIN_ENV_KEY, _WIN_ENV_KEY_FULL) for arg in c)
+            and _has_flag_value(c, "/v", var)
+            and "/f" in c
+            for c in uninstall_runner.calls
+        ), f"missing reg delete for {var}"
+    assert not (data_dir / OSCONF_STATE).exists()
+
+
+def test_windows_absent_autoconfig_deleted_on_uninstall(tmp_path: Path) -> None:
+    # T50 fix: when AutoConfigURL did not exist before install, uninstall deletes it instead of setting it to empty.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    def install_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["reg", "query"]:
+            return (1, "")
+        return (0, "")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(install_handler),
+            system="Windows",
+        )
+        == []
+    )
+
+    uninstall_runner = _FakeRunner()
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Windows")
+
+    assert problems == []
+    assert any(
+        c[:2] == ["reg", "delete"]
+        and any(arg in (_WIN_INET_KEY, _WIN_INET_KEY_FULL) for arg in c)
+        and _has_flag_value(c, "/v", "AutoConfigURL")
+        and "/f" in c
+        for c in uninstall_runner.calls
+    )
+    assert not any(
+        c[:2] == ["reg", "add"]
+        and any(arg in (_WIN_INET_KEY, _WIN_INET_KEY_FULL) for arg in c)
+        and _has_flag_value(c, "/v", "AutoConfigURL")
+        for c in uninstall_runner.calls
+    )
+    assert not (data_dir / OSCONF_STATE).exists()
+
+
+def test_windows_refresh_is_injected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T50 fix: install and uninstall call the injected refresh function after each AutoConfigURL change without touching ctypes.windll.
+    import ctypes
+
+    class _NoWindll:
+        def __getattr__(self, name: str) -> object:
+            raise AssertionError(f"ctypes.windll.{name} must not be touched")
+
+    monkeypatch.setattr(ctypes, "windll", _NoWindll(), raising=False)
+
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    events: list[tuple[str, list[str] | None]] = []
+
+    def fake_refresh() -> None:
+        events.append(("refresh", None))
+
+    def install_handler(argv: list[str]) -> tuple[int, str]:
+        events.append(("cmd", list(argv)))
+        if argv[:2] == ["reg", "query"]:
+            return (0, f"\n{_WIN_INET_KEY_FULL}\n    AutoConfigURL    REG_SZ    http://corp/p.pac\n")
+        return (0, "")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(install_handler),
+            system="Windows",
+            refresh=fake_refresh,
+        )
+        == []
+    )
+    reg_add_indices = [
+        i
+        for i, (kind, argv) in enumerate(events)
+        if kind == "cmd"
+        and argv is not None
+        and argv[:2] == ["reg", "add"]
+        and _has_flag_value(argv, "/v", "AutoConfigURL")
+    ]
+    install_refresh_indices = [i for i, (kind, _) in enumerate(events) if kind == "refresh"]
+    assert len(reg_add_indices) == 1
+    assert len(install_refresh_indices) >= 1
+    assert install_refresh_indices[0] > reg_add_indices[0]
+
+    events.clear()
+
+    def uninstall_handler(argv: list[str]) -> tuple[int, str]:
+        events.append(("cmd", list(argv)))
+        return (0, "")
+
+    assert (
+        uninstall(
+            data_dir=data_dir,
+            home=home,
+            run=_FakeRunner(uninstall_handler),
+            system="Windows",
+            refresh=fake_refresh,
+        )
+        == []
+    )
+    reg_restore_indices = [
+        i
+        for i, (kind, argv) in enumerate(events)
+        if kind == "cmd"
+        and argv is not None
+        and argv[:2] in (["reg", "add"], ["reg", "delete"])
+        and _has_flag_value(argv, "/v", "AutoConfigURL")
+    ]
+    uninstall_refresh_indices = [i for i, (kind, _) in enumerate(events) if kind == "refresh"]
+    assert len(reg_restore_indices) == 1
+    assert len(uninstall_refresh_indices) >= 1
+    assert uninstall_refresh_indices[0] > reg_restore_indices[0]
+
+
+def test_windows_service_not_supported(tmp_path: Path) -> None:
+    # T50 fix (A142): install --service on Windows skips systemctl/launchctl/unit files, reports one problem line, and installs everything else.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["reg", "query"]:
+            return (0, f"\n{_WIN_INET_KEY_FULL}\n    AutoConfigURL    REG_SZ    http://corp/p.pac\n")
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Windows",
+        service=True,
+    )
+
+    assert len(problems) == 1
+    msg = problems[0].lower()
+    assert "service" in msg
+    assert "windows" in msg
+    assert not any(c and c[0] in ("systemctl", "launchctl") for c in runner.calls)
+    assert not (home / ".config" / "systemd").exists()
+    assert not (home / "Library" / "LaunchAgents").exists()
+
+    assert any(
+        c[:2] == ["reg", "add"]
+        and any(arg in (_WIN_INET_KEY, _WIN_INET_KEY_FULL) for arg in c)
+        and _has_flag_value(c, "/v", "AutoConfigURL")
+        and _has_flag_value(c, "/d", PAC_URL)
+        for c in runner.calls
+    )
+    assert any(
+        c and c[0] == "certutil" and "-user" in c and "-addstore" in c and "Root" in c
+        for c in runner.calls
+    )
+    setx_vars = {c[1] for c in runner.calls if len(c) == 3 and c[0] == "setx"}
+    assert set(setx_vars) >= set(_WIN_CLI_ENV_VARS)
+    state = json.loads((data_dir / OSCONF_STATE).read_text(encoding="utf-8"))
+    assert "service" not in state
