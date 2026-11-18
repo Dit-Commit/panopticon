@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fingerprints.schema.json",
+  "title": "Document fingerprints (architecture doc, \"Document fingerprints and codenames\")",
+  "description": "Built on an admin's machine by `python -m panopticon_agent.fingerprint`; holds hashes and labels only, never document text. Hash = first 8 bytes of HMAC-SHA256(hash_key, normalised 8-word shingle), hex; only hashes divisible by 4 are kept.",
+  "$defs": {
+    "set": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "documents"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "documents": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "hashes"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "hashes": {
+                "type": "array",
+                "maxItems": 20000,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{16}$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "upload_request": {
+      "description": "POST /api/fingerprints from the dashboard: the file the tool wrote, without version (the server assigns it).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documents"
+      ],
+      "properties": {
+        "documents": {
+          "$ref": "#/$defs/set/properties/documents"
+        }
+      }
+    }
+  }
+}

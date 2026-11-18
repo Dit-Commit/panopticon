@@ -46,7 +46,7 @@
     },
     "dlp_category": {
       "description": "OPEN: source_code is a stretch goal. Add a category here first, then in the agent, the extension and the server. person_name and phone come from the agent's tier 2 (Presidio); sensors report them only when the policy lists them.",
-      "enum": ["iban", "credit_card", "afm", "amka", "api_key", "email", "source_code", "person_name", "phone"]
+      "enum": ["iban", "credit_card", "afm", "amka", "api_key", "email", "source_code", "person_name", "phone", "address", "codename", "confidential_doc"]
     },
     "severity": { "enum": ["low", "medium", "high", "critical"] },
     "policy_mode": { "enum": ["monitor", "warn", "redact", "block"] },
@@ -74,7 +74,11 @@
       "required": ["category", "count"],
       "properties": {
         "category": { "$ref": "#/$defs/dlp_category" },
-        "count": { "type": "integer", "minimum": 1 }
+        "count": { "type": "integer", "minimum": 1 },
+        "label": {
+          "description": "Only with confidential_doc: the label the admin gave the fingerprinted document (\"Q4 strategy\"), never its text. Several documents matched = one entry per label.",
+          "type": "string", "minLength": 1, "maxLength": 120
+        }
       }
     },
     "error": {
