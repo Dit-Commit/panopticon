@@ -59,7 +59,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | test list approved (Tue 17 Nov); branch `agent/T41-policy-version-differs`; tests `e33b2a2` (Antigravity); code `e95c511` (Claude Code, Opus 5.5), 688 passed; reviewed by Antigravity (Hydrogen): approve (leftovers B70); **merged Tue 17 Nov**; contract text ("higher" → "different") still to start (Evgenii) | contract change (Evgenii) | | |
 | T42 | demo MCP config for agent-headless (NEXT_STEPS 4.6) | test list approved (Tue 17 Nov); branch `agent/T42-demo-mcp`; tests, code and review all by Antigravity (Gemini); review: approve; **merged Tue 17 Nov** | | | |
 | T43 | CI for the agent and the contract (NEXT_STEPS 4.7, B74) | test list approved (Tue 17 Nov); branch `agent/T43-ci`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (unscaled older timing tests may trip a slow runner); **merged Tue 17 Nov** | | | |
-| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | approved Tue 17 Nov (Opus implementer); branch `agent/T44-websocket`; tests `7258d70`, code `24d2eaa`, 845 passed; review: approve with leftovers (A78 not kept on WebSockets); fix round approved Wed 18 Nov, running | | | |
+| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | approved Tue 17 Nov (Opus implementer); branch `agent/T44-websocket`; tests `7258d70`, code `24d2eaa`, 845 passed; review: approve with leftovers (A78 not kept on WebSockets); fix round: tests `593290d`, code `1fa3a5e`, 850 passed; re-review: approve; **merged Wed 18 Nov** (`f2ae596`); leftovers B86 | | | |
 | T45 | pinned apps reported (B2, NEXT_STEPS 4.3) | **merged Tue 17 Nov**; tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B75) | | | |
 | T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; one fix round; leftovers B84 | | | |
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
@@ -2555,7 +2555,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T44: WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5). After the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Tue 17 Nov** (implementer: Opus 5.5). **Merged Wed 18 Nov** (one fix round; A136, B86). Originally planned after the smoke run shows which tools use WebSocket (the architecture doc says Copilot).
 **Files:** `agent/panopticon_agent/proxy_addon.py`, `agent/tests/test_proxy_addon.py`.
 **Relies on:** A45, A50, A120, A128.
 
