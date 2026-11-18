@@ -4365,3 +4365,60 @@ def test_refusal_sends_ai_access_blocked_personal(tmp_path: Path):
     assert ev["account"] == "personal"
 
 
+
+
+# --- T56 fix round 2 ---
+
+
+def test_codename_and_confidential_together(tmp_path: Path):
+    # T56 fix round 2 (A145, A146): one body with a codename and a copied passage, mode redact:
+    # both are found, the body gets [CODENAME] and [CONFIDENTIAL], and the snippet shows no
+    # word of the passage.
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_label = "Q4 Strategy"
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": doc_label, "hashes": fingerprint_text(_CONFIDENTIAL_PARAGRAPH, HASH_KEY)}],
+    }
+    policy = make_policy(
+        mode="redact",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "codename", "confidential_doc"],
+        keywords=["Atlas"],
+    )
+    sync = FakeSync(policy=policy)
+    sync.fingerprints = fp_set  # type: ignore[attr-defined]
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"For the Atlas deal, review: {_CONFIDENTIAL_PARAGRAPH}"}),
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    rewritten_prompt = json.loads(flow.request.get_text())["prompt"]
+    assert "[CODENAME]" in rewritten_prompt
+    assert "[CONFIDENTIAL]" in rewritten_prompt
+    assert "Atlas" not in rewritten_prompt
+    for word in ("consolidate", "infrastructure", "expenditure", "failover"):
+        assert word not in rewritten_prompt
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    EVENT_VALIDATOR.validate(ev)
+    assert ev["action_taken"] == "redacted"
+    categories = {m["category"] for m in ev["dlp_matches"]}
+    assert categories == {"codename", "confidential_doc"}
+    assert {"category": "confidential_doc", "count": 1, "label": doc_label} in ev["dlp_matches"]
+    snippet = ev["redacted_snippet"]
+    assert doc_label in snippet
+    assert "Atlas" not in snippet
+    for word in _CONFIDENTIAL_PARAGRAPH.replace(",", " ").replace(".", " ").split():
+        if len(word) > 3:
+            assert word not in snippet, word
+    assert "consolidate" not in json.dumps(ev)

@@ -829,7 +829,12 @@ def main(argv: list[str] | None = None, *,
                 localscan_server = serve_localscan(extension_ids=set(config.extension_ids),
                                                    local_clients=config.local_clients,
                                                    get_policy=agent.current_policy,
-                                                   tier2=agent.tier2)
+                                                   tier2=agent.tier2,
+                                                   # T56 fix round 2 (A146): /scan and
+                                                   # /scan-file use the synced set too,
+                                                   # read fresh per request like the proxy.
+                                                   get_fingerprints=lambda: agent.sync.fingerprints,
+                                                   get_hash_key=lambda: agent.sync.hash_key)
             except OSError as exc:  # port 8897 taken, for instance
                 # T15 review: don't leave the PAC server running behind a failed
                 # start; the finally below shuts it down.
