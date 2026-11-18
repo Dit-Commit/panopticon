@@ -181,6 +181,9 @@ class Config:
     send_mcp_events: bool = True
     # Extra CA file for the AI server's certificate (A100, T25 demo); None = mitmproxy's default
     upstream_ca: Path | None = None
+    # T49 fix round: the run flags given on this command line, passed on to the
+    # service that `install --service` writes (--data-dir is added by osconf)
+    service_flags: tuple[str, ...] = ()
 
 
 def _extension_id(value: str) -> str:
@@ -261,7 +264,28 @@ def parse_args(argv: list[str]) -> Config:
                   service=args.service,
                   extension_ids=tuple(args.extension_ids),
                   local_clients=args.local_clients, code_dirs=tuple(code_dirs),
-                  send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca)
+                  send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca,
+                  service_flags=_service_flags(args))
+
+
+def _service_flags(args: argparse.Namespace) -> tuple[str, ...]:
+    """T49 fix round: the run flags for `install --service`, so the service runs the
+    agent as this command line would. --data-dir is not here: osconf adds it.
+
+    Only flags that were given go in: the --code-dir defaults stay out, so the
+    service still finds folders created later (A83). Paths are made absolute,
+    since launchd / systemd start the service in another working folder.
+    """
+    flags = ["--server", args.server]
+    for ext_id in args.extension_ids:
+        flags += ["--extension-id", ext_id]
+    if args.local_clients:
+        flags.append("--local-clients")
+    for code_dir in args.code_dirs or ():
+        flags += ["--code-dir", str(code_dir.absolute())]
+    if not args.send_mcp_events:
+        flags.append("--no-mcp-events")
+    return tuple(flags)
 
 
 # --- wiring ---
@@ -706,7 +730,8 @@ def run_osconf(config: Config) -> int:
     home = Path.home()
     if config.command == "install":
         problems = osconf.install(data_dir=config.data_dir, ca_cert=default_ca_cert(home),
-                                  pac_url=PAC_URL, home=home, service=config.service)
+                                  pac_url=PAC_URL, home=home, service=config.service,
+                                  service_flags=list(config.service_flags))
     else:
         problems = osconf.uninstall(data_dir=config.data_dir, home=home)
     for problem in problems:

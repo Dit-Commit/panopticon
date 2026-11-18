@@ -35,11 +35,12 @@ def build_bundle(*, data_dir: Path, ca_cert: Path, roots: Path | None = None) ->
     file can't be read or written; the caller turns it into a problem line.
     """
     roots = roots or default_roots()
-    roots_pem = roots.read_text(encoding="ascii").rstrip("\n") + "\n"
-    ca_pem = ca_cert.read_text(encoding="ascii").rstrip("\n") + "\n"
+    # UTF-8, not ASCII: a roots file may carry non-ASCII comments (issuer names).
+    roots_pem = roots.read_text(encoding="utf-8").rstrip("\n") + "\n"
+    ca_pem = ca_cert.read_text(encoding="utf-8").rstrip("\n") + "\n"
     # Same folder rules as the rest of the agent's data (A53): private, 0700. The
     # tools run as the same user, so they can still read the file.
     data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     bundle = data_dir / BUNDLE_NAME
-    bundle.write_text(roots_pem + ca_pem, encoding="ascii")
+    bundle.write_text(roots_pem + ca_pem, encoding="utf-8")
     return bundle

@@ -18,8 +18,11 @@ PAC server is down). So the agent should start at login and restart if it stops.
 
 Per user, not system-wide: no root needed, and the agent runs in the user's session,
 where the tray and the user's own data folder are. The program is the same Python
-that ran install (`sys.executable -m panopticon_agent`), with install's data folder.
-The service file's path is saved in osconf.json, so uninstall removes exactly it.
+that ran install (`sys.executable -m panopticon_agent`), with install's data folder
+and the run flags install was given (--server, --extension-id, ...; T49 fix round).
+On macOS the agent's stdout / stderr go to a log file in the data folder (launchd
+drops them otherwise). The service file's path is saved in osconf.json, so
+uninstall removes exactly it.
 """
 import os
 import plistlib
@@ -34,12 +37,17 @@ from panopticon_agent.osconf import Runner
 LABEL = "gr.panopticon.agent"
 # systemd unit name. Ours (the card leaves it open).
 UNIT_NAME = "panopticon-agent.service"
+# macOS: the file in the data folder that gets the service's stdout and stderr. Ours.
+# (systemd sends a user service's output to the journal already.)
+SERVICE_LOG = "service.log"
 
 
-def agent_argv(data_dir: Path) -> list[str]:
-    """The command the service runs: this Python, the agent, install's data folder."""
+def agent_argv(data_dir: Path, flags: list[str] | None = None) -> list[str]:
+    """The command the service runs: this Python, the agent, install's data folder,
+    then the run flags install was given."""
     # absolute(): launchd / systemd start the service in another working folder.
-    return [sys.executable, "-m", "panopticon_agent", "--data-dir", str(data_dir.absolute())]
+    return [sys.executable, "-m", "panopticon_agent", "--data-dir", str(data_dir.absolute()),
+            *(flags or [])]
 
 
 def _gui_domain() -> str:
@@ -55,13 +63,17 @@ def unit_path(home: Path) -> Path:
     return home / ".config" / "systemd" / "user" / UNIT_NAME
 
 
-def build_plist(argv: list[str]) -> bytes:
-    """The launchd agent: start at login (RunAtLoad), restart whenever it exits (KeepAlive)."""
+def build_plist(argv: list[str], log_path: Path) -> bytes:
+    """The launchd agent: start at login (RunAtLoad), restart whenever it exits
+    (KeepAlive), stdout and stderr appended to `log_path` (launchd.plist(5):
+    StandardOutPath / StandardErrorPath)."""
     return plistlib.dumps({
         "Label": LABEL,
         "ProgramArguments": argv,
         "RunAtLoad": True,
         "KeepAlive": True,
+        "StandardOutPath": str(log_path.absolute()),
+        "StandardErrorPath": str(log_path.absolute()),
     })
 
 
@@ -93,14 +105,16 @@ def build_unit(argv: list[str]) -> str:
 
 
 def install_service(run: Runner, state: dict[str, Any], system: str, home: Path,
-                    data_dir: Path, save: Callable[[], None]) -> list[str]:
-    """Write the service file, record it in state, save(), then load / start it."""
-    argv = agent_argv(data_dir)
+                    data_dir: Path, save: Callable[[], None],
+                    flags: list[str] | None = None) -> list[str]:
+    """Write the service file, record it in state, save(), then load / start it.
+    `flags` are the run flags the service passes to the agent (T49 fix round)."""
+    argv = agent_argv(data_dir, flags)
     path = plist_path(home) if system == "Darwin" else unit_path(home)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if system == "Darwin":
-            path.write_bytes(build_plist(argv))
+            path.write_bytes(build_plist(argv, data_dir / SERVICE_LOG))
         else:
             path.write_text(build_unit(argv), encoding="utf-8")
     except OSError:
@@ -127,22 +141,30 @@ def install_service(run: Runner, state: dict[str, Any], system: str, home: Path,
 
 
 def uninstall_service(run: Runner, state: dict[str, Any], system: str) -> list[str]:
-    """Stop the service and delete its file; taken out of state only when both worked."""
+    """Stop the service, delete its file and take it out of state.
+
+    A failed stop is reported but does not keep the file (T49 fix round): bootout /
+    disable also fail when the service is not loaded (e.g. after a failed
+    bootstrap), and retrying them on every uninstall would never succeed. With the
+    file gone the service can't start again at the next login. Only a file that
+    can't be deleted keeps the entry, so the next uninstall retries.
+    """
     saved = state.get("service")
     if not saved:
         return []
     path = Path(saved["path"])
+    problems: list[str] = []
     if system == "Darwin":
         code, _ = run(["launchctl", "bootout", f"{_gui_domain()}/{LABEL}"])
         if code != 0:
-            return ["launchctl bootout failed for the agent service"]
+            problems.append("launchctl bootout failed for the agent service")
     else:
         code, _ = run(["systemctl", "--user", "disable", "--now", UNIT_NAME])
         if code != 0:
-            return ["systemctl --user disable --now failed for the agent service"]
+            problems.append("systemctl --user disable --now failed for the agent service")
     try:
         path.unlink(missing_ok=True)
     except OSError:
-        return ["could not delete the service file"]
+        return problems + ["could not delete the service file"]
     del state["service"]
-    return []
+    return problems

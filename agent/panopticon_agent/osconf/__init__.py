@@ -17,8 +17,8 @@ Why it is built this way:
   the marked block in a shell profile (shared by both OSes).
 
 T49 (B1): command-line tools ignore the PAC file, so install also sets
-`HTTPS_PROXY` / `HTTP_PROXY` to the proxy and four CA variables to a combined CA
-bundle (`bundle.py`). Only AI hosts are decrypted (A116); the rest passes through.
+`HTTPS_PROXY` / `HTTP_PROXY` to the proxy, `NO_PROXY` to the local addresses and
+four CA variables to a combined CA bundle (`bundle.py`). Only AI hosts are decrypted (A116); the rest passes through.
 T52: `install --service` also runs the agent as a per-user service (`service.py`),
 because those tools cannot connect while the agent is down.
 
@@ -62,6 +62,10 @@ PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY")
 # Python's ssl), CURL_CA_BUNDLE (curl) replace the list, hence roots + our CA.
 # Which tool reads which: their docs, from memory. Fairly sure; not run.
 CA_VARS = ("NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "CURL_CA_BUNDLE")
+# T49 fix round: local addresses skip the proxy (the local scan API on :8897, local
+# dev servers). Comma list of host names / IPs, as curl, requests and Node read it.
+NO_PROXY_VAR = "NO_PROXY"
+NO_PROXY_VALUE = "localhost,127.0.0.1,::1"
 
 # The lines around our block in ~/.zprofile / ~/.profile. Ours. They name no
 # variable, so a profile holds each variable name exactly once.
@@ -169,8 +173,9 @@ def ensure_ca(ca_cert: Path) -> str | None:
 
 
 def cli_env(bundle: Path) -> dict[str, str]:
-    """The six variables: the two proxy ones, and the four CA ones -> the bundle."""
+    """The seven variables: the two proxy ones, NO_PROXY, and the four CA ones -> the bundle."""
     env = {var: PROXY_URL for var in PROXY_VARS}
+    env[NO_PROXY_VAR] = NO_PROXY_VALUE
     # absolute(): a relative --data-dir would mean a different file in each folder.
     env.update({var: str(bundle.absolute()) for var in CA_VARS})
     return env
@@ -226,16 +231,17 @@ def remove_profile_block(profile: Path) -> None:
 
 def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
             run: Runner = run_command, system: str = platform.system(),
-            service: bool = False) -> list[str]:
+            service: bool = False, service_flags: list[str] | None = None) -> list[str]:
     """Set the system proxy to `pac_url`, trust the CA, point command-line tools at
-    the proxy (T49) and, with `service`, run the agent as a service (T52).
+    the proxy (T49) and, with `service`, run the agent as a service (T52) with
+    `service_flags` (run flags such as --server) after its --data-dir.
     Returns problems; [] = all done.
 
     Order: save the current settings to osconf.json, then change them, then make
     sure the CA exists and trust it, then build the CA bundle and set the
-    variables, then the service, then save again. The variables need the CA (the
-    bundle holds it), so they are skipped when the CA is missing. The service comes
-    last, so it starts with the CA already in place.
+    variables, then the service, then save again. The variables and the service need
+    the CA (the bundle holds it; the proxy serves it), so both are skipped when the
+    CA is missing. The service comes last, so it starts with the CA already in place.
     """
     if system == "Darwin":
         from panopticon_agent.osconf import macos as osmod
@@ -261,10 +267,11 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     else:
         problems += osmod.trust_ca(run, state, ca_cert, home)
         problems += _set_cli_env(osmod, run, state, data_dir, ca_cert, home, save)
-    if service:
-        from panopticon_agent.osconf.service import install_service
+        if service:
+            from panopticon_agent.osconf.service import install_service
 
-        problems += install_service(run, state, system, home, data_dir, save)
+            problems += install_service(run, state, system, home, data_dir, save,
+                                        service_flags or [])
     save()  # again: now with what trust_ca and the later steps added
 
     for problem in problems:
@@ -274,7 +281,7 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
 
 def _set_cli_env(osmod: Any, run: Runner, state: dict[str, Any], data_dir: Path,
                  ca_cert: Path, home: Path, save: Callable[[], None]) -> list[str]:
-    """T49: build the CA bundle, then let the OS module set the six variables."""
+    """T49: build the CA bundle, then let the OS module set the seven variables."""
     from panopticon_agent.osconf.bundle import build_bundle
 
     try:
