@@ -54,6 +54,10 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     "person_name": (0, 0),
     # A93: a phone keeps its last 2 digits, like afm/amka. Sure (decided).
     "phone": (0, 2),
+    # T56: a passage copied from a fingerprinted document keeps nothing visible: any
+    # letters left would be the document's own text. Unverified (implementer's choice,
+    # in the T56 report).
+    "confidential_doc": (0, 0),
 }
 
 # An api_key whose value starts with none of dlp.KNOWN_KEY_PREFIXES (found by the T58
@@ -77,12 +81,23 @@ HASH_PREFIX = "hmac:"
 
 
 def count_by_category(matches: list[Match]) -> list[dict]:
-    """[{"category": "credit_card", "count": 2}, ...], categories in order of first appearance."""
-    counts: dict[str, int] = {}
+    """[{"category": "credit_card", "count": 2}, ...], categories in order of first appearance.
+
+    A match with a label (confidential_doc, T56) is counted per (category, label) and its
+    entry carries the label: common.schema.json, dlp_match.label ("Several documents
+    matched = one entry per label"). Only the label goes in, never the document's text."""
+    counts: dict[tuple[str, str | None], int] = {}
     for match in matches:
         # A dict keeps insertion order (Python 3.7+), so the first appearance decides the order
-        counts[match.category] = counts.get(match.category, 0) + 1
-    return [{"category": category, "count": count} for category, count in counts.items()]
+        key = (match.category, match.label)
+        counts[key] = counts.get(key, 0) + 1
+    entries = []
+    for (category, label), count in counts.items():
+        entry: dict = {"category": category, "count": count}
+        if label is not None:
+            entry["label"] = label
+        entries.append(entry)
+    return entries
 
 
 def _check_positions(text: str, match: Match) -> None:
