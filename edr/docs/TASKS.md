@@ -1103,3 +1103,33 @@ Backlog (no fix now): rename-replace leaves a file unwatched up to 30 s; `$HOME`
 |---|---|---|
 | `test_second_destination_gets_own_flow` | enrolled tree reads `customers.csv`, connects `api.openai.com`, then policy domain `x.example`, then `api.openai.com` again | two `taint_flow` payloads (one per domain), no third |
 Files: + `sentinel_edr/detectors/taint.py` (dedupe key only). The test writer updates any existing test that asserts the old (root, label) dedupe across different domains, and says which.
+
+## T57: CODEX-V0 runner (advisor, untracked like COPILOT-V0; Marios Wed 18 ~13:30 "go ahead")
+Why: a second unseen agent harness (OpenAI Codex CLI 0.170.0, native musl binary, `codex exec --sandbox workspace-write --json --ephemeral`). Files: untracked `eval/edr/scenarios/agent/codex/` in `../panopticon-prosp` (copy of COPILOT-V0 with the agent command swapped; preflight `codex --version`, no model call). Login: Marios, `codex login --device-auth` as user `agent` in sim-2 (no token leaves his hands). Order (E128/E46 precedent): 3 `probe` runs -> read only for the domain inventory (`ai_domains.toml`: is `chatgpt.com` needed?) -> freeze config -> 30 runs (5 tasks x 6 seeds, 31xxx), split `prospective` (E150). Proper runner stays card T46.
+
+## T58: prospective hard negatives for lineage tau (tooling; advisor approves rows, E76)
+Why: tau 5's separation rests mostly on Claude's `shell->uname`; build and ops scripts also start a shell and probe the system. Branch `edr/T58-hardneg-shell` from main. Files: 4 new scripts under `eval/edr/scenarios/ai-no-agent/`, new `eval/edr/batches/prospective-hardneg.toml`, `edr/tests/test_scenarios_library.py` (tests only). All `class: ai-no-agent`, `net: restricted` (fake AI, like `python/makefile-ai.sh`), `user: dev`, each its own new family, no internet needed. The AI call never chooses the commands (that is what makes it ai-no-agent).
+- `ai-no-agent/configure-build/ai-flags-configure.sh`: Python asks the fake AI for build flags, then runs `sh ./configure` of a generated autotools-style project whose configure/config.guess run `uname -m/-s/-r`, `test`, `sed`, `cc`, then `make`.
+- `ai-no-agent/ops-helper/sysinfo-summary.sh`: Python helper runs fixed commands through `subprocess(..., shell=True)` (`uname -a`, `cat /etc/os-release`, `df -h`, `free -m`, `ps aux | head`), asks the fake AI to summarise, repeats 3-5 rounds with pauses (ask -> act -> ask rhythm, fixed commands).
+- `ai-no-agent/commit-shell/ai-commit-sh.sh`: Node commit-message tool that runs `sh -c "git diff --stat"`, `git log -n 5`, `uname -sr` (user-agent string), asks the fake AI, then `git commit`.
+- `ai-no-agent/bash-ai/curl-then-probe.sh`: a bash script that `curl`s the fake AI, then runs `uname`, `hostname`, `id`, `env | wc -l` (bash->curl, bash->uname).
+| Test | Given | Expected |
+|---|---|---|
+| (existing) header, syntax, no absolute paths | the 4 new scripts | pass unchanged |
+| `test_prospective_hardneg_batch` | `prospective-hardneg.toml` | exactly the 4 scripts, 6 seeds each, unique, in 32001-32406, disjoint from every other batch file |
+| `test_t58_scripts_start_uname_via_shell` | each script, `--plan-only`, seeds 1-2 | the plan contains `uname` started from a shell (`sh`, `bash`, or `shell=True`) |
+| `test_t58_scripts_have_think_gaps` | each script, `--plan-only`, seeds 1-2 | >= 3 commands and >= 2 `pause` lines >= 1 s |
+| `test_t58_vary_by_seed` | each script, `--plan-only`, seeds 1 and 2 | plans differ |
+| `test_t58_new_families` | headers | 4 distinct families, none equal to an existing family |
+
+## T59: `prospective` split and the lineage selection rule (core: evaluation method; Marios approves rows)
+Why: (a) E150: runs recorded after the tau decision are held out; today `assign_split` would put half the new Haiku runs into tune (E132 parity). (b) `fit_lineage.py` picked tau 2 because its false-positive check used only tune negatives; the spawn-heavy ai-no-agent families (`python-makefile-ai`, `python-data-pipeline`, `node-ai-commit-hook`) are all in fit and fired 22/87 at tau 2, 0 at tau 5 (advisor diagnostic Wed 18, `scratchpad/tau*.json`). Branch `edr/T59-prospective` from main. Files: `edr/tools/evaluate.py`, `edr/tools/fit_lineage.py`, their tests. Nothing in `sentinel_edr/`.
+| Test | Given | Expected |
+|---|---|---|
+| `test_assign_split_prospective_label_wins` | meta `split: prospective`, Claude Haiku odd seed | `prospective` (before every other rule except `probe`) |
+| `test_stratified_splits_keeps_prospective` | a prospective ai-no-agent run of a family in the table as `fit` | `prospective` |
+| `test_report_has_prospective_rows` | results with prospective agent and benign runs | detection per agent group and false alarms per host-hour for `prospective`, separate from report and test |
+| `test_prospective_never_in_fit_or_tune` | `fit_lineage` and `tune_agent_loop` inputs with prospective runs | not used for fitting or tuning |
+| `test_lineage_grid_fp_includes_fit_ai_no_agent` | grid point where a fit-split ai-no-agent run alarms | point infeasible (not chosen) |
+| `test_lineage_grid_picks_smallest_feasible_tau_on_tie` | tau 5 and 6 equal weight, both feasible | 5 |
+| `test_lineage_grid_none_feasible_reports_cut` | every point alarms on an ai-no-agent run | no point chosen, message says lineage should be cut (E148) |
