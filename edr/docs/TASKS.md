@@ -1188,3 +1188,33 @@ CLI: `python -m tools.score_of_record --recordings edr/recordings --private edr/
 | `test_private_output_has_no_identifiers` | private recording with a distinctive path, argv and DNS name | none of them appear anywhere in stdout/stderr |
 | `test_rule_of_three_when_zero` | 0 alarms in 4 host-hours | bound 0.75/h printed |
 Q (Marios): if **both** configs have a prospective false alarm, E153 as written ships the fallback. Keep that, or ship the config with fewer false alarms per host-hour?
+
+## T64: behavioural enrollment in the sensor, off by default (core: enrollment; **rows need Marios's approval**; E157)
+Why: E157. Port the B25y locked rule (process itself opens >= 8 distinct source-like read-only files outside dependency dirs, and starts >= 3 child branches within 30 s) and B25x's bounded prefix buffer into the live sensor, behind `config/behaviour.toml` `enabled = false`. Source of truth for the rule: `../panopticon-b25y/edr/scratch/b25y/lock.json` and its code (`sentinel_edr/behaviour.py`, `sentinel_edr/workspace_signal.py`, changes in `enroll.py`, `pipeline.py`, `detectors/agent_loop.py`); the port keeps every locked parameter and adds the tests below. Branch `edr/T64-behav-live` from main (after the landing). Files: `sentinel_edr/behaviour.py`, `sentinel_edr/workspace_signal.py` (new), `sentinel_edr/enroll.py`, `sentinel_edr/pipeline.py`, `sentinel_edr/detectors/agent_loop.py`, `config/behaviour.toml` (new, off), `demo/config/behaviour.toml` (new, **off until E157 passes**), `README.md` (feature section), `tests/test_behaviour.py` (new). No contract change: enrollment is not an evidence detector; `agent_detected` keeps its evidence items; the detail may say "enrolled by behaviour".
+| Test | Given | Expected |
+|---|---|---|
+| `test_default_off_changes_nothing` | a fixture replay with and without `behaviour.toml` (`enabled=false`) | identical enrollments and payloads |
+| `test_workspace_rule_enrolls` | one process opens 8 distinct `.py` files read-only under the repo, then 3 child branches exec within 30 s | its tree enrolls, reason `behaviour` |
+| `test_seven_files_not_enough` | 7 files + 3 branches | not enrolled |
+| `test_two_branches_not_enough` | 8 files + 2 branches | not enrolled |
+| `test_dependency_dirs_excluded` | 8 files under `site-packages/` (and `node_modules/`, `.venv/`) + 3 branches | not enrolled |
+| `test_children_reads_do_not_count` | 8 files opened by a child, the parent starts 3 branches | not enrolled (the process itself must read) |
+| `test_window_30s` | 8 files spread over 40 s | not enrolled |
+| `test_prefix_buffer_seeds_agent_loop` | forks before enrollment, inside 30 s and 128 events | agent-loop alarms as if enrolled at the first fork (same S path) |
+| `test_prefix_buffer_caps` | 300 candidate roots, 200 events each | at most 256 roots and 128 events per root kept; least recently updated evicted |
+| `test_vendor_enrollment_unchanged_when_on` | a vendor-enrolled fixture with behaviour on | same payloads as with it off |
+| `test_exit_or_reexec_clears_candidate` | candidate exits (or re-execs) after 7 files | counts start from 0 for the new image |
+| `test_no_paths_in_payloads` | behaviour-enrolled alarm | no file path or argv in any payload; payloads validate against the contract |
+
+## T65: real VS Code in the VM, held-out negatives (tooling; advisor approves rows, E76; Marios Wed 18 ~16:15 "go ahead with the VM version")
+Why: B25y's main confound (an IDE process that reads many source files and spawns git/search/test children) is absent from every corpus; T60's `ide-git-poll` splits reading and spawning across processes. Real VS Code + real Python extensions, opened on a real project under a virtual display, index and poll git by themselves; edits from outside trigger re-indexing and test discovery. Recorded as `prospective` (seeds 35xxx, E150), held out, scored once with E153/E157 (counts like T60, E155). Branch `edr/T65-vscode-vm` from main. Files: new `dev/vm/vscode-setup.sh`, new `eval/edr/scenarios/benign/vscode-real/open-and-edit.sh`, new `eval/edr/batches/prospective-vscode.toml`, `edr/tests/test_scenarios_library.py` (tests only).
+- `vscode-setup.sh` (run once by the advisor in the VM, network open, NOT recorded, idempotent): installs a pinned VS Code stable `.deb` from Microsoft (a version >= 2 weeks old; print the version), `xvfb` and the libraries VS Code needs; installs pinned `ms-python.python` + `ms-python.vscode-pylance` into `/opt/vscode-ext`; writes user settings for `dev`: telemetry off (`telemetry.telemetryLevel: off`), **AI features off** (`chat.disableAIFeatures: true`; no Copilot extension installed), `update.mode: none`, `extensions.autoUpdate: false`, `git.autofetch: false`, `security.workspace.trust.enabled: false`, `python.testing.pytestEnabled: true`; puts a real open-source Python project with its tests (e.g. an sdist from PyPI, pinned) under `/opt/vscode-fixture`.
+- `open-and-edit.sh` (`class: benign`, family `vscode-real`, `net: restricted`, `user: dev`): copies the fixture into the run workspace, `git init` + commit, starts VS Code on it under `xvfb-run` with `/opt/vscode-ext`, lets it index, then for 6-8 min: every 20-60 s (seeded) an outside edit of a random source file (append a comment / rename a local variable), every few edits a `git commit` from the CLI, one `git switch -c`; at the end closes VS Code and its whole process group (no leftovers). Never an AI endpoint or key name.
+| Test | Given | Expected |
+|---|---|---|
+| (existing) header, bash syntax, no AI domains in benign, no absolute paths outside the declared `/opt/vscode-*` dirs | the new script | pass unchanged (extend the absolute-path allowance only for `/opt/vscode-ext` and `/opt/vscode-fixture`) |
+| `test_prospective_vscode_batch` | `prospective-vscode.toml` | exactly the new script, 6 seeds, unique, in 35001-35006, disjoint from every other batch |
+| `test_t65_plan_has_edits_and_pauses` | `--plan-only`, seeds 1-2 | starts VS Code, >= 6 edits, >= 2 commits, one branch switch, >= 2 `pause` lines >= 20 s |
+| `test_t65_vary_by_seed` | seeds 1 and 2 | plans differ |
+| `test_t65_new_family` | header | `vscode-real`, not an existing family |
+| `test_vscode_setup_disables_ai_and_telemetry` | `vscode-setup.sh` text | contains `chat.disableAIFeatures`, `telemetry.telemetryLevel`, `update.mode`; installs no extension whose id contains `copilot` |
