@@ -1631,3 +1631,106 @@ def test_keyring_error_never_logs_token(
     assert all(TOKEN not in record.getMessage() for record in caplog.records)
 
 
+# --- T53 fix round ---
+
+
+def _mock_keyring_capture(
+    monkeypatch: pytest.MonkeyPatch, *, os_kind: str
+) -> list[tuple[list[str], str]]:
+    """Mock macOS `security` or Linux `secret-tool`, recording raw (argv, stdin) per call."""
+    recorded: list[tuple[list[str], str]] = []
+    store: dict[str, str] = {}
+
+    if os_kind == "Darwin":
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(
+            shutil, "which", lambda name: "/usr/bin/security" if name == "security" else None
+        )
+    else:
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(
+            shutil, "which", lambda name: "/usr/bin/secret-tool" if name == "secret-tool" else None
+        )
+
+    def _fake_run(
+        cmd: list[str] | tuple[str, ...], *args: Any, **kwargs: Any
+    ) -> subprocess.CompletedProcess[Any]:
+        argv = [str(part) for part in cmd]
+        is_text = bool(
+            kwargs.get("text")
+            or kwargs.get("encoding")
+            or kwargs.get("universal_newlines")
+        )
+        raw_input = kwargs.get("input")
+        if isinstance(raw_input, bytes):
+            stdin_text = raw_input.decode("utf-8", errors="replace")
+        elif isinstance(raw_input, str):
+            stdin_text = raw_input
+        else:
+            stdin_text = ""
+
+        recorded.append((argv, stdin_text))
+
+        def _result(returncode: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[Any]:
+            stdout_val: Any = out if is_text else out.encode("utf-8")
+            stderr_val: Any = err if is_text else err.encode("utf-8")
+            if returncode != 0 and kwargs.get("check"):
+                raise subprocess.CalledProcessError(
+                    returncode, argv, output=stdout_val, stderr=stderr_val
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=returncode, stdout=stdout_val, stderr=stderr_val
+            )
+
+        if os_kind == "Darwin":
+            tokens = shlex.split(stdin_text) if "-i" in argv and stdin_text else argv
+            if "add-generic-password" in tokens:
+                if "-w" in tokens and tokens.index("-w") + 1 < len(tokens):
+                    store["token"] = tokens[tokens.index("-w") + 1]
+                else:
+                    store["token"] = stdin_text.strip()
+                return _result(0)
+            if "find-generic-password" in tokens:
+                if "token" in store:
+                    return _result(0, f"{store['token']}\n")
+                return _result(44, "", "security: The specified item could not be found in the keychain.\n")
+            if "delete-generic-password" in tokens:
+                store.pop("token", None)
+                return _result(0)
+            return _result(1, "", "unexpected security command\n")
+
+        if "store" in argv:
+            store["token"] = stdin_text.rstrip("\r\n")
+            return _result(0)
+        if "lookup" in argv:
+            if "token" in store:
+                return _result(0, f"{store['token']}\n")
+            return _result(1)
+        if "clear" in argv:
+            store.pop("token", None)
+            return _result(0)
+        return _result(1, "", "unexpected secret-tool command\n")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    return recorded
+
+
+def test_token_never_in_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # T53 fix round (A138): saving the token on macOS and Linux passes it only on stdin, never in argv.
+    for os_kind in ("Darwin", "Linux"):
+        workdir = tmp_path / os_kind.lower()
+        workdir.mkdir()
+        recorded = _mock_keyring_capture(monkeypatch, os_kind=os_kind)
+        sync, _, _, _, state_path = make_sync(workdir)
+        sync.tick()
+
+        assert recorded, f"expected keyring command call on {os_kind}"
+        assert all(TOKEN not in part for argv, _ in recorded for part in argv)
+        assert any(TOKEN in stdin_text for _, stdin_text in recorded)
+        assert TOKEN not in state_path.read_text(encoding="utf-8")
+
+
