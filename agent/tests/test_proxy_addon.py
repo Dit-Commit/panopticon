@@ -3859,3 +3859,15 @@ def test_ws_message_too_big_is_scan_failed(tmp_path: Path, monkeypatch):
     assert events[0]["event_type"] == "ai_access"
     assert events[0]["action_taken"] == "blocked"
 
+
+# --- T66 ---
+
+
+def test_normalise_host_strips_one_dot():
+    # T66 (B78): normalise_host strips at most one trailing dot, matching allow_hosts and the PAC so chatgpt.com.. is not an AI host.
+    policy = make_policy()
+    assert proxy_addon.normalise_host("chatgpt.com.") == "chatgpt.com"
+    assert proxy_addon.normalise_host("chatgpt.com..") == "chatgpt.com."
+    assert tool_for_host("chatgpt.com.", policy) == "ChatGPT"
+    assert tool_for_host("chatgpt.com..", policy) is None
+

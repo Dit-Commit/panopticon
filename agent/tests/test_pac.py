@@ -78,3 +78,33 @@ def test_pac_matches_trailing_dot_host():
     assert outcomes["sub"] == "PROXY 127.0.0.1:8899"
     assert outcomes["lookalike"] == "DIRECT"
     assert outcomes["suffix"] == "DIRECT"
+
+
+# --- T66 ---
+
+
+def test_pac_matches_upper_case_host():
+    # T66 (B78): FindProxyForURL compares hosts case-insensitively so uppercase/mixed-case AI hosts are proxied, not DIRECT.
+    pac = build_pac(POLICY)
+    js = (
+        "function dnsDomainIs(host, domain) {\n"
+        "  return host.length >= domain.length && "
+        "host.substring(host.length - domain.length) === domain;\n"
+        "}\n"
+        + pac
+        + "\n"
+        'console.log(JSON.stringify({\n'
+        '  upper: FindProxyForURL("https://CHATGPT.COM/", "CHATGPT.COM"),\n'
+        '  mixed: FindProxyForURL("https://Claude.AI/", "Claude.AI"),\n'
+        '  sub: FindProxyForURL("https://API.ChatGPT.COM/", "API.ChatGPT.COM"),\n'
+        '  upper_dot: FindProxyForURL("https://CHATGPT.COM./", "CHATGPT.COM."),\n'
+        '  other: FindProxyForURL("https://EXAMPLE.COM/", "EXAMPLE.COM")\n'
+        '}));\n'
+    )
+    res = subprocess.run(["node", "-e", js], check=True, capture_output=True, text=True)
+    outcomes = json.loads(res.stdout)
+    assert outcomes["upper"] == "PROXY 127.0.0.1:8899"
+    assert outcomes["mixed"] == "PROXY 127.0.0.1:8899"
+    assert outcomes["sub"] == "PROXY 127.0.0.1:8899"
+    assert outcomes["upper_dot"] == "PROXY 127.0.0.1:8899"
+    assert outcomes["other"] == "DIRECT"

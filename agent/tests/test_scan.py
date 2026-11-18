@@ -1615,3 +1615,37 @@ def test_context_word_needs_word_end():
         assert scan(text) == []
 
 
+# --- T66 ---
+
+
+def test_scan_of_many_matches_budget_scaled(monkeypatch: pytest.MonkeyPatch):
+    # T66 (B85): PANOPTICON_TEST_SLOWDOWN=3 scales test_scan_of_many_matches_is_fast's 2 s budget to 6 s; unset keeps 2 s
+    def _set_clock_step(step: float) -> None:
+        now = 0.0
+
+        def fake_perf_counter() -> float:
+            nonlocal now
+            val = now
+            now += step
+            return val
+
+        monkeypatch.setattr(time, "perf_counter", fake_perf_counter)
+
+    fake_matches = [Match("afm", AFM, 0, 9)] * 20_000
+    monkeypatch.setitem(globals(), "scan", lambda _text: fake_matches)
+
+    monkeypatch.setenv("PANOPTICON_TEST_SLOWDOWN", "3")
+    _set_clock_step(5.9)
+    test_scan_of_many_matches_is_fast()
+    _set_clock_step(6.0)
+    with pytest.raises(AssertionError):
+        test_scan_of_many_matches_is_fast()
+
+    monkeypatch.delenv("PANOPTICON_TEST_SLOWDOWN", raising=False)
+    _set_clock_step(1.99)
+    test_scan_of_many_matches_is_fast()
+    _set_clock_step(2.0)
+    with pytest.raises(AssertionError):
+        test_scan_of_many_matches_is_fast()
+
+
