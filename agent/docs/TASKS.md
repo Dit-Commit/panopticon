@@ -65,7 +65,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
 | T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
 | T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52); review approve with leftovers; fix round; re-review: approve with leftovers; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
-| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov; tests `ae39e5c`; implementer stopped (old test contradicts the card); fix round approved (A141, A142), running | | | |
+| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov; tests `ae39e5c`; implementer stopped (A141, A142); fix round: tests `0a57138`, code `7bde479`, 890 passed; re-review: approve with leftovers (B92); **merged Wed 18 Nov** (`b082674`); live Windows checks still to do | | | |
 | T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round (A139, A140); re-review: approve with leftovers; **merged Wed 18 Nov** (`441d4d6`, conflict with T49 in `osconf/__init__.py` resolved: Firefox before the service); leftovers B87 | | | |
 | T52 | the agent runs as a service (NEXT_STEPS 4.3) | on the T49 branch; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
 | T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
@@ -2702,7 +2702,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T50: Windows OS setup (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T49 merges (uses its variable set). Commands mocked; never run here.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T49 merges (uses its variable set). Commands mocked; never run here.
 **Files:** `osconf/windows.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
