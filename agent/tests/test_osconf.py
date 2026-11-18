@@ -1709,3 +1709,176 @@ def test_firefox_uninstall_deletes_created_file_only_if_ours(tmp_path: Path) -> 
     after = edited_user_js.read_text(encoding="utf-8")
     assert "security.enterprise_roots.enabled" not in after
     assert 'user_pref("browser.startup.homepage", "https://example.com");' in after
+
+
+# --- T50 ---
+
+
+_WIN_INET_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+_WIN_INET_KEY_FULL = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+
+
+def _has_flag_value(cmd: list[str], flag: str, value: str) -> bool:
+    return any(cmd[i] == flag and i + 1 < len(cmd) and cmd[i + 1] == value for i in range(len(cmd)))
+
+
+def test_windows_install_sets_autoconfig_url(tmp_path: Path) -> None:
+    # T50: Windows install saves the prior AutoConfigURL in osconf.json and sets ours via reg add.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["reg", "query"]:
+            return (
+                0,
+                f"\n{_WIN_INET_KEY_FULL}\n"
+                "    AutoConfigURL    REG_SZ    http://corp/p.pac\n",
+            )
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=tmp_path / "home",
+        run=runner,
+        system="Windows",
+    )
+
+    assert problems == []
+    reg_adds = [
+        c
+        for c in runner.calls
+        if c[:2] == ["reg", "add"]
+        and any(arg in (_WIN_INET_KEY, _WIN_INET_KEY_FULL) for arg in c)
+        and _has_flag_value(c, "/v", "AutoConfigURL")
+    ]
+    assert len(reg_adds) == 1
+    cmd = reg_adds[0]
+    assert _has_flag_value(cmd, "/d", PAC_URL)
+    assert "/f" in cmd
+
+    state_file = data_dir / OSCONF_STATE
+    assert state_file.is_file()
+    state_text = state_file.read_text(encoding="utf-8")
+    assert isinstance(json.loads(state_text), dict)
+    assert "http://corp/p.pac" in state_text
+
+
+def test_windows_install_trusts_ca_user_store(tmp_path: Path) -> None:
+    # T50: Windows install trusts the CA in the current user's Root store via certutil -user -addstore Root.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["reg", "query"]:
+            return (
+                0,
+                f"\n{_WIN_INET_KEY_FULL}\n"
+                "    AutoConfigURL    REG_SZ    http://corp/p.pac\n",
+            )
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=tmp_path / "home",
+        run=runner,
+        system="Windows",
+    )
+
+    assert problems == []
+    certutil_calls = [c for c in runner.calls if c and c[0] == "certutil"]
+    assert len(certutil_calls) == 1
+    cmd = certutil_calls[0]
+    assert "-user" in cmd
+    assert "-addstore" in cmd
+    assert "Root" in cmd
+    assert cmd.index("-user") < cmd.index("-addstore") < cmd.index("Root")
+    assert str(ca_cert) in cmd
+
+
+def test_windows_uninstall_restores(tmp_path: Path) -> None:
+    # T50: Windows uninstall restores the saved AutoConfigURL, removes the CA from the user Root store, and deletes osconf.json.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    def install_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["reg", "query"]:
+            return (
+                0,
+                f"\n{_WIN_INET_KEY_FULL}\n"
+                "    AutoConfigURL    REG_SZ    http://corp/p.pac\n",
+            )
+        return (0, "")
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(install_handler),
+            system="Windows",
+        )
+        == []
+    )
+
+    uninstall_runner = _FakeRunner()
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Windows")
+
+    assert problems == []
+    assert any(
+        c[:2] == ["reg", "add"]
+        and any(arg in (_WIN_INET_KEY, _WIN_INET_KEY_FULL) for arg in c)
+        and _has_flag_value(c, "/v", "AutoConfigURL")
+        and _has_flag_value(c, "/d", "http://corp/p.pac")
+        for c in uninstall_runner.calls
+    )
+    delstore_calls = [
+        c
+        for c in uninstall_runner.calls
+        if c
+        and c[0] == "certutil"
+        and "-user" in c
+        and "-delstore" in c
+        and "Root" in c
+        and c.index("-user") < c.index("-delstore") < c.index("Root")
+        and len(c) > c.index("Root") + 1
+        and bool(c[c.index("Root") + 1])
+    ]
+    assert len(delstore_calls) == 1
+    assert not (data_dir / OSCONF_STATE).exists()
+
+
+def test_windows_missing_command_reported(tmp_path: Path) -> None:
+    # T50: when reg is not found (exit 127), install reports one problem line and leaves AutoConfigURL unchanged.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv and argv[0] == "reg":
+            return (NOT_FOUND, "")
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=tmp_path / "home",
+        run=runner,
+        system="Windows",
+    )
+
+    assert len(problems) == 1
+    assert "reg" in problems[0].lower()
+    assert not any(c[:2] == ["reg", "add"] for c in runner.calls)
+    state_file = data_dir / OSCONF_STATE
+    if state_file.exists():
+        state_text = state_file.read_text(encoding="utf-8")
+        assert "AutoConfigURL" not in state_text
+        assert PAC_URL not in state_text
