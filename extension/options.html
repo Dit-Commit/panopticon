@@ -5,7 +5,10 @@
   <title>Panopticon · enrollment</title>
   <style>
     :root { --bg: #f5f5f3; --surface: #fcfcfb; --ink: #1a1a19; --ink-2: #4a4a46; --ink-3: #5e5d57; --line: rgba(11,11,11,.12); --accent: #4f46e5; --ok: #0ca30c; --warn: #fab219; --bad: #d03b3b; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #121211; --surface: #1a1a19; --ink: #f2f2ef; --ink-2: #c3c2b7; --ink-3: #9a998f; --line: rgba(255,255,255,.12); --accent: #8b85f5; } }
+    /* --on-accent: text on an accent background. White on the dark-mode accent is 3.1:1, so dark
+       text there (6:1), as the dashboard does. */
+    :root { --on-accent: #fff; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #121211; --surface: #1a1a19; --ink: #f2f2ef; --ink-2: #c3c2b7; --ink-3: #9a998f; --line: rgba(255,255,255,.12); --accent: #8b85f5; --on-accent: #121211; } }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
     main { max-width: 560px; margin: 0 auto; padding: 28px 16px 40px; }
@@ -16,7 +19,7 @@
     input { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
     .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
     button { font: inherit; font-size: 13px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
-    button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
+    button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
     button:disabled { opacity: .5; cursor: not-allowed; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     dl { display: grid; grid-template-columns: 9rem 1fr; gap: 6px 10px; margin: 0; }

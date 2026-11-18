@@ -2,6 +2,24 @@
 <html><head><meta charset="utf-8"><title>Upload harness</title></head>
 <body>
 <h1>Upload harness</h1>
+<!-- A web-component editor (contenteditable inside an open shadow root) and a one-line <input> composer. -->
+<x-editor id="xed"></x-editor>
+<input id="inp" type="text" style="width:300px">
+<script>
+  {
+    const root = document.getElementById('xed').attachShadow({ mode: 'open' });
+    root.innerHTML = '<div id="ce" contenteditable="true" style="border:1px solid #999;min-height:30px"></div>';
+  }
+  // Sends from those two: whatever reaches the site's own Enter handler.
+  window.got2 = { shadowSends: [], inputSends: [], inputPastes: [] };
+  document.getElementById('xed').shadowRoot.getElementById('ce').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); got2.shadowSends.push(e.target.textContent); }
+  });
+  document.getElementById('inp').addEventListener('keydown', (e) => { if (e.key === 'Enter') got2.inputSends.push(e.target.value); });
+  document.getElementById('inp').addEventListener('paste', () => got2.inputPastes.push(1));
+  // A raw same-origin POST (the request hook's view of a prompt).
+  window.post = async (body) => (await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })).status;
+</script>
 <input type="file" id="f" multiple style="display:none">
 <div id="zone" style="width:300px;height:120px;border:2px dashed #888">Drop files here</div>
 <div id="composer" contenteditable="true" style="border:1px solid #ccc;min-height:40px">type here</div>

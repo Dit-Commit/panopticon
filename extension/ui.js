@@ -39,12 +39,13 @@ const PanopticonUI = (() => {
     .close { flex: none; border: 0; background: transparent; cursor: pointer; font-size: 18px; line-height: 1;
       color: inherit; opacity: .6; padding: 0 2px; }
     .close:hover { opacity: 1; }
-    .brand { font-size: 11px; opacity: .55; margin-top: 6px; }
+    .brand { font-size: 11px; opacity: .72; margin-top: 6px; } /* ≥ 4.5:1 in both schemes; .55 was 3.9:1 on light */
     /* Dark mode last: these rules have the same specificity as the ones above, so they only
        win when they come after them. (Placed first, the plain button kept its light background
        but took the white dark-mode text: white on white.) */
     @media (prefers-color-scheme: dark) {
-      .banner { background: #1a1a19; color: #f2f2ef; border-color: rgba(255,255,255,.14); }
+      /* border-color resets all four sides: the severity stripe on the left is set again. */
+      .banner { background: #1a1a19; color: #f2f2ef; border-color: rgba(255,255,255,.14); border-left-color: var(--c); }
       .btn { background: #2c2c2a; color: #f2f2ef; border-color: rgba(255,255,255,.22); }
     }
   `;

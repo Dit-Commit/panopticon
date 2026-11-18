@@ -370,6 +370,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'enroll': // from the options page
         await set({ server_url: String(msg.server_url || DEFAULT_SERVER).replace(/\/$/, ''), employee_email: String(msg.email || '').trim(), token: null, next_register_at: 0 });
         await register();
+        await heartbeat(); // the options page shows a heartbeat at once, not "never" for 30 s
         return sendResponse(await get(['status', 'status_detail', 'agent_id']));
       case 'unenroll': {
         const { debug, hostname } = await get(['debug', 'hostname']);
