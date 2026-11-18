@@ -64,11 +64,11 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; one fix round; leftovers B84 | | | |
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
 | T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
-| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T50 | Windows OS setup (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T52 | the agent runs as a service (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52) | | | |
+| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov (after T49) | | | |
+| T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov | | | |
+| T52 | the agent runs as a service (NEXT_STEPS 4.3) | approved Wed 18 Nov (with T49) | | | |
+| T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov | | | |
 | T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T55 | codenames (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
@@ -2671,7 +2671,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T49: command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
 **Files:** `osconf/__init__.py`, `osconf/macos.py`, `osconf/linux.py`, `osconf/bundle.py` (new), `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2690,7 +2690,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T50: Windows OS setup (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Commands mocked; never run here.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T49 merges (uses its variable set). Commands mocked; never run here.
 **Files:** `osconf/windows.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2708,7 +2708,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T51: Firefox trusts the CA (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
 **Files:** `osconf/firefox.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2725,7 +2725,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T52: the agent runs as a service (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.**
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Done on one branch with T52 (`agent/T49-cli-proxy-service`).
 **Files:** `osconf/service.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2742,7 +2742,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T53: the token in the OS keyring (NEXT_STEPS 4.3, A33)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Needs a new dependency (`keyring`) or OS commands.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Needs a new dependency (`keyring`) or OS commands.
 **Files:** `sync.py`, `test_sync.py`.
 
 | # | Question | Proposal |
