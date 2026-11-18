@@ -69,10 +69,10 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round (A139, A140); re-review: approve with leftovers; **merged Wed 18 Nov** (`441d4d6`, conflict with T49 in `osconf/__init__.py` resolved: Firefox before the service); leftovers B87 | | | |
 | T52 | the agent runs as a service (NEXT_STEPS 4.3) | on the T49 branch; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
 | T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
-| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | contract merged Wed 18 Nov; card **waiting for approval** | | | |
-| T55 | codenames (NEXT_STEPS 4.3; contract first) | contract merged Wed 18 Nov; card **waiting for approval** | | | |
-| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract merged Wed 18 Nov; card **waiting for approval** | | | |
-| T57 | addresses (NEXT_STEPS roadmap; contract first) | contract merged Wed 18 Nov; card **waiting for approval** | | | |
+| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T54-tenants`; running | | | |
+| T55 | codenames (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T55-codenames`; running | | | |
+| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T56-fingerprints`; running | | | |
+| T57 | addresses (NEXT_STEPS roadmap; contract first) | contract merged and card approved Wed 18 Nov; branch `agent/T57-addresses`; running | | | |
 | T58 | unknown API keys by entropy (B7) | **merged Wed 18 Nov**; one fix round; leftovers B76 | | | |
 | T59 | the local scan API for local tools such as `clipctl` | **merged Wed 18 Nov**; one fix round; A133, leftovers B80 | | | |
 | T60 | proxy cleanups (B61, B67, B68, B71, B72) | **merged Wed 18 Nov**; leftovers B78 | | | |
@@ -2809,7 +2809,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T54: company vs personal accounts (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (policy `tenants`) **merged Wed 18 Nov**.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (policy `tenants`) **merged Wed 18 Nov**.
 **Files:** `proxy_addon.py`, `tenants.py` (new), tests.
 
 | # | Question | Proposal |
@@ -2828,7 +2828,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T55: codenames (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (policy `keywords`, category `codename`) **merged Wed 18 Nov**.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (policy `keywords`, category `codename`) **merged Wed 18 Nov**.
 **Files:** `dlp/keywords.py` (new), `dlp/__init__.py`, `events.py` (mask), tests.
 
 | # | Question | Proposal |
@@ -2846,7 +2846,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T56: document fingerprints (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still needs **server storage** (Dimitris).
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still needs **server storage** (Dimitris).
 **Files:** `fingerprint.py` (new, CLI and matcher), `dlp/__init__.py`, tests.
 
 | # | Question | Proposal |
@@ -2865,7 +2865,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T57: addresses (NEXT_STEPS roadmap; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet.** Contract (`address` in `dlp_category`; changes A80) **merged Wed 18 Nov**.
+**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (`address` in `dlp_category`; changes A80) **merged Wed 18 Nov**.
 **Files:** `dlp/tier2.py`, `events.py`, tests.
 
 | # | Question | Proposal |
