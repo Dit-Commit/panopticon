@@ -1293,4 +1293,4 @@ Why: `edr-mock-ai`, `edr` and (since T70) `edr-replay` all have `build:` with th
 | Test | Given | Expected |
 |---|---|---|
 | `test_each_image_built_by_one_service` | `edr/compose.yaml` | for every `image:` value, at most one service has a `build:` section |
-| `test_shared_image_services_never_pull` | same | every service with `image: sentinel-edr` and no `build:` has `pull_policy: never` (so Compose never tries docker.io) |
+| `test_shared_image_services_never_pull` | same | among services with `image: sentinel-edr`, at most one (the builder) lacks `pull_policy: never`, and none with `pull_policy: never` has `build:` (so Compose never tries docker.io). Stricter than the first wording, which passed vacuously on the old file (test writer; advisor OK, E76) |
