@@ -59,10 +59,10 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T41 | Policy pulled when the announced version differs, once per announced version (B24, A129); contract text "higher" → "different" | test list approved (Tue 17 Nov); branch `agent/T41-policy-version-differs`; tests `e33b2a2` (Antigravity); code `e95c511` (Claude Code, Opus 5.5), 688 passed; reviewed by Antigravity (Hydrogen): approve (leftovers B70); **merged Tue 17 Nov**; contract text ("higher" → "different") still to start (Evgenii) | contract change (Evgenii) | | |
 | T42 | demo MCP config for agent-headless (NEXT_STEPS 4.6) | test list approved (Tue 17 Nov); branch `agent/T42-demo-mcp`; tests, code and review all by Antigravity (Gemini); review: approve; **merged Tue 17 Nov** | | | |
 | T43 | CI for the agent and the contract (NEXT_STEPS 4.7, B74) | test list approved (Tue 17 Nov); branch `agent/T43-ci`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (unscaled older timing tests may trip a slow runner); **merged Tue 17 Nov** | | | |
-| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T45 | pinned apps reported (B2, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T44 | WebSocket prompts scanned (Q-3, NEXT_STEPS 4.3) | approved Tue 17 Nov (Opus implementer); branch `agent/T44-websocket`; tests → code → review running Wed 18 Nov | | | |
+| T45 | pinned apps reported (B2, NEXT_STEPS 4.3) | **merged Tue 17 Nov**; tests Gemini, code Opus 5.5, review Gemini (approve with leftovers, B75) | | | |
+| T46 | file uploads scanned in the proxy (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; one fix round; leftovers B84 | | | |
+| T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
 | T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
 | T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T50 | Windows OS setup (NEXT_STEPS 4.3) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
@@ -73,14 +73,14 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T55 | codenames (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
 | T57 | addresses (NEXT_STEPS roadmap; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T58 | unknown API keys by entropy (B7) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T59 | the local scan API for local tools such as `clipctl` | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T60 | proxy cleanups (B61, B67, B68, B71, B72) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T61 | DLP cleanups (B65, B73, B74, B58) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T62 | start-up, sync and tray cleanups (B51, B55, B64, B69, B70) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T64 | file extraction cleanups (B33, B35, B56) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T65 | MCP scan cleanups (B52, B57, B60) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T58 | unknown API keys by entropy (B7) | **merged Wed 18 Nov**; one fix round; leftovers B76 | | | |
+| T59 | the local scan API for local tools such as `clipctl` | **merged Wed 18 Nov**; one fix round; A133, leftovers B80 | | | |
+| T60 | proxy cleanups (B61, B67, B68, B71, B72) | **merged Wed 18 Nov**; leftovers B78 | | | |
+| T61 | DLP cleanups (B65, B73, B74, B58) | **merged Wed 18 Nov**; leftovers B79 | | | |
+| T62 | start-up, sync and tray cleanups (B51, B55, B64, B69, B70) | **merged Wed 18 Nov**; one fix round; leftovers B83 | | | |
+| T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | **merged Wed 18 Nov**; one fix round; leftovers B81 | | | |
+| T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
+| T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
 
 ---
 
