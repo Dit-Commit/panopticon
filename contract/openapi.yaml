@@ -135,7 +135,7 @@ paths:
   /api/agents/{agent_id}/heartbeat:
     post:
       tags: [sensor]
-      summary: I'm alive; is there a newer policy?
+      summary: I'm alive; has the policy changed?
       description: Every heartbeat_seconds (30). Updates agents.last_seen and status.
       security: [{ sensorToken: [] }]
       parameters: [{ $ref: '#/components/parameters/agentId' }]
