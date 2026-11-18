@@ -737,3 +737,27 @@ def test_repeated_or_empty_origin_refused():
         assert "access-control-allow-origin" not in _lower_headers(resp_headers)
 
 
+# --- T55 fix round ---
+
+
+def test_localscan_finds_codename():
+    # T55 fix round: POST /scan detects a policy keyword and returns codename in matches with the hit masked.
+    policy = dict(
+        POLICY,
+        dlp_categories=[*POLICY["dlp_categories"], "codename"],
+        keywords=["Atlas"],
+    )
+    body = json.dumps({"text": "the Atlas deal"}).encode("utf-8")
+    status, _, resp_body = _call(
+        "POST",
+        "/scan",
+        body,
+        headers={"Content-Type": "application/json"},
+        policy=policy,
+    )
+    assert status == 200
+    data = json.loads(resp_body)
+    assert data["matches"] == [{"category": "codename", "count": 1}]
+    assert "Atlas" not in data["masked_text"]
+
+
