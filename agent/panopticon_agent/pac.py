@@ -40,10 +40,17 @@ def build_pac(policy: dict) -> str:
     # matches it the same way (proxy_addon.normalise_host, allow_patterns).
     # "chatgpt.com.evil.com." still doesn't match. Checked by evaluating the PAC in
     # node (test_pac_matches_trailing_dot_host); not checked in a real browser.
+    # T66 (B78): the host is lowercased first, so "CHATGPT.COM" or "Claude.AI" is
+    # proxied too. Browsers pass the host in lower case (URL parsing lowercases ASCII
+    # hosts; B78, not checked in a real browser), but a hand-typed or tool-built call
+    # may not.
+    # Policy domains are lower case (contract example). Checked in node
+    # (test_pac_matches_upper_case_host).
     return(
         "function FindProxyForURL(url, host) {\n"
                 f"  var ai = {json.dumps(domains)};\n"
-                '  var h = host.charAt(host.length - 1) === "." ? host.slice(0, -1) : host;\n'
+                "  var h = host.toLowerCase();\n"
+                '  if (h.charAt(h.length - 1) === ".") h = h.slice(0, -1);\n'
                 "  for (var i = 0; i < ai.length; i++) {\n"
                 f'    if (h === ai[i] || dnsDomainIs(h, "." + ai[i])) return "{target}";\n'
                 "  }\n"

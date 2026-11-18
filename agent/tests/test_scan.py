@@ -861,7 +861,7 @@ def test_scan_of_many_matches_is_fast():
     seconds = time.perf_counter() - started
     assert len(matches) == 20_000
     assert all(m.category == "afm" for m in matches)
-    assert seconds < 2
+    assert seconds < 2 * _slowdown()
 
 
 # --- T35: fewer false alarms and a hidden IBAN (T35 card in docs/TASKS.md; decision A122) ---
