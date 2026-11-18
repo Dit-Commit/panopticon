@@ -1167,8 +1167,8 @@ Design (Marios): `pick_source(..., wait_s=0.0, max_age_s=None, now=..., sleep=..
 | `test_pick_source_defaults_unchanged` | `wait_s=0`, `max_age_s=None` | today's behaviour (existing tests pass unchanged) |
 | `test_cli_tracee_flags_parsed` | `run --source auto --tracee-wait-s 15 --tracee-max-age-s 120` | settings carry both values **and** `pick_source` is called with `wait_s=15.0, max_age_s=120.0` (advisor, round 2) |
 
-## T63: scoring of record, one command (core: evaluation method; **rows need Marios's approval**)
-Why: tomorrow every held-out number is scored **once** (E150, E153, E155, E156, B25y). One tested command makes that a single, repeatable step with nothing chosen by hand. Branch `edr/T63-score-of-record` from main after T59 lands. Files: new `edr/tools/score_of_record.py`, new `edr/tests/test_score_of_record.py`; reads `docs/AI-LOOP-LABELS.md`'s table from a TOML copy `config/ai_loop.toml` (written once from the approved table).
+## T63: scoring of record, one command (core: evaluation method; rows approved by Marios Wed 18 ~15:30)
+Why: tomorrow every held-out number is scored **once** (E150, E153, E155, E156, B25y). One tested command makes that a single, repeatable step with nothing chosen by hand. Branch `edr/T63-score-of-record` from `edr/T59-prospective` (needs its `prospective` split; rebased on main once T59 lands). Files: new `edr/tools/score_of_record.py`, new `edr/tests/test_score_of_record.py`; reads `docs/AI-LOOP-LABELS.md`'s table from a TOML copy `config/ai_loop.toml` (written once from the approved table).
 CLI: `python -m tools.score_of_record --recordings edr/recordings --private edr/recordings-private --primary CFG --fallback CFG --frozen-hashes FILE [--b25y-lock LOCK]`. Steps: refuse to run if any config file's sha256 differs from `--frozen-hashes` (the freeze); replay only `split: prospective` runs (probes excluded) with both configs; print (a) strict table: per agent group (Haiku, Codex, local-AI aider) runs with `agent_detected` and combined endpoint, Wilson 95%, delay; per negative group (T58, T60, Ubuntu private) false alarms per host-hour with rule-of-three bound; (b) the E153 verdict line; (c) broad-label table (E156): `ai_loop` runs moved to positives; (d) optional B25y vendor-blind M1 on the same runs. Private data: only aggregate rows, never names, paths, argv, hostnames or DNS names.
 | Test | Given | Expected |
 |---|---|---|
@@ -1176,7 +1176,7 @@ CLI: `python -m tools.score_of_record --recordings edr/recordings --private edr/
 | `test_only_prospective_runs_scored` | dir with fit, tune, report, probe and prospective runs | only prospective in every table |
 | `test_e153_primary_ships_without_false_alarm` | primary 0 negative alarms | verdict: primary |
 | `test_e153_fallback_on_any_primary_false_alarm` | primary 1 T60 alarm (taint_flow) | verdict: fallback |
-| `test_e153_both_have_false_alarms` | both configs alarm | verdict per Marios's answer (Q below) |
+| `test_e153_both_have_false_alarms` | both configs alarm | verdict: fallback (E153 as written, pending Marios's Q below) and the verdict line says both alarmed |
 | `test_ai_loop_scenario_mapping` | ops-helper run (true), one-shot-call run (false) | broad table counts ops-helper as a positive, one-shot as a negative; strict table unchanged |
 | `test_ai_loop_per_run_count` | makefile-ai run with 1 AI connect, another with 2 connects with a child exec between | false, true |
 | `test_private_output_has_no_identifiers` | private recording with a distinctive path, argv and DNS name | none of them appear anywhere in stdout/stderr |
