@@ -17,6 +17,7 @@ import pytest
 from panopticon_agent.dlp import Match
 from panopticon_agent.dlp import tier2 as tier2_mod
 from panopticon_agent.dlp.tier2 import Tier2
+from panopticon_agent.events import redacted_snippet
 
 
 @dataclass(frozen=True)
@@ -309,4 +310,28 @@ def test_greek_label_words_not_person() -> None:
     fake = _FakeAnalyzer([_FakeResult("PERSON", 0, len("Τηλέφωνο"), 0.85)])
     matches = Tier2(analyzer=fake).scan(text)
     assert [m for m in matches if m.category == "person_name"] == []
+
+
+# --- T57 ---
+
+
+def test_greek_street_address_found(real_tier2: Tier2) -> None:
+    # T57: Presidio LOCATION with a nearby Greek street pattern / 5-digit postcode is reported as address.
+    matches = real_tier2.scan("Λεωφ. Κηφισίας 12, 11526 Αθήνα")
+    assert any(m.category == "address" for m in matches)
+
+
+def test_city_alone_not_address(real_tier2: Tier2) -> None:
+    # T57: a bare city LOCATION with no nearby street pattern or 5-digit postcode is not an address.
+    assert real_tier2.scan("I live in Athens") == []
+
+
+def test_address_masked_fully() -> None:
+    # T57: an address match in redacted_snippet is masked as [ADDRESS] with nothing of it visible.
+    addr = "Λεωφ. Κηφισίας 12, 11526 Αθήνα"
+    text = f"Deliver to {addr} today"
+    start = text.index(addr)
+    match = Match(category="address", value=addr, start=start, end=start + len(addr))
+    snippet = redacted_snippet(text, [match])
+    assert snippet == "Deliver to [ADDRESS] today"
 
