@@ -631,13 +631,20 @@ def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
     return found
 
 
-def scan_pieces(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
+def scan_pieces(pieces: list[str], tier2: Tier2 | None,
+                keywords: list[str] | None = None) -> list[Match]:
     """Tier 1 on the joined text plus tier 2 per piece, overlaps dropped as in tier 1 (A27).
 
     Tier 1 reads the joined text, exactly as before T23 (A113): its regexes don't
-    depend on the words around a value.
+    depend on the words around a value. `keywords` is the policy's codename list (T55),
+    passed on to scan(). The joined text puts "\n" between pieces, so a two-word
+    codename can match across two fields: rare, and on the safe side.
     """
-    return drop_overlaps(scan("\n".join(pieces)) + tier2_piece_matches(pieces, tier2))
+    joined = "\n".join(pieces)
+    # With no codenames, scan(text) exactly as before T55: tests replace scan with
+    # one-argument fakes, and a policy without keywords must behave as it did.
+    found = scan(joined, keywords) if keywords else scan(joined)
+    return drop_overlaps(found + tier2_piece_matches(pieces, tier2))
 
 
 def refuse(flow: http.HTTPFlow, message: str) -> None:
@@ -936,7 +943,7 @@ class PanopticonAddon:
         if not read.scanned:
             return _Upload(part, read.kind, False, "", [], [],
                            decide(policy, tool, [], scan_failed=True))
-        found = scan_pieces([read.text], self._tier2)
+        found = scan_pieces([read.text], self._tier2, policy.get("keywords"))
         matches = [m for m in found if m.category in policy["dlp_categories"]]
         others = [m for m in found if m.category not in policy["dlp_categories"]]
         action = decide(policy, tool, sorted({m.category for m in matches}))
@@ -1305,7 +1312,7 @@ class PanopticonAddon:
             self._scan_failed(flow, req.method, "too many multipart parts")
             return
         text = "\n".join(pieces)
-        found_matches = scan_pieces(pieces, self._tier2)
+        found_matches = scan_pieces(pieces, self._tier2, policy.get("keywords"))
         # A46: only categories the policy lists are counted and decide the action.
         # A50 (4): the rest are still masked in the snippet.
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
@@ -1442,7 +1449,7 @@ class PanopticonAddon:
         # text frame as UTF-8, so this does not fail on real traffic. If it did, the
         # hook's except makes it scan failed.
         text = message.text
-        found_matches = scan_pieces([text], self._tier2)
+        found_matches = scan_pieces([text], self._tier2, policy.get("keywords"))
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
         others = [m for m in found_matches if m.category not in policy["dlp_categories"]]
         action = decide(policy, tool, sorted({m.category for m in matches}))
@@ -1502,7 +1509,7 @@ class PanopticonAddon:
             # event loop sends message.content only after the hook returns
             # (websocket.py:183-191, venv source, mitmproxy 12.3.1, read).
             message.text = current
-            rescan = scan_pieces([current], self._tier2)
+            rescan = scan_pieces([current], self._tier2, policy.get("keywords"))
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
                 return None
@@ -1603,7 +1610,7 @@ class PanopticonAddon:
                 return None
             pieces = fields + text_file_texts(files)
             current_text = "\n".join(pieces)
-            rescan = scan_pieces(pieces, self._tier2)
+            rescan = scan_pieces(pieces, self._tier2, policy.get("keywords"))
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
                 break  # the last pass failed: nothing to place or count (A121)

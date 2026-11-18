@@ -54,6 +54,10 @@ VISIBLE_ENDS: dict[str, tuple[int, int]] = {
     "person_name": (0, 0),
     # A93: a phone keeps its last 2 digits, like afm/amka. Sure (decided).
     "phone": (0, 2),
+    # T55: a codename keeps nothing visible: any letters of it give the project or the
+    # client away, as with person_name (A93). Length is kept, like every other mask.
+    # Source: T55 card row 1 ("nothing visible"). Sure (decided).
+    "codename": (0, 0),
 }
 
 # An api_key whose value starts with none of dlp.KNOWN_KEY_PREFIXES (found by the T58
