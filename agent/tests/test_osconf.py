@@ -1144,3 +1144,232 @@ def test_uninstall_removes_service(tmp_path: Path) -> None:
         for c in linux_uninstall.calls
     )
     assert not (linux_data / OSCONF_STATE).exists()
+
+
+# --- T49 fix round ---
+
+
+NO_PROXY_VALUE = "localhost,127.0.0.1,::1"
+
+
+def test_no_proxy_set_and_removed(tmp_path: Path) -> None:
+    # T49 fix: install sets NO_PROXY=localhost,127.0.0.1,::1 and uninstall removes it on macOS and Linux.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+
+    # macOS
+    darwin_data = tmp_path / "darwin-data"
+    darwin_home = tmp_path / "darwin-home"
+
+    def darwin_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+            return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+        if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+            return (0, "URL: (null)\nEnabled: No\n")
+        return (0, "")
+
+    darwin_runner = _FakeRunner(darwin_handler)
+    assert install(data_dir=darwin_data, ca_cert=ca_cert, pac_url=PAC_URL, home=darwin_home, run=darwin_runner, system="Darwin") == []
+    assert ["launchctl", "setenv", "NO_PROXY", NO_PROXY_VALUE] in darwin_runner.calls
+    zprofile = darwin_home / ".zprofile"
+    assert "NO_PROXY" in zprofile.read_text(encoding="utf-8")
+    assert NO_PROXY_VALUE in zprofile.read_text(encoding="utf-8")
+    assert json.loads((darwin_data / OSCONF_STATE).read_text(encoding="utf-8"))["env"]["NO_PROXY"] == NO_PROXY_VALUE
+
+    darwin_uninstall = _FakeRunner()
+    assert uninstall(data_dir=darwin_data, home=darwin_home, run=darwin_uninstall, system="Darwin") == []
+    assert ["launchctl", "unsetenv", "NO_PROXY"] in darwin_uninstall.calls
+    assert "NO_PROXY" not in zprofile.read_text(encoding="utf-8")
+    assert not (darwin_data / OSCONF_STATE).exists()
+
+    # Linux
+    linux_data = tmp_path / "linux-data"
+    linux_home = tmp_path / "linux-home"
+    (linux_home / ".pki/nssdb").mkdir(parents=True)
+
+    def linux_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        return (0, "")
+
+    assert install(data_dir=linux_data, ca_cert=ca_cert, pac_url=PAC_URL, home=linux_home, run=_FakeRunner(linux_handler), system="Linux") == []
+    env_conf = linux_home / ".config" / "environment.d" / "panopticon.conf"
+    assert f"NO_PROXY={NO_PROXY_VALUE}" in env_conf.read_text(encoding="utf-8").splitlines()
+    profile = linux_home / ".profile"
+    assert "NO_PROXY" in profile.read_text(encoding="utf-8")
+    assert NO_PROXY_VALUE in profile.read_text(encoding="utf-8")
+    assert json.loads((linux_data / OSCONF_STATE).read_text(encoding="utf-8"))["env"]["NO_PROXY"] == NO_PROXY_VALUE
+
+    assert uninstall(data_dir=linux_data, home=linux_home, run=_FakeRunner(), system="Linux") == []
+    assert not env_conf.exists()
+    assert "NO_PROXY" not in profile.read_text(encoding="utf-8")
+    assert not (linux_data / OSCONF_STATE).exists()
+
+
+def test_macos_service_logs_to_data_dir(tmp_path: Path) -> None:
+    # T49 fix: macOS launchd plist sets StandardOutPath and StandardErrorPath inside data_dir.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+            return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+        if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+            return (0, "URL: (null)\nEnabled: No\n")
+        return (0, "")
+
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(handler),
+        system="Darwin",
+        service=True,
+    )
+
+    assert problems == []
+    plist_path = home / "Library" / "LaunchAgents" / "gr.panopticon.agent.plist"
+    plist = plistlib.loads(plist_path.read_bytes())
+    out_path = Path(plist["StandardOutPath"])
+    err_path = Path(plist["StandardErrorPath"])
+    assert out_path.is_relative_to(data_dir.absolute()) and out_path != data_dir.absolute()
+    assert err_path.is_relative_to(data_dir.absolute()) and err_path != data_dir.absolute()
+
+
+def test_uninstall_service_when_stop_fails(tmp_path: Path) -> None:
+    # T49 fix: uninstall removes the service file and drops "service" from osconf.json even if bootout / disable --now fails.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+
+    # macOS
+    darwin_data = tmp_path / "darwin-data"
+    darwin_home = tmp_path / "darwin-home"
+
+    def darwin_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+            return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+        if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+            return (0, "URL: (null)\nEnabled: No\n")
+        return (0, "")
+
+    assert install(data_dir=darwin_data, ca_cert=ca_cert, pac_url=PAC_URL, home=darwin_home, run=_FakeRunner(darwin_handler), system="Darwin", service=True) == []
+    plist_path = darwin_home / "Library" / "LaunchAgents" / "gr.panopticon.agent.plist"
+    assert plist_path.is_file()
+
+    def darwin_fail_bootout(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["launchctl", "bootout"]:
+            return (3, "")
+        return (0, "")
+
+    darwin_problems = uninstall(data_dir=darwin_data, home=darwin_home, run=_FakeRunner(darwin_fail_bootout), system="Darwin")
+    assert darwin_problems
+    assert not plist_path.exists()
+    darwin_state = json.loads((darwin_data / OSCONF_STATE).read_text(encoding="utf-8"))
+    assert "service" not in darwin_state
+    retry_darwin = _FakeRunner()
+    assert uninstall(data_dir=darwin_data, home=darwin_home, run=retry_darwin, system="Darwin") == []
+    assert not any(c[:2] == ["launchctl", "bootout"] for c in retry_darwin.calls)
+
+    # Linux
+    linux_data = tmp_path / "linux-data"
+    linux_home = tmp_path / "linux-home"
+    (linux_home / ".pki/nssdb").mkdir(parents=True)
+
+    def linux_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        return (0, "")
+
+    assert install(data_dir=linux_data, ca_cert=ca_cert, pac_url=PAC_URL, home=linux_home, run=_FakeRunner(linux_handler), system="Linux", service=True) == []
+    unit_files = list((linux_home / ".config" / "systemd" / "user").glob("*.service"))
+    assert len(unit_files) == 1
+    unit_path = unit_files[0]
+
+    def linux_fail_disable(argv: list[str]) -> tuple[int, str]:
+        if argv[:4] == ["systemctl", "--user", "disable", "--now"]:
+            return (1, "")
+        return (0, "")
+
+    linux_problems = uninstall(data_dir=linux_data, home=linux_home, run=_FakeRunner(linux_fail_disable), system="Linux")
+    assert linux_problems
+    assert not unit_path.exists()
+    linux_state = json.loads((linux_data / OSCONF_STATE).read_text(encoding="utf-8"))
+    assert "service" not in linux_state
+    retry_linux = _FakeRunner()
+    assert uninstall(data_dir=linux_data, home=linux_home, run=retry_linux, system="Linux") == []
+    assert not any(c[:2] == ["systemctl", "--user"] for c in retry_linux.calls)
+
+
+def test_no_service_without_ca(tmp_path: Path) -> None:
+    # T49 fix: install --service does not write or start the service when the CA is missing, and reports a problem line.
+    missing_ca = tmp_path / "missing-ca.pem"
+
+    # macOS
+    darwin_data = tmp_path / "darwin-data"
+    darwin_home = tmp_path / "darwin-home"
+
+    def darwin_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:2] == ["networksetup", "-listallnetworkservices"]:
+            return (0, "An asterisk (*) denotes…\nWi-Fi\n")
+        if argv[:2] == ["networksetup", "-getautoproxyurl"]:
+            return (0, "URL: (null)\nEnabled: No\n")
+        return (0, "")
+
+    darwin_runner = _FakeRunner(darwin_handler)
+    darwin_problems = install(
+        data_dir=darwin_data,
+        ca_cert=missing_ca,
+        pac_url=PAC_URL,
+        home=darwin_home,
+        run=darwin_runner,
+        system="Darwin",
+        service=True,
+    )
+    assert darwin_problems
+    assert not (darwin_home / "Library" / "LaunchAgents" / "gr.panopticon.agent.plist").exists()
+    assert not any(c[:2] == ["launchctl", "bootstrap"] for c in darwin_runner.calls)
+    assert "service" not in json.loads((darwin_data / OSCONF_STATE).read_text(encoding="utf-8"))
+
+    # Linux
+    linux_data = tmp_path / "linux-data"
+    linux_home = tmp_path / "linux-home"
+    (linux_home / ".pki/nssdb").mkdir(parents=True)
+
+    def linux_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        return (0, "")
+
+    linux_runner = _FakeRunner(linux_handler)
+    linux_problems = install(
+        data_dir=linux_data,
+        ca_cert=missing_ca,
+        pac_url=PAC_URL,
+        home=linux_home,
+        run=linux_runner,
+        system="Linux",
+        service=True,
+    )
+    assert linux_problems
+    assert not list((linux_home / ".config" / "systemd" / "user").glob("*.service"))
+    assert not any(c[:2] == ["systemctl", "--user"] for c in linux_runner.calls)
+    assert "service" not in json.loads((linux_data / OSCONF_STATE).read_text(encoding="utf-8"))
+
+
+def test_bundle_non_ascii_roots(tmp_path: Path) -> None:
+    # T49 fix: build_bundle reads and writes UTF-8 so non-ASCII comments in roots succeed.
+    from panopticon_agent.osconf.bundle import build_bundle
+
+    roots = tmp_path / "roots.pem"
+    roots_pem = "# Issuer: Crédit Mutuel — Αθήνα\n-----BEGIN CERTIFICATE-----\nMIIFakeRootCertificateData==\n-----END CERTIFICATE-----\n"
+    roots.write_text(roots_pem, encoding="utf-8")
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+
+    bundle_path = build_bundle(data_dir=data_dir, ca_cert=ca_cert, roots=roots)
+
+    assert bundle_path.is_file()
+    bundle_text = bundle_path.read_text(encoding="utf-8")
+    assert roots_pem.strip() in bundle_text
+    assert ca_cert.read_text(encoding="utf-8").strip() in bundle_text
+
