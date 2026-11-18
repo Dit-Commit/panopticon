@@ -1206,6 +1206,17 @@ Why: E157. Port the B25y locked rule (process itself opens >= 8 distinct source-
 | `test_exit_or_reexec_clears_candidate` | candidate exits (or re-execs) after 7 files | counts start from 0 for the new image |
 | `test_no_paths_in_payloads` | behaviour-enrolled alarm | no file path or argv in any payload; payloads validate against the contract |
 
+**T64 round 2 (advisor, Wed 18 ~18:50; rows need Marios's approval): add B25v's WorkspaceJoint as a second, separate option.** Source of truth: `../panopticon-b25v/edr/scratch/b25v/lock.json` (`joint_increment` 1.5, "unfitted judgement") and its code (`sentinel_edr/loop_context.py`, the `loop_context` setting in `behaviour.py`, the pipeline hooks). Port only the `workspace` variant; **not** `named_sensitive`, **not** B25z's argv grammar (`argv_grammar.py`), and none of B25z's blind canary/taint/enroll edits. Extra files: `sentinel_edr/loop_context.py` (new); `config/behaviour.toml` gets `loop_context = []` (off); the demo overlay stays off until its own gate passes (Q-T64b). Meaning (as in the B25v lock, E161; clarified by the advisor after the test writer's question): when the tree's root **qualifies for the workspace rule** (whether the tree enrolled by behaviour or by vendor signals) and that context existed at the finding's time (for a reconstructed prefix finding: at its delivery), its first agent-loop finding per root image carries +1.5 bits; the evidence item stays `detector: agent_loop`, its detail says "+1.5 bits: workspace reader-dispatcher context (unfitted)". No contract change.
+| Test | Given | Expected |
+|---|---|---|
+| `test_loop_context_off_is_b25y` | behaviour on, `loop_context = []`, workspace-enrolled tree with one agent-loop finding of 8.66 bits | identical payloads to round 1 (no `agent_detected`) |
+| `test_workspace_joint_adds_bits_once` | as above with `loop_context = ["workspace"]` | one `agent_detected`; agent_loop evidence bits 8.66 + 1.5; detail names the context and says unfitted |
+| `test_workspace_joint_needs_behaviour_enrollment` | vendor-enrolled tree (no workspace qualification), one 8.66-bit finding, option on | no adjustment, no `agent_detected` |
+| `test_workspace_joint_one_bonus_per_image` | two loop findings in the same image | +1.5 only on the first |
+| `test_workspace_joint_causal` | workspace qualification happens after the loop finding's timestamp | no bonus for that finding |
+| `test_workspace_joint_payloads_private` | the adjusted payload | no path/argv; validates against the contract |
+**Q-T64a (Marios):** port WorkspaceJoint in T64 at all? Recommendation: yes, off by default; it is the only vendor-blind variant that passed a gate, and it costs ~2 h of agent time. **Q-T64b (Marios), pre-register before any held-out score:** gate for switching WorkspaceJoint on in the demo overlay = E157's gate on the same T63 run (M2 adds 0 benign/ai-no-agent alarms vs M0 on T58/T60/T65/desktop; vendor-blind M1 Codex >= 24/30), applied to WorkspaceJoint separately; it may only be on if B25y enrollment also passes (it builds on it). Copilot never counts (seen and analysed).
+
 ## T65: real VS Code in the VM, held-out negatives (tooling; advisor approves rows, E76; Marios Wed 18 ~16:15 "go ahead with the VM version")
 Why: B25y's main confound (an IDE process that reads many source files and spawns git/search/test children) is absent from every corpus; T60's `ide-git-poll` splits reading and spawning across processes. Real VS Code + real Python extensions, opened on a real project under a virtual display, index and poll git by themselves; edits from outside trigger re-indexing and test discovery. Recorded as `prospective` (seeds 35xxx, E150), held out, scored once with E153/E157 (counts like T60, E155). Branch `edr/T65-vscode-vm` from main. Files: new `dev/vm/vscode-setup.sh`, new `eval/edr/scenarios/benign/vscode-real/open-and-edit.sh`, new `eval/edr/batches/prospective-vscode.toml`, `edr/tests/test_scenarios_library.py` (tests only).
 - `vscode-setup.sh` (run once by the advisor in the VM, network open, NOT recorded, idempotent): installs a pinned VS Code stable `.deb` from Microsoft (a version >= 2 weeks old; print the version), `xvfb` and the libraries VS Code needs; installs pinned `ms-python.python` + `ms-python.vscode-pylance` into `/opt/vscode-ext`; writes user settings for `dev`: telemetry off (`telemetry.telemetryLevel: off`), **AI features off** (`chat.disableAIFeatures: true`; no Copilot extension installed), `update.mode: none`, `extensions.autoUpdate: false`, `git.autofetch: false`, `security.workspace.trust.enabled: false`, `python.testing.pytestEnabled: true`; puts a real open-source Python project with its tests (e.g. an sdist from PyPI, pinned) under `/opt/vscode-fixture`.
@@ -1218,3 +1229,36 @@ Why: B25y's main confound (an IDE process that reads many source files and spawn
 | `test_t65_vary_by_seed` | seeds 1 and 2 | plans differ |
 | `test_t65_new_family` | header | `vscode-real`, not an existing family |
 | `test_vscode_setup_disables_ai_and_telemetry` | `vscode-setup.sh` text | contains `chat.disableAIFeatures`, `telemetry.telemetryLevel`, `update.mode`; installs no extension whose id contains `copilot` |
+
+## T66: replay closes the last window at end of recording (core: evaluation method; **rows need Marios's approval**)
+Why: miss analysis A (`.advisor/reviews/sonnet-miss-a/report.md`): replay stops at the last event, so the agent-loop window that is open when a recording ends never closes; the live sensor keeps ticking and would close it (alarm after the agent exits). Replay therefore differs from live (E90). Must land **before** the T63 scoring run, or not at all for it. Branch `edr/T66-tail-tick` from main. Files: `edr/tools/evaluate.py`, `edr/tests/test_evaluate.py`. Change: after the last event, `evaluate_recording` calls `pipeline.tick` up to `last_ns + tail`, `tail` = the agent-loop window length from the config being scored (one window, no more), at the normal tick interval. Duration (host-hours) stays first-to-last event.
+| Test | Given | Expected |
+|---|---|---|
+| `test_replay_closes_last_window` | fixture whose only fork burst falls in the final open window | the replay's agent-loop finding exists, same as a live `Pipeline` fed the same events and ticked to `last_ns + window` |
+| `test_tail_is_one_window` | burst in the final window, then no events | ticks stop at `last_ns + window`; no finding from later windows |
+| `test_tail_does_not_change_duration` | any recording | `duration_ns` unchanged (false alarms per host-hour use the same exposure) |
+| `test_tail_uses_scored_config_window` | two configs with different window lengths | tail follows each config |
+**Q-T66 (Marios):** land T66 before the T63 scoring run (recommended: replay should match live, and nobody has seen a held-out score), or score as today and note the artefact.
+
+## T67: recording tests never read held-out runs (tests + helper; advisor approves rows, E76; **needs E159**)
+Why: Wed 18 17:20-18:05 the replay tests read prospective runs copied into `edr/recordings/` (E159 record). Since 18:10 held-out runs live in `edr/recordings-heldout/`; this card makes the tests safe even if one is misplaced. Branch `edr/T67-tests-skip-heldout`. Files: `edr/tests/recordings.py` (new helper), the tests that glob `edr/recordings` (`test_agent_loop.py`, `test_pipeline.py`, `test_enroll.py`, `test_tree.py`, `test_sources.py`, `test_taint.py`; not `test_netmap.py`, which names one file): replace their globs with the helper (`recording_paths`, plus a meta-glob variant for `*.meta.json` helpers); named-stem paths (`RECORDINGS_DIR / f"{stem}.ndjson"`) stay; no assertion changes (advisor, E76, after the test writer's report).
+| Test | Given | Expected |
+|---|---|---|
+| `test_helper_skips_prospective` | dir with a `split: prospective` run and a normal run | only the normal run listed |
+| `test_helper_skips_unreadable_meta` | a run whose meta is missing | listed as today (no change in behaviour) |
+| `test_no_test_globs_recordings_directly` | source of every test file | no `RECORDINGS_DIR.glob(` / `recordings/*.ndjson` outside the helper |
+
+## T63 round 2: behaviour variants as config folders, T65 group (core: evaluation method; **rows need Marios's approval**)
+Why: T63's `--b25y-lock` imports `tools.b25y_replay`, which exists only in experiment worktrees; after T64 the variants are plain config folders, scored by the same replay as the E153 configs. E157/E161 compare M2 (vendor + behaviour) with M0 (vendor only) on negatives and score vendor-blind M1 on Codex. Branch: on `edr/T63-score-of-record` (rebased on main after T64 lands). Files: `edr/tools/score_of_record.py`, `edr/tests/test_score_of_record.py`.
+CLI change: replace `--b25y-lock` with repeatable `--variant NAME=CFGDIR` (reported, never shipping; each also hash-checked against `--frozen-hashes`). The verdict lines for E157/E161 are computed from named variants: `m0` (= the shipped config), `m2-b25y`, `m1-b25y-blind`, `m2-joint`, `m1-joint-blind`; optional `e158` (reported only).
+| Test | Given | Expected |
+|---|---|---|
+| `test_variant_configs_hash_checked` | a variant folder whose file differs from the manifest | exits non-zero before any replay |
+| `test_e157_gate_lines` | fixture where m2-b25y adds 1 T60 alarm vs m0 | E157 line says "B25y: off (M2 added 1 negative alarm)"; with 0 added and m1-b25y-blind Codex 24/30 it says "on" |
+| `test_e161_joint_needs_b25y` | m2-joint passes its gate, m2-b25y fails | E161 line says WorkspaceJoint off (B25y failed) |
+| `test_t65_group` | prospective benign run with seed 35012 | counted in a "T65 VS Code" negative group |
+| `test_variants_never_change_e153_verdict` | variants with many alarms | E153 verdict line identical to the run without variants |
+| `test_private_runs_scored_without_split_label` | `--private` dir with a benign desktop meta whose `split` is missing (as Marios's packs are) | scored in "Ubuntu private" (everything in `--private` is held out by definition); a private meta labelled fit/tune/report makes it refuse |
+| `test_refuses_empty_or_missing_group` | `--recordings` dir with no prospective runs (e.g. `edr/recordings` instead of `recordings-heldout`), or with no Codex runs | exits non-zero; never prints a verdict |
+| `test_prints_run_counts_per_group` | normal fixture | first lines list runs and host-hours per group before any result |
+**Advisor review of T63 (Wed 18 ~19:25):** today the scorer (a) skips Marios's private packs silently, because their metas have no `split` (checked: `split: null`), which would drop the Ubuntu sessions that E155 counts in E153; (b) on an empty directory prints "E153 verdict: primary ships with zero strict false alarms". Both are fixed by the three rows above. Run it with `--recordings edr/recordings-heldout`, and the packs extracted into a temporary dir (deleted after).
