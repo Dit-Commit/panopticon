@@ -1133,3 +1133,5 @@ Why: (a) E150: runs recorded after the tau decision are held out; today `assign_
 | `test_lineage_grid_fp_includes_fit_ai_no_agent` | grid point where a fit-split ai-no-agent run alarms | point infeasible (not chosen) |
 | `test_lineage_grid_picks_smallest_feasible_tau_on_tie` | tau 5 and 6 equal weight, both feasible | 5 |
 | `test_lineage_grid_none_feasible_reports_cut` | every point alarms on an ai-no-agent run | no point chosen, message says lineage should be cut (E148) |
+| `test_replay_lineage_follows_root_merges` | child tree enrolls, 1 surprising edge; parent enrolls (E110 merge), 2nd edge; min_edges 2 | replay outcome equals live `Pipeline(detectors=None)` (Codex review #4; E152) |
+| `test_save_split_table_keeps_loaded_families` | `--split-table T --save-split-table OUT` on a dir with only some of T's families | OUT keeps every family of T unchanged plus the new ones (E144; Codex review #8) |
