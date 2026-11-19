@@ -85,6 +85,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | approved Thu 19 Nov; one fix round (card conflict on the Chromium fixture found by the implementer); re-review: approve with leftovers (B95); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov; tests `75ff476`, code `1a6f8b4`; review: approve with leftovers (B96); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148 | | | |
+| T70 | "Try it" page on :3100 and `scripts/try.sh`: your own text or file through the real agent in Docker | drafted Thu 19 Nov, waiting for test-list approval | | | |
 
 ---
 
@@ -3246,6 +3247,44 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_build_pass_zero_is_fixed_only` | `count=0` | exactly the fixed rows |
 | `test_run_once_logs_no_prompt_text` | `run_once` on generated prompts with a fake send, caplog at DEBUG | no generated value and no prompt text in any log record |
 | `test_gen_stdlib_only` | the imports in `gen.py` (ast) | only standard-library modules |
+
+---
+
+### T70: "Try it" page and `scripts/try.sh`: test the DLP in Docker with your own text
+
+**Status:** drafted Thu 19 Nov (Evgenii chose "try page + CLI"). Waiting for test-list approval. Implementer: Opus 5.5.
+**Why:** in Docker only traffic-gen's fixed prompts reach the agent. A judge (or Evgenii) should be able to type any text, or drop a file, and see what the real agent in the container does with it, with nothing installed on the laptop.
+**Files:** new `demo/try/` (`Dockerfile`, `try.py`, `index.html`), `demo/mock-ai/server.py` (echo, below), `docker-compose.yaml` (the `try` service; `agent-headless` gets one published port and `--local-clients`), new `scripts/try.sh`, `scripts/fresh-clone-check.sh` (two checks added at the end of the demo section), new `agent/tests/test_demo_try.py`, `agent/tests/test_demo_mock_ai.py`, `agent/tests/test_demo_compose.py`. Docs (TESTING.md, READMEs) are the advisor's after the merge.
+**Relies on:** T25, A99, A100, A101, A103, A105 (demo-linux-01 is "Demo Workstation", block policy), A67/T59 (`--local-clients`), T47 (403 body shape).
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where it runs | A `try` service, Python 3.12 slim, standard library only, `network_mode: "service:agent-headless"` like traffic-gen (A99), so it reaches the proxy on 127.0.0.1:8899 and the scan API on 127.0.0.1:8897. It listens on 0.0.0.0:3100 inside that namespace (Docker's port publishing needs it); the port is published on `agent-headless` as `127.0.0.1:3100:3100`. The agent's own ports stay on 127.0.0.1 and are not published. |
+| 2 | What a try does | `POST /api/try {"text"}`: (a) `POST 127.0.0.1:8897/scan` → categories and masked text; (b) the text as `{"messages":[{"role":"user","content":text}]}` through the proxy to `https://mock-ai/v1/chat` (as traffic-gen, trusting only the mitmproxy CA). `POST /api/try-file` (raw bytes, `X-File-Name`): `/scan-file`, then a multipart upload through the proxy to the same mock-ai path. |
+| 3 | What the page shows | `classify(sent, status, ai_received, categories) -> dict` (pure): `blocked` (403; the coach message from the T47 error body), `redacted` (200, and what mock-ai received differs from what was sent; shows what it received), `passed` (200, unchanged, categories found: "logged or warned, per the policy"), `clean` (200, no categories), `error` (no answer: "is agent-headless running?"). Always the categories and counts, never echoing values in the server log. Plus a link to the dashboard's events page. |
+| 4 | mock-ai echo | `reply()` adds `"received"`: the request body as UTF-8 (errors replaced), at most 4000 characters. It still logs sizes only. traffic-gen ignores the body, so it is unaffected. |
+| 5 | `scripts/try.sh` | `scripts/try.sh "text"` or `scripts/try.sh -f FILE`: calls `127.0.0.1:3100`, prints the result in a few lines (result, categories, coach message or what the AI site received). Needs only `curl` and `python3` (already needed by fresh-clone-check). |
+| 6 | Privacy | The try server never logs text, file names or values (sizes and results only). Text exists only in the browser, in the request, and in the agent (which sends masked snippets). |
+| 7 | Policy | Events count for demo-linux-01 ("Demo Workstation", block for the six tier-1 categories, A105). Changing that employee's policy on the dashboard to warn or redact shows the other results within one heartbeat. |
+| 8 | fresh-clone-check | Two more checks: `127.0.0.1:3100/` serves the page; `/api/try` with the published card `4111 1111 1111 1111` returns `blocked`. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_classify_blocked` | status 403, T47 JSON error body with a message, categories `[credit_card]` | `blocked`, the message, the categories |
+| `test_classify_redacted` | 200, ai_received has `[REDACTED:iban]` where the sent text had the IBAN | `redacted`, ai_received shown |
+| `test_classify_passed_with_findings` | 200, ai_received equal to sent, categories `[email]` | `passed`, categories `[email]` |
+| `test_classify_clean` | 200, unchanged, no categories | `clean` |
+| `test_classify_no_answer` | status None | `error` with the agent-headless hint |
+| `test_handle_try_uses_injected_scan_and_send` | `handle` with fake scan and send | both called with the same text; JSON answer has the classify fields |
+| `test_handle_try_file` | `/api/try-file`, fake scan_file and send_file, `X-File-Name: a.pdf` | both called with the bytes; answer classified |
+| `test_handle_rejects_bad_input` | empty text, a non-JSON body, text over the size limit, an unknown path | 400 / 400 / 413 / 404, nothing sent |
+| `test_handle_serves_page` | `GET /` | 200, `text/html`, the contents of index.html |
+| `test_try_logs_no_text` | a try with a card number and a file name, caplog DEBUG | neither the text, the card nor the file name in any log record |
+| `test_try_stdlib_only` | the imports of `try.py` (ast) | only standard-library modules |
+| `test_mock_ai_echoes_received` | `reply("POST", "/v1/chat", body)` | `data["received"]` equals the body text; no body text in the log |
+| `test_mock_ai_received_capped` | a 10 000-character body | `received` is the first 4000 characters |
+| `test_compose_try_service` | docker-compose.yaml | `try` exists, no profile, `network_mode: service:agent-headless`; agent-headless publishes `127.0.0.1:3100:3100` and only that; its command has `--local-clients` |
+| `test_try_script_uses_try_port` | `scripts/try.sh` | exists, executable, calls `127.0.0.1:3100`, handles `-f` |
 
 ---
 
