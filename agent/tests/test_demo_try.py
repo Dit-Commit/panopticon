@@ -394,3 +394,633 @@ def test_classify_truncated_echo_split_emoji_not_redacted(monkeypatch: pytest.Mo
 
     assert result["result"] == "clean"
     assert result["categories"] == []
+
+
+# --- T71 ---
+
+import io  # noqa: E402
+import re  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+from email.message import Message  # noqa: E402
+from html.parser import HTMLParser  # noqa: E402
+from typing import Any  # noqa: E402
+
+if str(REPO / "contract") not in sys.path:
+    sys.path.insert(0, str(REPO / "contract"))
+from validate import validator_for  # noqa: E402
+
+POLICY_UPDATE_VALIDATOR = validator_for("policy.schema.json", "/$defs/update_request")
+
+TIER1_CATEGORIES = ["iban", "credit_card", "afm", "amka", "api_key", "email"]
+ALL_PAGE_CATEGORIES = [
+    *TIER1_CATEGORIES,
+    "codename",
+    "confidential_doc",
+    "person_name",
+    "phone",
+    "address",
+]
+DEMO_POLICY_ID = "33333333-3333-4333-8333-333333333333"
+DEMO_COACH = "Demo policy: sensitive data to AI tools is blocked on this workstation."
+
+
+def _three_policy_records(*, demo_overrides: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Default, department, and Demo Workstation policy records shaped per policy.schema.json#/$defs/record."""
+    records: list[dict[str, Any]] = [
+        {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "scope": "default",
+            "scope_id": None,
+            "scope_name": "Everyone",
+            "version": 2,
+            "updated_at": "2026-11-19T08:00:00Z",
+            "mode": "warn",
+            "fail_mode": "closed",
+            "allowed_ai_tools": ["Microsoft Copilot"],
+            "blocked_ai_tools": ["DeepSeek"],
+            "dlp_categories": ["iban", "credit_card"],
+            "coach_message": "Default coach message.",
+            "approved_alternative": "Microsoft Copilot",
+            "allowed_mcp_servers": ["filesystem"],
+        },
+        {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "scope": "department",
+            "scope_id": "Finance",
+            "scope_name": "Finance",
+            "version": 3,
+            "updated_at": "2026-11-19T09:00:00Z",
+            "mode": "redact",
+            "fail_mode": "open",
+            "allowed_ai_tools": None,
+            "blocked_ai_tools": ["Gemini"],
+            "dlp_categories": ["iban"],
+            "coach_message": "Department coach message.",
+            "approved_alternative": None,
+            "allowed_mcp_servers": None,
+        },
+        {
+            "id": DEMO_POLICY_ID,
+            "scope": "employee",
+            "scope_id": "44444444-4444-4444-8444-444444444444",
+            "scope_name": "Demo Workstation",
+            "version": 7,
+            "updated_at": "2026-11-19T10:00:00Z",
+            "mode": "block",
+            "fail_mode": "closed",
+            "allowed_ai_tools": ["Microsoft Copilot"],
+            "blocked_ai_tools": ["DeepSeek"],
+            "dlp_categories": list(TIER1_CATEGORIES),
+            "coach_message": DEMO_COACH,
+            "approved_alternative": "Microsoft Copilot",
+            "allowed_mcp_servers": ["filesystem"],
+            "keywords": ["ProjectApollo"],
+            "tenants": {"ChatGPT": {"header": "OpenAI-Organization", "value": "org-demo"}},
+        },
+    ]
+    if demo_overrides:
+        records[2].update(demo_overrides)
+    return records
+
+
+def _demo_agents(*, status: str = "online", policy_version: int = 6) -> list[dict[str, Any]]:
+    """Fake /api/agents list with another agent and demo-linux-01."""
+    return [
+        {
+            "id": "55555555-5555-4555-8555-555555555555",
+            "kind": "agent",
+            "browser": None,
+            "hostname": "FIN-LAPTOP-07",
+            "os": "windows",
+            "os_version": "11 23H2",
+            "agent_version": "0.1.0",
+            "employee_id": "66666666-6666-4666-8666-666666666666",
+            "employee_name": "Maria Papadopoulou",
+            "last_seen": "2026-11-19T10:00:00Z",
+            "status": "offline",
+            "detail": None,
+            "policy_version": 1,
+        },
+        {
+            "id": "77777777-7777-4777-8777-777777777777",
+            "kind": "demo",
+            "browser": None,
+            "hostname": "demo-linux-01",
+            "os": "linux",
+            "os_version": "Debian 12",
+            "agent_version": "0.1.0",
+            "employee_id": "44444444-4444-4444-8444-444444444444",
+            "employee_name": "Demo Workstation",
+            "last_seen": "2026-11-19T10:05:00Z",
+            "status": status,
+            "detail": None,
+            "policy_version": policy_version,
+        },
+    ]
+
+
+class _FakeHTTPResponse:
+    """Minimal urllib response context manager for fake server answers."""
+
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self._body = body
+        self.headers = Message()
+
+    def read(self) -> bytes:
+        return self._body
+
+    def getcode(self) -> int:
+        return self.status
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self) -> "_FakeHTTPResponse":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+class _FakeServer:
+    """In-memory fake Panopticon server for /api/policies and /api/agents."""
+
+    def __init__(
+        self,
+        policies: list[dict[str, Any]],
+        agents: list[dict[str, Any]],
+        *,
+        put_status: int | None = None,
+        put_error: str = "error",
+    ) -> None:
+        self.policies = policies
+        self.agents = agents
+        self.put_status = put_status
+        self.put_error = put_error
+        self.calls: list[tuple[str, str, Any]] = []
+
+    def handle_http(self, method: str, url: str, body_bytes: bytes | None) -> tuple[int, bytes]:
+        assert url.startswith("http://server:8080"), f"Unexpected URL: {url}"
+        path = urllib.parse.urlparse(url).path
+        parsed_body = json.loads(body_bytes.decode("utf-8")) if body_bytes else None
+        self.calls.append((method, path, parsed_body))
+
+        if method == "GET" and path == "/api/policies":
+            return 200, json.dumps(self.policies).encode("utf-8")
+        if method == "GET" and path == "/api/agents":
+            return 200, json.dumps(self.agents).encode("utf-8")
+        if method == "PUT" and path.startswith("/api/policies/"):
+            policy_id = path.removeprefix("/api/policies/")
+            if self.put_status is not None:
+                return self.put_status, json.dumps({"error": self.put_error}).encode("utf-8")
+            for record in self.policies:
+                if record["id"] == policy_id:
+                    for field in (
+                        "mode",
+                        "fail_mode",
+                        "allowed_ai_tools",
+                        "blocked_ai_tools",
+                        "dlp_categories",
+                        "coach_message",
+                        "approved_alternative",
+                        "keywords",
+                        "tenants",
+                    ):
+                        if field in parsed_body:
+                            record[field] = parsed_body[field]
+                    record["version"] += 1
+                    return 200, json.dumps(record).encode("utf-8")
+            return 404, json.dumps({"error": "not found"}).encode("utf-8")
+        return 404, json.dumps({"error": "not found"}).encode("utf-8")
+
+
+def _install_fake_server(
+    monkeypatch: pytest.MonkeyPatch, try_mod: ModuleType, server: _FakeServer
+) -> None:
+    """Redirect urllib requests in try_mod to the in-memory fake server."""
+    monkeypatch.setenv("SERVER_URL", "http://server:8080")
+    if hasattr(try_mod, "SERVER_URL"):
+        monkeypatch.setattr(try_mod, "SERVER_URL", "http://server:8080")
+
+    def fake_open(
+        _self: object, fullurl: Any, data: bytes | None = None, _timeout: object = None
+    ) -> _FakeHTTPResponse:
+        if isinstance(fullurl, urllib.request.Request):
+            url = fullurl.full_url
+            method = fullurl.get_method()
+            req_data = fullurl.data
+        else:
+            url = str(fullurl)
+            method = "POST" if data is not None else "GET"
+            req_data = data
+        status, resp_bytes = server.handle_http(method, url, req_data)
+        if status >= 400:
+            raise urllib.error.HTTPError(
+                url, status, f"HTTP {status}", Message(), io.BytesIO(resp_bytes)
+            )
+        return _FakeHTTPResponse(status, resp_bytes)
+
+    def fake_urlopen(
+        fullurl: Any, data: bytes | None = None, timeout: object = None
+    ) -> _FakeHTTPResponse:
+        return fake_open(None, fullurl, data, timeout)
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", fake_open)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+
+def _collect_ints(obj: Any) -> set[int]:
+    """Collect non-boolean integers nested inside JSON data."""
+    found: set[int] = set()
+    if isinstance(obj, bool):
+        return found
+    if isinstance(obj, int):
+        found.add(obj)
+    elif isinstance(obj, list):
+        for item in obj:
+            found.update(_collect_ints(item))
+    elif isinstance(obj, dict):
+        for val in obj.values():
+            found.update(_collect_ints(val))
+    return found
+
+
+def test_settings_get_finds_demo_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71: GET /api/settings returns 200 with Demo Workstation fields, demo-linux-01 status, and both versions.
+    try_mod = _load_try()
+    records = _three_policy_records()
+    server = _FakeServer(records, _demo_agents(status="online", policy_version=6))
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, resp_body = _call_handle(try_mod, "GET", "/api/settings", {}, b"")
+
+    assert status == 200
+    body_text = resp_body.decode("utf-8")
+    assert "Default coach message." not in body_text
+    assert "Department coach message." not in body_text
+
+    data = json.loads(body_text)
+    policy_part = data["policy"] if isinstance(data.get("policy"), dict) else data
+    agent_part = data["agent"] if isinstance(data.get("agent"), dict) else data
+
+    assert policy_part["mode"] == "block"
+    assert policy_part["fail_mode"] == "closed"
+    assert policy_part["dlp_categories"] == TIER1_CATEGORIES
+    assert policy_part["coach_message"] == DEMO_COACH
+    assert policy_part["keywords"] == ["ProjectApollo"]
+
+    agent_status = (
+        agent_part.get("status")
+        if "agent" in data
+        else data.get("agent_status", data.get("status"))
+    )
+    assert agent_status == "online"
+
+    ints = _collect_ints(data)
+    assert 7 in ints  # policy record version
+    assert 6 in ints  # demo-linux-01 policy_version
+    assert 1 not in ints  # FIN-LAPTOP-07 policy_version must not be used
+
+
+def test_settings_get_no_demo_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71: GET /api/settings returns 503 with a message and writes nothing when Demo Workstation is missing.
+    try_mod = _load_try()
+    records = _three_policy_records()[:2]  # default and department only
+    server = _FakeServer(records, _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, resp_body = _call_handle(try_mod, "GET", "/api/settings", {}, b"")
+
+    assert status == 503
+    data = json.loads(resp_body)
+    msg = data.get("error") or data.get("message") or ""
+    assert isinstance(msg, str) and msg.strip()
+    assert not any(method in ("PUT", "POST", "DELETE") for method, _, _ in server.calls)
+
+
+def test_settings_put_sends_full_update_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71: PUT /api/settings sends one full update_request to PUT /api/policies/<id>, keeping unedited fields and omitting allowed_mcp_servers.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    new_categories = [*TIER1_CATEGORIES, "person_name"]
+    payload = {"mode": "redact", "dlp_categories": new_categories}
+
+    status, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps(payload).encode("utf-8"),
+    )
+
+    assert status == 200
+    put_calls = [(path, body) for method, path, body in server.calls if method == "PUT"]
+    assert len(put_calls) == 1
+    put_path, put_body = put_calls[0]
+    assert put_path == f"/api/policies/{DEMO_POLICY_ID}"
+
+    POLICY_UPDATE_VALIDATOR.validate(put_body)
+    assert put_body["expected_version"] == 7
+    assert put_body["mode"] == "redact"
+    assert put_body["dlp_categories"] == new_categories
+    assert put_body["fail_mode"] == "closed"
+    assert put_body["coach_message"] == DEMO_COACH
+    assert put_body["allowed_ai_tools"] == ["Microsoft Copilot"]
+    assert put_body["blocked_ai_tools"] == ["DeepSeek"]
+    assert put_body["approved_alternative"] == "Microsoft Copilot"
+    assert put_body["tenants"] == {"ChatGPT": {"header": "OpenAI-Organization", "value": "org-demo"}}
+    assert put_body["keywords"] == ["ProjectApollo"]
+    assert "allowed_mcp_servers" not in put_body
+
+
+def test_settings_put_rejects_bad_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71: PUT /api/settings rejects unknown mode, unknown category, 501-char coach_message, and 21 keywords with 400 and sends no PUT.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    bad_payloads: list[dict[str, Any]] = [
+        {"mode": "destroy"},
+        {"dlp_categories": ["iban", "not_a_category"]},
+        {"coach_message": "x" * 501},
+        {"keywords": [f"kw{i:02d}" for i in range(21)]},
+    ]
+    for payload in bad_payloads:
+        status, _, _ = _call_handle(
+            try_mod,
+            "PUT",
+            "/api/settings",
+            {"Content-Type": "application/json"},
+            json.dumps(payload).encode("utf-8"),
+        )
+        assert status == 400
+
+    assert not any(method in ("PUT", "POST", "DELETE") for method, _, _ in server.calls)
+
+
+def test_settings_put_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71: PUT /api/settings maps a server 409 to 409 with the reload message.
+    try_mod = _load_try()
+    server = _FakeServer(
+        _three_policy_records(), _demo_agents(), put_status=409, put_error="version conflict"
+    )
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, resp_body = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"mode": "warn"}).encode("utf-8"),
+    )
+
+    assert status == 409
+    data = json.loads(resp_body)
+    msg = data.get("error") or data.get("message") or ""
+    assert "reload" in msg.lower()
+
+
+def test_settings_put_login_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71: PUT /api/settings returns the DASHBOARD_LOGIN=off hint when the server answers 401.
+    try_mod = _load_try()
+    server = _FakeServer(
+        _three_policy_records(), _demo_agents(), put_status=401, put_error="unauthorized"
+    )
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, resp_body = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"mode": "warn"}).encode("utf-8"),
+    )
+
+    assert status in (401, 403)
+    data = json.loads(resp_body)
+    msg = data.get("error") or data.get("message") or ""
+    assert "DASHBOARD_LOGIN=off" in msg
+
+
+def test_settings_block_mock_ai_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71: toggling Block Mock AI on then off adds then removes "Mock AI" in blocked_ai_tools while keeping other tools.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status_on, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"block_mock_ai": True}).encode("utf-8"),
+    )
+    assert status_on == 200
+
+    status_off, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"block_mock_ai": False}).encode("utf-8"),
+    )
+    assert status_off == 200
+
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 2
+    assert set(put_bodies[0]["blocked_ai_tools"]) == {"DeepSeek", "Mock AI"}
+    assert put_bodies[1]["blocked_ai_tools"] == ["DeepSeek"]
+
+
+def test_settings_reset_restores_demo_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71: POST /api/settings/reset restores block, six tier-1 categories, fail closed, no keywords, and Mock AI unblocked.
+    try_mod = _load_try()
+    modified = _three_policy_records(
+        demo_overrides={
+            "version": 8,
+            "mode": "monitor",
+            "fail_mode": "open",
+            "dlp_categories": ["iban", "person_name"],
+            "keywords": ["SecretCodename"],
+            "blocked_ai_tools": ["DeepSeek", "Mock AI"],
+            "coach_message": "Custom coach message",
+        }
+    )
+    server = _FakeServer(modified, _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, _ = _call_handle(try_mod, "POST", "/api/settings/reset", {}, b"")
+
+    assert status == 200
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 1
+    reset_body = put_bodies[0]
+
+    POLICY_UPDATE_VALIDATOR.validate(reset_body)
+    assert reset_body["expected_version"] == 8
+    assert reset_body["mode"] == "block"
+    assert set(reset_body["dlp_categories"]) == set(TIER1_CATEGORIES)
+    assert reset_body["fail_mode"] == "closed"
+    assert not reset_body.get("keywords")
+    assert "Mock AI" not in reset_body["blocked_ai_tools"]
+    assert "DeepSeek" in reset_body["blocked_ai_tools"]
+    assert isinstance(reset_body["coach_message"], str) and reset_body["coach_message"]
+    assert reset_body["coach_message"] != "Custom coach message"
+
+
+def test_try_answer_has_masked_text_and_time() -> None:
+    # T71: a try with a fake scan returning /scan-shaped masked_text includes masked_text and an integer elapsed_ms.
+    try_mod = _load_try()
+    masked = "Please charge [REDACTED:credit_card] today."
+
+    # Mirrors localscan /scan JSON shape {"matches": [...], "masked_text": ...}.
+    def fake_scan(_text: str) -> dict[str, Any]:
+        return {
+            "matches": [{"category": "credit_card", "count": 1}],
+            "masked_text": masked,
+        }
+
+    status, _, resp_body = _call_handle(
+        try_mod,
+        "POST",
+        "/api/try",
+        {"Content-Type": "application/json"},
+        json.dumps({"text": "Please charge 4111 1111 1111 1111 today."}).encode("utf-8"),
+        scan=fake_scan,  # type: ignore[arg-type]
+        send=lambda _t: (
+            403,
+            json.dumps({"error": {"message": "Blocked", "type": "panopticon_blocked"}}),
+        ),
+    )
+
+    assert status == 200
+    data = json.loads(resp_body)
+    assert data["masked_text"] == masked
+    assert isinstance(data["elapsed_ms"], int) and not isinstance(data["elapsed_ms"], bool)
+    assert data["elapsed_ms"] >= 0
+
+
+def test_settings_logs_no_values(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T71 / privacy: PUT /api/settings logs neither the coach message nor any keyword at DEBUG.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    secret_coach = "secret-coach-text-do-not-log"
+    secret_keywords = ["ProjectFalcon", "OperationNimbus"]
+    payload = {"coach_message": secret_coach, "keywords": secret_keywords}
+
+    with caplog.at_level(logging.DEBUG):
+        status, _, _ = _call_handle(
+            try_mod,
+            "PUT",
+            "/api/settings",
+            {"Content-Type": "application/json"},
+            json.dumps(payload).encode("utf-8"),
+        )
+
+    assert status == 200
+    for record in caplog.records:
+        msg = record.getMessage()
+        assert secret_coach not in msg
+        for kw in secret_keywords:
+            assert kw not in msg
+
+
+class _PageInspector(HTMLParser):
+    """Extracts external assets, checkboxes, aria-live attributes, and buttons from index.html."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.script_srcs: list[str] = []
+        self.link_hrefs: list[str] = []
+        self.checkboxes: list[dict[str, str | None]] = []
+        self.aria_live_values: list[str | None] = []
+        self.buttons: list[tuple[dict[str, str | None], str]] = []
+        self._in_button = False
+        self._button_attrs: dict[str, str | None] = {}
+        self._button_text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        if "aria-live" in attr_map:
+            self.aria_live_values.append(attr_map["aria-live"])
+        if tag == "script" and "src" in attr_map and attr_map["src"] is not None:
+            self.script_srcs.append(attr_map["src"])
+        if tag == "link" and "href" in attr_map and attr_map["href"] is not None:
+            self.link_hrefs.append(attr_map["href"])
+        if tag == "input" and attr_map.get("type") == "checkbox":
+            self.checkboxes.append(attr_map)
+        if tag == "button":
+            self._in_button = True
+            self._button_attrs = attr_map
+            self._button_text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_button:
+            self._button_text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "button" and self._in_button:
+            self.buttons.append((self._button_attrs, "".join(self._button_text).strip()))
+            self._in_button = False
+
+
+def test_page_has_settings_and_samples() -> None:
+    # T71: index.html has mode control, all 11 category checkboxes, reset button, 12 sample buttons, aria-live, and no external scripts/links.
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    lower_html = html.lower()
+    inspector = _PageInspector()
+    inspector.feed(html)
+
+    # No <script src> or <link href> to another host.
+    for url in [*inspector.script_srcs, *inspector.link_hrefs]:
+        assert not re.match(r"^(?:https?:)?//", url.strip(), re.IGNORECASE), (
+            f"External asset not allowed: {url}"
+        )
+
+    assert inspector.aria_live_values, "Missing aria-live region"
+
+    # Mode control (Monitor / Warn / Redact / Block).
+    for mode in ("monitor", "warn", "redact", "block"):
+        assert mode in lower_html, f"Missing mode control value: {mode}"
+
+    # Category checkboxes: all 11 categories from row 2 + "Presidio, tier 2" label.
+    assert len(inspector.checkboxes) >= len(ALL_PAGE_CATEGORIES)
+    for category in ALL_PAGE_CATEGORIES:
+        assert category in html, f"Missing category checkbox: {category}"
+    assert "presidio, tier 2" in lower_html
+
+    # Reset button.
+    assert any("reset to demo default" in text.lower() for _, text in inspector.buttons)
+
+    # Sample buttons (row 6: 12 samples).
+    sample_buttons = [
+        (attrs, text) for attrs, text in inspector.buttons if "data-sample" in attrs
+    ]
+    assert len(sample_buttons) >= 12
+    sample_labels = " ".join(text.lower() for _, text in sample_buttons)
+    expected_samples = (
+        ("card",),
+        ("iban",),
+        ("αφμ", "afm"),
+        ("αμκα", "amka"),
+        ("api key",),
+        ("email",),
+        ("person name", "name"),
+        ("phone",),
+        ("address",),
+        ("greek",),
+        ("clean",),
+        ("mixed",),
+    )
+    for aliases in expected_samples:
+        assert any(alias in sample_labels for alias in aliases), (
+            f"Missing sample button for {aliases}"
+        )

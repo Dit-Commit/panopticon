@@ -190,3 +190,27 @@ def test_try_script_uses_try_port() -> None:
     assert "127.0.0.1:3200" in script_text
     assert "-f" in script_text
 
+
+# --- T71 ---
+
+
+def test_compose_try_has_server_url() -> None:
+    # T71: docker-compose.yaml gives the try service SERVER_URL=http://server:8080.
+    yaml = YAML(typ="safe")
+    compose = yaml.load(COMPOSE_PATH.read_text(encoding="utf-8"))
+    raw_env = compose["services"]["try"].get("environment")
+
+    env: dict[str, str | None] = {}
+    if isinstance(raw_env, dict):
+        env = {str(k): (None if v is None else str(v)) for k, v in raw_env.items()}
+    elif isinstance(raw_env, list):
+        for item in raw_env:
+            text = str(item)
+            if "=" in text:
+                key, value = text.split("=", 1)
+                env[key] = value
+            else:
+                env[text] = None
+
+    assert env.get("SERVER_URL") == "http://server:8080"
+
