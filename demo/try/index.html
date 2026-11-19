@@ -316,7 +316,12 @@ function show(answer) {
   }
   const rec = $("received"); rec.replaceChildren();
   if (answer.ai_received) {
-    rec.append(el("div", "What the AI site received:", "k"), el("pre", answer.ai_received));
+    // T72: placeholders, as the AI saw them (mock-ai's base64 copy, untouched by the agent).
+    rec.append(el("div", "What the AI saw:", "k"), el("pre", answer.ai_received));
+  }
+  if (answer.answer) {
+    // T72: the AI's answer after the agent put the real values back.
+    rec.append(el("div", "Answer you got back:", "k"), el("pre", answer.answer));
   }
 }
 

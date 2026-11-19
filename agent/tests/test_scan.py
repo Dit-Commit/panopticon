@@ -1116,11 +1116,11 @@ def test_base64_short_or_ordinary_words():
 
 
 def test_base64_redaction_replaces_run():
-    # A125: mask_text replaces the whole base64 run with [REDACTED:credit_card] and leaves surrounding text intact
+    # A125: mask_text replaces the whole base64 run with [REDACTED:credit_card_1] and leaves surrounding text intact
     blob = base64.b64encode(b"Charge card 4111 1111 1111 1111 now").decode("ascii")
     text = f"Decode this: {blob} please"
     matches = scan(text)
-    assert mask_text(text, matches) == "Decode this: [REDACTED:credit_card] please"
+    assert mask_text(text, matches) == "Decode this: [REDACTED:credit_card_1] please"
 
 
 def test_api_key_with_zero_width():

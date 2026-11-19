@@ -5,8 +5,9 @@ it received ("received" and "truncated", T70), and everything else with 404, ove
 443 inside its own container. traffic-gen sends its
 labelled prompts here through the Panopticon proxy (agent-headless), so the real
 proxy and DLP code see real HTTPS traffic (architecture doc, interface row 13).
-The "Try it" page (demo/try, T70) reads "received" to show what a redacting proxy
-let through; traffic-gen ignores the body of the answer.
+The "Try it" page (demo/try, T70) reads "received_b64" to show what a redacting proxy
+let through, and "reply_echo" to show the answer the user got back after the agent
+put the real values back (T72); traffic-gen ignores the body of the answer.
 
 Why it is built this way:
 - Standard library only, so the image is python:3.12-slim with nothing installed.
@@ -26,6 +27,7 @@ Why it is built this way:
   T70 as its own service (demo/try); still no ChatGPT-shaped path and no fake
   tenant switch (architecture doc, later).
 """
+import base64
 import json
 import logging
 import os
@@ -83,13 +85,22 @@ def reply(method: str, path: str, body: bytes) -> tuple[int, dict]:
     MAX_ECHO_CHARS characters, and "truncated", True only when that cut it (T70), so
     the "Try it" page knows whether a short echo is a change or a cut. It goes back
     to the caller only; the log still gets the size alone.
+
+    T72 adds two fields. "reply_echo" is "You wrote: " + the same text: an answer that
+    carries the placeholders, so the agent puts the real values back into it on the way
+    in. "received_b64" is the same text, base64: the agent's unredact step doesn't
+    touch it (no placeholder in base64), so the try page can still show what the AI
+    really saw.
     """
     # Drop a query string before comparing; it is never logged either.
     route = path.split("?", 1)[0]
     if method == "POST" and route == CHAT_PATH:
         logger.info("chat request: %d bytes in", len(body))
         text = body.decode("utf-8", errors="replace")
-        return 200, {**CANNED_REPLY, "received": text[:MAX_ECHO_CHARS],
+        echo = text[:MAX_ECHO_CHARS]
+        return 200, {**CANNED_REPLY, "received": echo,
+                     "received_b64": base64.b64encode(echo.encode("utf-8")).decode("ascii"),
+                     "reply_echo": "You wrote: " + echo,
                      "truncated": len(text) > MAX_ECHO_CHARS}
     logger.info("unknown route: %d bytes in", len(body))
     return 404, {"error": "not found"}
