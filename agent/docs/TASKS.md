@@ -3407,6 +3407,14 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_try_redacted_shows_saw_and_answer` (`test_demo_try.py`) | a redacted try: `received_b64` has the placeholders, `reply_echo` has the values | result "redacted", `ai_received` from `received_b64`, `answer` from `reply_echo` |
 | `test_page_shows_ai_saw_and_answer` | index.html | has "What the AI saw" and "Answer you got back" |
 
+**Implementer's questions (Thu 19 Nov; Evgenii: "yes" to both).**
+- Q1: `test_redact_body_confidential_not_in_map` expected the whole passage replaced, but the fingerprint match (T56, A146) leaves a word or two at the edges, as before T72. The test checks only what T72 is about: `[CONFIDENTIAL]` in the result, no `[CONFIDENTIAL_`, an empty map. The fingerprint span is not changed here.
+- Q2: a value put back into a `text/html` answer is HTML-escaped (`html.escape`).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_restore_html_escapes_value` (`test_unredact.py`) | a `text/html` answer, a value with `<`, `>` and `&` | the escaped value in the answer |
+
 ### T73: tier 3, GLiNER: project names, codenames, company names and passwords found from context
 
 **Status:** approved Thu 19 Nov (Evgenii: "ok"). Implementer: Opus 5.5. Starts after T72 is merged (it needs T72's numbered placeholders, so the values it finds are put back in the answer).
