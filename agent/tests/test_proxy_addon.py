@@ -4662,3 +4662,111 @@ def test_ws_server_message_restored(tmp_path: Path):
 
     assert server_msg.dropped is False
     assert server_msg.text == f"You sent {CARD_RAW}."
+
+
+# --- T73 ---
+
+
+def test_scan_pieces_runs_tier3_after_tier2():
+    # T73: scan_pieces runs tier 3 after tier 2 and returns matches from both.
+    order: list[str] = []
+
+    def find_t2(t: str) -> list[Match]:
+        order.append("tier2")
+        return _match_for_substring(t, "person_name", "John Smith")
+
+    def find_t3(t: str) -> list[Match]:
+        order.append("tier3")
+        return _match_for_substring(t, "codename", "Project Bluefin")
+
+    tier2 = FakeTier2(find_t2)
+    tier3 = FakeTier2(find_t3)
+    matches = proxy_addon.scan_pieces(
+        ["Ask John Smith about Project Bluefin"],
+        tier2,
+        tier3=tier3,
+    )
+
+    assert order == ["tier2", "tier3"]
+    assert [(m.category, m.value) for m in matches] == [
+        ("person_name", "John Smith"),
+        ("codename", "Project Bluefin"),
+    ]
+
+
+def test_tier1_wins_over_tier3_overlap():
+    # T73: when tier 1 finds an email and tier 3 spans the same characters, only the email is kept.
+    tier3 = FakeTier2(lambda t: _match_for_substring(t, "codename", EMAIL))
+    matches = proxy_addon.scan_pieces([f"Email {EMAIL} today"], None, tier3=tier3)
+
+    assert len(matches) == 1
+    assert matches[0].category == "email"
+    assert matches[0].value == EMAIL
+
+
+def test_tier3_match_redacted_and_restored(tmp_path: Path):
+    # T73: in redact mode with codename enabled, a tier-3 match becomes [CODENAME_1] upstream and is restored in the answer.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="redact",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "codename"],
+    )
+    tier3 = FakeTier2(lambda t: _match_for_substring(t, "codename", "Bluefin"))
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=policy),
+        outbox=outbox,
+        now=clock,
+        tier3=tier3,
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "Summarise Project Bluefin for the board"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    upstream = json.loads(flow.request.content.decode("utf-8"))
+    assert "[CODENAME_1]" in upstream["prompt"]
+    assert "Bluefin" not in upstream["prompt"]
+
+    flow.response = http.Response.make(
+        200,
+        json.dumps({"reply": "Summary of [CODENAME_1]"}),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow)
+
+    assert flow.response.raw_content is not None
+    assert json.loads(flow.response.raw_content.decode("utf-8")) == {
+        "reply": "Summary of Bluefin",
+    }
+
+
+def test_tier3_category_not_in_policy_ignored(tmp_path: Path):
+    # T73: a tier-3 codename match is ignored when codename is not in dlp_categories.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", dlp_categories=["credit_card", "iban"])
+    assert "codename" not in policy["dlp_categories"]
+    tier3 = FakeTier2(lambda t: _match_for_substring(t, "codename", "Bluefin"))
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=policy),
+        outbox=outbox,
+        now=clock,
+        tier3=tier3,
+    )
+
+    raw_body = json.dumps({"prompt": "Summarise Project Bluefin for the board"})
+    flow = request_flow(
+        "claude.ai",
+        body=raw_body,
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.content.decode("utf-8") == raw_body
+    assert outbox.pending_count() == 0
