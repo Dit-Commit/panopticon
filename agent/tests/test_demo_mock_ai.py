@@ -1,5 +1,6 @@
 """T25: mock-ai reply handler (demo/mock-ai/server.py)."""
 
+import base64
 import importlib.util
 import json
 import logging
@@ -113,3 +114,19 @@ def test_mock_ai_truncated_flag() -> None:
     assert data_short["truncated"] is False
     assert status_long == 200
     assert data_long["truncated"] is True
+
+
+# --- T72 ---
+
+
+def test_mock_ai_reply_echo_and_b64() -> None:
+    # T72: POST /v1/chat returns reply_echo starting with "You wrote: " + body and received_b64 decoding to the body.
+    server = _load_server()
+    body_text = json.dumps({"messages": [{"role": "user", "content": "Hello [REDACTED:email_1]"}]})
+    body = body_text.encode("utf-8")
+
+    status, data = server.reply("POST", "/v1/chat", body)
+
+    assert status == 200
+    assert data["reply_echo"].startswith("You wrote: " + body_text)
+    assert base64.b64decode(data["received_b64"]).decode("utf-8") == body_text

@@ -85,7 +85,7 @@ def test_scan_returns_counts_and_masked_text():
     assert status == 200
     assert json.loads(resp_body) == {
         "matches": [{"category": "credit_card", "count": 1}],
-        "masked_text": "pay [REDACTED:credit_card]",
+        "masked_text": "pay [REDACTED:credit_card_1]",
     }
 
 
@@ -101,7 +101,7 @@ def test_scan_only_policy_categories():
     assert status == 200
     assert json.loads(resp_body) == {
         "matches": [{"category": "credit_card", "count": 1}],
-        "masked_text": "pay [REDACTED:credit_card] or mail jane.doe@example.com",
+        "masked_text": "pay [REDACTED:credit_card_1] or mail jane.doe@example.com",
     }
 
 
@@ -397,7 +397,7 @@ def test_scan_includes_tier2():
     assert status == 200
     assert json.loads(resp_body) == {
         "matches": [{"category": "phone", "count": 1}],
-        "masked_text": "Call [REDACTED:phone]",
+        "masked_text": "Call [REDACTED:phone_1]",
     }
 
 
@@ -579,7 +579,7 @@ def test_no_origin_allowed_with_local_clients():
     assert status == 200
     assert json.loads(resp_body) == {
         "matches": [{"category": "credit_card", "count": 1}],
-        "masked_text": "pay [REDACTED:credit_card]",
+        "masked_text": "pay [REDACTED:credit_card_1]",
     }
     assert "access-control-allow-origin" not in _lower_headers(resp_headers)
 

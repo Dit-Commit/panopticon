@@ -1186,3 +1186,92 @@ def test_handler_serves_every_method_handle_routes() -> None:
     try_mod = _load_try()
     for method in ("GET", "POST", "PUT"):
         assert getattr(try_mod.Handler, f"do_{method}", None) is try_mod.Handler._handle
+
+
+# --- T72 ---
+
+
+class _FakeTrySocket:
+    """In-memory socket stand-in for testing try.Handler without networking."""
+
+    def __init__(self, raw_request: bytes) -> None:
+        self.rfile = io.BytesIO(raw_request)
+        self.wbuf = bytearray()
+
+    def makefile(self, _mode: str, *_args: object, **_kwargs: object) -> io.BytesIO:
+        return self.rfile
+
+    def sendall(self, data: bytes) -> None:
+        self.wbuf.extend(data)
+
+    def setsockopt(self, *_args: object) -> None:
+        pass
+
+    def settimeout(self, *_args: object) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def test_try_redacted_shows_saw_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T72: on a redacted try, result is "redacted", ai_received comes from received_b64, and answer comes from reply_echo.
+    import base64
+
+    try_mod = _load_try()
+    sent_text = "Email alice@example.com about it"
+    redacted_prompt = "Email [REDACTED:email_1] about it"
+    received_json = json.dumps({"messages": [{"role": "user", "content": redacted_prompt}]})
+    received_b64 = base64.b64encode(received_json.encode("utf-8")).decode("ascii")
+    restored_json = json.dumps({"messages": [{"role": "user", "content": sent_text}]})
+    reply_echo = "You wrote: " + restored_json
+
+    def fake_post(
+        _opener: object, url: str, _body: bytes, _headers: dict[str, str]
+    ) -> tuple[int, str]:
+        if url == try_mod.SCAN_URL:
+            return 200, json.dumps({
+                "matches": [{"category": "email", "count": 1}],
+                "masked_text": redacted_prompt,
+            })
+        if url == try_mod.TARGET_URL:
+            return 200, json.dumps({
+                "model": "mock-ai",
+                "reply": "This is a canned answer from the demo mock-ai service.",
+                "received": restored_json,
+                "received_b64": received_b64,
+                "reply_echo": reply_echo,
+                "truncated": False,
+            })
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(try_mod, "_post", fake_post)
+    monkeypatch.setattr(try_mod.Handler, "_get_opener", classmethod(lambda cls: try_mod._DIRECT))
+
+    req_body = json.dumps({"text": sent_text}).encode("utf-8")
+    raw_http = (
+        f"POST /api/try HTTP/1.0\r\n"
+        f"Host: 127.0.0.1:3200\r\n"
+        f"Content-Type: application/json\r\n"
+        f"Content-Length: {len(req_body)}\r\n"
+        f"\r\n"
+    ).encode("utf-8") + req_body
+    sock = _FakeTrySocket(raw_http)
+    try_mod.Handler(sock, ("127.0.0.1", 12345), None)  # type: ignore[arg-type]
+
+    raw_resp = bytes(sock.wbuf)
+    _, _, json_body = raw_resp.partition(b"\r\n\r\n")
+    data = json.loads(json_body)
+    assert data["result"] == "redacted"
+    assert data["ai_received"] == redacted_prompt
+    assert isinstance(data.get("answer"), str)
+    assert data["answer"].startswith("You wrote: ")
+    assert "alice@example.com" in data["answer"]
+    assert "[REDACTED:" not in data["answer"]
+
+
+def test_page_shows_ai_saw_and_answer() -> None:
+    # T72: index.html includes both "What the AI saw" and "Answer you got back".
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    assert "What the AI saw" in html
+    assert "Answer you got back" in html

@@ -929,7 +929,7 @@ def test_redact_mode_rewrites_json_body(tmp_path: Path):
     assert flow.response is None
     raw_text = flow.request.content.decode("utf-8")
     parsed = json.loads(raw_text)
-    assert "[REDACTED:credit_card]" in parsed["prompt"]
+    assert "[REDACTED:credit_card_1]" in parsed["prompt"]
     assert "4111" not in raw_text
     events = drain_events(outbox, clock)
     assert len(events) == 1
@@ -960,7 +960,7 @@ def test_redact_mode_keeps_gzip(tmp_path: Path):
     assert flow.request.headers.get("content-encoding") == "gzip"
     decoded = flow.request.get_content()
     assert decoded is not None
-    assert b"[REDACTED:credit_card]" in decoded
+    assert b"[REDACTED:credit_card_1]" in decoded
     assert b"4111" not in decoded
 
 
@@ -978,7 +978,7 @@ def test_redact_mode_rewrites_form_body(tmp_path: Path):
     run_request(addon, flow)
 
     assert flow.response is None
-    assert flow.request.text == "q=card+[REDACTED:credit_card]"
+    assert flow.request.text == "q=card+[REDACTED:credit_card_1]"
 
 
 def test_redact_leaves_other_categories(tmp_path: Path):
@@ -998,7 +998,7 @@ def test_redact_leaves_other_categories(tmp_path: Path):
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
-    assert "[REDACTED:credit_card]" in parsed["prompt"]
+    assert "[REDACTED:credit_card_1]" in parsed["prompt"]
     assert "4111" not in parsed["prompt"]
     assert EMAIL in parsed["prompt"]
 
@@ -1526,7 +1526,7 @@ def test_tier2_ready_raising_ignored(tmp_path: Path):
     assert status == 200
     assert json.loads(resp_body) == {
         "matches": [{"category": "credit_card", "count": 1}],
-        "masked_text": "card [REDACTED:credit_card]",
+        "masked_text": "card [REDACTED:credit_card_1]",
     }
 
 
@@ -1722,7 +1722,7 @@ def test_redact_second_pass_takes_a_new_match(tmp_path: Path):
     def phone_then_name(t: str) -> list[Match]:
         if phone in t:
             return _match_for_substring(t, "phone", phone)
-        if "[REDACTED:phone]" in t and name in t:
+        if "[REDACTED:phone_1]" in t and name in t:
             return _match_for_substring(t, "person_name", name)
         return []
 
@@ -1741,8 +1741,8 @@ def test_redact_second_pass_takes_a_new_match(tmp_path: Path):
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
-    assert "[REDACTED:phone]" in parsed["prompt"]
-    assert "[REDACTED:person_name]" in parsed["prompt"]
+    assert "[REDACTED:phone_1]" in parsed["prompt"]
+    assert "[REDACTED:person_name_1]" in parsed["prompt"]
     assert phone not in parsed["prompt"]
     assert name not in parsed["prompt"]
 
@@ -1809,7 +1809,7 @@ def test_redact_tier1_path_unchanged(tmp_path: Path):
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
-    assert parsed["prompt"] == "card [REDACTED:credit_card] iban [REDACTED:iban]"
+    assert parsed["prompt"] == "card [REDACTED:credit_card_1] iban [REDACTED:iban_1]"
     events = drain_events(outbox, clock)
     assert len(events) == 1
     ev = events[0]
@@ -2164,7 +2164,7 @@ def test_redacted_gzip_body_stays_gzip(tmp_path: Path):
     assert flow.request.raw_content is not None
     decompressed = gzip.decompress(flow.request.raw_content).decode("utf-8")
     assert "4111" not in decompressed
-    assert "[REDACTED:credit_card]" in json.loads(decompressed)["prompt"]
+    assert "[REDACTED:credit_card_1]" in json.loads(decompressed)["prompt"]
     events = drain_events(outbox, clock)
     assert len(events) == 1
     assert events[0]["event_type"] == "dlp_match"
@@ -2191,10 +2191,10 @@ def test_no_original_text_warning_on_the_failing_pass(tmp_path: Path, caplog):
     def two_passes_then_cross_token(t: str) -> list[Match]:
         if phone in t:
             return _match_for_substring(t, "phone", phone)
-        if "[REDACTED:phone]" in t and name in t:
+        if "[REDACTED:phone_1]" in t and name in t:
             return _match_for_substring(t, "person_name", name)
-        if "[REDACTED:person_name]" in t:
-            return _match_for_substring(t, "person_name", "Call [REDACTED:person_name]")
+        if "[REDACTED:person_name_1]" in t:
+            return _match_for_substring(t, "person_name", "Call [REDACTED:person_name_1]")
         return []
 
     addon = PanopticonAddon(
@@ -2232,7 +2232,7 @@ def test_second_pass_non_policy_category_masked_in_snippet(tmp_path: Path):
     def phone_then_name(t: str) -> list[Match]:
         if phone in t:
             return _match_for_substring(t, "phone", phone)
-        if "[REDACTED:phone]" in t and name in t:
+        if "[REDACTED:phone_1]" in t and name in t:
             return _match_for_substring(t, "person_name", name)
         return []
 
@@ -2251,7 +2251,7 @@ def test_second_pass_non_policy_category_masked_in_snippet(tmp_path: Path):
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
-    assert "[REDACTED:phone]" in parsed["prompt"]
+    assert "[REDACTED:phone_1]" in parsed["prompt"]
     assert phone not in parsed["prompt"]
     assert name in parsed["prompt"]
 
@@ -2286,10 +2286,10 @@ def test_redacted_json_keeps_its_bom(tmp_path: Path):
     assert flow.response is None
     assert flow.request.content is not None
     assert flow.request.content.startswith(b"\xef\xbb\xbf")
-    assert b"[REDACTED:credit_card]" in flow.request.content
+    assert b"[REDACTED:credit_card_1]" in flow.request.content
     assert b"4111" not in flow.request.content
     parsed = json.loads(flow.request.content.decode("utf-8-sig"))
-    assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card]"
+    assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card_1]"
     events = drain_events(outbox, clock)
     assert len(events) == 1
     assert events[0]["event_type"] == "dlp_match"
@@ -2459,10 +2459,10 @@ def test_redact_keeps_bom_without_get_content(tmp_path: Path, monkeypatch):
     assert flow.request.raw_content is not None
     decompressed = gzip.decompress(flow.request.raw_content)
     assert decompressed.startswith(b"\xef\xbb\xbf")
-    assert b"[REDACTED:credit_card]" in decompressed
+    assert b"[REDACTED:credit_card_1]" in decompressed
     assert b"4111" not in decompressed
     parsed = json.loads(decompressed.decode("utf-8-sig"))
-    assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card]"
+    assert parsed["messages"][0]["content"] == "my card is [REDACTED:credit_card_1]"
     events = drain_events(outbox, clock)
     assert len(events) == 1
     assert events[0]["event_type"] == "dlp_match"
@@ -2921,7 +2921,7 @@ def test_redact_text_uses_first_content_type(tmp_path: Path):
 
     assert flow.response is None
     assert flow.request.raw_content is not None
-    assert flow.request.raw_content.decode("utf-8") == "Καλημέρα € [REDACTED:credit_card]"
+    assert flow.request.raw_content.decode("utf-8") == "Καλημέρα € [REDACTED:credit_card_1]"
     events = drain_events(outbox, clock)
     assert len(events) == 1
     assert events[0]["event_type"] == "dlp_match"
@@ -2961,7 +2961,7 @@ def test_redacted_body_encoded_by_us(tmp_path: Path, monkeypatch):
     assert flow.request.raw_content is not None
     decompressed = gzip.decompress(flow.request.raw_content).decode("utf-8")
     assert "4111" not in decompressed
-    assert "[REDACTED:credit_card]" in json.loads(decompressed)["prompt"]
+    assert "[REDACTED:credit_card_1]" in json.loads(decompressed)["prompt"]
     events = drain_events(outbox, clock)
     assert len(events) == 1
     assert events[0]["event_type"] == "dlp_match"
@@ -3074,7 +3074,7 @@ def test_no_duplicate_mask_entries(tmp_path: Path, monkeypatch):
 
     assert flow.response is None
     parsed = json.loads(flow.request.content.decode("utf-8"))
-    assert "[REDACTED:credit_card]" in parsed["prompt"]
+    assert "[REDACTED:credit_card_1]" in parsed["prompt"]
     assert EMAIL in parsed["prompt"]
     assert len(also_masks) == 1
     assert len(also_masks[0]) == 1
@@ -3242,7 +3242,7 @@ def test_multipart_txt_file_redacted(tmp_path: Path):
     assert len(file_parts) == 1
     payload = file_parts[0].get_payload(decode=True)
     assert payload is not None
-    assert b"[REDACTED:credit_card]" in payload
+    assert b"[REDACTED:credit_card_1]" in payload
     assert b"4111" not in payload
 
 
@@ -3557,7 +3557,7 @@ def test_ws_message_redacted(tmp_path: Path):
     assert flow.websocket is not None
     msg = flow.websocket.messages[-1]
     assert msg.dropped is False
-    assert "[REDACTED:credit_card]" in msg.text
+    assert "[REDACTED:credit_card_1]" in msg.text
     assert CARD_RAW not in msg.text
     assert "4111" not in msg.text
     events = drain_events(outbox, clock)
@@ -3719,7 +3719,7 @@ def test_ws_redact_open_partial_pass_is_sent(tmp_path: Path):
     assert flow.websocket is not None
     msg = flow.websocket.messages[-1]
     assert msg.dropped is False
-    assert "[REDACTED:credit_card]" in msg.text
+    assert "[REDACTED:credit_card_1]" in msg.text
     assert CARD_RAW not in msg.text
     assert "4111" not in msg.text
     assert msg.text != original
@@ -4401,7 +4401,7 @@ def test_codename_and_confidential_together(tmp_path: Path):
 
     assert flow.response is None
     rewritten_prompt = json.loads(flow.request.get_text())["prompt"]
-    assert "[CODENAME]" in rewritten_prompt
+    assert "[CODENAME_1]" in rewritten_prompt
     assert "[CONFIDENTIAL]" in rewritten_prompt
     assert "Atlas" not in rewritten_prompt
     for word in ("consolidate", "infrastructure", "expenditure", "failover"):
@@ -4422,3 +4422,243 @@ def test_codename_and_confidential_together(tmp_path: Path):
         if len(word) > 3:
             assert word not in snippet, word
     assert "consolidate" not in json.dumps(ev)
+
+
+# --- T72 ---
+
+
+def test_proxy_response_restores_answer(tmp_path: Path):
+    # T72: a JSON 200 answer containing a redacted request's placeholder is restored with the real value and updated Content-Length.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+    assert "[REDACTED:credit_card_1]" in json.loads(flow.request.content.decode("utf-8"))["prompt"]
+
+    flow.response = http.Response.make(
+        200,
+        json.dumps({"reply": "Received [REDACTED:credit_card_1]"}),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow)
+
+    assert flow.response.raw_content is not None
+    assert json.loads(flow.response.raw_content.decode("utf-8")) == {"reply": f"Received {CARD_RAW}"}
+    assert flow.response.headers.get("content-length") == str(len(flow.response.raw_content))
+
+
+def test_proxy_response_gzip_answer(tmp_path: Path):
+    # T72: a gzip-encoded JSON 200 answer with a placeholder is restored and re-encoded as valid gzip.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    plain_answer = json.dumps({"reply": "Received [REDACTED:credit_card_1]"}).encode("utf-8")
+    compressed = gzip.compress(plain_answer)
+    flow.response = http.Response.make(
+        200,
+        b"",
+        {
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+        },
+    )
+    flow.response.raw_content = compressed
+    flow.response.headers["content-length"] = str(len(compressed))
+    run_response(addon, flow)
+
+    assert flow.response.headers.get("content-encoding") == "gzip"
+    assert flow.response.raw_content is not None
+    assert flow.response.headers.get("content-length") == str(len(flow.response.raw_content))
+    decompressed = gzip.decompress(flow.response.raw_content).decode("utf-8")
+    assert json.loads(decompressed) == {"reply": f"Received {CARD_RAW}"}
+
+
+def test_proxy_response_over_cap_untouched(tmp_path: Path):
+    # T72: an answer larger than MAX_SCAN_BYTES is left untouched.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    oversized = (
+        b'{"reply":"[REDACTED:credit_card_1]","pad":"'
+        + b"a" * MAX_SCAN_BYTES
+        + b'"}'
+    )
+    assert len(oversized) > MAX_SCAN_BYTES
+    flow.response = http.Response.make(
+        200,
+        b"",
+        {"Content-Type": "application/json", "Content-Length": str(len(oversized))},
+    )
+    flow.response.raw_content = oversized
+    run_response(addon, flow)
+
+    assert flow.response.raw_content == oversized
+
+
+def test_proxy_response_error_leaves_answer(tmp_path: Path, monkeypatch, caplog):
+    # T72: if restoring raises, the answer is left unchanged and only the exception class name is logged.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError(f"SECRET {CARD_RAW}")
+
+    monkeypatch.setattr(proxy_addon, "restore_json", boom)
+
+    original = json.dumps({"reply": "Received [REDACTED:credit_card_1]"}).encode("utf-8")
+    flow.response = http.Response.make(200, original, {"Content-Type": "application/json"})
+    with caplog.at_level(logging.DEBUG):
+        run_response(addon, flow)
+
+    assert flow.response.raw_content == original
+    assert "RuntimeError" in caplog.text
+    assert "SECRET" not in caplog.text
+    assert CARD_RAW not in caplog.text
+    assert CARD_DIGITS not in caplog.text
+
+
+def test_proxy_no_unredact_flag(tmp_path: Path):
+    # T72: with --no-unredact, placeholders are still numbered in requests but the answer is not restored.
+    from panopticon_agent.__main__ import parse_args
+
+    cfg = parse_args(["--no-unredact"])
+    assert cfg.unredact is False
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=make_policy(mode="redact")),
+        outbox=outbox,
+        now=clock,
+        unredact=cfg.unredact,
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"first {CARD_RAW} second {IBAN_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+    req_prompt = json.loads(flow.request.content.decode("utf-8"))["prompt"]
+    assert "[REDACTED:credit_card_1]" in req_prompt
+    assert "[REDACTED:iban_1]" in req_prompt
+
+    original = json.dumps({"reply": "Got [REDACTED:credit_card_1] and [REDACTED:iban_1]"}).encode("utf-8")
+    flow.response = http.Response.make(200, original, {"Content-Type": "application/json"})
+    run_response(addon, flow)
+
+    assert flow.response.raw_content == original
+
+
+def test_proxy_map_never_logged_or_in_event(tmp_path: Path, caplog):
+    # T72: neither logs at DEBUG nor the queued event contain any restored value; only the restored count is logged.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", dlp_categories=[*BASE_POLICY["dlp_categories"], "email"])
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW} mail {EMAIL}"}),
+        content_type="application/json",
+    )
+    with caplog.at_level(logging.DEBUG):
+        run_request(addon, flow)
+        flow.response = http.Response.make(
+            200,
+            json.dumps({"reply": "Got [REDACTED:credit_card_1] and [REDACTED:email_1]"}),
+            {"Content-Type": "application/json"},
+        )
+        run_response(addon, flow)
+
+    assert flow.response.raw_content is not None
+    assert json.loads(flow.response.raw_content.decode("utf-8")) == {
+        "reply": f"Got {CARD_RAW} and {EMAIL}"
+    }
+    for record in caplog.records:
+        msg = record.getMessage()
+        assert CARD_RAW not in msg
+        assert CARD_DIGITS not in msg
+        assert "4111" not in msg
+        assert EMAIL not in msg
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev_json = json.dumps(events[0])
+    assert CARD_RAW not in ev_json
+    assert CARD_DIGITS not in ev_json
+    assert EMAIL not in ev_json
+
+
+def test_proxy_map_dropped_after_response(tmp_path: Path):
+    # T72: once the answer has been restored, the placeholder map is removed from flow.metadata.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    meta_before = set(flow.metadata.keys())
+    run_request(addon, flow)
+    assert set(flow.metadata.keys()) - meta_before
+
+    flow.response = http.Response.make(
+        200,
+        json.dumps({"reply": "Received [REDACTED:credit_card_1]"}),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow)
+
+    assert set(flow.metadata.keys()) == meta_before
+
+
+def test_ws_server_message_restored(tmp_path: Path):
+    # T72: after a client WebSocket message is redacted, a server text message with the placeholder is restored.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=FakeSync(policy=make_policy(mode="redact")), outbox=outbox, now=clock)
+
+    flow = ws_flow("chatgpt.com", content=f"my card is {CARD_RAW}", from_client=True)
+    run_ws_message(addon, flow)
+    assert flow.websocket is not None
+    assert "[REDACTED:credit_card_1]" in flow.websocket.messages[-1].text
+
+    server_msg = WebSocketMessage(Opcode.TEXT, False, b"You sent [REDACTED:credit_card_1].")
+    flow.websocket.messages.append(server_msg)
+    run_ws_message(addon, flow)
+
+    assert server_msg.dropped is False
+    assert server_msg.text == f"You sent {CARD_RAW}."
