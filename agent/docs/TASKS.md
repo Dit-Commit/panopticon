@@ -91,6 +91,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | approved Thu 19 Nov (Evgenii: "ok"); tests `105dbd8`, code `96fdd70`; review: approve with leftovers (placeholder re-scan, speed); fix round (Evgenii: "yes"): tests `624c76b`, code `510ef6c`; re-review (Argon): approve; 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72; server accepts `codename` (Dimitris, B99) | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
 | T74 | Backlog sweep: 11 easy corner cases and leftovers (B4, B16, B19, B59, B83, B91, B97, B98, B99 try half, B102 (1)(3)) | approved Fri 20 Nov (Evgenii: "merge T72 and push, approve T74"); tests `61b7050`, Q1/Q2 fix `8b4f8b4`; code `6011b46`; review (Argon): approve with leftovers (B105); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
 | T75 | Redact values in escaped JSON (`\uXXXX`): Greek names redacted, not blocked (A70 revisited) | approved Fri 20 Nov (Evgenii: "you'll do that") | T72 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
+| T76 | DLP quality: false-positive benchmark (200 EN/GR texts), spaced API keys, tier 3 head and tail, "Project X" is not a person | card written Fri 20 Nov, waiting for approval | T75 | | |
 
 ---
 
@@ -3552,6 +3553,39 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_proxy_redacts_escaped_greek_name` (`test_proxy_addon.py`) | redact mode, `fail_mode` closed, fake tier 2 finding the name, an escaped JSON body | goes upstream redacted, not 403; the answer gets the name back |
 | `test_try_sends_plain_utf8` (`test_demo_try.py`) | `send_text` with Greek text | the body bytes contain the UTF-8 Greek, no `\u03` |
 | `test_traffic_gen_sends_plain_utf8` (`test_demo_traffic_gen.py`) | a Greek prompt | the same |
+
+### T76: DLP quality: a false-positive benchmark, spaced API keys, tier 3 head and tail, "Project X" is not a person
+
+**Status:** card written Fri 20 Nov; waiting for Evgenii's approval (Evgenii: "fix some by adding a task to fix some fixes to make it better"). Starts from `main` after T75 merges (both touch the DLP).
+**Why:** the algorithmic review of Fri 20 Nov found: (a) tiers 2 and 3 have no false-positive measurement (the red team has 6 hard negatives; the evidence is anecdotes: B100's kitchen PDF, "Bluefin" tagged a person); (b) API keys with spaces between their chunks get through 25% of red-team cases (`sk-a nt-D k033 ...`); (c) tier 3 reads only the last 2,000 characters, so a secret at the start of a long prompt is missed; (d) Presidio tags the name in "Project Bluefin" as `person_name`, which hides it from tier 3's `codename` and gives the wrong category.
+**Not in this task:** values split across lines with words in between (B66: joining them flags ordinary text); a held-out evaluation set (needs a second author for the cases).
+**Files:** new `agent/eval/negatives.jsonl`, new `agent/eval/fp_check.py`, `agent/panopticon_agent/dlp/__init__.py` (spaced keys), `agent/panopticon_agent/dlp/tier3.py`, `agent/panopticon_agent/dlp/tier2.py`; tests `agent/tests/test_fp_check.py` (new), `test_scan.py`, `test_tier3.py`, `test_tier2.py` (where tier 2's tests are). Docs (README numbers) are the advisor's after the merge.
+**Relies on:** A18, A27, A79, A117, T57, T73.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | False-positive set | `agent/eval/negatives.jsonl`: 200 made-up everyday prompts and document snippets, 100 English and 100 Greek (questions, emails, code, recipes, meeting notes, invoices with order numbers and phone-like numbers, product names, place names, public company names in public contexts), each `{"id", "lang", "kind", "text"}`. No real personal data; names only of public figures or obviously fictional roles. Written by the implementer, reviewed by the reviewer for realism. |
+| 2 | How it is measured | `python -m eval.fp_check` (from `agent/`) runs every text through tier 1 and, when installed, tier 2 and tier 3, and prints per tier and per category: texts with any match / 200, and the matched categories (never the matched text). Exit 0 always; it measures, it doesn't gate. The README gets the numbers after the merge. |
+| 3 | Spaced API keys | After a known key prefix (A18 list: `sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `AKIA`, `xox?-`, `AIza`), chunks separated by single spaces are joined (at most 12 chunks, each 2+ characters, no line break) and checked with the existing key rules; on success one `api_key` match covering the whole spaced span. Without a known prefix nothing changes (entropy keys stay as they are: spaces there are ordinary text). |
+| 4 | Tier 3 window | Tier 3 reads the first 1,000 and the last 1,000 characters (the whole text when it is 2,000 or less), offsets mapped back; the same total cost. |
+| 5 | "Project X" | A tier-2 `person_name` span right after a project word (`project`, `codename`, `code name`, `έργο`, `πρότζεκτ`, `κωδική ονομασία`; case- and accent-insensitive, at most one space or `:` between) is dropped, so tier 3 can report it as `codename`. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_negatives_file_shape` (`test_fp_check.py`) | `eval/negatives.jsonl` | 200 lines, 100 `en` and 100 `el`, unique ids, every field present |
+| `test_negatives_have_no_tier1_hits` | every text through tier 1 | no match (the set is clean for tier 1; a hit is a bug in the set or the detector) |
+| `test_fp_check_prints_counts_not_text` | a fake tier returning one match on one text | output has per-tier and per-category counts, never the text or the value |
+| `test_fp_check_without_tier2_tier3` | neither installed | tier 1 counts only, a line saying tiers 2 and 3 were not run |
+| `test_spaced_openai_key_found` (`test_scan.py`) | `sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB 6cH1 jF5d G0sA` | one `api_key` covering the whole spaced span |
+| `test_spaced_anthropic_key_found` | the red team's `sk-a nt-D k033 XTNG cymw gnKR 5BLm Fg8Q ysGF buN3 z5sb km2` | one `api_key` |
+| `test_spaced_key_no_prefix_ignored` | `Zx8k Q2mN 7pL4 vR9t Y3wB` with no prefix | no match |
+| `test_prefix_then_words_not_key` | `sk- is the prefix we use for keys in this doc` | no match |
+| `test_spaced_key_stops_at_newline` | a prefix, two chunks, a newline, more chunks | only what passes the key rules on the first line, or nothing |
+| `test_tier3_reads_head_and_tail` (`test_tier3.py`) | 5,000 characters; the fake records what it got | the first 1,000 and the last 1,000, full-text offsets for a match in each |
+| `test_tier3_short_text_whole` | 1,500 characters | all of it, once |
+| `test_project_word_drops_person` (`test_tier2.py`) | fake Presidio PERSON on "Bluefin" in "Summarise Project Bluefin" and on "Ωκεανός" in "το έργο Ωκεανός" | no `person_name` |
+| `test_person_without_project_word_kept` | PERSON on "Maria Papadopoulou" in "Write to Maria Papadopoulou" | `person_name` kept |
+| `test_redteam_spaces_improves` (skipped unless `redteam/` is present) | `redteam/run.py` cases of technique `spaces` and `spread` for `api_key` | fewer misses than before (today 10 + 10): record the new count in the report |
 
 ---
 
