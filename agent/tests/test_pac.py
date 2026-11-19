@@ -1,6 +1,8 @@
 """Tests for pac.build_pac(): the PAC text that sends only AI domains to the proxy (T1, A1, A5)."""
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 from panopticon_agent.pac import build_pac
@@ -108,3 +110,31 @@ def test_pac_matches_upper_case_host():
     assert outcomes["sub"] == "PROXY 127.0.0.1:8899"
     assert outcomes["upper_dot"] == "PROXY 127.0.0.1:8899"
     assert outcomes["other"] == "DIRECT"
+
+
+# --- T67 ---
+
+
+def test_pac_tests_skip_without_node() -> None:
+    # T67: when shutil.which("node") is None, the two node PAC tests are skipped with a reason rather than failing.
+    env = dict(os.environ, PATH="")
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-rs",
+            "-q",
+            "-k",
+            "test_pac_matches_trailing_dot_host or test_pac_matches_upper_case_host",
+            __file__,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "2 skipped" in res.stdout
+    skip_lines = [line for line in res.stdout.splitlines() if line.startswith("SKIPPED ")]
+    assert skip_lines
+    assert all(len(line.split(": ", 1)) == 2 and bool(line.split(": ", 1)[1].strip()) for line in skip_lines)
