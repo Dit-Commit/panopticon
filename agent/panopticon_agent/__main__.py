@@ -181,6 +181,9 @@ class Config:
     send_mcp_events: bool = True
     # Extra CA file for the AI server's certificate (A100, T25 demo); None = mitmproxy's default
     upstream_ca: Path | None = None
+    # T72: put the real values back into the AI's answer in redact mode; --no-unredact
+    # turns it off (the placeholders are still numbered)
+    unredact: bool = True
     # T49 fix round: the run flags given on this command line, passed on to the
     # service that `install --service` writes (--data-dir is added by osconf)
     service_flags: tuple[str, ...] = ()
@@ -243,6 +246,9 @@ def parse_args(argv: list[str]) -> Config:
     parser.add_argument("--upstream-ca", type=_upstream_ca, default=None, metavar="FILE",
                         help="PEM file mitmproxy trusts for the AI server's certificate, "
                              "instead of the usual CA list. Demo only (T25, A100)")
+    parser.add_argument("--no-unredact", action="store_false", dest="unredact",
+                        help="in redact mode, leave the placeholders in the AI's answer "
+                             "instead of putting the real values back (T72)")
     parser.add_argument("--service", action="store_true", default=False,
                         help="with install: also run the agent as a per-user service "
                              "that starts at login (T52)")
@@ -265,7 +271,7 @@ def parse_args(argv: list[str]) -> Config:
                   extension_ids=tuple(args.extension_ids),
                   local_clients=args.local_clients, code_dirs=tuple(code_dirs),
                   send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca,
-                  service_flags=_service_flags(args))
+                  unredact=args.unredact, service_flags=_service_flags(args))
 
 
 def _service_flags(args: argparse.Namespace) -> tuple[str, ...]:
@@ -285,6 +291,8 @@ def _service_flags(args: argparse.Namespace) -> tuple[str, ...]:
         flags += ["--code-dir", str(code_dir.absolute())]
     if not args.send_mcp_events:
         flags.append("--no-mcp-events")
+    if not args.unredact:
+        flags.append("--no-unredact")
     return tuple(flags)
 
 
@@ -522,6 +530,7 @@ def build_agent(config: Config) -> Agent:
         notify=decide_notify(agent, tray.Notifier(get_policy=agent.current_policy), set()),
         process_for_port=proc.process_for_port,
         tier2=tier2,
+        unredact=config.unredact,
     )
     return agent
 

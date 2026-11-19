@@ -17,7 +17,10 @@ Each try (a) asks the agent's local scan API on 127.0.0.1:8897 (/scan or
 proxy on 127.0.0.1:8899 to https://mock-ai/v1/chat, as a chat prompt (the same
 JSON as traffic-gen) or a multipart upload. mock-ai echoes what it received
 (server.py, "received", with "truncated" when cut), so the page can tell blocked, redacted, passed and clean
-apart. The proxy's events reach the server as demo-linux-01 like traffic-gen's.
+apart. T72: the agent now puts the real values back into the AI's answer, so the
+plain "received" comes back restored too; what the AI really saw is read from
+"received_b64" (base64, which the agent's unredact never touches), and a redacted
+text try also gets "answer": mock-ai's "reply_echo" as it reached us, values back in. The proxy's events reach the server as demo-linux-01 like traffic-gen's.
 
 Why it is built this way:
 - Standard library only, so the image is python:3.12-slim with nothing installed.
@@ -48,6 +51,7 @@ Why it is built this way:
   carry sizes, statuses, results and the names of changed settings only, and the
   request line (which holds the path) is switched off (log_message).
 """
+import base64
 import http.client
 import json
 import logging
@@ -146,8 +150,9 @@ Response = tuple[int, dict[str, str], bytes]
 # A scan gives the /scan answer {"matches", "masked_text"} or just the matches list.
 ScanFn = Callable[[str], list[dict] | dict]
 # A send gives (status, received, truncated); handle() also takes (status, received),
-# read as truncated=False.
-Sent = tuple[int | None, str | None, bool] | tuple[int | None, str | None]
+# read as truncated=False, and (status, received, truncated, answer) (T72).
+Sent = (tuple[int | None, str | None, bool, str | None] | tuple[int | None, str | None, bool]
+        | tuple[int | None, str | None])
 SendFn = Callable[[str], Sent]
 ScanFileFn = Callable[[bytes, str | None], list[dict]]
 SendFileFn = Callable[[bytes, str | None], Sent]
@@ -239,9 +244,10 @@ def _unchanged(sent: str, ai_received: str, truncated: bool) -> bool:
 
 
 def _sent_parts(answer: Sent) -> tuple[int | None, str | None, bool]:
-    """A send's answer as (status, received, truncated); a 2-tuple is not truncated."""
-    if len(answer) == 3:
-        return answer  # type: ignore[return-value]
+    """A send's answer as (status, received, truncated); a 2-tuple is not truncated,
+    a 4-tuple's answer (T72) is read by handle() itself."""
+    if len(answer) >= 3:
+        return answer[0], answer[1], answer[2]  # type: ignore[misc]
     status, received = answer[0], answer[1]
     return status, received, False
 
@@ -274,8 +280,13 @@ def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
             return _error(413, "text too large")
         started = time.monotonic()
         categories, masked_text = _scan_parts(scan(text))
-        status, ai_received, truncated = _sent_parts(send(text))
+        sent_answer = send(text)
+        status, ai_received, truncated = _sent_parts(sent_answer)
         answer = classify(text, status, ai_received, categories, truncated)
+        # T72: on a redacted try, the AI's answer as it reached us (values put back).
+        if answer["result"] == "redacted" and len(sent_answer) == 4 \
+                and isinstance(sent_answer[3], str):
+            answer["answer"] = sent_answer[3]
         answer["masked_text"] = masked_text
         answer["elapsed_ms"] = _elapsed_ms(started)
         logger.info("text try: %d bytes, status %s -> %s",
@@ -609,15 +620,35 @@ def scan_file_bytes(data: bytes, file_name: str | None) -> list[dict]:
 
 def _received(status: int | None, body: str | None) -> tuple[str | None, bool]:
     """On a 200, mock-ai's ("received", "truncated"); otherwise (the body as is, False)
-    (the 403 message). An unreadable 200 gives (None, False)."""
+    (the 403 message). An unreadable 200 gives (None, False).
+
+    T72: "received_b64" is read first when it is there. The agent puts the real values
+    back into the plain "received" on the way in (it is part of the answer), but not
+    into base64, so only the base64 copy still shows what the AI saw.
+    """
     if status != 200 or body is None:
         return body, False
     try:
         data = json.loads(body)
         received, truncated = data.get("received"), data.get("truncated")
-    except (ValueError, AttributeError):
+        b64 = data.get("received_b64")
+        if isinstance(b64, str):
+            received = base64.b64decode(b64, validate=True).decode("utf-8", errors="replace")
+    except (ValueError, AttributeError):  # binascii.Error is a ValueError
         return None, False
     return (received if isinstance(received, str) else None), truncated is True
+
+
+def _reply_echo(status: int | None, body: str | None) -> str | None:
+    """T72: mock-ai's "reply_echo" ("You wrote: " + the echoed body) as it reached us,
+    i.e. with the values the agent put back; None when there is none."""
+    if status != 200 or body is None:
+        return None
+    try:
+        echo = json.loads(body).get("reply_echo")
+    except (ValueError, AttributeError):
+        return None
+    return echo if isinstance(echo, str) else None
 
 
 def send_text(opener: urllib.request.OpenerDirector,
@@ -628,12 +659,26 @@ def send_text(opener: urllib.request.OpenerDirector,
     mock-ai received it: the "content" of the echoed JSON, where a redacting proxy
     has masked the values; truncated is mock-ai's flag (its echo was cut).
     """
+    return send_text_answer(opener, text)[:3]  # type: ignore[return-value]
+
+
+# T72: what the page shows before the prompt in "Answer you got back" (mock-ai's own words).
+_ECHO_PREFIX = "You wrote: "
+
+
+def send_text_answer(opener: urllib.request.OpenerDirector,
+                     text: str) -> tuple[int | None, str | None, bool, str | None]:
+    """send_text, plus the AI's answer as it reached us (T72): mock-ai's "reply_echo"
+    with the prompt taken out of its JSON, "You wrote: <prompt>", or None."""
     body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode("utf-8")
     status, answer = _post(opener, TARGET_URL, body, {"Content-Type": "application/json"})
     received, truncated = _received(status, answer)
     if status == 200 and received is not None:
         received = _prompt_content(received)
-    return status, received, truncated
+    echo = _reply_echo(status, answer)
+    if echo is not None and echo.startswith(_ECHO_PREFIX):
+        echo = _ECHO_PREFIX + _prompt_content(echo[len(_ECHO_PREFIX):])
+    return status, received, truncated, echo
 
 
 # The start of the JSON send_text() writes, as json.dumps writes it. Sure (Python docs:
@@ -718,7 +763,8 @@ class Handler(BaseHTTPRequestHandler):
             answer = handle(
                 self.command, self.path, dict(self.headers.items()), body,
                 scan=scan_text,
-                send=lambda text: send_text(opener, text) if opener else (None, None, False),
+                send=lambda text: (send_text_answer(opener, text) if opener
+                                   else (None, None, False)),
                 scan_file=scan_file_bytes,
                 send_file=lambda data, name: (send_file_bytes(opener, data, name)
                                               if opener else (None, None, False)),
