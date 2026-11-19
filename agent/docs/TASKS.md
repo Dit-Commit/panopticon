@@ -3173,6 +3173,15 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_linux_second_install_records_each_profile_once` | install twice | each profile once in state |
 | `test_pac_tests_skip_without_node` | `shutil.which("node")` is None | the two node PAC tests are skipped with a reason, not failed |
 
+**Fix round (Thu 19 Nov, after review: changes needed on the test side only).** Code `e56af1a` matches the card. The four failing tests follow from the approved card, so the test writer changes them; two small code fixes from the review get a test first.
+- Test writer, existing tests (only these assertions): `test_pac.py`: `@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")` on `test_pac_matches_trailing_dot_host` and `test_pac_matches_upper_case_host`. `test_osconf.py`: `test_linux_missing_tools_are_reported` expects the new `CERTUTIL_MISSING` and no `gsettings set`; `test_firefox_linux_profiles_from_profiles_ini` expects the profiles found and no `user.js` on Linux (profile discovery is what it checks); `test_firefox_linux_manual_step_problem` expects the "start Firefox once" line for a profile without `cert9.db`. `test_nssdb_certutil_missing`: its runner answers `NOT_FOUND` for every `certutil` call, and it expects `[CERTUTIL_MISSING]` from install.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_linux_uninstall_forgets_deleted_firefox_profile` | a recorded Firefox profile whose folder (or `cert9.db`) is gone at uninstall | no `certutil -D` call for it, no problem line, the entry leaves state |
+| `test_linux_chromium_snap_needs_current` | `~/snap/chromium` exists but `~/snap/chromium/current` does not | no `certutil` call for the Chromium store and no folder created under `~/snap/chromium` |
+| `test_linux_same_certutil_problem_once` | `-A` fails for both Chrome's and the Chromium snap's store | the "certutil -A failed" line appears once |
+
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
