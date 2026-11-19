@@ -82,7 +82,8 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
 | T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
 | T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; tests `b51fa4e`, code `9c11bb5`; review: approve with leftovers (B91); **merged Wed 18 Nov** (`cf5ba1d`) | | | |
-| T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | card drafted Thu 19 Nov from the Ubuntu 24.04 VM run; waiting for approval | | | |
+| T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | approved Thu 19 Nov; one fix round (card conflict on the Chromium fixture found by the implementer); re-review: approve with leftovers (B95); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
+| T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov (Evgenii: "start T68") | | | |
 
 ---
 
@@ -3181,6 +3182,35 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_linux_uninstall_forgets_deleted_firefox_profile` | a recorded Firefox profile whose folder (or `cert9.db`) is gone at uninstall | no `certutil -D` call for it, no problem line, the entry leaves state |
 | `test_linux_chromium_snap_needs_current` | `~/snap/chromium` exists but `~/snap/chromium/current` does not | no `certutil` call for the Chromium store and no folder created under `~/snap/chromium` |
 | `test_linux_same_certutil_problem_once` | `-A` fails for both Chrome's and the Chromium snap's store | the "certutil -A failed" line appears once |
+
+---
+
+### T68: an unreadable Firefox folder doesn't crash `install`
+
+**Status:** drafted and approved Thu 19 Nov (Evgenii: "merge T67 and start T68"). Implementer: Opus 5.5.
+**Found on:** the first real `install` on Evgenii's Mac, Thu 19 Nov. macOS privacy protection (TCC) lets Terminal see that `~/Library/Application Support/Firefox/Profiles` exists but not list it. `find_profiles` calls `root.iterdir()` unguarded, so `install` died with `PermissionError: [Errno 1] Operation not permitted` after the proxy, CA and variables were set. They had been saved to osconf.json by then, so `uninstall` still undid them, but the user saw a traceback and Firefox was not set up. On a judge's Mac with Firefox, `install` would crash the same way.
+**Files:** `agent/panopticon_agent/osconf/firefox.py`, `agent/panopticon_agent/osconf/__init__.py` (the Firefox step in `install` only), `agent/tests/test_osconf.py`.
+**Relies on:** A58, A140, T51, T67.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where to catch | In `firefox.py`, every place that touches a Firefox folder: listing the profile root, checking `prefs.js` / `cert9.db` in each profile, reading `profiles.ini` (already guarded). An `OSError` there skips that folder or profile and marks the scan "unreadable"; nothing is raised. |
+| 2 | Interface | New `scan_profiles(home: Path, system: str) -> tuple[list[Path], bool]`: the profiles found, and True if any Firefox folder or profile could not be read. `find_profiles` stays (returns only the list) so existing callers and tests don't change. `enable_enterprise_roots` (macOS, Windows) and `add_ca_to_profiles` (Linux) use `scan_profiles`. |
+| 3 | What the user sees | When the scan was unreadable: one problem line, `FIREFOX_UNREADABLE` = "Firefox profiles could not be read (on macOS: give your terminal Full Disk Access in System Settings, Privacy & Security), then run install again; or import the CA in Firefox by hand". No path or user name in it. Profiles that could be read are still set up. |
+| 4 | Belt and braces | `install` wraps the Firefox step: any `OSError` that still escapes it becomes the same problem line, and `install` goes on to the service step and the final save. `install` never ends in a traceback because of Firefox. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_profiles_unlistable_root_no_crash` | macOS; the `Profiles` folder exists but listing it raises `PermissionError` (monkeypatched), no profiles.ini | `([], True)`, no exception |
+| `test_scan_profiles_keeps_readable_ini_profiles` | profiles.ini lists a readable profile; listing the `Profiles` folder raises `PermissionError` | that profile in the list, unreadable True |
+| `test_scan_profiles_profile_stat_error_skipped` | two profiles; checking `prefs.js` in one raises `PermissionError` | the other profile found; unreadable True |
+| `test_scan_profiles_all_readable_flag_false` | normal readable profiles | the profiles; unreadable False |
+| `test_find_profiles_unchanged_on_permission_error` | as the first test | `find_profiles` returns `[]` and does not raise |
+| `test_install_macos_firefox_unreadable_finishes` | `install` on Darwin with mocked commands; listing Firefox's `Profiles` raises `PermissionError` | no exception; proxy, CA and variable steps ran; osconf.json saved with them; problems == [FIREFOX_UNREADABLE] |
+| `test_firefox_unreadable_line_no_path` | as above | the problem line contains "Full Disk Access" and neither the home path nor the user name |
+| `test_install_linux_firefox_unreadable_finishes` | Linux, a snap Firefox folder whose listing raises `PermissionError` | no exception; FIREFOX_UNREADABLE in problems; Chrome's store still got the CA |
+| `test_install_firefox_step_unexpected_oserror` | `enable_enterprise_roots` monkeypatched to raise `OSError` | `install` returns FIREFOX_UNREADABLE among the problems, runs the final save, raises nothing |
+| `test_uninstall_after_firefox_unreadable_install` | the install above, then `uninstall` | everything recorded is undone; no Firefox problem line |
 
 ---
 
