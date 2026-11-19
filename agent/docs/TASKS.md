@@ -86,7 +86,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov; tests `75ff476`, code `1a6f8b4`; review: approve with leftovers (B96); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
-| T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov | | | |
+| T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (server refuses keywords/tenants); fix round approved | | | |
 
 ---
 
@@ -3339,6 +3339,23 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_page_has_settings_and_samples` | index.html | has the mode control, every category checkbox listed in row 2, the reset button, the sample buttons, an `aria-live` region; no `<script src` or `<link href` to another host |
 | `test_compose_try_has_server_url` | docker-compose.yaml | `try` has `SERVER_URL: http://server:8080` |
 | `test_dashboard_nav_links_try_page` (vitest, `dashboard/`) | Layout rendered | a "Try it" link whose href ends in `:3200/` and opens in a new tab |
+
+**Fix round (Thu 19 Nov, after review: changes needed; Evgenii: "yes").** Code `3418daa`. The Go server's `PUT /api/policies/{id}` refuses unknown fields and knows neither `keywords` nor `tenants`, and its categories are only the six tier-1 plus `source_code`, `person_name`, `phone` (`server/internal/contract/dashboard.go`, `event.go`), so every save from the page failed.
+- The page and `try.py` send only fields the server accepts: never `keywords` or `tenants`. The codenames box goes; the category checkboxes are the six tier-1 plus `person_name` and `phone` (Presidio). `codename`, `confidential_doc` and `address` go from the page and from what `try.py` accepts (400).
+- Coach message at most 280 characters (contract, server and database), not 500.
+- Fail mode has a third choice, "company default" (`null`), selected when the record has no fail mode.
+- `dlp_categories` are de-duplicated before sending.
+- The browser sends the `version` it loaded; `try.py` uses it as `expected_version`, so a stale tab gets the 409 "reload" message.
+- The file picker shows a visible focus ring when reached with the keyboard.
+- Test writer: change only the assertions in `test_page_has_settings_and_samples`, `test_settings_put_rejects_bad_values` and `test_settings_put_sends_full_update_request` that name the removed fields or categories, or the 500 limit.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_settings_put_only_server_fields` | any `PUT /api/settings`, and reset | the body sent has no `keywords` and no `tenants` key |
+| `test_settings_put_rejects_server_unknown_categories` | `codename`, `confidential_doc` or `address` | 400 each, nothing sent |
+| `test_settings_put_dedupes_categories` | `["iban", "iban", "phone"]` | sent as `["iban", "phone"]` |
+| `test_settings_put_uses_browser_version` | the browser sends version 7, the record is now 8 | `expected_version` 7 is sent (so the server answers 409) |
+| `test_settings_fail_mode_default_is_null` | the browser sends `fail_mode: null` | `null` sent; the page has a "company default" fail-mode choice |
 
 ---
 
