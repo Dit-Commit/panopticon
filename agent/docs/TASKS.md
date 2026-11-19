@@ -86,7 +86,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov; tests `75ff476`, code `1a6f8b4`; review: approve with leftovers (B96); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
-| T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | drafted Thu 19 Nov, waiting for test-list approval | | | |
+| T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov | | | |
 
 ---
 
@@ -3307,7 +3307,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T71: try page v2: policy settings on the page, a proper design, and a "Try it" link in the dashboard
 
-**Status:** drafted Thu 19 Nov (Evgenii: "your try page is slop, add more settings, and a link to it on the dashboard's navbar"). Waiting for test-list approval. Implementer: Opus 5.5.
+**Status:** approved Thu 19 Nov (Evgenii: "on the try it page add more settings and add it to the navbar"). Implementer: Opus 5.5.
 **Why:** to show the loop (detect → tighten → enforce) a visitor now has to switch to the dashboard's Policies page and find Demo Workstation. The page should let them change the demo laptop's policy right next to the composer and see the agent pick it up, and it should look like part of the product.
 **Files:** `demo/try/try.py`, `demo/try/index.html`, `docker-compose.yaml` (the `try` service gets `SERVER_URL: http://server:8080`), `agent/tests/test_demo_try.py`, `dashboard/src/components/Layout.tsx` (one nav item; Dimitris's file, approved by Evgenii for this line). Docs are the advisor's after the merge.
 **Relies on:** T70, A105, A148; contract `policy.schema.json` (`record`, `update_request`), `GET /api/policies`, `PUT /api/policies/{id}`, `GET /api/agents`.
