@@ -818,13 +818,16 @@ KNOWN_KEY_PREFIXES: tuple[str, ...] = ("sk-", "AKIA", "ghp_", "github_pat_", "xo
 #   so a trailing "." can't be the end of a match.
 # - No right-hand boundary (A26): in "jane@ex.co1" the match is "jane@ex.co", so the
 #   address is still found and masked instead of being dropped and left in clear.
+#   The one exception is a letter (T74, B16): (?![A-Za-z]) after the TLD means a TLD
+#   of 64+ letters is not matched, instead of cut at 63 and matched. A label of 64+
+#   characters already can't match: a label must be followed by its dot.
 # Source: T2b card, A23. Sure (by project decision); not a full RFC 5322 parser.
 EMAIL_CANDIDATE = re.compile(
     r"(?<![A-Za-z0-9._%+-])"
     r"[A-Za-z0-9._%+-]+"
     r"@"
     r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
-    r"[A-Za-z]{2,63}"
+    r"[A-Za-z]{2,63}(?![A-Za-z])"
 )
 
 
@@ -1006,8 +1009,10 @@ def drop_overlaps(matches: list[Match]) -> list[Match]:
     loop (B65); this one gives exactly the same result (checked by a test against a
     copy of the old version on 2,000 random lists)."""
     # Text order; at the same start, the longer match first (A27). sorted() is stable,
-    # so two matches with the same span keep the order they were handed over in.
-    ordered = sorted(matches, key=lambda m: (m.start, -(m.end - m.start)))
+    # so two other matches with the same span keep the order they were handed over in.
+    # T74 (B19): at the same span an api_key comes first, so it is the one kept and the
+    # other is dropped as inside it, whatever order they were handed over in.
+    ordered = sorted(matches, key=lambda m: (m.start, -(m.end - m.start), m.category != "api_key"))
 
     kept: list[Match] = []
     # The largest end of all matches seen so far. Every one of them starts at or before

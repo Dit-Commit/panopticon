@@ -32,7 +32,9 @@ Why it is built this way:
   memory and in requests to mock-ai inside the Compose network; they are never
   logged. prompts.jsonl and the unit tests keep the published test values.
 - TRAFFIC_GEN_RANDOM (default 20) is how many prompts are generated per pass; 0 is
-  the old fixed-only behaviour. TRAFFIC_GEN_SEED (optional) makes runs repeatable.
+  the old fixed-only behaviour. Empty means the default; not a whole number or
+  negative means the default and one warning (T74). TRAFFIC_GEN_SEED (optional)
+  makes runs repeatable.
 """
 import http.client
 import json
@@ -438,12 +440,31 @@ def wait_for_proxy(ca_file: Path) -> None:
         time.sleep(WAIT_EVERY)
 
 
+def random_count(raw: str | None) -> int:
+    """TRAFFIC_GEN_RANDOM as a count (T74, B97): unset or empty gives the default.
+
+    Not a whole number, or negative, also gives the default, with one warning that
+    names the variable but not its value (the rule for every log line here).
+    """
+    if raw is None or not raw.strip():
+        return DEFAULT_RANDOM_COUNT
+    try:
+        count = int(raw)
+    except ValueError:
+        count = -1
+    if count < 0:
+        logger.warning("TRAFFIC_GEN_RANDOM is not a whole number of 0 or more; "
+                       "using the default (%d)", DEFAULT_RANDOM_COUNT)
+        return DEFAULT_RANDOM_COUNT
+    return count
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     fixed = load_prompts(PROMPTS_FILE)
     # One generator per process; a seed only when asked for (repeatable runs).
     rng = random.Random(os.environ.get("TRAFFIC_GEN_SEED") or None)
-    count = int(os.environ.get("TRAFFIC_GEN_RANDOM", DEFAULT_RANDOM_COUNT))
+    count = random_count(os.environ.get("TRAFFIC_GEN_RANDOM"))
     wait_for_proxy(CA_FILE)
     opener = make_opener(CA_FILE)
 

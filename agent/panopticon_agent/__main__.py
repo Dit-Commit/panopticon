@@ -201,15 +201,34 @@ def _extension_id(value: str) -> str:
 
 
 def _upstream_ca(value: str) -> Path:
-    """argparse type for --upstream-ca: an empty path is refused (T25 review).
+    """argparse type for --upstream-ca: spaces around it stripped (T74), an empty path
+    refused (T25 review).
 
     Path("") is Path("."), the current folder: mitmproxy would only fail on the
     first upstream TLS connection, far from the mistake (an unset shell variable).
     Checked: `Path("") == Path(".")` in Python 3.11+. Sure.
     """
-    if not value.strip():
+    # T74 (B59): spaces around the path (a quoted Compose value) are not part of it.
+    value = value.strip()
+    if not value:
         raise argparse.ArgumentTypeError("must not be empty")
     return Path(value)
+
+
+# register-request.schema.json: enroll_code "maxLength": 128. Sure (source).
+ENROLL_CODE_MAX = 128
+
+
+def _check_enroll_code(code: str | None) -> None:
+    """One start-up warning (T74, B59) for an enrollment code that is set but blank, or
+    longer than the contract allows: register would then fail with 401 or 400, far
+    from the mistake. Never the value (D3: never logged). The code is still passed on
+    as it is; unset or empty means none, as before."""
+    if not code:
+        return
+    if not code.strip() or len(code) > ENROLL_CODE_MAX:
+        logger.warning("PANOPTICON_ENROLL_CODE is blank or longer than %d characters; "
+                       "registration will likely be refused", ENROLL_CODE_MAX)
 
 
 def parse_args(argv: list[str]) -> Config:
@@ -503,8 +522,10 @@ def build_agent(config: Config) -> Agent:
     data_dir = ensure_data_dir(config.data_dir)
     outbox = EventQueue(data_dir / OUTBOX_FILE)
     # D3: the enrollment code comes from the environment only, never a flag (ps, shell history).
+    enroll_code = os.environ.get("PANOPTICON_ENROLL_CODE")
+    _check_enroll_code(enroll_code)
     sync = Sync(server_url=config.server_url, state_path=data_dir / STATE_FILE, outbox=outbox,
-                enroll_code=os.environ.get("PANOPTICON_ENROLL_CODE"))
+                enroll_code=enroll_code)
     fallback = load_fallback_policy(config.fallback_policy_path)
     # A113: Presidio logs about 15 warnings while it loads and one per scan ("Entity
     # CARDINAL is not mapped..."), which bury our own lines; errors still show. Set
@@ -947,10 +968,13 @@ def main(argv: list[str] | None = None, *,
         try:
             _stop_server(pac_server)
         finally:
-            # Even when the PAC server's stop raised: close the local scan API too.
-            if localscan_server is not None:
-                _stop_server(localscan_server)
-            _restore_signal_handlers(old_handlers)
+            # Even when the PAC server's stop raised: close the local scan API too,
+            # and put the signal handlers back even when that raised (T74, B83).
+            try:
+                if localscan_server is not None:
+                    _stop_server(localscan_server)
+            finally:
+                _restore_signal_handlers(old_handlers)
 
 
 if __name__ == "__main__":
