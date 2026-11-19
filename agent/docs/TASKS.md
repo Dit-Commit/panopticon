@@ -88,7 +88,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (the server refuses keywords/tenants); fix round: tests `c8a4711`, code `b73a264`; re-review: approve with leftovers (B99); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | approved Thu 19 Nov (Evgenii: "approve, start T72") | T71 | | |
-| T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | card written Thu 19 Nov, waiting for approval | T72; server accepts `codename` (Dimitris, B99) | | |
+| T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | approved Thu 19 Nov (Evgenii: "ok"); starts after T72 merges | T72; server accepts `codename` (Dimitris, B99) | | |
 
 ---
 
@@ -3409,7 +3409,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T73: tier 3, GLiNER: project names, codenames, company names and passwords found from context
 
-**Status:** card written Thu 19 Nov; waiting for Evgenii's approval. Starts after T72 is merged (it needs T72's numbered placeholders, so the values it finds are put back in the answer).
+**Status:** approved Thu 19 Nov (Evgenii: "ok"). Implementer: Opus 5.5. Starts after T72 is merged (it needs T72's numbered placeholders, so the values it finds are put back in the answer).
 **Why:** tier 1 and Presidio miss company secrets that have no fixed shape: "Project Bluefin", the codename "Nightjar", "Ωκεανός", the companies on a customer list, a password in a sentence. The policy's codename list (T55) only catches words an admin typed in beforehand.
 **Spike (Thu 19 Nov, Evgenii's Mac, 24 made-up prompts, 12 secret and 12 fine, English and Greek; script in the advisor's scratchpad):**
 - Laya (multilingual and vega) and an mDeBERTa zero-shot classifier: no use (Laya caught 0–2 of 12; mDeBERTa marked all 24).
