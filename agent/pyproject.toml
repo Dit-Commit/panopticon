@@ -21,7 +21,12 @@ tier2 = [
 # transformers. Pinned to the version tested (gliner 0.2.30 with torch 2.15.0 and
 # transformers 5.22.2 in the dev venv, Fri 20 Nov 2026): dlp/tier3.py copies its
 # word-splitting pattern. The Dockerfile installs the CPU-only torch wheel first.
-tier3 = ["gliner==0.2.30"]
+# sentencepiece and protobuf: the backbone's tokenizer (microsoft/mdeberta-v3-base) is a
+# SentencePiece model; without both, transformers falls back to tiktoken and the load
+# fails (ValueError). gliner doesn't declare them. Found by the first Docker build, Fri
+# 20 Nov; checked in a clean Python 3.12 venv: gliner alone fails, + sentencepiece fails,
+# + both loads and finds "Project Bluefin".
+tier3 = ["gliner==0.2.30", "sentencepiece==0.2.3", "protobuf==7.36.2"]
 
 [build-system]
 requires = ["setuptools>=68"]

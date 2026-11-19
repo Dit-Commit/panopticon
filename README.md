@@ -153,3 +153,16 @@ python3 redteam/run.py --round "label" # also append a line to redteam/rounds.md
 ```
 
 See `redteam/README.md` for the fix loop.
+
+## AI used, and how we worked
+
+- **Inside the product**, all local (no prompt is sent to a cloud AI to be checked):
+  regex + checksums (tier 1), Microsoft Presidio with spaCy (tier 2, names, phones,
+  addresses), GLiNER `urchade/gliner_multi_pii-v1` (tier 3, project names, codenames,
+  companies, passwords from context), Tesseract OCR for images and scanned PDFs.
+- **To build it**: Claude (Claude Code) as the advisor, Claude Opus 5.5 writing the code,
+  Gemini writing the tests and reviewing, each step approved by a human. Test-first, one
+  agent per role, a different model reviews.
+
+Details, the models we tested and rejected, and the full workflow:
+[`docs/AI_AND_WORKFLOW.md`](docs/AI_AND_WORKFLOW.md).
