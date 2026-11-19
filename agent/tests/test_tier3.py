@@ -266,3 +266,141 @@ def test_tier3_real_model_finds_project() -> None:
     assert any(m.category == "codename" and "Ωκεανός" in m.value for m in el_matches)
 
     assert t3.scan("What is the capital of France?") == []
+
+
+# --- T73 fix round ---
+
+
+def test_tier3_skips_placeholders() -> None:
+    # T73 fix round: spans over [REDACTED:...] and [CODENAME_...] placeholders are dropped.
+    from panopticon_agent.dlp.tier3 import Tier3
+
+    text = "My password is [REDACTED:api_key_1] for [CODENAME_2] today."
+    spans = [
+        ("[REDACTED:api_key_1]", "password", 0.95),
+        ("[CODENAME_2]", "project name", 0.9),
+    ]
+    fake = _FakeModel(
+        [
+            {
+                "start": text.index(val),
+                "end": text.index(val) + len(val),
+                "text": val,
+                "label": label,
+                "score": score,
+            }
+            for val, label, score in spans
+        ]
+    )
+
+    assert Tier3(fake).scan(text) == []
+
+
+def test_tier3_reads_only_last_2000_chars() -> None:
+    # T73 fix round: on a 5,000-character text, Tier3 scans only the last 2,000 chars and maps match offsets to the full text.
+    from panopticon_agent.dlp.tier3 import Tier3
+
+    needle = "Project Bluefin"
+    head = "head " * 600
+    tail = ("tail " * 396) + needle + " end."
+    text = head + tail
+    assert len(head) == 3000
+    assert len(tail) == 2000
+    assert len(text) == 5000
+
+    class _RecordingModel:
+        def __init__(self) -> None:
+            self.chunks: list[str] = []
+
+        def predict_entities(
+            self,
+            chunk: str,
+            labels: list[str],
+            threshold: float = 0.5,
+            **kwargs: object,
+        ) -> list[dict[str, Any]]:
+            self.chunks.append(chunk)
+            pos = chunk.find(needle)
+            if pos != -1:
+                return [
+                    {
+                        "start": pos,
+                        "end": pos + len(needle),
+                        "text": needle,
+                        "label": "project name",
+                        "score": 0.9,
+                    }
+                ]
+            return []
+
+    fake = _RecordingModel()
+    matches = Tier3(fake).scan(text)
+
+    assert "".join(fake.chunks) == text[-2000:]
+    expected_start = text.index(needle)
+    assert matches == [
+        Match("codename", needle, expected_start, expected_start + len(needle)),
+    ]
+    assert text[matches[0].start:matches[0].end] == needle
+
+
+def test_tier3_long_word_chunk_capped() -> None:
+    # T73 fix round: a 10,000-character unbroken word is passed to the model only in chunks of at most 2,000 characters.
+    from panopticon_agent.dlp.tier3 import Tier3
+
+    class _RecordingModel:
+        def __init__(self) -> None:
+            self.chunks: list[str] = []
+
+        def predict_entities(
+            self,
+            chunk: str,
+            labels: list[str],
+            threshold: float = 0.5,
+            **kwargs: object,
+        ) -> list[dict[str, Any]]:
+            self.chunks.append(chunk)
+            return []
+
+    fake = _RecordingModel()
+    Tier3(fake).scan("a" * 10_000)
+
+    assert len(fake.chunks) >= 1
+    assert all(1 <= len(chunk) <= 2000 for chunk in fake.chunks)
+
+
+def test_tier3_inside_confidential_doc_kept() -> None:
+    # T73 fix round: outside() ignores confidential_doc matches, so a tier-3 match inside a fingerprinted passage is kept.
+    from panopticon_agent.dlp.tier3 import outside
+
+    conf_doc = Match("confidential_doc", "Q4 Plan", 0, 500, label="Q4 Plan")
+    t3_match = Match("codename", "Project Bluefin", 120, 135)
+
+    assert outside([t3_match], [conf_doc]) == [t3_match]
+
+
+def test_tier3_loggers_quiet_after_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T73 fix round: gliner and transformers loggers stay at WARNING or higher even if loading resets them to INFO.
+    from panopticon_agent.dlp import tier3 as tier3_mod
+    from panopticon_agent.dlp.tier3 import Tier3
+
+    monkeypatch.setenv("TRANSFORMERS_VERBOSITY", "info")
+    gliner_log = logging.getLogger("gliner")
+    transformers_log = logging.getLogger("transformers")
+    old_gliner = gliner_log.level
+    old_transformers = transformers_log.level
+
+    def fake_load() -> _FakeModel:
+        gliner_log.setLevel(logging.INFO)
+        transformers_log.setLevel(logging.INFO)
+        return _FakeModel()
+
+    monkeypatch.setattr(tier3_mod, "_load_model", fake_load)
+    try:
+        t3 = Tier3()
+        assert t3.ready is True
+        assert gliner_log.level >= logging.WARNING
+        assert transformers_log.level >= logging.WARNING
+    finally:
+        gliner_log.setLevel(old_gliner)
+        transformers_log.setLevel(old_transformers)

@@ -2145,3 +2145,21 @@ def test_main_no_tier3_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert cfg_on.tier3 is True
     build_agent(cfg_on)
     assert len(created_tier3) == 1
+
+
+# --- T73 fix round ---
+
+
+@pytest.fixture(autouse=True)
+def _stub_tier3(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T73 fix round: stub Tier3 so build_agent tests do not load the real GLiNER model; test_main_no_tier3_flag overrides this.
+    from panopticon_agent.dlp import tier3 as tier3_mod
+
+    class _StubTier3:
+        ready = False
+
+        def scan(self, text: str) -> list:
+            return []
+
+    monkeypatch.setattr(tier3_mod, "Tier3", _StubTier3)
+    monkeypatch.setattr(main_mod, "Tier3", _StubTier3, raising=False)

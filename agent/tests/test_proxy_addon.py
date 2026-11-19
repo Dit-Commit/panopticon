@@ -4770,3 +4770,53 @@ def test_tier3_category_not_in_policy_ignored(tmp_path: Path):
     assert flow.response is None
     assert flow.request.content.decode("utf-8") == raw_body
     assert outbox.pending_count() == 0
+
+
+# --- T73 fix round ---
+
+
+def test_tier3_redact_with_password_not_blocked(tmp_path: Path):
+    # T73 fix round: when a fake tier 3 tags any word after "password is" (including a placeholder on re-scan), redact succeeds instead of 403.
+    import re
+    from panopticon_agent.dlp.tier3 import Tier3
+
+    class _PasswordFakeModel:
+        def predict_entities(
+            self,
+            text: str,
+            labels: list[str],
+            threshold: float = 0.5,
+            **kwargs: object,
+        ) -> list[dict[str, object]]:
+            return [
+                {
+                    "start": m.start(1),
+                    "end": m.end(1),
+                    "text": m.group(1),
+                    "label": "password",
+                    "score": 0.95,
+                }
+                for m in re.finditer(r"password is (\S+)", text)
+            ]
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="redact", fail_mode="closed")
+    assert "api_key" in policy["dlp_categories"]
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=policy),
+        outbox=outbox,
+        now=clock,
+        tier3=Tier3(_PasswordFakeModel()),
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "My password is SuperSecret99Password for the database"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    upstream = json.loads(flow.request.content.decode("utf-8"))
+    assert upstream == {"prompt": "My password is [REDACTED:api_key_1] for the database"}
