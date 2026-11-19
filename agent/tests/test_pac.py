@@ -1,9 +1,12 @@
 """Tests for pac.build_pac(): the PAC text that sends only AI domains to the proxy (T1, A1, A5)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from panopticon_agent.pac import build_pac
 
@@ -57,6 +60,7 @@ def test_pac_domain_listed_twice_appears_once():
 # --- T60 ---
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_pac_matches_trailing_dot_host():
     # T60 / B61: FindProxyForURL routes a trailing-dot AI host (and its subdomains) through the proxy, not DIRECT.
     pac = build_pac(POLICY)
@@ -85,6 +89,7 @@ def test_pac_matches_trailing_dot_host():
 # --- T66 ---
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_pac_matches_upper_case_host():
     # T66 (B78): FindProxyForURL compares hosts case-insensitively so uppercase/mixed-case AI hosts are proxied, not DIRECT.
     pac = build_pac(POLICY)
