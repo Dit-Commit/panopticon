@@ -773,7 +773,8 @@ _CONTRACT_CATEGORIES = (
 
 def _drop_overlaps_before_t32(matches: list[Match]) -> list[Match]:
     """Reference copy of today's (pre-T32, A27) drop_overlaps() body for comparison."""
-    best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start))
+    # T74 / B19: put api_key first on identical spans so the reference matches the new rule.
+    best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start, m.category != "api_key"))
 
     kept: list[Match] = []
     for match in best_first:
@@ -1698,6 +1699,14 @@ def test_email_63_label_still_matched():
     addr_tld = f"a@b.{'x' * 63}"
     assert scan(addr_label) == [Match("email", addr_label, 0, len(addr_label))]
     assert scan(addr_tld) == [Match("email", addr_tld, 0, len(addr_tld))]
+
+
+def test_keyword_inside_placeholder_skipped():
+    # T74 / Q3: a keyword inside a [REDACTED:...] placeholder is skipped; only the standalone word matches
+    text = "see [REDACTED:email_1] and REDACTED here"
+    matches = scan(text, keywords=["REDACTED"])
+    second_start = text.rindex("REDACTED")
+    assert matches == [Match("codename", "REDACTED", second_start, second_start + len("REDACTED"))]
 
 
 

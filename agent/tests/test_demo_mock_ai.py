@@ -139,12 +139,22 @@ def test_mock_ai_reads_up_to_11_mb(monkeypatch: pytest.MonkeyPatch) -> None:
     # T74 / B98: mock-ai reads a 10 MiB request body whole while still cutting the echo to MAX_ECHO_CHARS.
     import io
 
+    class _TrackingBytesIO(io.BytesIO):
+        def __init__(self, initial_bytes: bytes) -> None:
+            super().__init__(initial_bytes)
+            self.closed_pos: int | None = None
+
+        def close(self) -> None:
+            if not self.closed:
+                self.closed_pos = self.tell()
+            super().close()
+
     class _FakeSocket:
         def __init__(self, raw_request: bytes) -> None:
-            self.rfile = io.BytesIO(raw_request)
+            self.rfile = _TrackingBytesIO(raw_request)
             self.wbuf = bytearray()
 
-        def makefile(self, _mode: str, *_args: object, **_kwargs: object) -> io.BytesIO:
+        def makefile(self, _mode: str, *_args: object, **_kwargs: object) -> _TrackingBytesIO:
             return self.rfile
 
         def sendall(self, data: bytes) -> None:
@@ -180,7 +190,8 @@ def test_mock_ai_reads_up_to_11_mb(monkeypatch: pytest.MonkeyPatch) -> None:
     server.Handler(sock, ("127.0.0.1", 12345), None)  # type: ignore[arg-type]
 
     assert seen_lengths == [len(payload)]
-    assert sock.rfile.read() == b""
+    read_pos = sock.rfile.closed_pos if sock.rfile.closed else sock.rfile.tell()
+    assert read_pos == len(raw_http)
 
     head, _, json_body = bytes(sock.wbuf).partition(b"\r\n\r\n")
     assert b" 200 " in head.splitlines()[0]
