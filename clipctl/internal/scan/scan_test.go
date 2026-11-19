@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -97,7 +98,7 @@ func TestScanTooLargeIsNotSent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	t.Cleanup(srv.Close)
 
-	_, err := New(srv.URL).Scan(context.Background(), strings.Repeat("a", MaxTextBytes+1))
+	_, err := New(srv.URL).Scan(context.Background(), strings.Repeat("a", MaxBodyBytes+1))
 	if !errors.Is(err, ErrTooLarge) {
 		t.Errorf("err = %v, want ErrTooLarge", err)
 	}
@@ -113,5 +114,55 @@ func TestScanErrorKeepsStatusCode(t *testing.T) {
 	var se *StatusError
 	if !errors.As(err, &se) || se.Code != 503 {
 		t.Errorf("err = %v, want *StatusError with Code 503", err)
+	}
+}
+
+// The agent counts the JSON body, not the text (agent backlog B80): a text under
+// 1 MiB whose escaped body is over it must be refused here, not sent for a 413.
+func TestScanBodyOverLimitIsNotSent(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	t.Cleanup(srv.Close)
+
+	text := strings.Repeat(`"`, MaxBodyBytes/2+1) // each " is sent as \", two bytes
+	_, err := New(srv.URL).Scan(context.Background(), text)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Errorf("err = %v, want ErrTooLarge", err)
+	}
+	if called {
+		t.Error("a body over the limit was sent to the agent")
+	}
+}
+
+// <, > and & go out as themselves, not as 6-byte \u003c escapes, so code close to
+// 1 MiB still fits; a body of exactly MaxBodyBytes is sent.
+func TestScanNoHTMLEscapingAndExactLimit(t *testing.T) {
+	var gotLen int
+	var gotText string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		gotLen = len(raw)
+		var req struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.Errorf("body is not JSON: %v", err)
+		}
+		gotText = req.Text
+		w.Write([]byte(`{"matches":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	overhead := len(`{"text":""}`)
+	text := strings.Repeat("<&>", (MaxBodyBytes-overhead)/3)
+	text += strings.Repeat("a", MaxBodyBytes-overhead-len(text))
+	if _, err := New(srv.URL).Scan(context.Background(), text); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if gotLen != MaxBodyBytes {
+		t.Errorf("body length = %d, want %d", gotLen, MaxBodyBytes)
+	}
+	if gotText != text {
+		t.Error("the agent did not get the text back unchanged")
 	}
 }

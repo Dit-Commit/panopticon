@@ -242,7 +242,8 @@ What it adds over today: the extension checks pastes into AI sites (`extension/c
 what is sent to AI domains; nothing checks text at copy time. Code done (below); waits on the two decisions.
 
 **Blocked on Evgenii (agent):**
-- [ ] Access to `:8897`: the agent answers 403 unless `Origin: chrome-extension://<allowed id>` (A67), so clipctl
+- [x] Access to `:8897`: done Wed 18 (agent T59, A133): the agent runs with `--local-clients`; checked live Thu 19.
+      Was: the agent answers 403 unless `Origin: chrome-extension://<allowed id>` (A67), so clipctl
       can't call it. Needs a decision on how a local CLI is allowed in. Faking the extension's Origin would work
       but defeats A67. Note for that talk: A67 stops web pages, not local programs, which can set any Origin
 - [ ] Privacy sign-off: clipctl reads every copy (passwords, private messages, things that never reach an AI
