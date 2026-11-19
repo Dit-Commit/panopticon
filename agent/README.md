@@ -118,8 +118,11 @@ with fakes. No test touches the network, the OS settings or a real proxy.
 ### In Docker (the demo)
 
 From the repository root, `docker compose up --build` starts the agent as
-`agent-headless`, a fake AI site (`mock-ai`) and `traffic-gen`, which sends labelled
-prompts through the agent's proxy all the time and logs precision and recall. The laptop
+`agent-headless`, a fake AI site (`mock-ai`) and `traffic-gen`, which sends prompts
+through the agent's proxy all the time and logs precision and recall. Each pass is the 14
+labelled prompts of `demo/traffic-gen/prompts.jsonl` plus 20 generated ones with fresh,
+checksum-valid values (`TRAFFIC_GEN_RANDOM=0` turns the generated ones off; A148: they never
+leave the Compose network). The laptop
 `demo-linux-01` shows up on the dashboard at `http://127.0.0.1:3000` with live events.
 The container runs tier 1 and tier 2, with Tesseract OCR for English and Greek.
 
