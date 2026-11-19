@@ -3501,6 +3501,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_email_long_label_not_matched` | `a@` + 64 letters + `.com`, and `a@b.` + 64 letters | no `email` match |
 | `test_email_63_label_still_matched` | a 63-letter label | matched |
 
+**Implementer's questions (Fri 20 Nov; Evgenii: "yes").**
+- Q1: the A119 test's reference copy of the old `drop_overlaps` keeps both matches on one span; B19 changes that. The test writer updates the reference copy's sort so an `api_key` comes first on the same span (the B19 rule).
+- Q2: `test_mock_ai_reads_up_to_11_mb` reads a file the handler already closed; the test writer checks the read position instead.
+- Q3: `agent/panopticon_agent/dlp/keywords.py` joins the file list: a keyword match inside a placeholder (`unredact.PLACEHOLDER`) is skipped, so the re-scan after redaction doesn't find "REDACTED" inside `[REDACTED:email_1]`.
+- Q4: `redact_body` on thousands of distinct values goes to the backlog (B103).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_keyword_inside_placeholder_skipped` (where the keyword tests are) | keyword `REDACTED`, text `see [REDACTED:email_1] and REDACTED here` | one match, the second word only |
+
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
