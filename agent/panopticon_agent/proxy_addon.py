@@ -55,9 +55,12 @@ Why it is built this way:
 
 - Tier 3 (GLiNER: project names, codenames, company names, passwords; T73,
   dlp/tier3.py) is optional the same way and runs after tier 2, on the same pieces,
-  under the same PROXY_TIER2_TAIL limit and through the same tier2_matches guard. A
-  tier-3 match that shares a character with a tier-1 or tier-2 match is dropped
-  (tier3.outside): tier 3 is the least precise. Its matches go through the same
+  under the same PROXY_TIER2_TAIL limit and through the same tier2_matches guard;
+  Tier3 itself reads only the last 2,000 characters of each piece (tier3.TAIL_CHARS,
+  for speed). A tier-3 match that shares a character with a tier-1 or tier-2 match
+  is dropped (tier3.outside; a confidential_doc passage doesn't count): tier 3 is
+  the least precise. Tier3 never matches our own placeholders, so the re-scan after
+  redaction doesn't tag "[REDACTED:api_key_1]" again. Its matches go through the same
   policy filter, redaction and numbered placeholders (T72) as every other match. With
   tier 2 or tier 3 on, redaction makes the second pass (A113): both read the words
   around a value.
@@ -712,7 +715,8 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None,
     fingerprints and hash_key (T56, A146): the synced document fingerprint set; with
     both, tier 1 also finds confidential_doc on the joined text.
     tier3 (T73): run after tier 2 (keyword, so the positional callers are unchanged);
-    its matches that share a character with a tier-1 or tier-2 match are dropped.
+    its matches that share a character with a tier-1 or tier-2 match (not
+    confidential_doc) are dropped.
     """
     joined = "\n".join(pieces)
     # scan(text) with one argument when there is no fingerprint set, exactly as before

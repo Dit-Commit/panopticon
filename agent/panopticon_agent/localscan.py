@@ -48,7 +48,9 @@ Why it is built this way:
   error mid-way gives []; a match with impossible offsets is dropped (A93).
 - Tier 3 (GLiNER, T73, dlp/tier3.py) is optional the same way, runs after tier 2
   through the same tier2_matches guard, and a tier-3 match sharing a character with
-  a tier-1 or tier-2 match is dropped (tier3.outside): tier 3 is the least precise.
+  a tier-1 or tier-2 match is dropped (tier3.outside; a confidential_doc passage
+  doesn't count): tier 3 is the least precise. Tier3 reads only the last 2,000
+  characters of the text (tier3.TAIL_CHARS), so /scan and /scan-file stay bounded.
 - The handler checks the Origin before it reads the body (T9 review, T22a): a
   refused caller gets 403 and not one byte of its body is read.
 """
@@ -297,7 +299,7 @@ def _policy_matches(text: str, policy: dict, tier2: Tier2 | None = None,
     (`keywords`, T55 fix round): the extension, /scan-file and clipctl find them too.
     fingerprints and hash_key (T56, A146): the synced document fingerprint set, for
     confidential_doc; None for neither. tier3 (T73): a tier-3 match that shares a
-    character with a tier-1 or tier-2 match is dropped."""
+    character with a tier-1 or tier-2 match (not confidential_doc) is dropped."""
     found = drop_overlaps(scan(text, policy.get("keywords"), fingerprints=fingerprints,
                                hash_key=hash_key)
                           + tier2_matches(text, tier2))

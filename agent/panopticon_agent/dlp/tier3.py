@@ -20,6 +20,12 @@ Why it is built this way (T73 card):
   marked "colleague" and "beginner", and Presidio already finds names.
 - GLiNER reads at most MAX_WORDS words at a time and cuts off the rest, so longer text
   is scanned in chunks and each chunk's positions are moved back into the full text.
+- Speed (T73 fix round): only the last TAIL_CHARS characters of the text given to
+  scan() are read (the proxy's pieces and the local scan API alike), and no chunk is
+  longer than TAIL_CHARS, so one long unbroken word can't stall the model.
+- Our own placeholders ("[REDACTED:api_key_1]", "[CODENAME_2]", T72) are never a
+  match: on the re-scan after redaction the model tags them from the words around
+  them ("My password is [REDACTED:api_key_1]"), which would fail the redaction.
 - The model runs on this machine (CPU). Nothing found is logged, only counts by the
   callers; the gliner and transformers loggers are held at WARNING, so no text can
   reach a log line through them (card row 9).
@@ -30,6 +36,7 @@ import re
 from typing import Any
 
 from . import Match
+from ..unredact import PLACEHOLDER
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +74,13 @@ MAX_WORDS = 384
 # chunk within MAX_WORDS of GLiNER's own words.
 WORD = re.compile(r"\w+(?:[-_]\w+)*|\S")
 
+# Characters tier 3 reads (T73 fix round, Evgenii's choice (a) of the coder's Q1): the
+# last 2,000 of the text, and no chunk longer. The card's budget is 150 ms for 2,000
+# characters; the real model took ~240 ms idle for that (review, Fri 20 Nov), and the
+# 8 KB proxy tail took about 2 s. Trade-off: a secret earlier in a long text is not
+# read by tier 3 (tiers 1 and 2 still read it).
+TAIL_CHARS = 2000
+
 # Loggers held at WARNING (card row 9). Names checked by listing
 # logging.root.manager.loggerDict after loading the model (gliner 0.2.30,
 # transformers 5.22.2; sure). Children ("gliner.model") inherit the level.
@@ -85,18 +99,24 @@ def _load_model() -> Any:
 
 
 def _chunks(text: str) -> list[tuple[int, str]]:
-    """Cut text into (offset, piece) pairs of at most MAX_WORDS of GLiNER's words.
+    """Cut text into (offset, piece) pairs of at most MAX_WORDS of GLiNER's words and
+    at most TAIL_CHARS characters.
 
     Each piece runs from the start of its first word to the start of the next piece's
     first word (the first piece from 0, the last to the end), so offset + a position in
-    the piece is the position in text. A text with no word at all gives no piece.
+    the piece is the position in text. A piece longer than TAIL_CHARS (one long word
+    with no space: base64, minified code) is then cut every TAIL_CHARS characters, even
+    inside a word: GLiNER's tokenizer has no length limit of its own (review finding 4).
+    A text with no word at all gives no piece.
     Known limit, as tier 2's chunks: a name cut by a chunk boundary is seen as two halves.
     """
     starts = [m.start() for m in WORD.finditer(text)]
     if not starts:
         return []
     cuts = [0] + starts[MAX_WORDS::MAX_WORDS] + [len(text)]
-    return [(cuts[i], text[cuts[i]:cuts[i + 1]]) for i in range(len(cuts) - 1)]
+    return [(at, text[at:min(at + TAIL_CHARS, cuts[i + 1])])
+            for i in range(len(cuts) - 1)
+            for at in range(cuts[i], cuts[i + 1], TAIL_CHARS)]
 
 
 def outside(matches: list[Match], others: list[Match]) -> list[Match]:
@@ -106,21 +126,32 @@ def outside(matches: list[Match], others: list[Match]) -> list[Match]:
     characters wins, even when they overlap only in part: an email the model also
     called a company stays one email. [a, b) and [c, d) share a character when
     a < d and c < b.
+    A confidential_doc match (T56) is not counted: it covers a whole copied passage
+    and is about the document, not a value, so a project name or password inside the
+    passage is still found (review finding 2; drop_overlaps treats it the same way).
     """
     return [m for m in matches
-            if not any(o.start < m.end and m.start < o.end for o in others)]
+            if not any(o.category != "confidential_doc"
+                       and o.start < m.end and m.start < o.end for o in others)]
+
+
+def _quiet_loggers() -> None:
+    """QUIET_LOGGERS to WARNING. A level already stricter is left alone; NOTSET (0)
+    counts as lower, as in Tier2."""
+    for name in QUIET_LOGGERS:
+        quiet = logging.getLogger(name)
+        if quiet.level < logging.WARNING:
+            quiet.setLevel(logging.WARNING)
 
 
 class Tier3:
     """One loaded GLiNER model. Build once, call scan() many times."""
 
     def __init__(self, model: Any = None) -> None:
-        # First, so loading the model logs under the same rule. A level already
-        # stricter is left alone; NOTSET (0) counts as lower, as in Tier2.
-        for name in QUIET_LOGGERS:
-            quiet = logging.getLogger(name)
-            if quiet.level < logging.WARNING:
-                quiet.setLevel(logging.WARNING)
+        # Before loading, so loading the model logs under the same rule, and again
+        # after (below): the first import of transformers sets its own level from
+        # TRANSFORMERS_VERBOSITY, over ours (review finding 3).
+        _quiet_loggers()
 
         # model is anything with GLiNER's predict_entities(text, labels, threshold=...);
         # tests pass a fake. None loads the real one.
@@ -133,18 +164,26 @@ class Tier3:
             log.warning("tier 3 unavailable (%s); tiers 1 and 2 run without it",
                         type(exc).__name__)
             return
+        finally:
+            _quiet_loggers()
         self.ready = True
         # The start-up line saying tier 3 runs (as A113's for tier 2); no text in it
         log.info("tier 3 ready")
 
     def scan(self, text: str) -> list[Match]:
-        """Project names, codenames, company names and passwords in text, sorted by
-        start. Not ready or any error -> []."""
+        """Project names, codenames, company names and passwords in the last TAIL_CHARS
+        characters of text, offsets in the full text, sorted by start. A match that
+        shares a character with one of our placeholders is dropped. Not ready or any
+        error -> []."""
         if not self.ready:
             return []
         try:
+            # Placeholders found in the full text, so one cut by the tail still counts
+            placeholders = [(p.start(), p.end()) for p in PLACEHOLDER.finditer(text)]
+            tail = max(0, len(text) - TAIL_CHARS)
             found: list[Match] = []
-            for offset, chunk in _chunks(text):
+            for offset, chunk in _chunks(text[tail:]):
+                offset += tail
                 for entity in self._model.predict_entities(chunk, list(LABELS),
                                                            threshold=SCORE_MIN):
                     category = LABELS.get(entity.get("label"))
@@ -161,6 +200,10 @@ class Tier3:
                         continue
                     # The value is read from the text itself, not the model's "text"
                     start, end = offset + start, offset + end
+                    # Our own placeholder, tagged from its context on a re-scan
+                    if any(p_start < end and start < p_end
+                           for p_start, p_end in placeholders):
+                        continue
                     found.append(Match(category, text[start:end], start, end))
             found.sort(key=lambda m: (m.start, -(m.end - m.start)))
             return found
