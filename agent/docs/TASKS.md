@@ -86,7 +86,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov; tests `75ff476`, code `1a6f8b4`; review: approve with leftovers (B96); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
-| T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (server refuses keywords/tenants); fix round approved | | | |
+| T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (the server refuses keywords/tenants); fix round: tests `c8a4711`, code `b73a264`; re-review: approve with leftovers (B99); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 
 ---
 

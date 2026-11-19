@@ -92,10 +92,13 @@ scripts/try.sh -f invoice.pdf
 ```
 
 Every try is a real event for `demo-linux-01` (employee Demo Workstation), visible on the
-dashboard. Its policy blocks the six tier-1 categories. To see the other results, edit **Demo
-Workstation** on the **Policies** page: set the mode to Redact or Warn, or tick "Names of people
-(desktop agent only, via Presidio)" to have names found by Presidio count. The agent picks the
-change up within about 30 seconds. Use published test values (card `4111 1111 1111 1111`, IBAN
+dashboard. Its policy blocks the six tier-1 categories. The **Settings** panel on the same page
+changes that policy: mode (Monitor / Warn / Redact / Block), which data counts (the six tier-1
+categories, plus names and phone numbers found by Presidio), blocking Mock AI entirely, fail mode
+and the coach message; **Reset** puts back the demo default. After **Save** the status line says
+"waiting for the agent" until the agent has pulled the new policy (up to about 30 seconds), then
+"applied". The same policy is also editable on the dashboard's **Policies** page (Demo
+Workstation). Settings need `DASHBOARD_LOGIN=off` (the default). Use published test values (card `4111 1111 1111 1111`, IBAN
 `GR16 0110 1250 0000 0001 2300 695`) or made-up ones, never real data.
 
 ### One-shot check (what a judge sees)
