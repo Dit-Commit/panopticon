@@ -91,7 +91,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | approved Thu 19 Nov (Evgenii: "ok"); tests `105dbd8`, code `96fdd70`; review: approve with leftovers (placeholder re-scan, speed); fix round (Evgenii: "yes"): tests `624c76b`, code `510ef6c`; re-review (Argon): approve; 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72; server accepts `codename` (Dimitris, B99) | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
 | T74 | Backlog sweep: 11 easy corner cases and leftovers (B4, B16, B19, B59, B83, B91, B97, B98, B99 try half, B102 (1)(3)) | approved Fri 20 Nov (Evgenii: "merge T72 and push, approve T74"); tests `61b7050`, Q1/Q2 fix `8b4f8b4`; code `6011b46`; review (Argon): approve with leftovers (B105); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
 | T75 | Redact values in escaped JSON (`\uXXXX`): Greek names redacted, not blocked (A70 revisited) | approved Fri 20 Nov (Evgenii: "you'll do that") | T72 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
-| T76 | DLP quality: false-positive benchmark (200 EN/GR texts), spaced API keys, tier 3 head and tail, "Project X" is not a person | card written Fri 20 Nov, waiting for approval | T75 | | |
+| T76 | DLP quality: false-positive benchmark (200 EN/GR texts), spaced API keys, tier 3 head and tail, "Project X" is not a person | approved Fri 20 Nov (Evgenii: "approve"); started next to T75 (no shared files) | T75 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 
 ---
 
@@ -3556,7 +3556,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T76: DLP quality: a false-positive benchmark, spaced API keys, tier 3 head and tail, "Project X" is not a person
 
-**Status:** card written Fri 20 Nov; waiting for Evgenii's approval (Evgenii: "fix some by adding a task to fix some fixes to make it better"). Starts from `main` after T75 merges (both touch the DLP).
+**Status:** approved Fri 20 Nov (Evgenii: "approve"; earlier: "fix some by adding a task to fix some fixes to make it better"). Starts from `main` next to T75: they share no file. Implementer: Opus 5.5.
 **Why:** the algorithmic review of Fri 20 Nov found: (a) tiers 2 and 3 have no false-positive measurement (the red team has 6 hard negatives; the evidence is anecdotes: B100's kitchen PDF, "Bluefin" tagged a person); (b) API keys with spaces between their chunks get through 25% of red-team cases (`sk-a nt-D k033 ...`); (c) tier 3 reads only the last 2,000 characters, so a secret at the start of a long prompt is missed; (d) Presidio tags the name in "Project Bluefin" as `person_name`, which hides it from tier 3's `codename` and gives the wrong category.
 **Not in this task:** values split across lines with words in between (B66: joining them flags ordinary text); a held-out evaluation set (needs a second author for the cases).
 **Files:** new `agent/eval/negatives.jsonl`, new `agent/eval/fp_check.py`, `agent/panopticon_agent/dlp/__init__.py` (spaced keys), `agent/panopticon_agent/dlp/tier3.py`, `agent/panopticon_agent/dlp/tier2.py`; tests `agent/tests/test_fp_check.py` (new), `test_scan.py`, `test_tier3.py`, `test_tier2.py` (where tier 2's tests are). Docs (README numbers) are the advisor's after the merge.
