@@ -415,11 +415,8 @@ POLICY_UPDATE_VALIDATOR = validator_for("policy.schema.json", "/$defs/update_req
 TIER1_CATEGORIES = ["iban", "credit_card", "afm", "amka", "api_key", "email"]
 ALL_PAGE_CATEGORIES = [
     *TIER1_CATEGORIES,
-    "codename",
-    "confidential_doc",
     "person_name",
     "phone",
-    "address",
 ]
 DEMO_POLICY_ID = "33333333-3333-4333-8333-333333333333"
 DEMO_COACH = "Demo policy: sensitive data to AI tools is blocked on this workstation."
@@ -732,13 +729,11 @@ def test_settings_put_sends_full_update_request(monkeypatch: pytest.MonkeyPatch)
     assert put_body["allowed_ai_tools"] == ["Microsoft Copilot"]
     assert put_body["blocked_ai_tools"] == ["DeepSeek"]
     assert put_body["approved_alternative"] == "Microsoft Copilot"
-    assert put_body["tenants"] == {"ChatGPT": {"header": "OpenAI-Organization", "value": "org-demo"}}
-    assert put_body["keywords"] == ["ProjectApollo"]
     assert "allowed_mcp_servers" not in put_body
 
 
 def test_settings_put_rejects_bad_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    # T71: PUT /api/settings rejects unknown mode, unknown category, 501-char coach_message, and 21 keywords with 400 and sends no PUT.
+    # T71: PUT /api/settings rejects unknown mode, unknown category, and 281-char coach_message with 400 and sends no PUT.
     try_mod = _load_try()
     server = _FakeServer(_three_policy_records(), _demo_agents())
     _install_fake_server(monkeypatch, try_mod, server)
@@ -746,8 +741,7 @@ def test_settings_put_rejects_bad_values(monkeypatch: pytest.MonkeyPatch) -> Non
     bad_payloads: list[dict[str, Any]] = [
         {"mode": "destroy"},
         {"dlp_categories": ["iban", "not_a_category"]},
-        {"coach_message": "x" * 501},
-        {"keywords": [f"kw{i:02d}" for i in range(21)]},
+        {"coach_message": "x" * 281},
     ]
     for payload in bad_payloads:
         status, _, _ = _call_handle(
@@ -973,7 +967,7 @@ class _PageInspector(HTMLParser):
 
 
 def test_page_has_settings_and_samples() -> None:
-    # T71: index.html has mode control, all 11 category checkboxes, reset button, 12 sample buttons, aria-live, and no external scripts/links.
+    # T71: index.html has mode control, all 8 category checkboxes, reset button, 12 sample buttons, aria-live, and no external scripts/links.
     html = INDEX_PATH.read_text(encoding="utf-8")
     lower_html = html.lower()
     inspector = _PageInspector()
@@ -991,7 +985,7 @@ def test_page_has_settings_and_samples() -> None:
     for mode in ("monitor", "warn", "redact", "block"):
         assert mode in lower_html, f"Missing mode control value: {mode}"
 
-    # Category checkboxes: all 11 categories from row 2 + "Presidio, tier 2" label.
+    # Category checkboxes: all 8 server-supported categories + "Presidio, tier 2" label.
     assert len(inspector.checkboxes) >= len(ALL_PAGE_CATEGORIES)
     for category in ALL_PAGE_CATEGORIES:
         assert category in html, f"Missing category checkbox: {category}"
@@ -1024,3 +1018,160 @@ def test_page_has_settings_and_samples() -> None:
         assert any(alias in sample_labels for alias in aliases), (
             f"Missing sample button for {aliases}"
         )
+
+
+# --- T71 fix round ---
+
+
+def test_settings_put_only_server_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71 fix round: PUT /api/settings and POST /api/settings/reset send neither keywords nor tenants to PUT /api/policies/<id>.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    put_status, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"mode": "warn"}).encode("utf-8"),
+    )
+    assert put_status == 200
+
+    reset_status, _, _ = _call_handle(try_mod, "POST", "/api/settings/reset", {}, b"")
+    assert reset_status == 200
+
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 2
+    for put_body in put_bodies:
+        POLICY_UPDATE_VALIDATOR.validate(put_body)
+        assert "keywords" not in put_body
+        assert "tenants" not in put_body
+
+
+def test_settings_put_rejects_server_unknown_categories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # T71 fix round: PUT /api/settings rejects codename, confidential_doc, and address with 400 each and sends nothing.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    for category in ("codename", "confidential_doc", "address"):
+        status, _, _ = _call_handle(
+            try_mod,
+            "PUT",
+            "/api/settings",
+            {"Content-Type": "application/json"},
+            json.dumps({"dlp_categories": [category]}).encode("utf-8"),
+        )
+        assert status == 400
+
+    assert not any(method in ("PUT", "POST", "DELETE") for method, _, _ in server.calls)
+
+
+def test_settings_put_dedupes_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71 fix round: PUT /api/settings deduplicates dlp_categories before sending to the server.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"dlp_categories": ["iban", "iban", "phone"]}).encode("utf-8"),
+    )
+
+    assert status == 200
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 1
+    assert put_bodies[0]["dlp_categories"] == ["iban", "phone"]
+
+
+def test_settings_put_uses_browser_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71 fix round: PUT /api/settings uses the browser's version as expected_version, so a stale tab gets 409.
+    try_mod = _load_try()
+
+    class _VersionCheckingServer(_FakeServer):
+        def handle_http(
+            self, method: str, url: str, body_bytes: bytes | None
+        ) -> tuple[int, bytes]:
+            path = urllib.parse.urlparse(url).path
+            if method == "PUT" and path.startswith("/api/policies/"):
+                parsed = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+                policy_id = path.removeprefix("/api/policies/")
+                for record in self.policies:
+                    if (
+                        record["id"] == policy_id
+                        and parsed.get("expected_version") != record["version"]
+                    ):
+                        self.calls.append((method, path, parsed))
+                        return 409, json.dumps({"error": "version conflict"}).encode("utf-8")
+            return super().handle_http(method, url, body_bytes)
+
+    server = _VersionCheckingServer(
+        _three_policy_records(demo_overrides={"version": 8}), _demo_agents()
+    )
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, resp_body = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"version": 7, "mode": "warn"}).encode("utf-8"),
+    )
+
+    assert status == 409
+    data = json.loads(resp_body)
+    msg = data.get("error") or data.get("message") or ""
+    assert "reload" in msg.lower()
+
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 1
+    assert put_bodies[0]["expected_version"] == 7
+
+
+def test_settings_fail_mode_default_is_null(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T71 fix round: PUT /api/settings with fail_mode null sends null, and index.html has a "company default" fail-mode choice.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"fail_mode": None}).encode("utf-8"),
+    )
+
+    assert status == 200
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 1
+    POLICY_UPDATE_VALIDATOR.validate(put_bodies[0])
+    assert "fail_mode" in put_bodies[0]
+    assert put_bodies[0]["fail_mode"] is None
+
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    class _FailRadioInspector(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_radios: list[dict[str, str | None]] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            attr_map = dict(attrs)
+            if (
+                tag == "input"
+                and attr_map.get("type") == "radio"
+                and attr_map.get("name") == "fail"
+            ):
+                self.fail_radios.append(attr_map)
+
+    inspector = _FailRadioInspector()
+    inspector.feed(html)
+    assert len(inspector.fail_radios) == 3
+    assert "company default" in html.lower()
