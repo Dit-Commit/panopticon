@@ -1,5 +1,6 @@
 # panopticon
 
+- **Testing on macOS and Linux** (whole stack, agent, extension, `install`, troubleshooting): [`docs/TESTING.md`](docs/TESTING.md)
 - **Server** (Go API, scoring, settings, privacy and retention): [`server/README.md`](server/README.md)
 
 ## Red team
