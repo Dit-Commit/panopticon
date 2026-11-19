@@ -33,6 +33,7 @@ import logging
 import os
 import ssl
 import subprocess
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -72,9 +73,10 @@ CERT_DAYS = 365  # long enough for the hackathon and the judging after it. Ours.
 # prompt and the start of a file on the "Try it" page; keeps the answer small. Ours.
 MAX_ECHO_CHARS = 4000
 
-# The biggest request body read. A chat prompt is far smaller; this stops a
-# wrong Content-Length from making us read forever. Ours.
-MAX_BODY = 1_000_000
+# The biggest request body read. The try page sends files up to 10 MiB (the agent's
+# MAX_FILE_BYTES, T74/B98), so 11 MB leaves room for that; it also stops a wrong
+# Content-Length from making us read forever. Ours.
+MAX_BODY = 11_000_000
 
 
 def reply(method: str, path: str, body: bytes) -> tuple[int, dict]:
@@ -154,16 +156,27 @@ def ensure_certificate(cert_dir: Path, key_dir: Path) -> tuple[Path, Path]:
 
     cert_dir.mkdir(parents=True, exist_ok=True)
     key_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # mkdir's mode is ignored when the folder already exists (and is masked by the
+    # umask when it doesn't; Python docs, Path.mkdir), so set it every time (T74, B59).
+    key_dir.chmod(0o700)
     # Written to a temporary name and then renamed, so the agent never reads a
     # half-written certificate (os.replace is atomic on one filesystem; Python docs).
-    tmp_cert = cert_dir / (CERT_NAME + ".tmp")
-    # check=True: a failed openssl stops the server instead of serving without TLS.
-    # Its output is not captured or logged; it holds nothing secret, just noise.
-    subprocess.run(openssl_command(key_path, tmp_cert), check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    key_path.chmod(0o600)   # the key: this container's root only
-    tmp_cert.chmod(0o644)   # the certificate is public: anyone may read it
-    os.replace(tmp_cert, cert_path)
+    # mkstemp picks a fresh name in the same folder, so two starts at once never write
+    # the same temporary file (T74, B59); openssl then writes over the empty file.
+    fd, tmp_name = tempfile.mkstemp(prefix=CERT_NAME + ".", suffix=".tmp", dir=cert_dir)
+    os.close(fd)
+    tmp_cert = Path(tmp_name)
+    try:
+        # check=True: a failed openssl stops the server instead of serving without TLS.
+        # Its output is not captured or logged; it holds nothing secret, just noise.
+        subprocess.run(openssl_command(key_path, tmp_cert), check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        key_path.chmod(0o600)   # the key: this container's root only
+        tmp_cert.chmod(0o644)   # the certificate is public: anyone may read it
+        os.replace(tmp_cert, cert_path)
+    finally:
+        # Gone after os.replace; left behind only when something above failed.
+        tmp_cert.unlink(missing_ok=True)
     logger.info("new self-signed certificate written to the certificate folder")
     return cert_path, key_path
 

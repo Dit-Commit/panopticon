@@ -86,15 +86,18 @@ CA_FILE = Path(os.environ.get("MITM_CA_FILE", "/mitm/mitmproxy-ca-cert.pem"))
 
 PAGE_PATH = Path(__file__).resolve().parent / "index.html"
 
-# Size limits. Ours. Both must fit mock-ai's MAX_BODY (1_000_000 bytes read, server.py)
-# after JSON or multipart wrapping, and the text also the scan API's 1 MiB /scan body
+# Size limits. Ours. Both must fit mock-ai's MAX_BODY (11_000_000 bytes read, server.py,
+# T74) after JSON or multipart wrapping, and the text also the scan API's 1 MiB /scan body
 # (localscan.MAX_TEXT_BYTES; B80: that limit is on the JSON body, not the text).
 # JSON escaping can at most double a text of quotes and newlines; control characters
 # escape longer (\u00XX), so a text full of them can still be cut. Unverified edge.
+# The file cap is the agent's own (extract.files.MAX_FILE_BYTES, localscan's /scan-file
+# limit, 10 MiB; T74, B98). Sure (source).
 MAX_TEXT_BYTES = 400_000
-MAX_FILE_BYTES = 900_000
-# The longest body the socket layer reads at all; anything longer is 413 unread. Ours.
-MAX_REQUEST_BYTES = 2 * 1024 * 1024
+MAX_FILE_BYTES = 10 * 1024 * 1024
+# The longest body the socket layer reads at all; anything longer is 413 unread. A file
+# of MAX_FILE_BYTES comes as the raw body, so this is that plus room (T74). Ours.
+MAX_REQUEST_BYTES = MAX_FILE_BYTES + 1024 * 1024
 
 # Timeout for one call to the agent. Tier 2 and file extraction can take seconds
 # (proxy_addon T33 notes up to 6-19 s for built bodies). Ours.
@@ -139,10 +142,10 @@ DEMO_DEFAULT = {
 }
 
 # What PUT /api/settings takes. version: the policy version the browser loaded, sent
-# as expected_version. keywords: the first T71 page sent codenames; the server has no
-# such field, so they are accepted and dropped, never sent (T71 fix round).
+# as expected_version. keywords is not here: the server has no such field, so a body
+# that sends it gets 400 like any unknown setting (T74, B99).
 SETTINGS_FIELDS = ("version", "mode", "fail_mode", "dlp_categories", "coach_message",
-                   "block_mock_ai", "keywords")
+                   "block_mock_ai")
 # The fields of a PUT /api/settings body that change the policy (what the log names).
 POLICY_SETTINGS = ("mode", "fail_mode", "dlp_categories", "coach_message", "block_mock_ai")
 
@@ -420,8 +423,8 @@ def settings_view(record: dict, agent: dict | None) -> dict:
     """What GET /api/settings answers: the policy fields the page shows, its version,
     and demo-linux-01's status and policy_version (None if it never registered). Pure.
 
-    keywords is passed on when the record has it (the Go server's records don't);
-    the page does not show it.
+    keywords is never in it, even when the record has it: the page doesn't edit it
+    and the Go server has no such field (T74, B99).
 
     applied: the agent reports the record's version (T71 card, row 4).
     """
@@ -433,7 +436,6 @@ def settings_view(record: dict, agent: dict | None) -> dict:
         "mode": record.get("mode"),
         "fail_mode": record.get("fail_mode"),
         "dlp_categories": record.get("dlp_categories"),
-        "keywords": record.get("keywords"),
         "coach_message": record.get("coach_message"),
         "block_mock_ai": MOCK_AI in blocked,
     }

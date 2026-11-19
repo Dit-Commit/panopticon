@@ -100,7 +100,14 @@ def _text_slots(node: Any, out: list[tuple[Any, Any]]) -> None:
 
 
 def restore_sse(text: str, placeholders: dict[str, str]) -> tuple[str, int]:
-    """A text/event-stream answer: placeholders put back, also when cut across events."""
+    """A text/event-stream answer: placeholders put back, also when cut across events.
+
+    A UTF-8 BOM at the start (T74, B102 (1)) is set aside, so the first line is still
+    seen as "data:", and put back first in the answer. WHATWG SSE: the decoder strips
+    one leading BOM, so it is not part of the first field name. Sure (source).
+    """
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    text = text[len(bom):]
     # Lines with their own line endings, so untouched lines are written back exactly.
     parts = _LINE_END.split(text)  # line, ending, line, ending, ..., last line
     count = 0
@@ -176,4 +183,4 @@ def restore_sse(text: str, placeholders: dict[str, str]) -> tuple[str, int]:
         prefix, event = events[i]
         parts[i] = prefix + json.dumps(event, ensure_ascii=False)
 
-    return "".join(parts), count
+    return bom + "".join(parts), count

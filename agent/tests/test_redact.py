@@ -263,3 +263,23 @@ def test_redact_numbering_continues_second_pass():
         "[REDACTED:credit_card_1]": "4111111111111111",
         "[REDACTED:person_name_2]": "Maria Papadopoulou",
     }
+
+
+# --- T74 ---
+
+
+def test_codename_redacted_keeps_placeholders():
+    # T74 / B102 (3): policy codenames REDACTED and CODENAME replace the words themselves without rewriting existing placeholders.
+    body = json.dumps({"prompt": "Email a@example.com about REDACTED and CODENAME"})
+    text = body_text("application/json", body)
+    matches = scan(text, keywords=["REDACTED", "CODENAME"])
+    placeholders: dict[str, str] = {}
+
+    result = redact_body(body, text, matches, placeholders=placeholders)
+
+    assert json.loads(result)["prompt"] == "Email [REDACTED:email_1] about [CODENAME_1] and [CODENAME_2]"
+    assert placeholders == {
+        "[REDACTED:email_1]": "a@example.com",
+        "[CODENAME_1]": "REDACTED",
+        "[CODENAME_2]": "CODENAME",
+    }

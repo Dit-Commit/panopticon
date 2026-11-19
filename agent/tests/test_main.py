@@ -2163,3 +2163,128 @@ def _stub_tier3(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(tier3_mod, "Tier3", _StubTier3)
     monkeypatch.setattr(main_mod, "Tier3", _StubTier3, raising=False)
+
+
+# --- T74 ---
+
+
+def test_main_restores_signals_when_localscan_stop_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T74 / B83: main() still restores signal handlers in finally when _stop_server raises for localscan_server.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _UnavailableTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            pass
+
+    pac_server = _FakePacServer()
+    localscan_server = _FakePacServer()
+    monkeypatch.setattr(main_mod, "serve_localscan", lambda **_kwargs: localscan_server)
+
+    orig_stop_server = main_mod._stop_server
+
+    def failing_stop_server(server) -> None:
+        if server is localscan_server:
+            raise RuntimeError("localscan stop failed")
+        orig_stop_server(server)
+
+    monkeypatch.setattr(main_mod, "_stop_server", failing_stop_server)
+
+    restore_calls: list[dict] = []
+    orig_restore = main_mod._restore_signal_handlers
+
+    def spy_restore(old: dict) -> None:
+        restore_calls.append(dict(old))
+        orig_restore(old)
+
+    monkeypatch.setattr(main_mod, "_restore_signal_handlers", spy_restore)
+
+    try:
+        main(
+            [
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--fallback-policy",
+                str(EXAMPLE_POLICY_PATH),
+                "--extension-id",
+                "abcdefghijklmnopabcdefghijklmnop",
+            ],
+            serve_pac=lambda _get_policy: pac_server,
+            run_proxy=lambda _agent: None,
+            make_tray=_UnavailableTray,
+        )
+    except RuntimeError:
+        pass
+
+    assert len(restore_calls) == 1
+
+
+def test_upstream_ca_strips_spaces() -> None:
+    # T74 / B59: --upstream-ca strips leading and trailing spaces around the path.
+    assert parse_args(["--upstream-ca", " /certs/mock-ai.pem "]).upstream_ca == Path("/certs/mock-ai.pem")
+
+
+def test_enroll_code_blank_or_long_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T74 / B59: blank or >128-char PANOPTICON_ENROLL_CODE logs one warning at start without logging the value.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _UnavailableTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            pass
+
+    for idx, bad_code in enumerate(("   ", "E" * 129)):
+        monkeypatch.setenv("PANOPTICON_ENROLL_CODE", bad_code)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            rc = main(
+                [
+                    "--data-dir",
+                    str(tmp_path / f"data_{idx}"),
+                    "--fallback-policy",
+                    str(EXAMPLE_POLICY_PATH),
+                ],
+                serve_pac=lambda _get_policy: _FakePacServer(),
+                run_proxy=lambda _agent: None,
+                make_tray=_UnavailableTray,
+            )
+
+        assert rc == 0
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        for record in caplog.records:
+            assert bad_code not in record.getMessage()

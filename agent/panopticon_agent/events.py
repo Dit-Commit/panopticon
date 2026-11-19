@@ -236,7 +236,8 @@ def redacted_snippet(text: str, matches: list[Match],
     # Step 2: cut the window around the first of `matches` in the text (smallest
     # start), whatever order they were handed over in; also_mask is left out (A121).
     # Counted in characters of the masked result.
-    first = min(matches, key=lambda m: m.start)
+    # At the same start the longer one (T74, B4), so the window doesn't depend on order.
+    first = min(matches, key=lambda m: (m.start, -(m.end - m.start)))
     begin = max(0, out_at[first.start] - CONTEXT_CHARS)
     end = out_end[first.end - 1] + CONTEXT_CHARS
     snippet = masked[begin:end]

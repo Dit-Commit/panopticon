@@ -44,14 +44,21 @@ whole word in the body, the boundary dlp.keywords uses, so with the keyword "Atl
 neither "Atlassian" nor a JSON key "atlas_id" is touched. An escape right next to it
 (JSON "\\n" or "\\u00a0", form "%0A") counts as the character it stands for.
 
+Placeholders already in the body are never touched by a codename (T74, B102 (3)): a codename
+"REDACTED" or "CODENAME" is replaced only outside "[REDACTED:email_1]" or
+"[CODENAME_1]", whether that placeholder was written by this call, an earlier pass
+(A113) or was in the body as sent.
+
 Error messages (RedactFailed, ValueError) carry only categories and numbers, never
 any part of the text or a matched value, because an error can end up in a log.
 """
 
+import bisect
 import re
 import urllib.parse
 
 from .dlp import ZERO_WIDTH, Match
+from .unredact import PLACEHOLDER
 
 # The replacement for a matched value: A62, numbered by T72 (card row 1). T7b and T9
 # must agree on it; unredact.PLACEHOLDER must match both forms.
@@ -215,7 +222,8 @@ def _word_char_at(body: str, i: int, step: int) -> bool:
 def _replace_unglued(body: str, form: str, replacement: str,
                      whole_word: bool = False) -> tuple[str, int]:
     """Replace each occurrence of `form` in body that is not glued to a digit (A121),
-    and, with whole_word, not glued to any word character (codenames, T55 fix round).
+    and, with whole_word, not glued to any word character (codenames, T55 fix round),
+    and, with whole_word, not part of a placeholder (T74).
 
     Only the sides of `form` that are digits are checked for digits: "a@b.com" is
     replaced anywhere, "4111111111111111" not inside "41111111111111112". With
@@ -224,6 +232,13 @@ def _replace_unglued(body: str, form: str, replacement: str,
     """
     check_left = form[:1].isdecimal()
     check_right = form[-1:].isdecimal()
+    # T74 (B102 (3)): for a codename, where the placeholders are in the body; an
+    # occurrence that overlaps one is skipped like a glued one. Codenames only (a
+    # policy has at most 200): one regex pass over the body per value, which for
+    # thousands of distinct emails or cards would be slow, and none of those can be
+    # inside a placeholder. Starts and ends, both in body order.
+    held = [(m.start(), m.end()) for m in PLACEHOLDER.finditer(body)] if whole_word else []
+    held_ends = [end for _start, end in held]
     parts: list[str] = []
     replaced = 0
     pos = 0  # end of the part of body already copied into parts
@@ -234,6 +249,11 @@ def _replace_unglued(body: str, form: str, replacement: str,
                 (check_right and _glued(body, end, +1))
         if whole_word and not glued:
             glued = _word_char_at(body, start - 1, -1) or _word_char_at(body, end, +1)
+        if not glued and held:
+            # The first placeholder ending after this start overlaps it if it starts
+            # before this end (placeholders never overlap each other).
+            k = bisect.bisect_right(held_ends, start)
+            glued = k < len(held) and held[k][0] < end
         if glued:
             # Part of a longer number or word: leave it and look further on, one character on,
             # so an occurrence that overlaps this one is still seen.
