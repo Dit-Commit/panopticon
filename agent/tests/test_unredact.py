@@ -116,3 +116,15 @@ def test_restore_returns_count() -> None:
     )
     assert restored == "alice@example.com and alice@example.com and Apollo"
     assert count == 3
+
+
+def test_restore_html_escapes_value() -> None:
+    # T72 Q2: restore_html HTML-escapes <, > and & in restored values inside a text/html answer.
+    from panopticon_agent.unredact import restore_html
+
+    value = "<script>A & B</script>"
+    raw = "<p>Hi [CODENAME_1]</p>"
+    restored, count = restore_html(raw, {"[CODENAME_1]": value})
+    assert restored == "<p>Hi &lt;script&gt;A &amp; B&lt;/script&gt;</p>"
+    assert "<script>" not in restored
+    assert count == 1

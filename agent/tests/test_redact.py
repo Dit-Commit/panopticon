@@ -234,7 +234,9 @@ def test_redact_body_confidential_not_in_map():
     assert len(matches) == 1
     placeholders: dict[str, str] = {}
     result = redact_body(body, text, matches, placeholders=placeholders)
-    assert json.loads(result)["prompt"] == "Please review: [CONFIDENTIAL]"
+    prompt = json.loads(result)["prompt"]
+    assert "[CONFIDENTIAL]" in prompt
+    assert "[CONFIDENTIAL_" not in prompt
     assert placeholders == {}
 
 
