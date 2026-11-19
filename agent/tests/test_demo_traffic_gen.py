@@ -1,14 +1,20 @@
 """T25: traffic-gen prompt corpus, outcome classification, metrics, and runner (demo/traffic-gen/gen.py)."""
 
+import ast
 import http.client
 import importlib.util
 import json
+import logging
+import random
+import sys
+from collections import Counter
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
 from panopticon_agent.dlp import scan
+from panopticon_agent.dlp.validators import afm_ok, amka_ok, iban_ok
 
 REPO = Path(__file__).resolve().parents[2]
 GEN_PATH = REPO / "demo" / "traffic-gen" / "gen.py"
@@ -194,3 +200,235 @@ def test_send_survives_bad_response() -> None:
 
     assert gen.send_through_proxy(_FailingOpener(http.client.BadStatusLine("x")), "hello") is None
     assert gen.send_through_proxy(_FailingOpener(http.client.IncompleteRead(b"")), "hello") is None
+
+
+def test_target_url_rotates(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T77 / E174: prompts rotate across the fictional AI tools' host names.
+    monkeypatch.delenv("TARGET_HOSTS", raising=False)
+    gen = _load_gen()
+    assert gen.TARGET_HOSTS == ["mock-ai"]
+    urls = [gen.target_url(n, ["a", "b", "c"]) for n in range(6)]
+    assert urls == [f"https://{h}/v1/chat" for h in ("a", "b", "c", "a", "b", "c")]
+
+
+# --- T69 ---
+
+
+def test_make_card_found_by_dlp() -> None:
+    # T69: make_card(rng) across seeds 0-199 produces Luhn-valid cards detected as credit_card by scan().
+    gen = _load_gen()
+    for seed in range(200):
+        value = gen.make_card(random.Random(seed))
+        matches = scan(f"card {value} please")
+        assert len(matches) == 1
+        assert matches[0].category == "credit_card"
+        assert matches[0].value == "".join(ch for ch in value if ch.isdigit())
+
+
+def test_make_iban_found_by_dlp() -> None:
+    # T69: make_iban(rng) across seeds 0-199 in a sentence is detected as one iban match passing iban_ok().
+    gen = _load_gen()
+    for seed in range(200):
+        value = gen.make_iban(random.Random(seed))
+        matches = scan(f"Please transfer to {value} today.")
+        assert len(matches) == 1
+        assert matches[0].category == "iban"
+        assert matches[0].value == value.replace(" ", "")
+        assert iban_ok(matches[0].value)
+
+
+def test_make_afm_found_by_dlp() -> None:
+    # T69: make_afm(rng) across seeds 0-199 after "ΑΦΜ" is detected as one afm match passing afm_ok().
+    gen = _load_gen()
+    for seed in range(200):
+        value = gen.make_afm(random.Random(seed))
+        matches = scan(f"ΑΦΜ {value}")
+        assert len(matches) == 1
+        assert matches[0].category == "afm"
+        assert matches[0].value == value
+        assert afm_ok(value)
+
+
+def test_make_amka_found_by_dlp() -> None:
+    # T69: make_amka(rng) across seeds 0-199 after "ΑΜΚΑ" is detected as one amka match passing amka_ok().
+    gen = _load_gen()
+    for seed in range(200):
+        value = gen.make_amka(random.Random(seed))
+        matches = scan(f"ΑΜΚΑ {value}")
+        assert len(matches) == 1
+        assert matches[0].category == "amka"
+        assert matches[0].value == value
+        assert amka_ok(value)
+
+
+def test_make_api_key_found_by_dlp() -> None:
+    # T69: make_api_key(rng) across seeds 0-199 is detected as api_key and covers all four expected prefixes.
+    gen = _load_gen()
+    seen_prefixes: set[str] = set()
+    expected_prefixes = ("sk-", "AKIA", "ghp_", "AIza")
+    for seed in range(200):
+        value = gen.make_api_key(random.Random(seed))
+        matches = scan(value)
+        assert len(matches) == 1
+        assert matches[0].category == "api_key"
+        assert matches[0].value == value
+        for prefix in expected_prefixes:
+            if value.startswith(prefix):
+                seen_prefixes.add(prefix)
+
+    assert seen_prefixes == set(expected_prefixes)
+
+
+def test_make_email_reserved_domains_only() -> None:
+    # T69: make_email(rng) across seeds 0-199 is detected as email and uses RFC 2606 example.* domains only.
+    gen = _load_gen()
+    for seed in range(200):
+        value = gen.make_email(random.Random(seed))
+        matches = scan(value)
+        assert len(matches) == 1
+        assert matches[0].category == "email"
+        assert matches[0].value == value.lower()
+        _, _, domain = value.partition("@")
+        assert domain in {"example.com", "example.org", "example.net"}
+
+
+def test_make_prompts_expect_equals_scan() -> None:
+    # T69: for make_prompts(Random(seed), 20) over seeds 0-49, tier-1 categories found by scan() equal expect.
+    gen = _load_gen()
+    for seed in range(50):
+        prompts = gen.make_prompts(random.Random(seed), 20)
+        assert len(prompts) == 20
+        for row in prompts:
+            found = {m.category for m in scan(row["text"]) if m.category in TIER1_CATEGORIES}
+            assert found == set(row["expect"])
+
+
+def test_make_prompts_mix() -> None:
+    # T69: make_prompts(Random(seed), 20) over seeds 0-49 has >=5 clean rows, all tier-1 categories, and valid dlp_category names.
+    gen = _load_gen()
+    common = json.loads(COMMON_SCHEMA_PATH.read_text(encoding="utf-8"))
+    valid_categories = set(common["$defs"]["dlp_category"]["enum"])
+
+    for seed in range(50):
+        prompts = gen.make_prompts(random.Random(seed), 20)
+        assert len(prompts) == 20
+        clean_count = sum(1 for row in prompts if not row["expect"])
+        assert clean_count >= 5
+        present = {cat for row in prompts for cat in row["expect"]}
+        assert present <= valid_categories
+        for cat in TIER1_CATEGORIES:
+            assert cat in present
+
+
+def test_make_prompts_varies() -> None:
+    # T69: 100 generated prompts vary (no text repeats more than twice), include Greek and English, and both grouped and ungrouped cards.
+    gen = _load_gen()
+    prompts = gen.make_prompts(random.Random(0), 100)
+    assert len(prompts) == 100
+
+    # "repeats more than twice": 1 initial + at most 2 repeats = at most 3 occurrences (25+ clean prompts across ~10 clean templates).
+    counts = Counter(row["text"] for row in prompts)
+    assert max(counts.values()) <= 3
+
+    def _has_greek(text: str) -> bool:
+        return any("\u0370" <= ch <= "\u03ff" or "\u1f00" <= ch <= "\u1fff" for ch in text)
+
+    def _has_ascii_alpha(text: str) -> bool:
+        return any("a" <= ch.lower() <= "z" for ch in text)
+
+    assert any(_has_greek(row["text"]) for row in prompts)
+    assert any(_has_ascii_alpha(row["text"]) and not _has_greek(row["text"]) for row in prompts)
+
+    card_raws = [
+        row["text"][m.start:m.end]
+        for row in prompts
+        for m in scan(row["text"])
+        if m.category == "credit_card"
+    ]
+    assert any(raw.isdigit() for raw in card_raws)
+    assert any(" " in raw or "-" in raw for raw in card_raws)
+
+
+def test_make_prompts_same_seed_same_prompts() -> None:
+    # T69: identical Random(7) seeds yield identical prompt lists; Random(8) yields a different list.
+    gen = _load_gen()
+    first = gen.make_prompts(random.Random(7), 20)
+    second = gen.make_prompts(random.Random(7), 20)
+    other = gen.make_prompts(random.Random(8), 20)
+    assert first == second
+    assert first != other
+
+
+def test_build_pass_fixed_then_generated() -> None:
+    # T69: build_pass(fixed, rng, 5) returns fixed rows followed by 5 generated prompt rows.
+    gen = _load_gen()
+    fixed = [
+        {"text": "fixed one", "expect": []},
+        {"text": "fixed two", "expect": ["credit_card"]},
+        {"text": "fixed three", "expect": ["email"]},
+    ]
+    result = gen.build_pass(fixed, random.Random(0), 5)
+    assert len(result) == 8
+    assert result[:3] == fixed
+    for row in result[3:]:
+        assert isinstance(row["text"], str) and row["text"]
+        assert isinstance(row["expect"], list)
+
+
+def test_build_pass_zero_is_fixed_only() -> None:
+    # T69: build_pass(fixed, rng, 0) returns the fixed rows unchanged.
+    gen = _load_gen()
+    fixed = [
+        {"text": "fixed one", "expect": []},
+        {"text": "fixed two", "expect": ["iban"]},
+    ]
+    result = gen.build_pass(fixed, random.Random(0), 0)
+    assert result == fixed
+
+
+def test_run_once_logs_no_prompt_text(caplog: pytest.LogCaptureFixture) -> None:
+    # T69: run_once() on generated prompts never logs prompt text or generated sensitive values even at DEBUG.
+    gen = _load_gen()
+    prompts = gen.make_prompts(random.Random(0), 20)
+    sensitive_values: set[str] = set()
+    for row in prompts:
+        for m in scan(row["text"]):
+            sensitive_values.add(m.value)
+            sensitive_values.add(row["text"][m.start:m.end])
+
+    statuses = [403, 200, None, 502]
+    idx = 0
+
+    def fake_send(_text: str) -> int | None:
+        nonlocal idx
+        status = statuses[idx % len(statuses)]
+        idx += 1
+        return status
+
+    with caplog.at_level(logging.DEBUG):
+        gen.run_once(prompts, fake_send, "block")
+
+    assert len(caplog.records) == len(prompts)
+    all_logs = "\n".join(record.getMessage() for record in caplog.records)
+    for row in prompts:
+        assert row["text"] not in all_logs
+    for value in sensitive_values:
+        assert value not in all_logs
+
+
+def test_gen_stdlib_only() -> None:
+    # T69: demo/traffic-gen/gen.py imports only Python standard-library modules.
+    tree = ast.parse(GEN_PATH.read_text(encoding="utf-8"), filename=str(GEN_PATH))
+    imported: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.append(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0
+            assert node.module is not None
+            imported.append(node.module.split(".")[0])
+
+    assert imported
+    for mod in imported:
+        assert mod in sys.stdlib_module_names

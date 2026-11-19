@@ -1,7 +1,135 @@
-# panopticon
+# Panopticon
 
-- **Testing on macOS and Linux** (whole stack, agent, extension, `install`, troubleshooting): [`docs/TESTING.md`](docs/TESTING.md)
-- **Server** (Go API, scoring, settings, privacy and retention): [`server/README.md`](server/README.md)
+**See and control what your company sends to AI tools: from the browser, the network and the
+AI agents running on employees' machines.**
+
+Employees paste customer IBANs, card numbers, Greek tax and social security numbers (ΑΦΜ, ΑΜΚΑ),
+API keys and confidential documents into ChatGPT, Claude, Gemini or DeepSeek, and coding agents
+read files and send them to AI services on their own. The company usually cannot see any of it.
+
+Panopticon puts three sensors on the endpoint and one server in the middle:
+
+- a **browser extension** that checks a paste or a file before it leaves the page,
+- a **desktop agent (network DLP)** that checks every request to an AI site, from any browser or
+  command-line tool, and logs, warns, redacts or blocks it according to company policy,
+- an **EDR sensor** (Linux) that spots autonomous AI agents by what their processes do, and catches
+  sensitive files flowing to AI endpoints and decoy (canary) files being touched,
+- a **server and dashboard** where security analysts see risk-scored events and alerts, set
+  policy per company, department or employee, and get an inventory of the AI tools in use.
+
+The data itself never leaves the laptop: sensors send only the category, a count, a masked
+snippet (`*******42`) and a keyed hash.
+
+## Quick start
+
+Needs Docker with Compose (Linux, or Docker Desktop / Colima on macOS / Windows).
+
+```bash
+git clone <this repo> && cd panopticon
+docker compose up --build
+```
+
+Then open **http://127.0.0.1:3000** (no login by default).
+
+**Try it yourself:** open **http://127.0.0.1:3200**, type any text (or drop a file) and send it.
+It goes through the real desktop agent in its container, and the page shows whether it was
+blocked, redacted, passed or clean, and which data it found; the event appears on the dashboard.
+From a terminal: `scripts/try.sh "my card is 4111 1111 1111 1111"`.
+
+A fresh clone needs no setup: Compose reads `.env.example`, which holds public demo values only.
+The first build takes a few minutes (the agent image includes OCR and the tier-2 language models).
+
+**What you see**
+
+| On the dashboard | Where it comes from | Real or demo? |
+|---|---|---|
+| 50 employees, 14 days of history, 4 risky employees | `server/seed/demo.sql`, loaded once (`SEED_DEMO=true`) | Synthetic data, labelled "demo seed: status simulated" |
+| Live events from `demo-linux-01` (network DLP) | The **real desktop agent** in a container; `traffic-gen` sends labelled prompts (clean and sensitive) through it to a fake AI site every 5 s | Real detection and blocking, scripted input |
+| Live events from `demo-linux-01` (EDR) | The **real EDR sensor** watching `agent-sim`, a scripted AI coding agent | Real detection, scripted behaviour |
+| Your own tries from http://127.0.0.1:3200 (`demo-linux-01`) | The **real desktop agent**, your text | Real detection, real input |
+| One taint finding from `edr-replay-demo` | A recorded Claude agent session replayed through the EDR once | Real detection, recorded input |
+
+Useful commands:
+
+```bash
+docker compose ps                                  # 13 services; edr-replay exits after one run, as intended
+docker compose stop traffic-gen agent-sim          # quiet the scripted traffic
+docker compose down                                # stop
+docker compose down -v                             # stop and wipe the database
+scripts/fresh-clone-check.sh                       # clone, build, start and check everything, like a judge would
+```
+
+Full testing guide for macOS and Linux (the stack, the agent on a real laptop, the extension,
+real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
+
+## Architecture
+
+```
+ Employee laptop                                                    Server (Docker)
+ ┌───────────────────────────────────────────────┐
+ │ Browser ── extension (paste / file check) ────┼──┐
+ │    │                                          │  │
+ │    │ PAC: AI hosts only                       │  │   events          ┌──────────────┐
+ │    ▼                                          │  ├─────────────────▶ │  Go server   │
+ │ Desktop agent (network DLP, 127.0.0.1)        │  │   (masked,        │  scoring,    │──▶ PostgreSQL 16
+ │  proxy → extract → DLP → policy → event queue ┼──┤    batched)       │  policy,     │
+ │    ▲                                          │  │                   │  alerts      │──▶ alert webhook
+ │ curl / Python / Node (CA + proxy variables)   │  │ ◀──────────────── └──────┬───────┘
+ │                                               │  │  policy,                 │ /api/
+ │ EDR sensor (Linux): processes, files, network ┼──┘  hash key                ▼
+ │  → agent loop, taint flow, canary touch       │                    Dashboard (React, nginx :3000)
+ └───────────────────────────────────────────────┘                    analysts and reviewers
+```
+
+- **One contract** ([`contract/`](contract/)): OpenAPI plus JSON Schemas for every request and
+  event, checked in CI. Sensors send strictly (unknown fields are rejected).
+- **One address**: nginx on `:3000` serves the dashboard and forwards `/api/` to the server.
+  Sensors and the dashboard use the same URL.
+- **Policy flows down, events flow up.** Sensors pull the effective policy on heartbeat (changes
+  apply within ~30 s, no restart); events queue on disk and are sent in batches, so nothing is lost
+  while the server is down.
+
+## Components
+
+| Folder | What it is | Main features | Docs |
+|---|---|---|---|
+| [`agent/`](agent/) | **Network DLP**: desktop agent (Python, mitmproxy) for macOS, Linux and Windows | Decrypts AI hosts only; reads chat text and uploaded files (PDF, Office, images with OCR); tier-1 detection with checksums (card, IBAN, ΑΦΜ, ΑΜΚΑ, API keys, email, codenames, confidential-document fingerprints) and tier-2 (names, phones, addresses via Presidio); log / warn / redact / block; company-vs-personal account control; finds exposed local AI servers and risky MCP servers; one-command `install` / `uninstall` | [`agent/README.md`](agent/README.md) |
+| [`extension/`](extension/) | Browser extension (Chrome / Edge, Manifest V3, no build step) | Checks pastes, typed prompts and files on AI sites before they are sent; banner with the policy's decision; masked events | [`extension/README.md`](extension/README.md) |
+| [`edr/`](edr/) | **Sentinel EDR** sensor for Linux (Python, standard library; Tracee eBPF or `/proc`) | Detects autonomous AI agents (statistical agent-loop detector), taint flows from sensitive files to AI endpoints, canary-file access, local model loads; optional freeze of a misbehaving agent; held-out evaluation with confidence intervals | [`edr/README.md`](edr/README.md) |
+| [`server/`](server/) | Go API + PostgreSQL | Risk scoring per event and per employee; alerts with review workflow; policy inheritance (default → department → employee); AI tool catalog with risk ratings; silent-sensor detection; pseudonymised views and logged reveals; signed alert webhook; retention | [`server/README.md`](server/README.md) |
+| [`dashboard/`](dashboard/) | React + Vite + Tailwind | Overview with live feed, Alerts queue, Logs with filters and CSV export, Policies, Endpoints, Analytics, AI tools, Employees; light / dark; works on a phone | [`dashboard/README.md`](dashboard/README.md) |
+| [`contract/`](contract/) | API and event contract | OpenAPI, JSON Schemas, examples, `validate.py` | [`contract/README.md`](contract/README.md) |
+| [`clipctl/`](clipctl/) | Clipboard checker (Go CLI) | Checks copied text with the desktop agent's local DLP; prints categories only | [`clipctl/README.md`](clipctl/README.md) |
+| [`redteam/`](redteam/) | Red-team harness for the DLP | ~490 obfuscated variants, every failure kept as a regression test | [below](#red-team) |
+| [`demo/`](demo/) | Demo services | `mock-ai` (fake AI site we wrote), `traffic-gen` (labelled prompts) | [`agent/README.md`](agent/README.md#in-docker-the-demo) |
+
+## Security and privacy
+
+- **No raw content reaches the server.** Only categories, counts, masked snippets and HMAC hashes
+  (keyed with a server secret the sensors receive at registration).
+- **Secrets stay out of git.** `.env` is git-ignored; `.env.example` contains only clearly labelled
+  public demo values. For a real deployment: `cp .env.example .env` and set your own `HASH_KEY`
+  (`openssl rand -hex 32`), database password and dashboard users. Sensor tokens are stored hashed
+  on the server and in the OS keyring on the laptop; dashboard passwords as bcrypt.
+- **Containers:** official `postgres:16` for the database, every other image built from this repo.
+  Only port 3000 is published, plus the try page on `127.0.0.1:3200`. The EDR runs unprivileged by default (no root, no added
+  capabilities); the eBPF mode is opt-in (`EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build`).
+- **All data is synthetic:** published test values (card `4111 1111 1111 1111`), `example.com`
+  emails, generated demo employees, and a fake AI site. No real personal data.
+
+## Tests
+
+```bash
+(cd agent && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/python -m pytest -q)
+(cd edr && uv venv --python 3.11 && uv pip install -e '.[test]' && uv run --no-sync pytest)
+(cd server && go test ./tests/)
+(cd extension && node --test tests/)
+python3 contract/validate.py
+python3 redteam/run.py --regress
+```
+
+Details per component in its README and in [`docs/TESTING.md`](docs/TESTING.md). The design
+document is [`docs/Panopticon_Architecture.html`](docs/Panopticon_Architecture.html).
 
 ## Red team
 

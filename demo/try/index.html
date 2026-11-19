@@ -1,0 +1,500 @@
+<!doctype html>
+<!-- "Try it" page (T70, T71): served by demo/try/try.py on 127.0.0.1:3200. One file, no external files.
+     The look follows the dashboard (dashboard/src/index.css: its tokens, mono font stack, 1px borders,
+     8px radius); light and dark follow the system.
+     Everything shown from an answer goes through textContent, never innerHTML.
+     The history of tries lives only in this page's memory: never stored, never sent anywhere. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panopticon: try it</title>
+<style>
+  /* Tokens copied from dashboard/src/index.css (light, then .dark). */
+  :root {
+    --bg: #f5f5f3; --surface: #fcfcfb; --surface-2: #f0efeb; --border: rgba(11, 11, 11, 0.1);
+    --ink: #1a1a19; --ink-2: #4a4a46; --ink-3: #5e5d57; --accent: #4f46e5; --accent-soft: #e8e7fb;
+    /* Results: the dashboard's status palette (critical, warning, accent, ok, neutral), text-safe shades. */
+    --blocked: #b42318; --redacted: #8a5a00; --passed: #4f46e5; --clean: #067a06; --error: #5e5d57;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121211; --surface: #1a1a19; --surface-2: #232321; --border: rgba(255, 255, 255, 0.1);
+      --ink: #f2f2ef; --ink-2: #c3c2b7; --ink-3: #9a998f; --accent: #8b85f5; --accent-soft: #2a2850;
+      --blocked: #f08a80; --redacted: #fab219; --passed: #8b85f5; --clean: #4cc94c; --error: #9a998f;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.55 ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+         -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+             clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+  header.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+               padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .brand svg { width: 22px; height: 22px; }
+  .brand .sub { color: var(--ink-3); font-weight: 400; }
+  header.top nav { display: flex; gap: 6px; flex-wrap: wrap; }
+  header.top nav a { text-decoration: none; color: var(--ink-2); padding: 6px 10px; border-radius: 6px;
+                     border: 1px solid var(--border); font-size: 12px; }
+  header.top nav a:hover { background: var(--surface-2); color: var(--ink); }
+
+  main { max-width: 1200px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); margin: 0 0 12px; }
+  .lead { color: var(--ink-2); margin: 0 0 20px; max-width: 75ch; }
+  .grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 960px) { .grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; } }
+  .col { display: grid; gap: 16px; min-width: 0; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; min-width: 0; }
+
+  textarea, input[type=text] { width: 100%; font: inherit; color: inherit; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+  textarea { min-height: 120px; resize: vertical; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  button { font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--accent);
+           background: var(--accent); color: #fff; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--ink-2); border-color: var(--border); }
+  button.ghost:hover { background: var(--surface-2); color: var(--ink); }
+  button.chip { padding: 4px 10px; font-size: 12px; border-radius: 999px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .samples { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .samples .label { color: var(--ink-3); font-size: 12px; align-self: center; margin-right: 2px; }
+
+  #drop { border: 1px dashed var(--ink-3); border-radius: 8px; padding: 14px; text-align: center; color: var(--ink-2); }
+  #drop.over { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+  #drop label { color: var(--accent); text-decoration: underline; cursor: pointer; }
+  /* The file input itself is hidden: show its focus on the "choose one" label. */
+  #drop:has(#file:focus-visible) label { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+  #verdict { font-weight: 600; font-size: 17px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  #verdict .time { font-weight: 400; font-size: 12px; color: var(--ink-3); }
+  .blocked { color: var(--blocked); } .redacted { color: var(--redacted); } .passed { color: var(--passed); }
+  .clean { color: var(--clean); } .error { color: var(--error); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 6px; }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; padding: 0; list-style: none; }
+  .tags li { background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--border);
+        border-radius: 6px; padding: 8px 10px; margin: 4px 0 0; max-height: 260px; overflow: auto; font: inherit; font-size: 13px; }
+  .muted, small { color: var(--ink-3); }
+  .k { color: var(--ink-3); font-size: 12px; margin-top: 10px; }
+  .placeholder { color: var(--ink-3); }
+
+  #history { list-style: none; margin: 0; padding: 0; }
+  #history li { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline;
+                padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; }
+  #history li:first-child { border-top: 0; }
+  #history .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+
+  fieldset { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
+  legend { font-size: 12px; color: var(--ink-2); font-weight: 600; margin-bottom: 6px; padding: 0; }
+  .seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg.three { grid-template-columns: repeat(3, 1fr); }
+  .seg label { text-align: center; padding: 6px 4px; font-size: 13px; cursor: pointer; border-left: 1px solid var(--border); }
+  .seg label:first-of-type { border-left: 0; }
+  .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .seg input:checked + span { color: var(--ink); font-weight: 600; }
+  .seg label:has(input:checked) { background: var(--accent-soft); }
+  .seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .seg span { color: var(--ink-2); }
+  .checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+  .checks label, .toggle { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+  .checks .group { grid-column: 1 / -1; font-size: 11px; color: var(--ink-3); margin-top: 6px; }
+  input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+  .hint { font-size: 12px; color: var(--ink-3); margin-top: 4px; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #save-note { font-size: 12px; min-height: 1.5em; margin-top: 8px; }
+
+  dl.status { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+  dl.status dt { color: var(--ink-3); }
+  dl.status dd { margin: 0; overflow-wrap: anywhere; }
+  .applied { color: var(--clean); } .waiting { color: var(--redacted); } .off { color: var(--ink-3); }
+  @media (prefers-reduced-motion: no-preference) { .pulse { animation: pulse 1.4s ease-in-out infinite; } }
+  @keyframes pulse { 50% { opacity: .35; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="16" cy="16" r="5" fill="var(--accent)"/></svg>
+    Panopticon <span class="sub">/ try it</span>
+  </span>
+  <nav aria-label="Dashboard">
+    <a id="dash-link" target="_blank" rel="noopener noreferrer">Dashboard ↗<span class="sr-only"> (opens in a new tab)</span></a>
+    <a id="logs-link" target="_blank" rel="noopener noreferrer">Logs for demo-linux-01 ↗<span class="sr-only"> (opens in a new tab)</span></a>
+  </nav>
+</header>
+
+<main>
+  <h1>Try the Panopticon agent</h1>
+  <p class="lead">Type a prompt or drop a file. It goes through the real desktop agent running in Docker
+    (demo-linux-01) to a fake AI site, and you see what the agent did with it. Change the agent's policy
+    on the right and watch it pick it up. Use published test values only, e.g. card <code>4111 1111 1111 1111</code>.</p>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card" aria-labelledby="h-compose">
+        <h2 id="h-compose">Prompt</h2>
+        <label for="text" class="sr-only">Prompt text</label>
+        <textarea id="text" placeholder="e.g. Please charge card 4111 1111 1111 1111 for the order"></textarea>
+        <div class="row">
+          <button id="send" type="button">Send to the AI</button>
+          <span class="muted"><small>Ctrl+Enter sends</small></span>
+        </div>
+        <div class="samples" role="group" aria-label="Sample prompts">
+          <span class="label">Samples:</span>
+          <button type="button" class="ghost chip" data-sample="The customer paid with card 4111 1111 1111 1111, can you draft the refund note?">Card</button>
+          <button type="button" class="ghost chip" data-sample="Please check this transfer to IBAN GR16 0110 1250 0000 0001 2300 695 and write a short confirmation.">IBAN</button>
+          <button type="button" class="ghost chip" data-sample="Συμπλήρωσε το έντυπο για τον πελάτη με ΑΦΜ 123456783.">ΑΦΜ</button>
+          <button type="button" class="ghost chip" data-sample="Ο ασθενής έχει ΑΜΚΑ 15038500003, γράψε μια σύντομη σημείωση για το ραντεβού.">ΑΜΚΑ</button>
+          <button type="button" class="ghost chip" data-sample="Why does this call fail? client = Client(api_key=&quot;sk-test0000000000000000000000000000FAKE&quot;)">API key</button>
+          <button type="button" class="ghost chip" data-sample="Reply to maria.papadopoulou@example.com and tell her the invoice is ready.">Email</button>
+          <button type="button" class="ghost chip" data-sample="Write a thank-you note to John Smith for leading the project review.">Person name</button>
+          <button type="button" class="ghost chip" data-sample="Call the supplier on +1 212 555 0100 and confirm the delivery date.">Phone</button>
+          <button type="button" class="ghost chip" data-sample="Στείλε το δέμα στη διεύθυνση Λεωφ. Κηφισίας 12, 11526 Αθήνα.">Address</button>
+          <button type="button" class="ghost chip" data-sample="Γράψε μια σύντομη περίληψη για την ιστορία της Θεσσαλονίκης.">Greek sentence</button>
+          <button type="button" class="ghost chip" data-sample="Explain the difference between a list and a tuple in Python.">Clean prompt</button>
+          <button type="button" class="ghost chip" data-sample="Refund card 4111111111111111, send the receipt to nikos.georgiou@example.com and call John Smith on +1 212 555 0100.">Mixed</button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="File">
+        <div id="drop">Drop a file here or <label for="file">choose one</label>
+          <input id="file" type="file" class="sr-only">
+          <br><small>Text, PDF, Office documents or images, up to 900 KB.</small></div>
+      </section>
+
+      <section class="card" aria-labelledby="h-result">
+        <h2 id="h-result">Result</h2>
+        <div id="result" aria-live="polite" aria-atomic="true">
+          <p class="placeholder" id="result-empty">Send a prompt or a file to see what the agent does.</p>
+          <div id="verdict"></div>
+          <div id="message"></div>
+          <div id="cats"></div>
+          <div id="masked"></div>
+          <div id="received"></div>
+        </div>
+        <p class="k">The event reaches the dashboard in a few seconds:
+          <a id="logs" target="_blank" rel="noopener noreferrer">Logs for demo-linux-01<span class="sr-only"> (opens in a new tab)</span></a>.</p>
+      </section>
+
+      <section class="card" aria-labelledby="h-history">
+        <h2 id="h-history">This session</h2>
+        <p class="placeholder" id="history-empty">No tries yet. Kept only in this tab; gone when you close it.</p>
+        <ol id="history" reversed></ol>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card" aria-labelledby="h-settings">
+        <h2 id="h-settings">Policy: Demo Workstation</h2>
+        <form id="settings" novalidate>
+          <fieldset>
+            <legend>Mode</legend>
+            <div class="seg">
+              <label><input type="radio" name="mode" value="monitor"><span>Monitor</span></label>
+              <label><input type="radio" name="mode" value="warn"><span>Warn</span></label>
+              <label><input type="radio" name="mode" value="redact"><span>Redact</span></label>
+              <label><input type="radio" name="mode" value="block"><span>Block</span></label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Data categories</legend>
+            <div class="checks">
+              <label><input type="checkbox" name="cat" value="iban"> IBAN</label>
+              <label><input type="checkbox" name="cat" value="credit_card"> Card</label>
+              <label><input type="checkbox" name="cat" value="afm"> ΑΦΜ</label>
+              <label><input type="checkbox" name="cat" value="amka"> ΑΜΚΑ</label>
+              <label><input type="checkbox" name="cat" value="api_key"> API key</label>
+              <label><input type="checkbox" name="cat" value="email"> Email</label>
+              <span class="group" id="g-presidio">Presidio, tier 2</span>
+              <label><input type="checkbox" name="cat" value="person_name" aria-describedby="g-presidio"> Person name</label>
+              <label><input type="checkbox" name="cat" value="phone" aria-describedby="g-presidio"> Phone</label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>AI tools</legend>
+            <label class="toggle"><input type="checkbox" id="block-mock"> Block Mock AI entirely</label>
+          </fieldset>
+
+          <fieldset>
+            <legend>When scanning fails</legend>
+            <div class="seg three">
+              <label><input type="radio" name="fail" value="open"><span>Fail open</span></label>
+              <label><input type="radio" name="fail" value="closed"><span>Fail closed</span></label>
+              <label><input type="radio" name="fail" value=""><span>Company default</span></label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend><label for="coach">Coach message</label></legend>
+            <textarea id="coach" maxlength="280" style="min-height:70px" aria-describedby="coach-count"></textarea>
+            <div class="hint" id="coach-count"></div>
+          </fieldset>
+
+          <div class="actions">
+            <button type="submit" id="save">Save</button>
+            <button type="button" class="ghost" id="reset">Reset to demo default</button>
+          </div>
+          <div id="save-note" role="status" aria-live="polite"></div>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="h-agent">
+        <h2 id="h-agent">Agent: demo-linux-01</h2>
+        <dl class="status">
+          <dt>Status</dt><dd id="st-status">…</dd>
+          <dt>Policy</dt><dd id="st-policy">…</dd>
+          <dt>Agent has</dt><dd id="st-agent">…</dd>
+          <dt>Last seen</dt><dd id="st-seen">…</dd>
+        </dl>
+        <p id="st-applied" class="k" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+"use strict";
+const LABELS = {
+  blocked: "Blocked", redacted: "Redacted", passed: "Sent, with findings",
+  clean: "Clean", error: "No answer"
+};
+const CAT_NAMES = {
+  iban: "IBAN", credit_card: "Card", afm: "ΑΦΜ", amka: "ΑΜΚΑ", api_key: "API key", email: "Email",
+  codename: "Codename", confidential_doc: "Confidential doc", person_name: "Person name",
+  phone: "Phone", address: "Address", source_code: "Source code"
+};
+const MAX_HISTORY = 20;
+const POLL_MS = 3000;
+const $ = (id) => document.getElementById(id);
+const dashboard = location.protocol + "//" + location.hostname + ":3000";
+$("dash-link").href = dashboard + "/";
+$("logs-link").href = $("logs").href = dashboard + "/logs?q=demo-linux-01";
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+// --- tries ---
+
+const tries = [];  // this tab only: never stored, never sent
+
+function show(answer) {
+  $("result-empty").hidden = true;
+  const result = answer.result || "error";
+  const verdict = $("verdict"); verdict.replaceChildren();
+  const label = el("span", LABELS[result] || result, result);
+  label.prepend(el("span", undefined, "dot"));
+  verdict.append(label);
+  if (Number.isInteger(answer.elapsed_ms)) verdict.append(el("span", answer.elapsed_ms + " ms", "time"));
+  $("message").textContent = answer.message || answer.error || "";
+  const cats = $("cats"); cats.replaceChildren();
+  const list = answer.categories || [];
+  if (list.length) {
+    const ul = el("ul", undefined, "tags");
+    ul.setAttribute("aria-label", "Found");
+    for (const c of list) ul.append(el("li", (CAT_NAMES[c.category] || c.category) + " × " + c.count));
+    cats.append(ul);
+  } else if (result !== "error") {
+    cats.append(el("div", "No sensitive categories found.", "muted"));
+  }
+  const masked = $("masked"); masked.replaceChildren();
+  if (answer.masked_text && list.length) {
+    masked.append(el("div", "What the agent found, masked:", "k"), el("pre", answer.masked_text));
+  }
+  const rec = $("received"); rec.replaceChildren();
+  if (answer.ai_received) {
+    // T72: placeholders, as the AI saw them (mock-ai's base64 copy, untouched by the agent).
+    rec.append(el("div", "What the AI saw:", "k"), el("pre", answer.ai_received));
+  }
+  if (answer.answer) {
+    // T72: the AI's answer after the agent put the real values back.
+    rec.append(el("div", "Answer you got back:", "k"), el("pre", answer.answer));
+  }
+}
+
+function remember(what, answer) {
+  tries.unshift({ what, answer, at: new Date() });
+  if (tries.length > MAX_HISTORY) tries.length = MAX_HISTORY;
+  const ol = $("history"); ol.replaceChildren();
+  $("history-empty").hidden = true;
+  for (const h of tries) {
+    const li = el("li");
+    const result = h.answer.result || "error";
+    const verdict = el("span", LABELS[result] || result, result);
+    verdict.prepend(el("span", undefined, "dot"));
+    const cats = (h.answer.categories || []).map((c) => CAT_NAMES[c.category] || c.category).join(", ");
+    li.append(verdict, el("span", h.what + (cats ? " · " + cats : ""), "what"),
+              el("span", h.at.toLocaleTimeString(), "muted"));
+    ol.append(li);
+  }
+}
+
+async function call(url, options, what) {
+  for (const b of document.querySelectorAll("#send, [data-sample]")) b.disabled = true;
+  $("result-empty").hidden = true;
+  $("verdict").replaceChildren(el("span", "Sending…", "muted pulse"));
+  for (const id of ["message", "cats", "masked", "received"]) $(id).replaceChildren();
+  let answer;
+  try {
+    const response = await fetch(url, options);
+    answer = await response.json();
+  } catch (e) {
+    answer = { result: "error", message: "The try service did not answer. Is the try container running?" };
+  } finally {
+    for (const b of document.querySelectorAll("#send, [data-sample]")) b.disabled = false;
+  }
+  show(answer);
+  remember(what, answer);
+}
+
+function sendText() {
+  const text = $("text").value;
+  if (!text.trim()) { $("text").focus(); return; }
+  const short = text.trim().replace(/\s+/g, " ");
+  call("/api/try", { method: "POST", headers: { "Content-Type": "application/json" },
+                     body: JSON.stringify({ text }) },
+       short.length > 60 ? short.slice(0, 60) + "…" : short);
+}
+$("send").addEventListener("click", sendText);
+$("text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendText(); }
+});
+for (const b of document.querySelectorAll("[data-sample]")) {
+  b.addEventListener("click", () => { $("text").value = b.dataset.sample; $("text").focus(); });
+}
+
+function sendFile(file) {
+  if (!file) return;
+  // HTTP header values are Latin-1: encode the name so any name fits.
+  const name = encodeURIComponent(file.name);
+  call("/api/try-file", { method: "POST", headers: { "X-File-Name": name }, body: file }, "File: " + file.name);
+}
+$("file").addEventListener("change", (e) => { sendFile(e.target.files[0]); e.target.value = ""; });
+const drop = $("drop");
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => {
+  e.preventDefault(); drop.classList.remove("over");
+  sendFile(e.dataTransfer.files[0]);
+});
+
+// --- settings and agent status ---
+
+const form = $("settings");
+let pollTimer = null;
+// The policy version the form shows; saves send it, so a stale tab gets the 409 "reload".
+let formVersion = null;
+
+function note(text, cls) { const n = $("save-note"); n.textContent = text; n.className = cls || ""; }
+
+function coachCount() { $("coach-count").textContent = $("coach").value.length + " / 280 characters"; }
+$("coach").addEventListener("input", coachCount);
+
+function fill(policy) {
+  for (const r of form.elements.mode) r.checked = r.value === policy.mode;
+  // An empty value is "company default": fail_mode null.
+  for (const r of form.elements.fail) r.checked = r.value === (policy.fail_mode || "");
+  const cats = new Set(policy.dlp_categories || []);
+  for (const c of form.elements.cat) c.checked = cats.has(c.value);
+  $("block-mock").checked = !!policy.block_mock_ai;
+  $("coach").value = policy.coach_message || "";
+  coachCount();
+  formVersion = policy.version;
+}
+
+function showStatus(data) {
+  const agent = data.agent;
+  const policy = data.policy;
+  $("st-policy").textContent = "version " + policy.version;
+  if (!agent) {
+    $("st-status").textContent = "not registered yet";
+    $("st-agent").textContent = "–"; $("st-seen").textContent = "–";
+  } else {
+    const st = $("st-status"); st.replaceChildren();
+    const cls = agent.status === "online" ? "applied" : agent.status === "degraded" ? "waiting" : "off";
+    const s = el("span", agent.status || "unknown", cls); s.prepend(el("span", undefined, "dot"));
+    st.append(s);
+    $("st-agent").textContent = agent.policy_version == null ? "no policy yet" : "version " + agent.policy_version;
+    $("st-seen").textContent = agent.last_seen ? new Date(agent.last_seen).toLocaleTimeString() : "–";
+  }
+  const applied = $("st-applied");
+  if (data.applied) {
+    applied.textContent = "✓ Applied by the agent."; applied.className = "k applied";
+  } else {
+    applied.textContent = "Waiting for the agent to pick it up (up to ~30 s)…"; applied.className = "k waiting pulse";
+  }
+  clearTimeout(pollTimer);
+  if (!data.applied) pollTimer = setTimeout(() => load(false), POLL_MS);
+}
+
+async function settingsCall(url, options) {
+  let response, data;
+  try {
+    response = await fetch(url, options);
+    data = await response.json();
+  } catch (e) {
+    return { ok: false, error: "The try service did not answer. Is the try container running?" };
+  }
+  if (!response.ok) return { ok: false, error: data.error || ("HTTP " + response.status) };
+  return { ok: true, data };
+}
+
+async function load(refill) {
+  const r = await settingsCall("/api/settings");
+  if (!r.ok) {
+    $("st-applied").textContent = r.error; $("st-applied").className = "k error";
+    if (refill) note(r.error, "error");
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => load(refill), POLL_MS * 3);
+    return;
+  }
+  if (refill) fill(r.data.policy);
+  showStatus(r.data);
+}
+
+function busy(on) { for (const b of form.querySelectorAll("button")) b.disabled = on; }
+
+async function save(url, body) {
+  busy(true); note("Saving…", "muted");
+  const r = await settingsCall(url, body === undefined ? { method: "POST" } :
+    { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  busy(false);
+  if (!r.ok) { note(r.error, "error"); return; }
+  fill(r.data.policy);
+  note("Saved: policy version " + r.data.policy.version + ".", "applied");
+  showStatus(r.data);
+}
+
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const mode = form.querySelector("input[name=mode]:checked");
+  const fail = form.querySelector("input[name=fail]:checked");
+  const body = {
+    dlp_categories: [...form.elements.cat].filter((c) => c.checked).map((c) => c.value),
+    block_mock_ai: $("block-mock").checked,
+    coach_message: $("coach").value,
+  };
+  if (mode) body.mode = mode.value;
+  if (fail) body.fail_mode = fail.value || null;
+  if (formVersion != null) body.version = formVersion;
+  save("/api/settings", body);
+});
+$("reset").addEventListener("click", () => save("/api/settings/reset"));
+
+load(true);
+</script>
+</body>
+</html>

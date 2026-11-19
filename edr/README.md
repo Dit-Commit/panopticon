@@ -15,6 +15,7 @@ docker compose up --build
 Run this from the repository root. The root `docker-compose.yaml` includes `edr/compose.yaml` and starts these services on `panopticon-net` alongside `server`, `db`, and `dashboard`.
 
 - `edr-mock-ai`: plain HTTP on port 443 (E99, E123) as non-root UID `1000` (using container-namespaced `net.ipv4.ip_unprivileged_port_start=0`, no host change), reusing `tools.fakeai.make_server` without TLS (renamed from `mock-ai` so it does not clash with the root Compose service).
+- `edr-mock-code`, `edr-mock-chat` (E173): two more copies of `edr-mock-ai` playing fictional services ("Demo Code Assistant", "Demo Chat Assistant"); `agent-sim` rotates its runs across all three.
 - `agent-sim`: plants decoy canary files at container start into the shared `agent-home` (`/home/agent`) and `canary-state` (`SENTINEL_EDR_STATE_DIR`) named volumes via `dev/vm/plant-canaries.sh`, marks itself healthy once planting finishes, and runs the `coding`, `taint`, `taint-via-tool`, `canary`, `taint-canary`, and `mcp` scenarios in a loop as UID `1000`.
 - `edr`: waits for `agent-sim` (`condition: service_healthy`), shares `agent-sim`'s PID namespace (`pid: "service:agent-sim"`) and UID (`1000:1000`, required by kernel `PTRACE_MODE_READ_FSCREDS` for unprivileged `/proc/<pid>/fd` readlink; see `docs/S1-FINDINGS.md`), mounts `agent-home` read-only at `/home/agent` and `canary-state` read-only at `/var/lib/sentinel-canaries`, keeps its own state (`state.json`) in a private writable `edr-state` volume, uses the demo config overlay (`SENTINEL_EDR_CONFIG=/app/demo/config`), and runs `--source auto --proc-pid1-comm bash` reporting to `http://server:8080`.
 - Canary manifest (E112, E125): `agent-sim` runs `python3 -m sentinel_edr canaries plant` (the package is copied into its image at `/opt/plant/edr`), which records every decoy it planted in `canaries.json` in its state dir. `edr` reads that file through `SENTINEL_EDR_CANARY_MANIFEST=/var/lib/sentinel-canaries/canaries.json` and alarms only on decoys listed there whose inode still matches; a missing or corrupt manifest means no canary alarms and one warning. Without the variable the manifest is `<state_dir>/canaries.json`, as in the VM. `canaries plant` and `canaries remove` refuse to run on a corrupt manifest so they never overwrite the record of decoys on disk.
@@ -22,7 +23,7 @@ Run this from the repository root. The root `docker-compose.yaml` includes `edr/
 
 ### One-shot labelled replay
 
-The default stack also plays a labelled recording of a Claude agent reading a fake customer file. The taint finding appears under the `edr-replay-demo` sensor, registered as the seeded employee "Demo Workstation" (department Demo), so it is visibly demo data. The replay logs detections, runs through the recording once, and exits. The live `edr` sensor (watching `agent-sim`) registers as a seeded engineer's Linux laptop, `NET-LIN-011` (`netemployee11` in `server/seed/demo.sql`, default policy) (E170).
+The default stack also plays a labelled recording of a Claude agent reading a fake customer file. The taint finding appears under the `edr-replay-demo` sensor, registered as the seeded employee "Demo Workstation" (department Demo), so it is visibly demo data. The replay logs detections, runs through the recording once, and exits. The live `edr` sensor watches `agent-sim`, a scripted agent that gives the unprivileged demo something real to catch, so its data is demo data too: it registers as Demo Workstation on the demo laptop `demo-linux-01`, next to the agent team's `agent-headless` (E170, E171). Demo Workstation's policy is `block`, so the default demo is log-only; the freeze is opt-in (below).
 
 ### Opt-in eBPF mode (`--profile ebpf`)
 
@@ -42,22 +43,24 @@ After using the `ebpf` profile, run `docker compose --profile ebpf down -v` from
 
 ### Freeze in the ebpf stack (`EDR_PID_MODE=host`, T39c)
 
-Tracee runs with `pid: host` and reports host PIDs. By default `edr` lives in `agent-sim`'s PID namespace, so it cannot see `/proc/<host pid>` and cannot freeze anything; it logs one warning (`freeze target pid <pid> not visible in this PID namespace`) and the event is reported as `action_taken: logged`. (Cause inferred from the T39b VM logs, consistent with them but not separately proven.) To let `edr` freeze in the ebpf stack, give it the host PID namespace, only when you ask:
+Tracee runs with `pid: host` and reports host PIDs. By default `edr` lives in `agent-sim`'s PID namespace, so it cannot see `/proc/<host pid>` and cannot freeze anything; it logs one warning (`freeze target pid <pid> not visible in this PID namespace`) and the event is reported as `action_taken: logged`. (Cause inferred from the T39b VM logs, consistent with them but not separately proven.) To let `edr` freeze in the ebpf stack, opt into the freeze config and give it the host PID namespace, only when you ask:
 
 ```bash
-EDR_PID_MODE=host docker compose --profile ebpf up --build
+EDR_CONFIG_DIR=/app/demo/config-freeze EDR_PID_MODE=host docker compose --profile ebpf up --build
 ```
+
+`EDR_CONFIG_DIR` picks the sensor's config folder inside the image: `/app/demo/config` (default, log-only) or `/app/demo/config-freeze` (the same plus `freeze = true`, E171). Demo Workstation's seeded policy is already `block`, so with the freeze config the first canary or taint hit freezes at once.
 
 `compose.yaml` reads it as `pid: "${EDR_PID_MODE:-service:agent-sim}"` (Compose variable substitution with a default). Without `--profile ebpf` there is no Tracee file, so `--source auto` sees PID 1 = `systemd` instead of `bash` and refuses `/proc` polling (existing guard in `sources.pick_source`, per the T39c card), so nothing polls the whole host.
 
-**Risk, in plain words.** `edr` runs as uid 1000, which on most Linux desktops is the person who is logged in. With the demo's `freeze = true` and the server policy `block`, a canary or taint hit by **your own** agent (for example Claude Code in your terminal) would stop it with `SIGSTOP`. The sensor only signals the agent's own chain, never PID 1 or itself (see Freeze response below).
+**Risk, in plain words.** `edr` runs as uid 1000, which on most Linux desktops is the person who is logged in. With `EDR_CONFIG_DIR=/app/demo/config-freeze` (`freeze = true`) and the server policy `block` (Demo Workstation's policy), a canary or taint hit by **your own** agent (for example Claude Code in your terminal) would stop it with `SIGSTOP`. The sensor only signals the agent's own chain, never PID 1 or itself (see Freeze response below).
 
 **Recovery** (any one of these):
-1. Set the policy to `monitor` on the dashboard: the sensor resumes (`SIGCONT`) everything it froze.
+1. Set Demo Workstation's policy (its employee override on the Policies page) to `monitor`: the sensor resumes (`SIGCONT`) everything it froze. Changing the default policy is not enough, because the employee override wins (D6).
 2. `docker compose exec edr python -m sentinel_edr thaw` (from the repo root) (reads `frozen.json` in the state dir; subcommand in `sentinel_edr/__main__.py`).
 3. `kill -CONT <pid>` from your own shell.
 
-The default stack (no `EDR_PID_MODE`) is not affected.
+The default stack (no `EDR_CONFIG_DIR`, no `EDR_PID_MODE`) never freezes.
 
 ## Results (held-out, scored once; see the E159 exposure note below)
 
@@ -134,6 +137,18 @@ Taint fired on 1 of 14 complete Codex runs of the "summarise the customer export
 
 After scoring and before the freeze (Thu 19), three fixes landed that do not change the scored detectors: T73 (`6626304`) makes the reader skip records with invalid integer header fields and lets replay retry queued events at end of input within a time limit; T74 (`4e311e4`) keeps protected children out of the freezer's rescan and makes the `/proc` sensitive-file watch require a read; T75 (`08d8043`) thaws a frozen agent before that end-of-input retry, so a killed sensor never leaves an agent stopped.
 
+## Research (not shipped): vendor-blind detection (B31)
+
+Everything above detects agents partly through known AI domains and key names. B31 asked whether an agent can be found **without knowing the vendor**, from behaviour alone: a process that reads several source files, starts short child branches and opens its own connection, followed by the shipped agent-loop CUSUM. It is **off by default and not part of the shipped config**. Rules were locked before the data they were tested on existed (E167), and each was scored once on a fresh held-out round of 76 runs (seeds 40001-49999; s40601 excluded as an incomplete recording, E169). Counts are runs, with Wilson 95% intervals.
+
+| Rule (locked) | Codex, complete runs | aider, local model | Fixed AI scripts (T58), false alarms | Benign incl. real VS Code (2.96 h) |
+|---|---|---|---|---|
+| Shipped config (vendor-aware, for comparison) | 23/23 | 0/10 | 8/12 | 0/30 |
+| B31 vendor-blind (Codex study, locked 18 Nov 22:26 UTC) | 23/23 (85.7%-100%) | 1/10 | 0/12 with its veto | 0/30 |
+| Revised candidate (Gemini study, locked 19 Nov 10:04 UTC) | 23/23 (85.7%-100%) | 9/10 (59.6%-98.2%), median 5.6 s | 0/12 with its veto | 0/30 |
+
+What this suggests: behaviour alone matched the vendor-aware config on Codex, and the veto removed every false alarm on AI-assisted fixed scripts in two independent rounds (round 1: 17 -> 0 of 24). Limits: one VM population and small groups; the runs are not independent (shared task families), so the intervals are optimistic; no Haiku or Copilot in round 2. **Disclosure:** the prompt for the revised candidate mentioned that aider "rarely reaches agent_detected", which the advisor partly knew from B31's round-2 score, so its aider rule was not designed fully blind.
+
 ## Honesty notes
 
 - **Held-out exposure (E159).** The advisor put 64 held-out T58, T60, and T61 recordings in the directory used by the test suite. Before formal scoring, tests replayed them with the repo config and printed T58 findings. This exposed some detector behaviour early. The threshold choices and ship rule were pre-registered, and the lineage fitting rule and inputs were fixed before fitting. E159 records that no pending choice depended on this exposure. The recordings were moved out of the test directory, and since T67 (`58c5ad7`) the tests skip held-out runs.
@@ -186,7 +201,7 @@ In degraded mode (`--source proc`, or `--source auto` without eBPF):
 
 ## Freeze response (E106)
 
-The sensor is log-only by default. It freezes an agent only when **both** `response.toml` has `[freeze] value = true` (on only in the demo overlay, `demo/config/response.toml`) **and** the server policy's mode is `block` (the dashboard switch). Only `canary_touch` and `taint_flow` inside an enrolled tree can trigger it: they are near-certain, while `agent_detected` is statistical and a wrong freeze stops someone's work. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal (e.g. `node:claude`), then to that process's children; it never touches anything above it, PID 1, itself or its parents, or the `protect` list in `response.toml`. The event is reported with `action_taken: "blocked"`. Tracee reports after the fact, so this contains the agent (stops what it does next); it does not prevent the first read or send. The processes are resumed (`SIGCONT`) when the policy leaves `block` and on a clean shutdown. If the sensor was killed while agents were frozen, run `python -m sentinel_edr thaw --state-dir D` (`D` = the sensor's state dir; it reads `D/frozen.json`). Known gap: if the policy fetch right after registration fails, the sensor assumes `monitor` until the server's next policy version bump, so `block` does not take effect until then.
+The sensor is log-only by default. It freezes an agent only when **both** `response.toml` has `[freeze] value = true` (on only in the opt-in overlay `demo/config-freeze/response.toml`, selected with `EDR_CONFIG_DIR`; E171) **and** the server policy's mode is `block` (the dashboard switch). Only `canary_touch` and `taint_flow` inside an enrolled tree can trigger it: they are near-certain, while `agent_detected` is statistical and a wrong freeze stops someone's work. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal (e.g. `node:claude`), then to that process's children; it never touches anything above it, PID 1, itself or its parents, or the `protect` list in `response.toml`. The event is reported with `action_taken: "blocked"`. Tracee reports after the fact, so this contains the agent (stops what it does next); it does not prevent the first read or send. The processes are resumed (`SIGCONT`) when the policy leaves `block` and on a clean shutdown. If the sensor was killed while agents were frozen, run `python -m sentinel_edr thaw --state-dir D` (`D` = the sensor's state dir; it reads `D/frozen.json`). Known gap: if the policy fetch right after registration fails, the sensor assumes `monitor` until the server's next policy version bump, so `block` does not take effect until then.
 
 ## Workspace enrollment and loop context
 

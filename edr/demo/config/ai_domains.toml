@@ -58,7 +58,10 @@ source = "Named in E51 as an agy (Cloud Code) endpoint; the E47 recordings show 
 # Demo Compose overlay (E74, E99, E123): edr-mock-ai service on the Compose network (plain HTTP on port 443).
 # Kept out of config/ai_domains.toml so real deployments never treat "edr-mock-ai" as an AI endpoint.
 [domains."edr-mock-ai"]
-vendor = "MockAI"
+# E172: a distinct, self-explanatory demo name (was "MockAI", which looked like a duplicate of the
+# agent team's catalogued "Mock AI"). Deliberately not in the server catalog: it plays the unlisted AI
+# service a terminal agent talks to, so the dashboard shows it as shadow AI.
+vendor = "Demo LLM API"
 source = "E74 / E99 / E123: Docker Compose mock AI service (plain HTTP on port 443 via tools/fakeai.py) for the demo stack"
 
 # Synced from config/ai_domains.toml on Thu 19 (pre-push sweep): E151 chatgpt.com and the Copilot
@@ -75,3 +78,12 @@ source = "GitHub Copilot CLI 1.0.112 model API: seen in recordings copilot-*-s31
 [domains."api.githubcopilot.com"]
 vendor = "GitHub"
 source = "CNAME target of api.individual.githubcopilot.com in the same recordings (Tue 17); listed so a resolver that reports the CNAME name still matches"
+
+# E173: two more fictional AI services so the demo shows several vendors. Same Compose mock as edr-mock-ai.
+[domains."edr-mock-code"]
+vendor = "Demo Code Assistant"
+source = "E173: Docker Compose mock AI service (copy of edr-mock-ai) playing a fictional coding assistant, demo stack only"
+
+[domains."edr-mock-chat"]
+vendor = "Demo Chat Assistant"
+source = "E173: Docker Compose mock AI service (copy of edr-mock-ai) playing a fictional chat assistant, demo stack only"

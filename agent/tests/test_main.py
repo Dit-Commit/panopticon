@@ -2075,3 +2075,12 @@ def test_main_passes_fingerprints_to_localscan(tmp_path: Path, monkeypatch: pyte
     assert callable(calls[0]["get_hash_key"])
     assert calls[0]["get_fingerprints"]() is fp_set
     assert calls[0]["get_hash_key"]() == "test-hash-key"
+
+
+# --- T72 ---
+
+
+def test_main_no_unredact_flag() -> None:
+    # T72: Config.unredact defaults to True and --no-unredact turns it off.
+    assert parse_args([]).unredact is True
+    assert parse_args(["--no-unredact"]).unredact is False
