@@ -31,7 +31,11 @@
 
 (() => {
   const INSPECT = ['POST', 'PUT', 'PATCH'];
-  const MAX_BODY = 1_000_000; // larger text bodies are not prompts: not inspected
+  // Text bodies up to MAX_TEXT go to content.js, which scans the first 2M characters and lets
+  // fail_mode decide about an unread rest. A longer one isn't handed over at all ({ tooBig }):
+  // fail_mode decides. (Bodies used to pass unchecked past 1 MB: padding a prompt with spaces
+  // got it past this backstop.)
+  const MAX_TEXT = 25_000_000;
   const MAX_FILE = 25 * 1024 * 1024; // files.js reads up to 10 MB; bigger ones are still decided (fail_mode)
   const sameOrigin = (url) => {
     try {
@@ -58,11 +62,12 @@
    *   { text }   string or URLSearchParams: scanned as text
    *   { parts }  FormData: [{ name, value: string | File }]
    *   { blob }   File, Blob, ArrayBuffer or typed array
-   *   null       nothing to inspect (empty, a stream, too big)
+   *   { tooBig } a string over MAX_TEXT: content.js decides by fail_mode
+   *   null       nothing to inspect (empty, a stream, a blob over MAX_FILE)
    */
   function classify(raw) {
     if (raw == null) return null;
-    if (typeof raw === 'string') return raw && raw.length <= MAX_BODY ? { text: raw } : null;
+    if (typeof raw === 'string') return !raw ? null : raw.length <= MAX_TEXT ? { text: raw } : { tooBig: true };
     if (raw instanceof URLSearchParams) return classify(raw.toString());
     if (raw instanceof FormData) {
       const parts = [];
@@ -90,6 +95,9 @@
     }
     return fd;
   }
+
+  /** What to hand content.js for a classified body other than plain text. */
+  const binaryOf = (c) => (c.tooBig ? { tooBig: true } : c.parts ? { parts: c.parts } : { blob: c.blob });
 
   /** Ask content.js about one body. Resolves to { action, body?, parts?, blob? }. */
   function ask(kind, url, body, contentType, binary) {
@@ -160,7 +168,7 @@
       const contentType = req.headers.get('content-type');
       const v = c.text !== undefined
         ? await ask('fetch', req.url, c.text, contentType)
-        : await ask('fetch', req.url, null, contentType, c.parts ? { parts: c.parts } : { blob: c.blob });
+        : await ask('fetch', req.url, null, contentType, binaryOf(c));
       if (v.action === 'block') return blocked();
       if (v.action === 'redact') {
         decided = true;
@@ -250,7 +258,7 @@
     if (!worthChecking(c, meta.url)) return nativeSend.apply(this, arguments);
     const asked = c.text !== undefined
       ? ask('xhr', meta.url, c.text, meta.contentType)
-      : ask('xhr', meta.url, null, meta.contentType, c.parts ? { parts: c.parts } : { blob: c.blob });
+      : ask('xhr', meta.url, null, meta.contentType, binaryOf(c));
     asked.then((v) => {
       if (meta.abandoned || this.__panopticon !== meta) return; // aborted, or re-opened as a new request
       if (v.action === 'block') return finishBlocked(this, meta.url);
@@ -276,14 +284,21 @@
   // once its verdict is in, in the original order.
   const nativeWsSend = WebSocket.prototype.send;
   WebSocket.prototype.send = function (data) {
-    if (typeof data !== 'string' || data.length > MAX_BODY || !sameOrigin(this.url.replace(/^ws/, 'http'))) {
+    if (typeof data !== 'string' || !data || !sameOrigin(this.url.replace(/^ws/, 'http'))) {
       return nativeWsSend.call(this, data);
     }
     const ws = this;
+    const big = data.length > MAX_TEXT;
     ws.__panopticonQueue = (ws.__panopticonQueue || Promise.resolve()).then(async () => {
-      const v = await ask('websocket', ws.url, data, 'application/json');
+      const v = big
+        ? await ask('websocket', ws.url, null, 'application/json', { tooBig: true })
+        : await ask('websocket', ws.url, data, 'application/json');
       if (v.action === 'block' || ws.readyState !== WebSocket.OPEN) return;
-      nativeWsSend.call(ws, v.action === 'redact' ? v.body : data);
+      try {
+        nativeWsSend.call(ws, v.action === 'redact' ? v.body : data);
+      } catch {
+        /* the socket closed meanwhile; a throw here must not stop the messages queued after it */
+      }
     });
   };
 })();

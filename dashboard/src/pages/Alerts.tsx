@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { useAlertsPaged, useOverview, useUpdateAlert } from '../api/hooks';
+import { useQueryParams } from '../lib/queryParams';
+import { useAlertsPaged, useOverview, useSession, useUpdateAlert } from '../api/hooks';
 import type { Alert, AlertStatus, Severity } from '../api/schema';
 import { SeverityBadge } from '../components/Badges';
 import { Card, PageHeader } from '../components/Card';
@@ -18,7 +18,7 @@ const DONE_TEXT: Record<AlertStatus, string> = { new: 'Reopened', reviewed: 'Mar
 type Flash = { id: string; status: AlertStatus; previous: AlertStatus };
 
 export default function Alerts() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const status = (STATUSES.find((s) => s === params.get('status')) ?? 'new') as AlertStatus;
   const severity = params.get('severity') ?? '';
   const selectedId = params.get('id');
@@ -30,7 +30,7 @@ export default function Alerts() {
   const undo = useUpdateAlert();
 
   const set = (changes: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     for (const [k, v] of Object.entries(changes)) {
       if (v) next.set(k, v);
       else next.delete(k);
@@ -49,7 +49,33 @@ export default function Alerts() {
 
   return (
     <>
-      <PageHeader title="Alerts">Raised for every high or critical event · refreshes every 15 s</PageHeader>
+      <PageHeader
+        title="Alerts"
+        description="The events that need a person: everything scored high or critical. Open one, see what happened, mark it reviewed or dismiss it."
+        howIntro="From an event to a decision by a person:"
+        how={[
+          {
+            icon: 'analytics',
+            title: 'Every event is scored',
+            text: 'From 0 to 100: the most sensitive data in it (a card number weighs more than an email) plus how risky the AI tool is.',
+            example: 'IBAN 35 + ChatGPT 30 = 65',
+          },
+          {
+            icon: 'alerts',
+            title: 'High or critical opens an alert',
+            text: 'High is 50 to 74, critical 75 and up. Blocking doesn’t lower the score: a blocked attempt is still an attempt.',
+            example: '65 → High → a new alert here',
+          },
+          {
+            icon: 'employees',
+            title: 'A person decides',
+            text: 'Open it, read the masked snippet, then mark it reviewed or dismiss it, with a note. Who did it and when is kept.',
+            example: 'Reviewed by analyst · “trained, no leak”',
+          },
+        ]}
+      >
+        Refreshes every 15 s
+      </PageHeader>
 
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div role="group" aria-label="Alert status" className="flex rounded-lg border border-line bg-surface p-0.5">
@@ -195,7 +221,10 @@ function AlertRow({ alert: a, now, active, onOpen }: { alert: Alert; now: number
   );
 }
 
-/** Reviewer name is free text until the dashboard has a login (contract decision D4). */
+/**
+ * Reviewer name: with dashboard login on (D4) the server records the signed-in user and ignores
+ * the body, so the name box is only shown when login is off; then it's free text, remembered here.
+ */
 const REVIEWER_KEY = 'panopticon.reviewer';
 function savedReviewer() {
   try {
@@ -209,9 +238,10 @@ function AlertPanel({ alert: a, onClose, onDone }: { alert: Alert; onClose: () =
   const [note, setNote] = useState(a.note ?? '');
   const [reviewer, setReviewer] = useState(savedReviewer);
   const update = useUpdateAlert();
+  const signedInAs = useSession().data?.username ?? null;
 
   const act = (status: AlertStatus) => {
-    const name = reviewer.trim();
+    const name = signedInAs ? '' : reviewer.trim();
     try {
       if (name) localStorage.setItem(REVIEWER_KEY, name);
     } catch {
@@ -283,17 +313,23 @@ function AlertPanel({ alert: a, onClose, onDone }: { alert: Alert; onClose: () =
             className={`${input} text-sm`}
           />
         </label>
-        <label htmlFor="alert-reviewer" className="flex flex-col gap-1 text-xs text-ink-3">
-          Your name
-          <input
-            id="alert-reviewer"
-            value={reviewer}
-            onChange={(e) => setReviewer(e.target.value)}
-            maxLength={100}
-            placeholder="analyst"
-            className={`${input} text-sm`}
-          />
-        </label>
+        {signedInAs ? (
+          <p className="text-xs text-ink-3">
+            Recorded as reviewed by <span className="font-medium text-ink">{signedInAs}</span> (you are signed in).
+          </p>
+        ) : (
+          <label htmlFor="alert-reviewer" className="flex flex-col gap-1 text-xs text-ink-3">
+            Your name
+            <input
+              id="alert-reviewer"
+              value={reviewer}
+              onChange={(e) => setReviewer(e.target.value)}
+              maxLength={100}
+              placeholder="analyst"
+              className={`${input} text-sm`}
+            />
+          </label>
+        )}
       </section>
     </Drawer>
   );

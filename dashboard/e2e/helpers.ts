@@ -25,8 +25,8 @@ export const test = base.extend<{ errors: string[] }>({
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
         const t = m.text();
-        // A deliberate 500 from ?mock=error or a 404 test is expected noise in the console.
-        if (/status of (404|409|500)/.test(t)) return;
+        // A deliberate 500 from ?mock=error, a 404 test, or a 401 before signing in (login tests) is expected noise.
+        if (/status of (401|404|409|500)/.test(t)) return;
         errors.push(`console: ${t}`);
       });
       await use(errors);
@@ -40,7 +40,9 @@ export { expect };
 /** Open a page and wait until its data has loaded (no skeletons left). */
 export async function open(page: Page, path: string, heading?: string) {
   await page.goto(path);
-  if (heading) await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+  // 20 s, not the usual 10: the first visit of a lazy page (Analytics: Recharts) has the dev
+  // server compile it, ~7 s cold, longer while every worker starts at once. Builds are fast.
+  if (heading) await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('[role="status"][aria-label^="Loading"]')).toHaveCount(0);
 }
 

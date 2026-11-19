@@ -29,6 +29,9 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     timezoneId: 'Europe/Athens',
     locale: 'en-GB',
+    // The app's fade-ins would catch axe's colour-contrast check mid-fade; with reduced motion
+    // (which the app honours) everything is shown at once. Behaviour is the same either way.
+    reducedMotion: 'reduce',
   },
   projects: [
     { name: 'desktop', use: { viewport: { width: 1366, height: 860 } } },

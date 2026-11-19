@@ -42,7 +42,9 @@ $('form').addEventListener('submit', async (e) => {
     // http://127.0.0.1:3000 through without a permission, and enrolling then failed.)
     const ok = await chrome.permissions.request({ origins: [`${origin}/*`] });
     if (!ok) throw new Error('Permission to reach that server was not granted.');
-    const r = await send({ type: 'enroll', server_url: server, email });
+    // The code is passed straight to the service worker; this page never shows it again.
+    const r = await send({ type: 'enroll', server_url: server, email, enroll_code: $('enroll').value.trim() });
+    $('enroll').value = '';
     $('msg').textContent = r && r.agent_id ? '✓ Enrolled. You can close this page.' : `⚠ ${(r && r.status_detail) || 'Could not enroll. Is the server running?'}`;
   } catch (err) {
     $('msg').textContent = `⚠ ${err.message}`;

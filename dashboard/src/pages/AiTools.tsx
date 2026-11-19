@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ScrollBox } from '../components/ScrollBox';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { useAiTools, useUpdateAiTool } from '../api/hooks';
 import type { AiTool, AiToolUpdate, DataRegion, RatingReason, RiskRating } from '../api/schema';
 import { Card, PageHeader } from '../components/Card';
@@ -27,7 +28,7 @@ const REGIONS: { value: DataRegion; label: string }[] = [
 ];
 
 export default function AiTools() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const q = params.get('q') ?? '';
   const approval = params.get('approval') ?? '';
   const now = useNow(60_000);
@@ -35,7 +36,7 @@ export default function AiTools() {
   const [editing, setEditing] = useState<string | null>(null);
 
   const set = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });
@@ -55,7 +56,33 @@ export default function AiTools() {
 
   return (
     <>
-      <PageHeader title="AI tools">Usage counts cover the last 30 days</PageHeader>
+      <PageHeader
+        title="AI tools"
+        description="Every AI service the sensors know, whether the company approved it, and how risky it is for company data."
+        howIntro="How risky each AI service is, and which ones the company approved:"
+        how={[
+          {
+            icon: 'ai',
+            title: 'A catalog of AI services',
+            text: 'Each tool has its web addresses, so sensors recognise it. A tool that isn’t in the catalog counts as high risk: that’s shadow AI.',
+            example: 'ChatGPT = chatgpt.com, chat.openai.com',
+          },
+          {
+            icon: 'eye',
+            title: 'Risk from data facts',
+            text: 'Trains on your data +15, stores it outside the EEA +10, keeps prompts over 30 days +5; unknown counts as yes. 0 is low, 5 to 15 medium, 20 and up high.',
+            example: '15 + 10 + 5 = 30 → high',
+          },
+          {
+            icon: 'policies',
+            title: 'Approve here, block in Policies',
+            text: 'A sanctioned tool adds no risk to its events. Blocking a tool is a policy setting: the browser extension then shows a block page instead.',
+            example: 'Microsoft Copilot: sanctioned → +0',
+          },
+        ]}
+      >
+        Usage counts cover the last 30 days
+      </PageHeader>
 
       {query.data && (
         <p className="mb-4 text-sm text-ink-2">

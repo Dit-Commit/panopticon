@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { qs, type Query } from '../api/client';
 import { useAiTools, useDebounced, useDepartments, useEmployees, useEventsPaged } from '../api/hooks';
 import { SENSOR_KINDS, SEVERITIES, type ActionTaken, type EventType } from '../api/schema';
@@ -18,6 +18,7 @@ import {
   label,
   toIso,
   useNow,
+  validDateInput,
 } from '../lib/format';
 
 const EVENT_TYPES: EventType[] = [
@@ -34,6 +35,8 @@ const RANGES = [
 ];
 /** Filters passed straight through to GET /api/events. */
 const PASS_THROUGH = ['severity', 'event_type', 'action_taken', 'ai_tool', 'dlp_category', 'department', 'source', 'sanctioned', 'account', 'employee_id', 'q'];
+/** The filters that fold away on phones (see `showMore`). */
+const MORE_FILTERS = ['ai_tool', 'dlp_category', 'department', 'source', 'sanctioned', 'account'];
 const ACCOUNT_OPTIONS = [
   { value: 'corporate', label: 'Corporate' },
   { value: 'personal', label: 'Personal' },
@@ -51,8 +54,10 @@ function timeRange(p: URLSearchParams): { from?: string; to?: string } {
   if (range === '30d') return { from: toIso(athensStartOfDay(Date.now(), -29)) };
   if (range === 'all') return { from: '2000-01-01T00:00:00Z' };
   if (range === 'custom') {
-    const a = p.get('from_date');
-    const b = p.get('to_date');
+    // A hand-edited or truncated link may carry anything; a value that isn't a real date is
+    // ignored (it used to throw "Invalid time value" and blank the page).
+    const a = validDateInput(p.get('from_date'));
+    const b = validDateInput(p.get('to_date'));
     return {
       from: a ? toIso(athensDateInputToUtc(a)) : '2000-01-01T00:00:00Z',
       to: b ? toIso(athensDateInputToUtc(b, 1)) : undefined,
@@ -62,12 +67,12 @@ function timeRange(p: URLSearchParams): { from?: string; to?: string } {
 }
 
 export default function Logs() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const now = useNow();
   const get = (k: string) => params.get(k) ?? '';
 
   const set = (changes: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     for (const [k, v] of Object.entries(changes)) {
       if (v) next.set(k, v);
       else next.delete(k);
@@ -99,6 +104,10 @@ export default function Logs() {
   const items = query.data?.pages.flatMap((p) => p.items) ?? [];
   const severities = get('severity').split(',').filter(Boolean);
   const range = get('range') || '7d';
+  // Phones: the less used filters fold away (they'd fill the first screen); open when one is set.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const extrasSet = MORE_FILTERS.filter((k) => params.get(k)).length;
+  const showMore = moreOpen || extrasSet > 0;
   const openId = params.get('event');
   const activeFilters = [...PASS_THROUGH, 'from', 'from_date', 'to_date'].filter((k) => params.get(k)).length + (range !== '7d' ? 1 : 0);
 
@@ -111,7 +120,33 @@ export default function Logs() {
 
   return (
     <>
-      <PageHeader title="Logs">Every event the sensors reported. Times are Europe/Athens.</PageHeader>
+      <PageHeader
+        title="Logs"
+        description="Every event any sensor reported, newest first. Filter it, search it, export it as CSV; click a row for all its details."
+        howIntro="The full record of what every sensor saw:"
+        how={[
+          {
+            icon: 'sensor',
+            title: 'One record per event',
+            text: 'Opening an AI tool, sensitive data in a prompt, a file upload, an exposed local model, an MCP server, a process the Linux EDR caught.',
+            example: 'IBAN → ChatGPT · Warned · browser-k3f9a2',
+          },
+          {
+            icon: 'eye',
+            title: 'Nothing raw is stored',
+            text: 'Only the kind of data, how many, a masked snippet and a keyed one-way hash. The same value always gives the same hash, so repeats can be matched without keeping the value.',
+            example: 'hmac:3f9a… (same IBAN, same hash)',
+          },
+          {
+            icon: 'logs',
+            title: 'Find anything',
+            text: 'Search devices, employees and snippets, combine filters, export as CSV. The address keeps the filters, so a view can be shared as a link.',
+            example: '/logs?severity=critical&ai_tool=ChatGPT',
+          },
+        ]}
+      >
+        Times are Europe/Athens
+      </PageHeader>
 
       <Card className="mb-4" bodyClassName="p-4 space-y-3">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
@@ -135,18 +170,21 @@ export default function Logs() {
           )}
           <Select id="type" label="Event type" value={get('event_type')} onChange={(v) => set({ event_type: v })} options={opts(EVENT_TYPES)} />
           <Select id="action" label="Action" value={get('action_taken')} onChange={(v) => set({ action_taken: v })} options={opts(ACTIONS)} />
-          <Select id="tool" label="AI tool" value={get('ai_tool')} onChange={(v) => set({ ai_tool: v })}
-            options={(tools.data ?? []).map((t) => ({ value: t.name, label: t.name }))} />
-          <Select id="category" label="Data category" value={get('dlp_category')} onChange={(v) => set({ dlp_category: v })} options={opts(DLP_CATEGORIES)} />
-          <Select id="department" label="Department" value={get('department')} onChange={(v) => set({ department: v })}
-            options={(departments.data ?? []).map((d) => ({ value: d.name, label: d.name }))} />
-          <Select id="source" label="Source" value={get('source')} onChange={(v) => set({ source: v })} options={opts(SENSOR_KINDS)} />
-          <Select id="sanctioned" label="Tool approval" value={get('sanctioned')} onChange={(v) => set({ sanctioned: v })}
-            options={[
-              { value: 'true', label: 'Sanctioned' },
-              { value: 'false', label: 'Unsanctioned' },
-            ]} />
-          <Select id="account" label="Account" value={get('account')} onChange={(v) => set({ account: v })} options={ACCOUNT_OPTIONS} />
+          {/* display:contents keeps these in the same grid; on phones they're hidden until asked for. */}
+          <div id="more-filters" className={showMore ? 'contents' : 'hidden md:contents'}>
+            <Select id="tool" label="AI tool" value={get('ai_tool')} onChange={(v) => set({ ai_tool: v })}
+              options={(tools.data ?? []).map((t) => ({ value: t.name, label: t.name }))} />
+            <Select id="category" label="Data category" value={get('dlp_category')} onChange={(v) => set({ dlp_category: v })} options={opts(DLP_CATEGORIES)} />
+            <Select id="department" label="Department" value={get('department')} onChange={(v) => set({ department: v })}
+              options={(departments.data ?? []).map((d) => ({ value: d.name, label: d.name }))} />
+            <Select id="source" label="Source" value={get('source')} onChange={(v) => set({ source: v })} options={opts(SENSOR_KINDS)} />
+            <Select id="sanctioned" label="Tool approval" value={get('sanctioned')} onChange={(v) => set({ sanctioned: v })}
+              options={[
+                { value: 'true', label: 'Sanctioned' },
+                { value: 'false', label: 'Unsanctioned' },
+              ]} />
+            <Select id="account" label="Account" value={get('account')} onChange={(v) => set({ account: v })} options={ACCOUNT_OPTIONS} />
+          </div>
           {range === 'custom' && !params.get('from') && (
             <>
               <TextField id="from_date" type="date" label="From" value={get('from_date')} onChange={(v) => set({ from_date: v })} />
@@ -154,6 +192,18 @@ export default function Logs() {
             </>
           )}
         </div>
+
+        {extrasSet === 0 && (
+          <button
+            type="button"
+            aria-expanded={showMore}
+            aria-controls="more-filters"
+            onClick={() => setMoreOpen(!moreOpen)}
+            className="text-xs font-medium text-accent hover:underline md:hidden"
+          >
+            {showMore ? 'Fewer filters' : `More filters (${MORE_FILTERS.length})`}
+          </button>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <span id="sev-label" className="text-xs text-ink-3">

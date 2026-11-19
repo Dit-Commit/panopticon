@@ -44,7 +44,33 @@ export default function Analytics() {
 
   return (
     <>
-      <PageHeader title="Analytics">Days and weeks start at 00:00 Europe/Athens</PageHeader>
+      <PageHeader
+        title="Analytics"
+        description="Trends over days and weeks: how much sensitive data goes to AI tools, which kinds, through which tools, from which teams."
+        howIntro="From one question to where to act first:"
+        how={[
+          {
+            icon: 'employees',
+            title: 'The question first',
+            text: 'Which teams sent client data to AI tools the company hasn’t approved this week? Answered at the top.',
+            example: 'Finance: 12 · Sales: 4',
+          },
+          {
+            icon: 'analytics',
+            title: 'Is it getting better?',
+            text: 'Events per day by severity. Fewer high and critical over time means the policies and the coaching work.',
+            example: 'critical 9 → 3 in a week',
+          },
+          {
+            icon: 'logs',
+            title: 'Where to act',
+            text: 'The same events split by AI tool, department, kind of data and what the sensor did. Click through to the events in Logs.',
+            example: 'most blocked: credit cards → Gemini',
+          },
+        ]}
+      >
+        Days and weeks start at 00:00 Europe/Athens
+      </PageHeader>
 
       <WhichTeams />
 

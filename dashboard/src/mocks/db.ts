@@ -126,6 +126,10 @@ const DATA_WEIGHT: Record<DlpCategory, number> = {
   email: 10,
   person_name: 10,
   phone: 10,
+  // contract/README.md (T54-T57): the server scores these three like this.
+  address: 20,
+  codename: 25,
+  confidential_doc: 40,
 };
 
 /** Already-masked snippets, as a sensor would send them. Never raw values. */
@@ -502,10 +506,14 @@ export function mcpServersView(employeeId?: string | null, client?: string | nul
 // ---------------------------------------------------------------- live feed
 
 /** Add one event "now" (called from the live-feed poll) and update the counters. */
+/** The mocked demo-data switch (PROPOSAL, ?mock=demoswitch): once off, the demo agent sends nothing. */
+export const demoState = { stopped: false };
+
 export function generateLiveEvent(): StoredEvent {
   const now = Date.now();
   const maxSeq = Math.max(0, ...db.events.map((e) => e.seq));
-  const ev = makeEvent(Math.random, now, maxSeq + 1);
+  let ev = makeEvent(Math.random, now, maxSeq + 1);
+  for (let i = 0; demoState.stopped && ev.source === 'demo' && i < 50; i++) ev = makeEvent(Math.random, now, maxSeq + 1);
   const o = db.overview;
   o.events_today += 1;
   if (ev.action_taken === 'blocked') o.blocked_today += 1;

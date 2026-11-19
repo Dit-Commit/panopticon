@@ -49,9 +49,30 @@ const eventsApi = (req, res) => {
     }, 600);
   });
 };
+// The server's enrollment calls for the one-click "Connect this browser" checks (bridge.js):
+// register answers like the real one; heartbeat and policy follow. Registrations are kept.
+const registrations = [];
+const enrollApi = (req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const json = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+    if (req.url === '/api/agents/register') {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      registrations.push(body);
+      return json(201, { agent_id: '22222222-2222-4222-a222-222222222222', token: 'k'.repeat(40), hash_key: 'ab'.repeat(32), policy_version: 3, employee_id: null });
+    }
+    if (/\/heartbeat$/.test(req.url)) return json(200, { policy_version: 3 });
+    if (/\/policy$/.test(req.url)) {
+      return json(200, { policy_version: 3, mode: 'warn', fail_mode: 'open', allowed_ai_tools: [], blocked_ai_tools: [], dlp_categories: ['iban'], ai_tool_domains: {}, heartbeat_seconds: 30, coach_message: 'x', approved_alternative: null });
+    }
+    json(404, { error: 'not found' });
+  });
+};
 const s1 = createServer((req, res) => {
-  if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(page_html);
+  if (req.method === 'GET' && !req.url.startsWith('/api/')) return res.writeHead(200, { 'Content-Type': 'text/html' }).end(page_html);
   if (req.url === '/api/events') return eventsApi(req, res);
+  if (req.url.startsWith('/api/agents')) return enrollApi(req, res);
   echo(req, res);
 }).listen(3100);
 const s2 = createServer((req, res) => {
@@ -308,7 +329,7 @@ const originalStatus = await page.evaluate((s) => window.uploadForm(new File([s]
 const originalUpload = received.slice(sentOriginal).find((r) => r.path === '/upload');
 check('redact: the original file, uploaded anyway, goes out as its masked copy', originalStatus === 200 && originalUpload && originalUpload.masked && !originalUpload.rawCard, originalUpload);
 q = await queue();
-check('redact: still one upload event (redacted), not two', q.length === 1 && q[0].event_type === 'upload' && q[0].action_taken === 'redacted', q.map((e) => `${e.event_type}/${e.action_taken}`));
+check('redact: still one event (dlp_match/redacted, as the contract and the agent), not two', q.length === 1 && q[0].event_type === 'dlp_match' && q[0].action_taken === 'redacted', q.map((e) => `${e.event_type}/${e.action_taken}`));
 
 // 15. A file too long to read in full (over 2M characters of text) is decided on its first
 //     part: a card there is blocked even when fail_mode is "open"; a clean first part makes it
@@ -337,8 +358,9 @@ const forms = received.slice(sentForms).filter((r) => r.path === '/form');
 check('redact: the same prompt part sent twice goes masked both times', forms.length === 2 && forms.every((f) => f.masked && !f.rawCard), forms);
 
 // 17. Options page: every server address is checked against Chrome's permissions on Save
-//     (http://127.0.0.1:3000 used to skip the check and then fail to enroll). Chrome's
-//     prompt is replaced by a stub that says no, so nothing is enrolled here.
+//     (http://127.0.0.1:3000 used to skip the check and then fail to enroll; it is pre-granted
+//     now, so a company address that isn't stands in for it). Chrome's prompt is replaced by a
+//     stub that says no, so nothing is enrolled here.
 await extPage.reload();
 await extPage.evaluate(() => {
   window.asked = [];
@@ -351,8 +373,8 @@ const saveWith = async (server) => {
   await extPage.waitForTimeout(300);
   return extPage.evaluate(() => ({ asked: [...window.asked], msg: document.getElementById('msg').textContent }));
 };
-let opt = await saveWith('http://127.0.0.1:3000');
-check('options: http://127.0.0.1:3000 asks Chrome for permission', opt.asked.at(-1) === 'http://127.0.0.1:3000/*' && /not granted/.test(opt.msg), opt);
+let opt = await saveWith('http://10.20.30.40:3000');
+check('options: a server address not in the manifest asks Chrome for permission', opt.asked.at(-1) === 'http://10.20.30.40:3000/*' && /not granted/.test(opt.msg), opt);
 opt = await saveWith('http://localhost:3000/');
 check('options: the default server is asked by origin too (granted in the manifest, no prompt)', opt.asked.at(-1) === 'http://localhost:3000/*', opt);
 const askedBefore = opt.asked.length;
@@ -393,6 +415,248 @@ for (const scheme of ['light', 'dark']) {
   }
 }
 await uiPage.close();
+
+// ---------------------------------------------------------------- review 2026-11-18 regressions
+
+// Click a banner button by its label, the way the employee would: the banner is in a closed
+// shadow root, which CDP's DOM.getDocument({ pierce: true }) can see into.
+const cdp = await ctx.newCDPSession(page);
+async function clickBanner(label) {
+  const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+  let found = null;
+  (function walk(n) {
+    if (found || !n) return;
+    if (n.nodeName === 'BUTTON' && (n.children || []).some((c) => c.nodeType === 3 && c.nodeValue === label)) found = n;
+    for (const c of [...(n.children || []), ...(n.shadowRoots || [])]) walk(c);
+  })(root);
+  if (!found) return false;
+  const { model } = await cdp.send('DOM.getBoxModel', { nodeId: found.nodeId });
+  const [x1, y1, , , x3, y3] = model.content;
+  await page.mouse.click((x1 + x3) / 2, (y1 + y3) / 2);
+  return true;
+}
+const CARD = 'my card 4111 1111 1111 1111';
+const got2 = () => page.evaluate(() => JSON.parse(JSON.stringify(window.got2)));
+
+// 19. warn, typed text: Escape (or ×) dismisses the warning; the next Enter warns again
+//     instead of sending silently (it used to send).
+await fresh(policy('warn'));
+await page.click('#composer');
+await page.evaluate((t) => { document.getElementById('composer').textContent = t; }, CARD);
+await page.keyboard.press('Enter');
+await page.waitForTimeout(200);
+await page.keyboard.press('Escape');
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+g = await got();
+check('warn text: after Escape, the next Enter warns again (nothing sent)', g.sends.length === 0, g.sends);
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+g = await got();
+check('warn text: ...and the Enter after that sends anyway', g.sends.length === 1, g.sends);
+
+// 20. warn, typed text: a second warning (the text was changed) still lets the next Enter send.
+//     (Showing it dismissed the first banner, whose dismiss handler must not clear the new one.)
+await fresh(policy('warn'));
+await page.click('#composer');
+await page.evaluate((t) => { document.getElementById('composer').textContent = t; }, CARD);
+await page.keyboard.press('Enter');
+await page.waitForTimeout(150);
+await page.evaluate((t) => { document.getElementById('composer').textContent = t + ' and GR16 0110 1250 0000 0001 2300 695'; }, CARD);
+await page.keyboard.press('Enter');
+await page.waitForTimeout(150);
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+g = await got();
+check('warn text: after a second warning for edited text, Enter sends it', g.sends.length === 1 && g.sends[0].includes('GR16'), g.sends);
+
+// 21. warn, request hook: two requests held at once share one banner (the second used to
+//     refuse the first at once). Send anyway sends both; Cancel drops both.
+await fresh(policy('warn'));
+const twoHeld = page.evaluate((c) => Promise.all([
+  window.post(JSON.stringify({ messages: [c] })),
+  new Promise((r) => setTimeout(r, 100)).then(() => window.post(JSON.stringify({ messages: [c], title: true }))),
+]), CARD);
+await page.waitForTimeout(700);
+const settledEarly = await Promise.race([twoHeld.then(() => true), new Promise((r) => setTimeout(() => r(false), 50))]);
+check('warn hook: two held requests both wait for the employee', !settledEarly, {});
+check('warn hook: one banner offers Send anyway', await clickBanner('Send anyway'), {});
+check('warn hook: Send anyway sends both (200, 200)', (await twoHeld).join() === '200,200', await twoHeld);
+q = await queue();
+check('warn hook: both reported as warned', q.length === 2 && q.every((e) => e.action_taken === 'warned'), q.map((e) => e.action_taken));
+await fresh(policy('warn'));
+const twoCancelled = page.evaluate((c) => Promise.all([window.post(JSON.stringify({ messages: [c] })), window.post(JSON.stringify({ messages: [c, 2] }))]), CARD);
+await page.waitForTimeout(500);
+await clickBanner('Cancel');
+check('warn hook: Cancel drops both (403, 403)', (await twoCancelled).join() === '403,403', await twoCancelled);
+
+// 22. a prompt padded past 1 MB (it used to pass the hook unchecked), and past the 2M-character scan.
+await fresh(policy('block'));
+let sentPad = received.length;
+const padded = await page.evaluate((c) => window.post(JSON.stringify({ messages: [c + ' '.repeat(1_200_000)] })), CARD);
+check('padded: a card in a 1.2 MB request body is blocked (403), nothing raw arrives', padded === 403 && !received.slice(sentPad).some((r) => r.rawCard), { padded });
+await fresh(policy('block', 'closed'));
+const longClean = await page.evaluate(() => window.post(JSON.stringify({ messages: ['x'.repeat(2_100_000)] })));
+check('padded: a body too long to scan in full is blocked with fail_mode closed', longClean === 403, longClean);
+await fresh(policy('block', 'open'));
+const longOpen = await page.evaluate(() => window.post(JSON.stringify({ messages: ['x'.repeat(2_100_000)] })));
+check('padded: ...and allowed with fail_mode open', longOpen === 200, longOpen);
+await fresh(policy('block', 'open'));
+sentPad = received.length;
+const longCard = await page.evaluate((c) => window.post(JSON.stringify({ messages: [c + ' ' + 'x'.repeat(2_100_000)] })), CARD);
+check('padded: a card in the first part of an over-long body is blocked even with fail_mode open', longCard === 403 && !received.slice(sentPad).some((r) => r.rawCard), longCard);
+
+// 23. block: a composer inside a shadow root (web-component editors) gets the composer check.
+await fresh(policy('block'));
+await page.locator('#xed #ce').click();
+await page.keyboard.type(CARD);
+await page.keyboard.press('Enter');
+await page.waitForTimeout(300);
+let g2 = await got2();
+check('shadow composer: Enter with a card is stopped before the site sees it', g2.shadowSends.length === 0, g2);
+q = await queue();
+check('shadow composer: one dlp_match event, blocked', q.length === 1 && q[0].action_taken === 'blocked', q.map((e) => e.action_taken));
+
+// 24. block: a one-line <input> composer — paste and Enter are both checked.
+await fresh(policy('block'));
+await page.click('#inp');
+const pasteCancelled = await page.evaluate((t) => {
+  const dt = new DataTransfer();
+  dt.setData('text/plain', t);
+  const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+  document.getElementById('inp').dispatchEvent(ev);
+  return ev.defaultPrevented;
+}, CARD);
+check('input composer: a pasted card is refused', pasteCancelled, {});
+await page.fill('#inp', CARD);
+await page.press('#inp', 'Enter');
+await page.waitForTimeout(300);
+g2 = await got2();
+check('input composer: Enter with a card is stopped', g2.inputSends.length === 0, g2);
+await page.fill('#inp', 'what is the weather');
+await page.press('#inp', 'Enter');
+await page.waitForTimeout(200);
+g2 = await got2();
+check('input composer: a clean Enter goes through', g2.inputSends.length === 1, g2);
+
+// 25. every text (not just buttons) is readable: the banner in all kinds, the options page and
+//     the block page, light and dark. Opacity and translucent colours are blended in.
+const CONTRAST = `window.__contrast = (rootNode) => {
+  const parse = (s) => { const m = s.match(/[\\d.]+/g) || [0, 0, 0]; return { r: +m[0], g: +m[1], b: +m[2], a: m[3] === undefined ? 1 : +m[3] }; };
+  const over = (t, b) => ({ r: t.r * t.a + b.r * (1 - t.a), g: t.g * t.a + b.g * (1 - t.a), b: t.b * t.a + b.b * (1 - t.a), a: 1 });
+  const lum = ({ r, g, b }) => { const c = [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const up = (el) => el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+  const out = [];
+  for (const el of rootNode.querySelectorAll('*')) {
+    const own = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim()).map((n) => n.textContent.trim()).join(' ');
+    if (!own || el.closest('[hidden]') || getComputedStyle(el).display === 'none') continue;
+    const layers = []; let opacity = 1;
+    for (let n = el; n; n = up(n)) { const c = parse(getComputedStyle(n).backgroundColor); if (c.a > 0) layers.push(c); if (c.a >= 1) break; }
+    for (let n = el; n; n = up(n)) opacity *= +getComputedStyle(n).opacity;
+    let bg = { r: 255, g: 255, b: 255, a: 1 };
+    for (const l of layers.reverse()) bg = over(l, bg);
+    const s = getComputedStyle(el);
+    const fg0 = parse(s.color);
+    const fg = over({ ...fg0, a: fg0.a * opacity }, bg);
+    const large = parseFloat(s.fontSize) >= 24 || (+s.fontWeight >= 700 && parseFloat(s.fontSize) >= 18.66);
+    out.push({ text: own.slice(0, 30), ratio: Math.round(ratio(fg, bg) * 100) / 100, need: large ? 3 : 4.5 });
+  }
+  return out.filter((o) => o.ratio < o.need);
+};`;
+const textPage = await ctx.newPage();
+await textPage.setContent('<!doctype html><body></body>');
+await textPage.evaluate(() => {
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (o) { return attach.call(this, { ...o, mode: 'open' }); };
+});
+await textPage.addScriptTag({ content: readFileSync(join(ext, 'ui.js'), 'utf8') + '\nwindow.PanopticonUI = PanopticonUI;\n' + CONTRAST });
+for (const scheme of ['light', 'dark']) {
+  await textPage.emulateMedia({ colorScheme: scheme });
+  for (const kind of ['warn', 'block', 'redact', 'info']) {
+    await textPage.evaluate((k) => window.PanopticonUI.show({ kind: k, title: 'This message contains 1 card number.', text: 'Client data must not go into AI tools.', sticky: true, actions: [{ label: 'Send anyway', primary: true }, { label: 'Cancel' }] }), kind);
+    const bad = await textPage.evaluate(() => window.__contrast(document.getElementById('panopticon-banner').shadowRoot));
+    check(`banner ${scheme}/${kind}: every text ≥ 4.5:1 (title, message, brand line, ×)`, bad.length === 0, bad);
+    // The coloured stripe on the left tells warn from block at a glance (dark mode's border
+    // colour used to paint over it).
+    const stripe = await textPage.evaluate(() => {
+      const s = getComputedStyle(document.getElementById('panopticon-banner').shadowRoot.querySelector('.banner'));
+      return { left: s.borderLeftColor, top: s.borderTopColor };
+    });
+    const want = { warn: 'rgb(250, 178, 25)', block: 'rgb(208, 59, 59)', redact: 'rgb(79, 70, 229)', info: 'rgb(79, 70, 229)' }[kind];
+    check(`banner ${scheme}/${kind}: severity stripe in its colour`, stripe.left === want, stripe);
+  }
+}
+await textPage.close();
+await sw.evaluate(async () => chrome.storage.local.set({ policy: { policy_version: 9, mode: 'block', fail_mode: 'closed', allowed_ai_tools: [], blocked_ai_tools: ['DeepSeek'], dlp_categories: ['iban'], ai_tool_domains: { DeepSeek: ['chat.deepseek.com'], 'Microsoft Copilot': ['copilot.microsoft.com'] }, heartbeat_seconds: 30, coach_message: 'Use the approved tool.', approved_alternative: 'Microsoft Copilot' } }));
+for (const path of ['options.html', 'blocked.html?tool=DeepSeek']) {
+  for (const scheme of ['light', 'dark']) {
+    await extPage.emulateMedia({ colorScheme: scheme });
+    await extPage.goto(`chrome-extension://${extId}/${path}`);
+    await extPage.waitForTimeout(300);
+    await extPage.evaluate(CONTRAST); // extension pages refuse inline <script>
+    const bad = await extPage.evaluate(() => window.__contrast(document));
+    check(`${path.split('?')[0]} ${scheme}: every text ≥ 4.5:1 (incl. the primary button)`, bad.length === 0, bad);
+  }
+}
+
+// 19. One-click "Connect this browser" (bridge.js): the dashboard page sees the extension,
+//     enrolls it with its OWN server, can't point it anywhere else, and needs the person's
+//     OK to move an enrolled browser to another employee.
+await sw.evaluate(async () => {
+  const { hostname } = await chrome.storage.local.get('hostname');
+  await chrome.storage.local.clear();
+  await chrome.storage.local.set({ hostname, server_url: 'http://localhost:3000' });
+});
+registrations.length = 0;
+const dash = await ctx.newPage();
+await dash.goto('http://localhost:3100/');
+/** Post a message as the dashboard page does and wait for the bridge's answer of `type`. */
+const bridge = (msg, type) => dash.evaluate(({ msg, type }) => new Promise((resolve) => {
+  const on = (e) => {
+    if (e.data && e.data.source === 'panopticon-extension' && e.data.type === type) {
+      removeEventListener('message', on);
+      resolve(e.data);
+    }
+  };
+  addEventListener('message', on);
+  postMessage({ source: 'panopticon-dashboard', ...msg }, location.origin);
+  setTimeout(() => resolve({ timeout: true }), 15000);
+}), { msg, type });
+
+let st = await bridge({ type: 'hello' }, 'status');
+check('bridge: the dashboard page sees the extension (version, not enrolled)', !st.timeout && st.version === '0.1.0' && st.enrolled === false, st);
+let conn = await bridge({ type: 'connect', email: 'netemployee7@example.com', server_url: 'http://evil.example' }, 'connected');
+st = await bridge({ type: 'hello' }, 'status');
+check('bridge: Connect enrolls with the page\'s own server, never one from the message',
+  conn.ok === true && st.enrolled === true && st.server_url === 'http://localhost:3100' && st.email === 'netemployee7@example.com' &&
+  registrations.length === 1 && registrations[0].os_user === 'netemployee7@example.com' && registrations[0].kind === 'extension', { conn, st, registrations });
+conn = await bridge({ type: 'connect', email: 'not an email' }, 'connected');
+check('bridge: a non-email is refused without touching the enrollment', conn.ok === false && registrations.length === 1, conn);
+
+// Moving an enrolled browser to another employee: a browser dialog asks first.
+let dialogText = '';
+dash.once('dialog', async (d) => { dialogText = d.message(); await d.dismiss(); });
+conn = await bridge({ type: 'connect', email: 'someone.else@example.com' }, 'connected');
+st = await bridge({ type: 'hello' }, 'status');
+check('bridge: re-enrolling as someone else asks first; Cancel keeps the browser as it was',
+  /connect this browser/i.test(dialogText) && conn.ok === false && st.email === 'netemployee7@example.com' && registrations.length === 1, { dialogText, conn, st });
+dash.once('dialog', (d) => d.accept());
+conn = await bridge({ type: 'connect', email: 'someone.else@example.com' }, 'connected');
+st = await bridge({ type: 'hello' }, 'status');
+check('bridge: …and OK moves it', conn.ok === true && st.email === 'someone.else@example.com' && registrations.length === 2, { conn, st });
+
+// The service worker takes "connect" only from a dashboard page's content script: not from an
+// extension page, which has no tab, so nothing can name its own server through it.
+const fromOptions = await extPage.evaluate(() => chrome.runtime.sendMessage({ type: 'connect', email: 'x@example.com' }));
+check('bridge: "connect" from anything but a dashboard page is refused', fromOptions && /not a Panopticon dashboard/.test(fromOptions.error || ''), fromOptions);
+
+// The manifest's bridge pages and the service worker's list are the same.
+const manifest = JSON.parse(readFileSync(join(ext, 'manifest.json'), 'utf8'));
+const bridgeMatches = manifest.content_scripts.find((c) => c.js.includes('bridge.js')).matches.map((m) => m.replace(/\/\*$/, ''));
+const swOrigins = JSON.parse(/const DASHBOARD_ORIGINS = (\[[^\]]*\])/.exec(readFileSync(join(ext, 'sw.js'), 'utf8'))[1].replace(/'/g, '"'));
+check('bridge: manifest pages and sw.js DASHBOARD_ORIGINS match', JSON.stringify(bridgeMatches.sort()) === JSON.stringify(swOrigins.sort()), { bridgeMatches, swOrigins });
+await dash.close();
 
 console.log(results.join('\n'));
 process.exitCode = results.some((r) => r.startsWith('FAIL')) ? 1 : 0;

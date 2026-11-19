@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, qs, type Query } from './client';
+import { api, ApiError, qs, type Query } from './client';
 import type {
+  EmployeeReveal,
+  LoginRequest,
+  Session,
   AiTool,
   AiToolUpdate,
   Alert,
   AlertList,
   AlertUpdate,
   Breakdown,
+  DemoStatus,
   DepartmentList,
   Employee,
   EmployeeDetail,
@@ -39,7 +43,58 @@ export const keys = {
   aiTools: ['ai-tools'] as const,
   mcpServers: (p: Query) => ['mcp-servers', p] as const,
   policies: ['policies'] as const,
+  session: ['session'] as const,
+  demo: ['demo'] as const,
 };
+
+// ---------------------------------------------------------------- dashboard login (D4)
+
+/**
+ * GET /api/session. Login off: { login_required: false }. On: the signed-in user, or a 401
+ * (ApiError status 401), which SessionGate turns into the sign-in page.
+ */
+export function useSession() {
+  return useQuery({
+    queryKey: keys.session,
+    queryFn: () => api<Session>('/session', { expect401: true }),
+    staleTime: Infinity,
+    retry: (n, err) => !(err instanceof ApiError && err.status === 401) && n < 1,
+  });
+}
+
+/** POST /api/login. 401 wrong username or password, 429 too many tries. */
+export function useLogin() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: LoginRequest) => api<Session>('/login', { method: 'POST', json: body, expect401: true }),
+    onSuccess: (s) => {
+      // What was loaded (or refused) before signing in belongs to nobody: load it all again.
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+      qc.setQueryData(keys.session, s);
+    },
+  });
+}
+
+/** POST /api/logout, then forget everything and ask the server who we are (→ sign-in page). */
+export function useLogout() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<void>('/logout', { method: 'POST', expect401: true }),
+    onSettled: () => {
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+      // reset, not invalidate: no old session data left, so the sign-in page doesn't say
+      // "your session ended" after a sign-out on purpose.
+      qc.resetQueries({ queryKey: keys.session });
+    },
+  });
+}
+
+/** POST /api/employees/{id}/reveal: a reviewer sees who a pseudonym is. The server logs every reveal. */
+export function useRevealEmployee() {
+  return useMutation({
+    mutationFn: (id: string) => api<EmployeeReveal>(`/employees/${id}/reveal`, { method: 'POST' }),
+  });
+}
 
 // ---------------------------------------------------------------- overview, sensors
 
@@ -119,6 +174,13 @@ export function useEvent(id: string | null, seed?: StoredEvent) {
 }
 
 const FEED_MAX = 50;
+/**
+ * Events asked for per poll. The server answers newest first, so a poll that gets a full page
+ * may have left older new events out, and the next poll starts after the newest one: they would
+ * never show. Asking for as many as the feed keeps means anything left out is past the 50 shown.
+ * (contract FRONTEND.md says 20; the API allows up to 200.)
+ */
+const FEED_POLL = FEED_MAX;
 /** Only events the server received this recently get the "new" highlight. */
 const FRESH_WINDOW_MS = 2 * 60_000;
 
@@ -138,10 +200,12 @@ export function useLiveFeed() {
   const maxSeq = useRef<number | null>(null);
   const [items, setItems] = useState<StoredEvent[]>([]);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const query = useQuery({
     queryKey: keys.liveFeed,
-    queryFn: () => api<EventPage>(`/events${qs({ after_seq: maxSeq.current ?? undefined, limit: 20 })}`),
+    // First load: the newest 20, as the contract says. After that, as many as the feed keeps.
+    queryFn: () => api<EventPage>(`/events${qs({ after_seq: maxSeq.current ?? undefined, limit: maxSeq.current === null ? 20 : FEED_POLL })}`),
     refetchInterval: 5_000,
     staleTime: 0,
   });
@@ -165,9 +229,11 @@ export function useLiveFeed() {
     const ids = incoming.filter((e) => Date.parse(e.received_at) >= cutoff).map((e) => e.event_id);
     if (ids.length === 0) return;
     setFresh((prev) => new Set([...prev, ...ids]));
-    const t = setTimeout(() => setFresh((prev) => new Set([...prev].filter((id) => !ids.includes(id)))), 3_000);
-    return () => clearTimeout(t);
+    // Not cleared when the next poll lands within the 3 s (that used to leave ids "fresh" for
+    // good); only when the feed itself goes away.
+    timers.current.push(setTimeout(() => setFresh((prev) => new Set([...prev].filter((id) => !ids.includes(id)))), 3_000));
   }, [query.data]);
+  useEffect(() => () => timers.current.forEach(clearTimeout), []);
 
   return {
     items,
@@ -306,6 +372,42 @@ export function useDeletePolicy() {
     onSuccess: (_r, id) => {
       qc.setQueryData<PolicyRecord[]>(keys.policies, (list) => list?.filter((p) => p.id !== id));
       refreshAfterPolicyChange(qc);
+    },
+  });
+}
+
+// ---------------------------------------------------------------- demo data switch (PROPOSAL)
+
+/**
+ * GET /api/demo, which the server doesn't have yet (docs/proposals/demo-data-switch.md).
+ * `null` means "this server has no switch" (404): the panel then shows the manual steps.
+ */
+export function useDemoSwitch() {
+  return useQuery({
+    queryKey: keys.demo,
+    queryFn: async () => {
+      try {
+        return await api<DemoStatus>('/demo');
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+        throw e;
+      }
+    },
+    retry: false,
+    // A server without the switch won't grow one while the page is open: ask once, not every 30 s.
+    refetchInterval: (q) => (q.state.data === null ? false : 30_000),
+    staleTime: 25_000,
+  });
+}
+
+/** POST /api/demo/stop (PROPOSAL). Deletes data on the server, so every view reloads after it. */
+export function useStopDemo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<DemoStatus>('/demo/stop', { method: 'POST' }),
+    onSuccess: (status) => {
+      qc.setQueryData(keys.demo, status);
+      qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'demo' });
     },
   });
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useBlocker, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import {
   useAiTools,
@@ -86,13 +86,21 @@ export default function Policies() {
   const selectedId = params.get('id') ?? list.find((p) => p.scope === 'default')?.id ?? null;
   const selected = list.find((p) => p.id === selectedId);
 
-  // Leaving the page with unsaved edits asks first.
+  // Leaving the page with unsaved edits asks first: reload or closing the tab (beforeunload),
+  // and any link inside the app (the sidebar, "Employee page →", back/forward). Switching
+  // between policies on this page stays on /policies and has its own question (select()).
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return;
+    if (window.confirm('You have unsaved policy changes. Leave this page and discard them?')) blocker.proceed();
+    else blocker.reset();
+  }, [blocker]);
 
   const select = (id: string) => {
     if (id === selectedId) return;
@@ -121,7 +129,33 @@ export default function Policies() {
 
   return (
     <>
-      <PageHeader title="Policies">Sensors apply a saved change at their next heartbeat (about 30 seconds)</PageHeader>
+      <PageHeader
+        title="Policies"
+        description="What the sensors do when they find sensitive data: log it, warn the employee, mask it, or block the send. For everyone, a department or one person."
+        howIntro="One place to decide; every sensor follows within seconds:"
+        how={[
+          {
+            icon: 'policies',
+            title: 'One default, then overrides',
+            text: 'Set what happens for everyone, then override it for a department or one person. The most specific setting wins; anything left unset is inherited.',
+            example: 'Everyone: Warn · Finance: Block',
+          },
+          {
+            icon: 'sensor',
+            title: 'Sensors pick it up in 30 s',
+            text: 'Each sensor checks in every 30 seconds and downloads the policy when its version changed. No restart, nothing to install.',
+            example: 'policy v12 → v13 on every sensor',
+          },
+          {
+            icon: 'device',
+            title: 'Enforced on the device',
+            text: 'Block stops the send, redact masks the data, warn asks the employee, log only records. It happens before anything leaves the laptop.',
+            example: 'Block: “This message contains 1 card number”',
+          },
+        ]}
+      >
+        A saved change reaches sensors in about 30 seconds
+      </PageHeader>
 
       {policies.isLoading ? (
         <Card>
@@ -325,7 +359,7 @@ function PolicyEditor({
   const parents = chain.slice(1);
   const inherited = resolve(parents); // what each field would be if this scope inherited it
   const effective = resolve([{ ...policy, ...draft }, ...parents]);
-  const errors = validateDraft(draft, isDefault);
+  const errors = validateDraft(draft, isDefault, inherited);
   const conflict = update.error instanceof ApiError && update.error.status === 409;
   const parentName = parents[0]?.scope_name ?? 'Everyone';
 

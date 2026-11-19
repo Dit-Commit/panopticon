@@ -223,6 +223,70 @@ test('overlaps: one pass gives the same answer, api_key always kept (A119)', () 
   assert.deepEqual(dropOverlaps([key, outer]).map((m) => m.category), ['email', 'api_key']);
 });
 
+// ---- Agent rule changes T35, T37, T58, T61 (ported Thu 19 Nov) ----
+
+test('other readings: percent-encoded and base64 text is decoded and scanned, reported over the encoded form (T37)', () => {
+  const pct = 'Use%20sk-ant-api03-TEST0000example0000KEY0000%20now';
+  const [key] = scan(pct);
+  assert.equal(key.category, 'api_key');
+  assert.equal(key.value, 'sk-ant-api03-TEST0000example0000KEY0000');
+  assert.equal(pct.slice(key.start, key.end), 'sk-ant-api03-TEST0000example0000KEY0000');
+  assert.deepEqual(cats('%CE%91%CE%A6%CE%9C%20123456783'), ['afm']); // "ΑΦΜ 123456783", encoded
+  const blob = Buffer.from('Το IBAN είναι GR16 0110 1250 0000 0001 2300 695.').toString('base64');
+  const text = `Decode this: ${blob}`;
+  const [iban] = scan(text);
+  assert.equal(iban.value, 'GR1601101250000000012300695');
+  assert.equal(text.slice(iban.start, iban.end), blob); // the whole blob is masked
+  assert.deepEqual(cats('100% sure, 50% off'), []); // a % without two hex digits is not encoding
+});
+
+test('look-alike characters next to digits are read as digits; ordinary words are not (T37, A132, T61)', () => {
+  assert.deepEqual(values('4lll llll llll llll'), ['4111111111111111']);
+  assert.deepEqual(values('ΑΦΜ l23456783'), ['123456783']);
+  assert.deepEqual(values('GRl6 ΟllΟ l250 0000 000l 2300 695'), ['GR1601101250000000012300695']);
+  for (const text of ['Hello world 2024', '0874 or 1234', '0874-or', '4111 lol']) assert.deepEqual(cats(text), [], text);
+});
+
+test('emails: file names, SSH remotes and empty local parts are not emails; a card typed as one still counts (T35, A122)', () => {
+  for (const text of ['icon@2x.png', 'git@github.com:org/repo.git', '---@example.com', '.jane@example.com', 'jane.@example.com'])
+    assert.deepEqual(cats(text), [], text);
+  assert.deepEqual(cats('To jane@example.com: hi'), ['email']);
+  assert.deepEqual(cats('4111-1111-1111-1111@example.com').sort(), ['credit_card', 'email']);
+});
+
+test('an IBAN starting inside an IBAN-shaped reference is found too (A122)', () => {
+  // "BE90 1234 5678 GR16" passes the Belgian mod-97 check by chance; the scan used to jump past
+  // it and miss the real GR16 IBAN that starts inside it. Both are reported, as by the agent.
+  assert.deepEqual(values('BE90 1234 5678 GR16 0110 1250 0000 0001 2300 695'), ['BE9012345678GR16', 'GR1601101250000000012300695']);
+});
+
+test('API keys: zero-width characters inside are found and left out of the value (T37)', () => {
+  const key = 'sk-proj-Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA​8eN2uX4z123';
+  const found = scan(`api_key = "${key}"`);
+  assert.equal(found.length, 1); // one key, not also a shorter one from the entropy rule
+  assert.equal(found[0].value, key.replace('​', ''));
+});
+
+test('keys with no known prefix: a random token after a key word; not hashes, UUIDs or URLs (T58)', () => {
+  const token = 'Zx8kP2mQ9vL4nR7wT1yB6cF3hJ5sD0gA8eN2uX4z';
+  assert.deepEqual(values(`secret: ${token}`), [token]);
+  assert.deepEqual(cats(token), []); // no key word before it
+  assert.deepEqual(cats(`token ${'9f86d081884c7d659a2feaa0c55ad015a3bf4f1b'}`), []); // a git hash
+  assert.deepEqual(cats('key 123e4567-e89b-12d3-a456-426614174000'), []); // a UUID
+  assert.deepEqual(cats('token https://example.com/api/v2/orgs/abc123/members/def456/x'), []);
+  // Masked with nothing visible at the start: its first characters are as secret as the rest.
+  const text = `secret: ${token}`;
+  assert.equal(maskText(text, scan(text)), `secret: ${'*'.repeat(token.length - 4)}${token.slice(-4)}`);
+  // A known prefix still shows its first 2 (part of the fixed prefix).
+  assert.ok(maskText('sk-proj-Tq8vX2mN4pL7rK9sW3eY6uB1cD5fG0hJ', scan('sk-proj-Tq8vX2mN4pL7rK9sW3eY6uB1cD5fG0hJ')).startsWith('sk-*'));
+});
+
+test('look-alike chains stay linear: 200 KB of chain-forming text scans fast (the agent\'s version takes over a minute)', () => {
+  const t = Date.now();
+  scan('l1O0 Il|o '.repeat(20000));
+  assert.ok(Date.now() - t < 3000, `took ${Date.now() - t} ms`);
+});
+
 // Every case the agent's own scan() was run on (tests/parity/refresh.sh): the same matches,
 // values and positions. When this fails after an agent change, port the change into dlp.js.
 const parity = JSON.parse(readFileSync(new URL('./agent-parity.json', import.meta.url), 'utf8'));

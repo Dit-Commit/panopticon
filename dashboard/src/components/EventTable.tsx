@@ -19,10 +19,11 @@ export function EventTable({
   now: number;
   hideEmployee?: boolean;
 }) {
-  const heads = ['Time', 'Severity', ...(hideEmployee ? [] : ['Employee']), 'What happened', 'Action', 'Account', 'Source', 'Device'];
+  // Device sits under Source (one column less), so the table fits a laptop screen without scrolling.
+  const heads = ['Time', 'Severity', ...(hideEmployee ? [] : ['Employee']), 'What happened', 'Action', 'Account', 'Source · device'];
   return (
     <ScrollBox label="Events table">
-      <table className="w-full min-w-[1000px] text-left text-sm">
+      <table className="w-full min-w-[860px] text-left text-sm">
         <thead className="bg-surface-2 text-xs text-ink-3">
           <tr>
             {heads.map((h) => (
@@ -71,8 +72,10 @@ export function EventTable({
               <td className="px-4 py-2.5">
                 <AccountTag account={e.account} />
               </td>
-              <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">{label(e.source)}</td>
-              <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">{e.hostname}</td>
+              <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">
+                {label(e.source)}
+                <span className="block text-xs text-ink-3">{e.hostname}</span>
+              </td>
             </tr>
           ))}
         </tbody>

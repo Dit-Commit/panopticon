@@ -44,3 +44,24 @@ export const SENSOR_KINDS: SensorKind[] = ['agent', 'extension', 'demo', 'edr'];
 export const ACCOUNTS: Account[] = ['corporate', 'personal', 'anonymous', 'unknown'];
 export const ENDPOINT_STATUSES: EndpointStatus[] = ['online', 'degraded', 'offline'];
 export const EDR_EVENT_TYPES: EventType[] = ['agent_detected', 'taint_flow', 'canary_touch', 'local_model'];
+
+// Dashboard login (D4): off by default; GET /api/session says which.
+export type Session = S['session'];
+export type LoginRequest = S['login_request'];
+export type EmployeeReveal = S['employee_reveal'];
+export type DashboardRole = NonNullable<Session['role']>;
+
+/**
+ * PROPOSAL, not in the contract yet (docs/proposals/demo-data-switch.md): GET /api/demo and
+ * POST /api/demo/stop. Written by hand until the server team adds them to contract/; then this
+ * becomes S['demo_status'] like the rest. A server without them answers 404, and the dashboard
+ * falls back to the manual steps.
+ */
+export type DemoStatus = {
+  /** Demo data is on: seeded laptops kept alive, demo traffic running. */
+  active: boolean;
+  /** Seeded laptops still in the database. */
+  seeded_sensors: number;
+  /** Sensors of kind "demo" (the agent-headless container). */
+  demo_sensors: number;
+};

@@ -8,15 +8,37 @@ React + Vite + Tailwind. Spec: [`../contract/FRONTEND.md`](../contract/FRONTEND.
 |---|---|
 | **Overview** | Sensors online, today's events, blocks and masks, open alerts; live feed every 5 s; newest alerts; top AI tools |
 | **Alerts** | Work the queue (most severe first): masked snippet, employee, device; review or dismiss with a note; undo |
-| **Logs** | Every event with search and filters (period, severity, type, action, tool, data category, department, source, approval); details drawer; CSV export |
+| **Logs** | Every event with search and filters (period, severity, type, action, tool, data category, department, source, approval, account; on phones the last six fold under **More filters**); details drawer; CSV export |
 | **Policies** | Default policy plus department and employee overrides; each setting can inherit; "what applies" preview; safe against two people saving at once |
 | **Endpoints** | Every sensor (agent, extension, demo, EDR): online / degraded / offline, last seen, policy version applied |
 | **Analytics** | "Which teams sent client data to unapproved AI tools this week?"; severity trend; breakdowns by tool, department, data category, action |
 | **AI tools** | Inventory with users and events in 30 days; sanction a tool, change its risk rating or its domains |
 | **Employees** | Risk-ranked list; detail with devices, policy in effect and recent events |
+| **Browser extension** | Set the extension up in three steps: install (**Add to Chrome** once it's in the Web Store, else the `panopticon-extension.zip` download and Load unpacked), **Connect this browser** with one click (the page finds the installed extension; enrolling by hand stays as a fallback), try it with copyable test values. Enrolled browsers live |
 
 Times are Europe/Athens. Every page has loading, empty and error states, works at phone width, and can be
 used with the keyboard alone. Light and dark theme.
+
+**Around the pages:**
+- **Plain-language headers.** Every page says in one sentence what it shows. On most pages a
+  **How it works** button opens numbered steps on where the data comes from (open on Overview at
+  first). The open/closed state is remembered per page.
+- **First-visit tour.** 12 short steps across the pages, each pointing at what it explains, with
+  Next / Back / Skip (← → and Escape work too). It starts by itself once; `?tour=1` starts it any
+  time. **Take the tour**, last in the sidebar, reopens it, and it pulses when the tour is closed
+  early. Automated browsers (`navigator.webdriver`) never get it by themselves, so tests see the
+  plain app.
+- **Demo data** button (sidebar): says whether simulated data is on (seeded laptops, demo traffic,
+  the EDR demo) and lists the real sensors. On a server with `GET /api/demo` it has a **Switch off
+  demo data** button (it asks first). On today's server, which answers 404, it shows the three
+  manual steps instead. The endpoints are a proposal with a ready contract patch:
+  [`../docs/proposals/demo-data-switch.md`](../docs/proposals/demo-data-switch.md). `?mock=demoswitch`
+  plays the proposed server in `npm run dev`.
+- **Sidebar:** grouped (Monitor, Control, Sensors & people, Try it), with icons. It collapses to
+  icons on desktop (remembered); on phones it slides in from the left.
+- **Zoom:** no page scrolls sideways from 320 px to 2732 px wide (50 % to 400 % zoom on a laptop);
+  content stops widening at 1600 px. Small fade-ins when pages and data appear. All motion is off
+  when the system asks for reduced motion.
 
 ## Run it (mock data, no backend needed)
 
@@ -31,7 +53,7 @@ npm run dev
 Open http://localhost:5173. All `/api` calls are answered by MSW from `src/mocks/data/*.json`
 (copies of `contract/examples`). The live feed adds events every few seconds.
 
-Add `?mock=error` or `?mock=empty` to any page URL to see the error and empty states.
+Add `?mock=error` or `?mock=empty` to any page URL to see the error and empty states. Add `?mock=login` to try dashboard login (decision D4) with the mocks: the sign-in page, pseudonymized employees and Reveal. Demo accounts `analyst` / `analyst-demo` and `reviewer` / `reviewer-demo` (as in `.env.example`); it stays on for that tab until `?mock=nologin`. `/extension?mock=store` shows the Browser extension page as it looks once the store link is set (a made-up link). `?mock=demoswitch` plays the proposed `GET /api/demo` and `POST /api/demo/stop`, so the Demo data panel shows its one-click switch (stays on for the tab; `?mock=nodemoswitch` turns it off). Against the real server, login follows `DASHBOARD_LOGIN`: the dashboard asks `GET /api/session` and needs no setting of its own.
 
 ## Run against the real backend
 
@@ -91,6 +113,7 @@ need the `--with-deps` system libraries; it asks for sudo), or use a browser you
 | `npm run check:api -- <url>` | Check a running server against the contract |
 | `npm run types` | Regenerate `src/api/types.ts` from `contract/openapi.yaml` (never edit that file by hand) |
 | `npm run sync-mocks` | Copy `contract/examples/*.json` into `src/mocks/data/` after the contract changes |
+| `npm run pack-extension` | Rebuild `public/downloads/panopticon-extension.zip` (the Browser extension page's download) from `../extension`; **run it after every extension change** and commit both files it writes. `npm test` fails while the zip is out of date. `-- --store` builds the Chrome Web Store upload (`../extension/store/README.md`) |
 
 ## Troubleshooting
 
