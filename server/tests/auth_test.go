@@ -4,6 +4,7 @@ package tests
 // (cookie, 401s, pseudonyms everywhere, reveal) needs TEST_DATABASE_URL.
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -264,6 +265,19 @@ func TestDashboardLoginOnPseudonymsAndReveal(t *testing.T) {
 	json.Unmarshal(body, &rev)
 	if rev["name"] != "Test Person" || rev["email"] != "test@example.com" || rev["os_username"] != "mpapadopoulou" {
 		t.Errorf("reveal %v", rev)
+	}
+
+	// GDPR issue #11: the reveal is in audit_log (one row: the reviewer's, not the analyst's 403)
+	var actor, role, action, whom string
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT actor, actor_role, action, employee_id::text FROM audit_log`).Scan(&actor, &role, &action, &whom); err != nil {
+		t.Fatalf("audit_log: want exactly one row: %v", err)
+	}
+	if actor != "rita" || role != "reviewer" || action != "reveal" || whom != e.employeeID {
+		t.Errorf("audit row = %s/%s/%s/%s", actor, role, action, whom)
+	}
+	if _, err := e.pool.Exec(context.Background(), `UPDATE audit_log SET actor = 'someone else'`); err == nil {
+		t.Error("an audit_log row could be edited")
 	}
 
 	// reviewed_by is the signed-in user, whatever the body says

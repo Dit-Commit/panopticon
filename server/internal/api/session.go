@@ -153,10 +153,20 @@ func (a *API) RevealEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "employee not found")
 		return
 	}
+	// Read the name and write the audit row (migration 012) in one transaction: if the audit
+	// row can't be written, the name is not returned (GDPR issue #11).
 	var e employeeReveal
-	err := a.DB.QueryRow(r.Context(),
-		`SELECT id::text, name, email, os_username FROM employees WHERE id = $1::uuid`, id,
-	).Scan(&e.ID, &e.Name, &e.Email, &e.OSUsername)
+	err := pgx.BeginFunc(r.Context(), a.DB, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(),
+			`SELECT id::text, name, email, os_username FROM employees WHERE id = $1::uuid`, id,
+		).Scan(&e.ID, &e.Name, &e.Email, &e.OSUsername); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.Context(),
+			`INSERT INTO audit_log (actor, actor_role, action, employee_id) VALUES ($1, $2, 'reveal', $3::uuid)`,
+			s.User.Name, s.User.Role, e.ID)
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "employee not found")
 		return
@@ -166,7 +176,7 @@ func (a *API) RevealEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	// The audit line: who, whom (by id and pseudonym, never the name), when (the log's timestamp).
+	// Also a log line: who, whom (by id and pseudonym, never the name), when (the log's timestamp).
 	log.Printf("reveal: reviewer %q revealed employee %s (%s)", s.User.Name, e.ID, privacy.Pseudonym(a.HashKey, e.ID))
 	writeJSON(w, http.StatusOK, e)
 }

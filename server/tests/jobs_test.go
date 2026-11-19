@@ -184,6 +184,27 @@ func TestRetentionDismissesStaleOpenAlertsThenDeletesThem(t *testing.T) {
 	}
 }
 
+// GDPR issue #11: audit rows outlive the data they are about, then go after AuditRetention.
+func TestRetentionDeletesOldAuditRows(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, at := range []time.Time{now.Add(-jobs.AuditRetention - time.Hour), now.Add(-jobs.AuditRetention + time.Hour)} {
+		if _, err := e.pool.Exec(ctx, `
+			INSERT INTO audit_log (at, actor, actor_role, action, employee_id) VALUES ($1, 'rita', 'reviewer', 'reveal', $2::uuid)`,
+			at, e.employeeID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := jobs.Retention(ctx, e.pool, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 1 || e.scalar(`SELECT count(*) FROM audit_log`) != int64(1) {
+		t.Errorf("result %+v, %v rows left; want 1 deleted, 1 kept", res, e.scalar(`SELECT count(*) FROM audit_log`))
+	}
+}
+
 func TestRecomputeRiskDecaysOldEvents(t *testing.T) {
 	e := newEnv(t)
 	ag := e.registerAgent()
