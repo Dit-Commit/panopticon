@@ -89,6 +89,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (the server refuses keywords/tenants); fix round: tests `c8a4711`, code `b73a264`; re-review: approve with leftovers (B99); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | approved Thu 19 Nov (Evgenii: "approve, start T72"); tests `4cf0e59`, Q1 fix `8347520`; code `ca4f19a`; review: approve (4 low leftovers); 1037 passed on 3.14 and 3.12 | T71 | | |
 | T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | approved Thu 19 Nov (Evgenii: "ok"); starts after T72 merges | T72; server accepts `codename` (Dimitris, B99) | | |
+| T74 | Backlog sweep: 11 easy corner cases and leftovers (B4, B16, B19, B59, B83, B91, B97, B98, B99 try half, B102 (1)(3)) | card written Fri 20 Nov, waiting for approval | T72 | | |
 
 ---
 
@@ -3455,6 +3456,50 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_tier3_category_not_in_policy_ignored` | `codename` not in `dlp_categories` | body unchanged, no event |
 | `test_main_no_tier3_flag` (`test_main.py`) | `--no-tier3` | tier 3 not built; default on when importable |
 | `test_tier3_real_model_finds_project` (skipped unless the `tier3` extra is installed) | "Summarise Project Bluefin for the board" and a Greek one with "Ωκεανός" | a `codename` match covering Bluefin / Ωκεανός; "What is the capital of France?" → none |
+
+### T74: backlog sweep: easy corner cases and leftovers
+
+**Status:** card written Fri 20 Nov; waiting for Evgenii's approval (Evgenii: "let's fix the corner cases and code tidiness and leftovers if easy"). Starts from `main` after T72 is merged. Runs next to T73; the shared files (`__main__.py`, `dlp/__init__.py`, `proxy_addon.py`) are touched in different places, and the advisor merges.
+**Why:** small, known gaps from earlier reviews that are cheap to close before the submission. Each row is one backlog item (or part of one); when this merges, the advisor marks those parts done in `BACKLOG.md`.
+**Not in this task (need a decision, a teammate, a live run or more than an hour):** B5, B6, B11, B38, B50, B53, B66, B75, B76, B77, B79, B80, B82 (A134 decided joined names), B84, B86, B87–B90, B92, B93, B94, B99's server half (Dimitris), B100, B101, B102 (2) and (4).
+**Files:** `demo/traffic-gen/gen.py`, `demo/mock-ai/server.py`, `demo/try/try.py`, `demo/try/index.html`, `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/dlp/__init__.py`, `agent/panopticon_agent/events.py`, `agent/panopticon_agent/redact.py`, `agent/panopticon_agent/unredact.py`, `agent/panopticon_agent/proxy_addon.py` (only the answer decoding for row 9); tests `test_demo_traffic_gen.py`, `test_demo_mock_ai.py`, `test_demo_try.py`, `test_sync.py`, `test_main.py`, `test_scan.py`, `test_events.py`, `test_redact.py`, `test_unredact.py`, `test_proxy_addon.py` (use the files where the module's tests already are).
+**Relies on:** A23, A26, A27, A62, A101, A145, T69, T70, T71, T72.
+
+| # | Item | Change |
+|---|---|---|
+| 1 | B97 | `TRAFFIC_GEN_RANDOM` empty → the default (20); not a whole number or negative → the default and one warning naming the variable (not its value). |
+| 2 | B98 | mock-ai reads at most 11 MB (`MAX_BODY`); the try page and `try.py` cap files at 10 MiB (the agent's `MAX_FILE_BYTES`) instead of 900 KB; the page's text says 10 MB. |
+| 3 | B99 (try half) | `try.py` answers 400 to `keywords` in `PUT /api/settings` and no longer shows `keywords` in the settings view; the two T71 tests that name it change only those assertions. |
+| 4 | B91 | `sync.py` refuses a policy whose `ai_tool_domains` hosts don't match the contract pattern `^[a-z0-9.-]+$` or are empty (the cached policy stays, as for any invalid policy). |
+| 5 | B83 | `main()`'s `finally`: the signal handlers are put back even when stopping the local scan API raises. |
+| 6 | B19 | `drop_overlaps` with two identical spans, one of them `api_key`: always one match kept, the `api_key`, whatever the input order. |
+| 7 | B4 | `redacted_snippet`: two matches that start at the same place give the same snippet whatever their order in the list (the window uses the longer one). |
+| 8 | B59 | mock-ai writes its certificate through a unique temporary name in the same folder, and makes its key folder 0700 even when it already exists; `--upstream-ca` strips spaces around the path; a blank or over-128-character `PANOPTICON_ENROLL_CODE` logs one warning at start (never the value). |
+| 9 | B102 (1) | An SSE or text answer that starts with a UTF-8 BOM is restored too (the BOM is kept in the answer). |
+| 10 | B102 (3) | A policy codename "REDACTED" or "CODENAME" never rewrites a placeholder already in the body. |
+| 11 | B16 | `email`: a domain label or TLD longer than 63 letters is not matched (today it is cut at 63 and matched). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_random_count_empty_uses_default` | `TRAFFIC_GEN_RANDOM=""` | 20 per pass, starts |
+| `test_random_count_bad_or_negative_uses_default` | `"abc"`, `"-5"` | 20, one warning naming the variable, not the value |
+| `test_mock_ai_reads_up_to_11_mb` | a 10 MiB body | read whole, echo cut as before |
+| `test_try_file_cap_is_10_mib` | a file of 10 MiB, one of 10 MiB + 1 | first sent, second refused with the cap message |
+| `test_page_says_10_mb` | index.html | the file cap text says 10 MB, no "900 KB" |
+| `test_settings_put_rejects_keywords` | `PUT /api/settings` with `keywords` | 400, nothing sent |
+| `test_settings_view_has_no_keywords` | `GET /api/settings`, record with `keywords` | no `keywords` key in the answer |
+| `test_policy_with_bad_domain_refused` | `ChatGPT.com.`, `""`, `"a b"` as a host | policy refused, cached one kept |
+| `test_main_restores_signals_when_localscan_stop_raises` | `_stop_server` raises for the local scan API | `_restore_signal_handlers` still called |
+| `test_drop_overlaps_identical_api_key_order_free` | the same span as `api_key` and as `email`, both orders | one match, `api_key`, both times |
+| `test_snippet_same_start_order_free` | two matches at the same start, different lengths, both orders | the same snippet |
+| `test_mock_ai_cert_tmp_name_unique` | two `ensure_certificate` calls with a fake openssl | different temporary names; final file in place |
+| `test_mock_ai_key_dir_chmod_existing` | the key folder exists with 0755 | 0700 after |
+| `test_upstream_ca_strips_spaces` | `--upstream-ca " /certs/mock-ai.pem "` | the path without spaces |
+| `test_enroll_code_blank_or_long_warns` | `"   "`, 129 characters | one warning each, the value in no record |
+| `test_restore_sse_with_bom` | SSE answer starting with a BOM, placeholder in the first event | restored; the BOM still first |
+| `test_codename_redacted_keeps_placeholders` | keywords `REDACTED` and `CODENAME`, a body with an email and both words | the email's `[REDACTED:email_1]` intact; the words themselves become `[CODENAME_n]` |
+| `test_email_long_label_not_matched` | `a@` + 64 letters + `.com`, and `a@b.` + 64 letters | no `email` match |
+| `test_email_63_label_still_matched` | a 63-letter label | matched |
 
 ---
 
