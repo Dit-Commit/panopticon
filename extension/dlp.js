@@ -177,17 +177,30 @@ const CARD_CANDIDATE = new RegExp(
 // Start of an IBAN: 2 letters + 2 digits, a gap allowed between any two ("GR 16 …").
 const IBAN_START = new RegExp(`(?<![A-Za-z0-9])[A-Za-z]${GAP}[A-Za-z]${GAP}[0-9]${GAP}[0-9]`, 'g');
 
-// ΑΦΜ: 9 digits, or 3-3-3 with the SAME separator twice. ΑΜΚΑ: 11 digits, or 6-5.
-// Any other grouping is not a candidate (A114, A117).
-const digitsRe = (n) => `[0-9](?:${ZW}*[0-9]){${n - 1}}`;
-const FIRST_SEP = `${ZW}*(?<sep>${SEP})${ZW}*`;
-const SAME_SEP = `${ZW}*\\k<sep>${ZW}*`;
+// ΑΦΜ: 9 digits; ΑΜΚΑ: 11 digits. Since agent T37 (A125, widens A117) in ANY grouping
+// ("0620 2786 5", "06.20.27.86.5", "0 6 2 0 2 7 8 6 5"), as long as at most one separator
+// sits between two digits and every separator in the number is the same character
+// (oneKindOfSeparator). Zero-width characters anywhere. The context word, the decimal rule
+// and the continuation rule (digitMatches) keep phone-like numbers out.
+// Port of AFM_CANDIDATE / AMKA_CANDIDATE / _one_kind_of_separator in agent dlp/__init__.py.
+const anyGrouping = (n) => `[0-9](?:${ZW}*(?:${SEP}${ZW}*)?[0-9]){${n - 1}}`;
 const NO_DIGIT_AFTER = `(?!${ZW}*[0-9])`;
-const AFM_CANDIDATE = new RegExp(
-  `(?<![0-9])(?:${digitsRe(9)}|${digitsRe(3)}${FIRST_SEP}${digitsRe(3)}${SAME_SEP}${digitsRe(3)})${NO_DIGIT_AFTER}`,
-  'g',
-);
-const AMKA_CANDIDATE = new RegExp(`(?<![0-9])(?:${digitsRe(11)}|${digitsRe(6)}${FIRST_SEP}${digitsRe(5)})${NO_DIGIT_AFTER}`, 'g');
+const AFM_CANDIDATE = new RegExp(`(?<![0-9])${anyGrouping(9)}${NO_DIGIT_AFTER}`, 'g');
+const AMKA_CANDIDATE = new RegExp(`(?<![0-9])${anyGrouping(11)}${NO_DIGIT_AFTER}`, 'g');
+
+// A tab is not among A125's separators: it counts only in the groupings A114 allowed with it.
+const TAB_GROUPINGS = { afm: '3,3,3', amka: '6,5' };
+const groupLengths = (raw) => raw.split(new RegExp(SEP)).map((g) => withoutGaps(g).length).join(',');
+
+/** The one separator a typed ΑΦΜ / ΑΜΚΑ uses; null if none; false if it mixes two kinds, or a tab outside 3-3-3 / 6-5. */
+function oneKindOfSeparator(raw, category) {
+  const kinds = new Set([...raw].filter((ch) => SEPARATORS.includes(ch)));
+  if (kinds.size === 0) return null;
+  if (kinds.size > 1) return false;
+  const [sep] = kinds;
+  if (sep === '\t' && groupLengths(raw) !== TAB_GROUPINGS[category]) return false;
+  return sep;
+}
 
 const KEY_BEFORE = '(?<![A-Za-z0-9_-])';
 const KEY_AFTER = '(?![A-Za-z0-9_-])';
@@ -285,10 +298,12 @@ const AMKA_WORDS_LIST = [
   `κοινωνικησ${PY_SPACE}+ασφαλισησ`, `κοινωνικη${PY_SPACE}+ασφαλιση`,
 ];
 // A letter of any script (Python's [^\W\d_]). A whole word has none right before or after
-// it, except the stem "φορολογικ", which takes any ending. A digit does end a word ("ΑΦΜ123456783").
+// it, except the stem "φορολογικ", which takes any ending. Since agent T61 (B65): a word whose
+// last dot is optional ("α.φ.μ.") may not be followed by a dot and a letter either ("a.f.m.x"),
+// and a digit glued to a word counts only as the number's own first digit (hasContextWord).
 const LETTER = '[\\p{L}\\p{Nl}\\p{No}]';
-const wordPattern = (words) =>
-  new RegExp(words.map((w) => `(?<!${LETTER})(?:${w})${w === 'φορολογικ' ? '' : `(?!${LETTER})`}`).join('|'), 'gu');
+const wordEnd = (w) => (w === 'φορολογικ' ? '' : w.endsWith('\\.?') ? `(?!\\.?${LETTER})` : `(?!${LETTER})`);
+const wordPattern = (words) => new RegExp(words.map((w) => `(?<!${LETTER})(?:${w})${wordEnd(w)}`).join('|'), 'gu');
 const AFM_WORDS = wordPattern(AFM_WORDS_LIST);
 const AMKA_WORDS = wordPattern(AMKA_WORDS_LIST);
 
@@ -350,8 +365,13 @@ function hasContextWord(text, start, end, words) {
   const last = high - sliceStart;
   for (const w of folded.matchAll(words)) {
     const wordStart = origin[w.index];
-    const wordEnd = ends[w.index + w[0].length - 1];
-    if (first <= wordStart && wordEnd <= last) return true;
+    const wordStop = ends[w.index + w[0].length - 1];
+    if (!(first <= wordStart && wordStop <= last)) continue;
+    // A digit glued to the word's end must be the number's own first digit: "ΑΦΜ123456783"
+    // counts, "vat1 123456783" does not (agent T61, B65).
+    const after = w.index + w[0].length;
+    if (after < folded.length && isDecimal(charAt(folded, after)) && sliceStart + origin[after] !== start) continue;
+    return true;
   }
   return false;
 }
@@ -371,9 +391,10 @@ function digitMatches(text, candidate, ok, category, words) {
     const start = m.index;
     const end = start + m[0].length;
     if (isAsciiDigit(charBefore(text, start))) continue; // part of a longer number
+    const sep = oneKindOfSeparator(m[0], category);
+    if (sep === false) continue; // two kinds of separator, or a tab outside 3-3-3 / 6-5 (A125)
     // Grouped form: the same separator plus a digit must not continue it ("10.123.456.783", an IP).
-    const sep = m.groups && m.groups.sep;
-    if (sep !== undefined && (isAsciiDigit(charBefore(text, start, sep)) || isAsciiDigit(charAfter(text, end, sep)))) continue;
+    if (sep !== null && (isAsciiDigit(charBefore(text, start, sep)) || isAsciiDigit(charAfter(text, end, sep)))) continue;
     if (nextToDecimal(text, start, end)) continue;
     const value = withoutGaps(m[0]);
     if (ok(value) && hasContextWord(text, start, end, words)) found.push({ category, value, start, end });
@@ -384,7 +405,12 @@ function digitMatches(text, candidate, ok, category, words) {
 function apiKeyMatches(text) {
   const found = [];
   for (const pattern of API_KEY_PATTERNS) {
-    for (const m of text.matchAll(pattern)) found.push({ category: 'api_key', value: m[0], start: m.index, end: m.index + m[0].length });
+    for (const m of text.matchAll(pattern)) {
+      // The "before" rule also looks through zero-width characters: "GR\u200csk-…" is not a key
+      // start (agent T37, A125 row 4: _api_key_matches). charBefore() steps over them.
+      if (/^[A-Za-z0-9_-]$/.test(charBefore(text, m.index))) continue;
+      found.push({ category: 'api_key', value: m[0], start: m.index, end: m.index + m[0].length });
+    }
   }
   return found;
 }

@@ -5,7 +5,7 @@
 //   register   POST /api/agents/register once (kind "extension", os_user = the work email);
 //              the answer (agent_id, token, hash_key, policy_version) goes to chrome.storage.
 //   heartbeat  POST /api/agents/{id}/heartbeat every 30 s (a chrome.alarms alarm: the only
-//              timer that survives the worker being stopped). A newer policy_version in the
+//              timer that survives the worker being stopped). A different policy_version in the
 //              answer → pull the policy.
 //   policy     GET /api/agents/{id}/policy → stored; content scripts read it from storage;
 //              the network rules (header + blocked tools) are rebuilt from it.
@@ -39,7 +39,7 @@ const get = (keys) => chrome.storage.local.get(keys);
 const set = (obj) => chrome.storage.local.set(obj);
 
 async function identity() {
-  const s = await get(['hostname', 'employee_email']);
+  const s = await get(['hostname', 'employee_email', 'enroll_code']);
   let hostname = s.hostname;
   if (!hostname) {
     hostname = 'browser-' + [...crypto.getRandomValues(new Uint8Array(3))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -57,6 +57,8 @@ async function identity() {
     agent_version: VERSION,
     os_user: String(s.employee_email || '').slice(0, 254),
     browser,
+    // D3: only when the deployment set ENROLL_CODE and IT gave it out; never logged.
+    ...(s.enroll_code ? { enroll_code: s.enroll_code } : {}),
   };
 }
 
@@ -140,6 +142,7 @@ async function register() {
   }
   if (r.status !== 201 || !validCredentials(r.json)) {
     await set({ next_register_at: Date.now() + REGISTER_RETRY_MS });
+    if (r.status === 401) return badge('not_enrolled', 'the server needs an enrollment code: enter the one from your IT team on the options page');
     return badge('offline', `register failed (HTTP ${r.status})`);
   }
   await set({
@@ -161,7 +164,7 @@ async function dropToken(where) {
 }
 
 async function heartbeat() {
-  const s = await get(['agent_id', 'token', 'policy', 'policy_version', 'queue', 'status']);
+  const s = await get(['agent_id', 'token', 'policy', 'policy_version', 'policy_pulled_for', 'queue', 'status']);
   if (!s.token) return;
   const queue = s.queue || [];
   const body = { status: 'ok', sent_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), queue_depth: queue.length };
@@ -179,10 +182,15 @@ async function heartbeat() {
   if (r.status !== 200 || !r.json || !isInt(r.json.policy_version)) return badge('offline', `heartbeat failed (HTTP ${r.status})`);
   await set({ last_heartbeat_at: Date.now() });
   await badge(body.status === 'degraded' ? 'degraded' : 'ok', body.detail);
-  if (!s.policy || r.json.policy_version > (s.policy.policy_version || 0)) await pullPolicy();
+  // Pull when the announced version DIFFERS from the cached one, not only when it is higher: after a
+  // database reset the server counts from 1 again (contract heartbeat.schema.json, T41). Pull once per
+  // announced version: if the answer carries another version, don't ask again every 30 s.
+  const announced = r.json.policy_version;
+  const differs = !s.policy || announced !== (s.policy.policy_version || 0);
+  if (differs && s.policy_pulled_for !== announced) await pullPolicy(announced);
 }
 
-async function pullPolicy() {
+async function pullPolicy(announced) {
   const s = await get(['agent_id', 'token']);
   if (!s.token) return;
   let r;
@@ -193,7 +201,7 @@ async function pullPolicy() {
   }
   if (r.status === 401) return dropToken('policy');
   if (r.status !== 200 || !validPolicy(r.json)) return; // keep the old policy
-  await set({ policy: r.json, policy_version: r.json.policy_version, policy_at: Date.now() });
+  await set({ policy: r.json, policy_version: r.json.policy_version, policy_at: Date.now(), policy_pulled_for: announced ?? null });
   await applyRules(r.json);
 }
 
@@ -368,7 +376,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await enqueue(msg.event);
         return sendResponse({ ok: true });
       case 'enroll': // from the options page
-        await set({ server_url: String(msg.server_url || DEFAULT_SERVER).replace(/\/$/, ''), employee_email: String(msg.email || '').trim(), token: null, next_register_at: 0 });
+        await set({
+          server_url: String(msg.server_url || DEFAULT_SERVER).replace(/\/$/, ''),
+          employee_email: String(msg.email || '').trim(),
+          // An empty field keeps a code saved earlier; a new one replaces it (D3).
+          ...(msg.enroll_code ? { enroll_code: String(msg.enroll_code).slice(0, 128) } : {}),
+          token: null,
+          next_register_at: 0,
+        });
         await register();
         await heartbeat(); // the options page shows a heartbeat at once, not "never" for 30 s
         return sendResponse(await get(['status', 'status_detail', 'agent_id']));

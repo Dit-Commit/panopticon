@@ -169,6 +169,20 @@ test('login on: an analyst sees pseudonyms and cannot reveal; sign out returns t
   await expect(page.getByText('Your session ended')).toHaveCount(0); // a sign-out on purpose isn't an expiry
 });
 
+test('login on: reviewing an alert records the signed-in user, with no name box', async ({ page }) => {
+  await page.goto('/alerts?mock=login');
+  await signIn(page, 'reviewer', 'reviewer-demo');
+  await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
+  await page.locator('main ul > li > button').first().click();
+  const panel = page.getByRole('dialog');
+  await expect(panel.getByText('Recorded as reviewed by')).toBeVisible();
+  await expect(panel.getByLabel('Your name')).toHaveCount(0);
+  await panel.getByRole('button', { name: /Mark reviewed/ }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Marked as reviewed' })).toBeVisible();
+  await page.getByRole('button', { name: /^Reviewed/ }).click();
+  await expect(page.getByText(/by reviewer/).first()).toBeVisible();
+});
+
 test('login on: a reviewer reveals a name (asked first); a lost session goes back to sign-in', async ({ page }, info) => {
   await page.goto('/employees?mock=login');
   await signIn(page, 'reviewer', 'reviewer-demo');

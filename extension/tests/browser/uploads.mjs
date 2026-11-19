@@ -308,7 +308,7 @@ const originalStatus = await page.evaluate((s) => window.uploadForm(new File([s]
 const originalUpload = received.slice(sentOriginal).find((r) => r.path === '/upload');
 check('redact: the original file, uploaded anyway, goes out as its masked copy', originalStatus === 200 && originalUpload && originalUpload.masked && !originalUpload.rawCard, originalUpload);
 q = await queue();
-check('redact: still one upload event (redacted), not two', q.length === 1 && q[0].event_type === 'upload' && q[0].action_taken === 'redacted', q.map((e) => `${e.event_type}/${e.action_taken}`));
+check('redact: still one event (dlp_match/redacted, as the contract and the agent), not two', q.length === 1 && q[0].event_type === 'dlp_match' && q[0].action_taken === 'redacted', q.map((e) => `${e.event_type}/${e.action_taken}`));
 
 // 15. A file too long to read in full (over 2M characters of text) is decided on its first
 //     part: a card there is blocked even when fail_mode is "open"; a clean first part makes it

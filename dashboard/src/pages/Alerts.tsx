@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useAlertsPaged, useOverview, useUpdateAlert } from '../api/hooks';
+import { useAlertsPaged, useOverview, useSession, useUpdateAlert } from '../api/hooks';
 import type { Alert, AlertStatus, Severity } from '../api/schema';
 import { SeverityBadge } from '../components/Badges';
 import { Card, PageHeader } from '../components/Card';
@@ -195,7 +195,10 @@ function AlertRow({ alert: a, now, active, onOpen }: { alert: Alert; now: number
   );
 }
 
-/** Reviewer name is free text until the dashboard has a login (contract decision D4). */
+/**
+ * Reviewer name: with dashboard login on (D4) the server records the signed-in user and ignores
+ * the body, so the name box is only shown when login is off; then it's free text, remembered here.
+ */
 const REVIEWER_KEY = 'panopticon.reviewer';
 function savedReviewer() {
   try {
@@ -209,9 +212,10 @@ function AlertPanel({ alert: a, onClose, onDone }: { alert: Alert; onClose: () =
   const [note, setNote] = useState(a.note ?? '');
   const [reviewer, setReviewer] = useState(savedReviewer);
   const update = useUpdateAlert();
+  const signedInAs = useSession().data?.username ?? null;
 
   const act = (status: AlertStatus) => {
-    const name = reviewer.trim();
+    const name = signedInAs ? '' : reviewer.trim();
     try {
       if (name) localStorage.setItem(REVIEWER_KEY, name);
     } catch {
@@ -283,17 +287,23 @@ function AlertPanel({ alert: a, onClose, onDone }: { alert: Alert; onClose: () =
             className={`${input} text-sm`}
           />
         </label>
-        <label htmlFor="alert-reviewer" className="flex flex-col gap-1 text-xs text-ink-3">
-          Your name
-          <input
-            id="alert-reviewer"
-            value={reviewer}
-            onChange={(e) => setReviewer(e.target.value)}
-            maxLength={100}
-            placeholder="analyst"
-            className={`${input} text-sm`}
-          />
-        </label>
+        {signedInAs ? (
+          <p className="text-xs text-ink-3">
+            Recorded as reviewed by <span className="font-medium text-ink">{signedInAs}</span> (you are signed in).
+          </p>
+        ) : (
+          <label htmlFor="alert-reviewer" className="flex flex-col gap-1 text-xs text-ink-3">
+            Your name
+            <input
+              id="alert-reviewer"
+              value={reviewer}
+              onChange={(e) => setReviewer(e.target.value)}
+              maxLength={100}
+              placeholder="analyst"
+              className={`${input} text-sm`}
+            />
+          </label>
+        )}
       </section>
     </Drawer>
   );

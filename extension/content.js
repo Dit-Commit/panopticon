@@ -247,6 +247,13 @@
 
   function reportUpload(r, action) {
     if (!state.enrolled) return;
+    if (action === 'redacted' && r.listed.length) {
+      // The contract allows "redacted" on dlp_match events only (agent-event.schema.json, last
+      // allOf rule; the server rejects upload + redacted). Like the agent (proxy_addon.py), a file
+      // masked in place is reported as one dlp_match built from its own text.
+      reportDlp('redacted', r.ft.text, r.listed, r.other);
+      return;
+    }
     uploadEvent({
       tool: toolName(), domain, action, file: r.file, scanned: r.ft.scanned,
       text: r.ft.text, matches: r.listed, alsoMask: r.other, hashKey: state.hashKey,

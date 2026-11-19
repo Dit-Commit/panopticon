@@ -181,6 +181,10 @@ const LABELS: Record<string, string> = {
   source_code: 'Source code',
   person_name: 'Person name',
   phone: 'Phone number',
+  // added to the contract on main (agent T55–T57); shown nicely as soon as the agent sends them
+  address: 'Address',
+  codename: 'Codename',
+  confidential_doc: 'Confidential document',
   // sensor kinds
   agent: 'Desktop agent',
   extension: 'Extension',

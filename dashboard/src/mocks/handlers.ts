@@ -298,7 +298,8 @@ export const handlers = [
       alert.reviewed_by = null;
       alert.reviewed_at = null;
     } else {
-      alert.reviewed_by = body.reviewed_by || 'analyst';
+      // Like the server (dash_alerts.go reviewer()): signed in, the session user is the reviewer.
+      alert.reviewed_by = (mockLoginOn() && mockUser()?.username) || body.reviewed_by || 'analyst';
       alert.reviewed_at = toIso(Date.now());
     }
     return HttpResponse.json(alert);

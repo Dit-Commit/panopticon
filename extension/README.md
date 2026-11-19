@@ -12,6 +12,8 @@ Manifest V3, **no build step**: load this folder as it is.
    The options page opens. Keep `http://localhost:3000`, enter a seeded employee's email
    (see `server/seed/demo.sql`, e.g. `netemployee7@…`), **Save and enroll**. The toolbar badge
    clears when the sensor is online; the dashboard's **Endpoints** page shows a `browser-…` sensor.
+   If the server sets `ENROLL_CODE` (decision D3, off in the demo), also enter that code in
+   **Enrollment code**; without it the badge says the server needs one.
 3. Open http://localhost:3100, press the **IBAN** sample button, press Enter. The banner shows the
    policy's decision; within 5 s the event is on the dashboard's **Overview** live feed and, if it's
    high or critical, in **Alerts**.
@@ -75,7 +77,7 @@ limits apply: 10 MB per file, 50 MB unzipped, 2000 zip entries, 3 s per file, no
 |---|---|---|
 | `logged` | attached | `upload` / `logged` (every upload is reported) |
 | `warned` | held; banner *Attach anyway* / *Cancel* | `upload` / `warned` when attached anyway |
-| `redacted` | a text file is attached as a masked copy; a PDF or Office file can't be rewritten, so it is not attached | `upload` / `redacted` or `blocked` |
+| `redacted` | a text file is attached as a masked copy; a PDF or Office file can't be rewritten, so it is not attached | `dlp_match` / `redacted` (the contract allows `redacted` on `dlp_match` only, as the agent reports it), or `upload` / `blocked` |
 | `blocked` | not attached; banner says why | `upload` / `blocked` |
 
 A file that can't be read — an image (the extension has no OCR), an encrypted or scanned PDF, an
@@ -102,7 +104,7 @@ storage side. That's deliberate: the original never leaves.)
 
 **Talking to the server.** `sw.js` does exactly what the desktop agent's `sync.py` does, with
 the same four calls, so the server treats both alike (`kind: "extension"`, `os_user` = the work
-email, hostname `browser-<id>`). The policy is pulled when the heartbeat answer names a newer
+email, hostname `browser-<id>`). The policy is pulled when the heartbeat answer names a different
 version; network rules are rebuilt from it. Events queue in `chrome.storage` and go out in
 batches of ≤50, 5 s after the first; failures back off 5 s → 5 min; `429` honours `Retry-After`;
 `401` drops the token and re-enrolls. Queue changes run one at a time and a sent batch leaves the
@@ -144,7 +146,7 @@ agent's (`agent/panopticon_agent/events.py`), so repeats match across sensors.
 ## Tests
 
 ```bash
-cd extension && node --test tests/          # unit tests, no browser (Node 20+)
+cd extension && node --test tests/          # unit tests, no browser (Node 22+; files.test.mjs needs the global `navigator`)
 node extension/tests/browser/uploads.mjs    # from the repo root; needs the dashboard's Playwright:
                                             # cd dashboard && npm ci && npx playwright install chromium
 ```
@@ -173,11 +175,21 @@ team changes a DLP rule, rebuild the file and port the change until the test pas
 bash extension/tests/parity/refresh.sh   # from the repo root; needs python3 + pytest and node (Linux, macOS, WSL)
 ```
 
-Rules in force (agent T28, T29, T32; `agent/docs/DLP-CHANGES-FOR-EXTENSION.md`): full-width
+Rules in force (agent T28, T29, T32, T37, T61; `agent/docs/DLP-CHANGES-FOR-EXTENSION.md`): full-width
 digits count as digits; cards, IBANs, ΑΦΜ and ΑΜΚΑ may contain the separators listed there and
 zero-width characters; **ΑΦΜ and ΑΜΚΑ count only with one of their own words nearby** ("ΑΦΜ",
 "VAT", "Tax ID", "ΑΜΚΑ", "SSN", …, within 40 characters before or 20 after), so a bare 9-digit number
-is not flagged.
+is not flagged. Also ported (from the agent code, `dlp/__init__.py`): ΑΦΜ and ΑΜΚΑ in **any grouping**
+with one kind of separator (T37, A125); a context word followed by a dot and a letter, or by a digit
+that isn't the number's own, doesn't count (T61, B65); an API key may not start right after a letter
+or digit even through zero-width characters (T37).
+
+**Not ported yet** (the agent has them, the extension doesn't): the extra readings of a text —
+look-alike letters, percent-decoding, base64 (T37, T61); unknown API keys by entropy and zero-width
+characters inside keys (T58, T37); a card or IBAN inside an email kept (A122); the categories
+`address`, `codename`, `confidential_doc` (T55–T57; the contract says the extension may ignore them).
+`tests/agent-parity.json` was last re-scored with the agent on `main` (18 Nov) over the existing texts;
+a full `refresh.sh` (needs pytest) would add the agent's newer test texts and show those gaps.
 
 ## What is verified and what isn't
 
