@@ -7,14 +7,14 @@
 //	request:  {"text": "..."}
 //	200:      {"matches": [{"category": "credit_card", "count": 1}], "masked_text": "..."}
 //	errors:   {"error": "..."} with 400 bad request, 403 forbidden, 404, 405,
-//	          413 text too large (over 1 MiB), 503 no policy yet
+//	          413 request body over 1 MiB, 503 no policy yet
 //
 // Only the categories the company policy turns on are reported.
 //
-// Open question: the agent answers 403 to every caller without
-// "Origin: chrome-extension://<allowed id>" (decision A67). How clipctl is allowed in
-// is Evgenii's call, so until then every real call gets 403. clipctl does not fake
-// the extension's Origin.
+// Access (A133, agent task T59): the agent lets clipctl in only when it runs with
+// --local-clients. clipctl sends no Origin header, as a local program, and
+// Go's client sends "Host: 127.0.0.1:8897", which the agent requires.
+// Without the flag every call gets 403. clipctl does not fake the extension's Origin.
 package scan
 
 import (
@@ -31,8 +31,10 @@ import (
 // DefaultURL is the agent's scan endpoint (fixed port, decision A2).
 const DefaultURL = "http://127.0.0.1:8897/scan"
 
-// MaxTextBytes is the largest text the agent accepts; larger gets 413.
-const MaxTextBytes = 1 << 20
+// MaxBodyBytes is the largest request body the agent accepts; larger gets 413.
+// The agent counts the whole JSON body, not the text (localscan.py,
+// MAX_TEXT_BYTES; agent backlog B80), so Scan checks the encoded body against it.
+const MaxBodyBytes = 1 << 20
 
 // Timeout for one scan. Tier 2 (Presidio) on a long text takes a few seconds.
 const Timeout = 30 * time.Second
@@ -41,8 +43,9 @@ const Timeout = 30 * time.Second
 // the text we sent, plus the match list.
 const maxAnswerBytes = 4 << 20
 
-// ErrTooLarge is returned for a text over MaxTextBytes, before anything is sent.
-var ErrTooLarge = errors.New("text over 1 MiB, the agent's limit")
+// ErrTooLarge is returned, before anything is sent, for a text whose request
+// body would be over MaxBodyBytes.
+var ErrTooLarge = errors.New("text over 1 MiB once encoded, the agent's limit")
 
 // StatusError is a non-200 answer from the agent.
 type StatusError struct {
@@ -52,7 +55,7 @@ type StatusError struct {
 func (e *StatusError) Error() string {
 	switch e.Code {
 	case http.StatusForbidden:
-		return "agent refused the request (403 Forbidden): clipctl is not an allowed caller yet"
+		return "agent refused the request (403 Forbidden): start the agent with --local-clients"
 	case http.StatusServiceUnavailable:
 		return "agent has no policy yet (503 Service Unavailable)"
 	case http.StatusRequestEntityTooLarge:
@@ -87,12 +90,17 @@ func New(url string) *Client {
 // Scan sends text to the agent and returns what it found.
 // A non-200 answer is a *StatusError. Errors never contain the text.
 func (c *Client) Scan(ctx context.Context, text string) (Result, error) {
-	if len(text) > MaxTextBytes {
+	// The body is never smaller than the text, so a text over the limit is refused
+	// without encoding it.
+	if len(text) > MaxBodyBytes {
 		return Result{}, ErrTooLarge
 	}
-	body, err := json.Marshal(map[string]string{"text": text})
+	body, err := encodeRequest(text)
 	if err != nil {
 		return Result{}, fmt.Errorf("encode request: %w", err)
+	}
+	if len(body) > MaxBodyBytes {
+		return Result{}, ErrTooLarge
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(body))
 	if err != nil {
@@ -116,4 +124,17 @@ func (c *Client) Scan(ctx context.Context, text string) (Result, error) {
 		return Result{}, fmt.Errorf("agent answer is not valid JSON: %w", err)
 	}
 	return res, nil
+}
+
+// encodeRequest returns {"text": text} as JSON. HTML escaping is off: json.Marshal
+// would write each <, > and & as a 6-byte \u003c, so code would reach the agent's
+// 1 MiB body limit at a fraction of that size. The agent's JSON parser reads both forms.
+func encodeRequest(text string) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(map[string]string{"text": text}); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
