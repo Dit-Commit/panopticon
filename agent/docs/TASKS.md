@@ -90,7 +90,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | approved Thu 19 Nov (Evgenii: "approve, start T72"); tests `4cf0e59`, Q1 fix `8347520`; code `ca4f19a`; review: approve (4 low leftovers, B102); 1037 passed on 3.14 and 3.12; **merged Fri 20 Nov** | T71 | | |
 | T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | approved Thu 19 Nov (Evgenii: "ok"); tests `105dbd8`, code `96fdd70`; review: approve with leftovers (placeholder re-scan, speed); fix round (Evgenii: "yes"): tests `624c76b`, code `510ef6c`; re-review (Argon): approve; 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72; server accepts `codename` (Dimitris, B99) | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
 | T74 | Backlog sweep: 11 easy corner cases and leftovers (B4, B16, B19, B59, B83, B91, B97, B98, B99 try half, B102 (1)(3)) | approved Fri 20 Nov (Evgenii: "merge T72 and push, approve T74"); tests `61b7050`, Q1/Q2 fix `8b4f8b4`; code `6011b46`; review (Argon): approve with leftovers (B105); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
-| T75 | Redact values in escaped JSON (`\\uXXXX`): Greek names redacted, not blocked (A70 revisited) | approved Fri 20 Nov (Evgenii: "you'll do that") | T72 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
+| T75 | Redact values in escaped JSON (`\uXXXX`): Greek names redacted, not blocked (A70 revisited) | approved Fri 20 Nov (Evgenii: "you'll do that") | T72 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 
 ---
 
