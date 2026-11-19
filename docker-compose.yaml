@@ -150,6 +150,9 @@ services:
     network_mode: "service:agent-headless"
     environment:
       MITM_CA_FILE: /mitm/mitmproxy-ca-cert.pem
+      # The dashboard API, for the page's policy settings (T71). Compose's DNS works in
+      # agent-headless's namespace, which is on panopticon-net.
+      SERVER_URL: http://server:8080
     volumes:
       - demo-mitm-ca:/mitm:ro
     depends_on:

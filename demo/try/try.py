@@ -1,11 +1,16 @@
-"""try: the "Try it" page for the Compose demo (T70).
+"""try: the "Try it" page for the Compose demo (T70, T71).
 
-What it does: serves index.html on :3200 and two JSON endpoints. A visitor types
+What it does: serves index.html on :3200 and a few JSON endpoints. A visitor types
 a text (or drops a file) and sees what the real agent in agent-headless does with
-it, with nothing installed on the laptop:
+it, with nothing installed on the laptop, and can change that agent's policy
+next to it:
 
-- POST /api/try       {"text": str}                -> the classify() answer
-- POST /api/try-file  raw file bytes, X-File-Name  -> the classify() answer
+- POST /api/try       {"text": str}                -> the classify() answer,
+                                                      plus masked_text and elapsed_ms (T71)
+- POST /api/try-file  raw file bytes, X-File-Name  -> the classify() answer, plus elapsed_ms
+- GET  /api/settings        -> the Demo Workstation policy and demo-linux-01's status (T71)
+- PUT  /api/settings        {field: value, ...}    -> saves those fields, answers as GET
+- POST /api/settings/reset  -> puts back the demo default (A105), answers as GET
 
 Each try (a) asks the agent's local scan API on 127.0.0.1:8897 (/scan or
 /scan-file) which categories are in it, and (b) sends it through the agent's
@@ -16,9 +21,15 @@ apart. The proxy's events reach the server as demo-linux-01 like traffic-gen's.
 
 Why it is built this way:
 - Standard library only, so the image is python:3.12-slim with nothing installed.
-- classify() and handle() are pure: handle() gets scan, send, scan_file and
-  send_file as arguments, so the tests run every rule without a socket. The
-  network part runs only under `if __name__ == "__main__":`.
+- classify() and the try routes of handle() are pure: handle() gets scan, send,
+  scan_file and send_file as arguments, so the tests run every rule without a
+  socket. The settings routes call the server with urllib (_server_call), which
+  the tests replace with a fake server. Nothing runs at import.
+- The settings change only the employee override "Demo Workstation" (A105, the
+  policy demo-linux-01 gets), never the default or a department (T71 card, row 1).
+  Every save sends a full update_request with expected_version, keeping the fields
+  the page doesn't edit (contract policy.schema.json); allowed_mcp_servers is left
+  out, so the server keeps it.
 - 127.0.0.1:8897 and :8899 work because Compose puts this container in
   agent-headless's network namespace (network_mode "service:agent-headless", A99),
   like traffic-gen, so the agent's listeners stay on loopback (A2). The scan API
@@ -29,9 +40,10 @@ Why it is built this way:
   (T70 card, row 1). Compose publishes it on the host as 127.0.0.1:3200 only.
 - It trusts only the mitmproxy CA (A101), like traffic-gen: every HTTPS answer
   must have come through the proxy.
-- Privacy (T70 card, row 6): no text, file name, file content or value is ever
-  logged, here or in an error. Log lines carry sizes, statuses and results only,
-  and the request line (which holds the path) is switched off (log_message).
+- Privacy (T70 card, row 6; T71 card, row 9): no text, file name, file content,
+  value, coach message or keyword is ever logged, here or in an error. Log lines
+  carry sizes, statuses, results and the names of changed settings only, and the
+  request line (which holds the path) is switched off (log_message).
 """
 import http.client
 import json
@@ -39,6 +51,7 @@ import logging
 import os
 import re
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -88,8 +101,44 @@ MAX_MESSAGE_CHARS = 500
 ERROR_HINT = ("No answer from the agent's proxy: is agent-headless running? "
               "(docker compose ps; docker compose logs agent-headless)")
 
+# The dashboard API, by its Compose service name (docker-compose.yaml sets it for
+# try, T71). Sure (decided).
+SERVER_URL = os.environ.get("SERVER_URL", "http://server:8080")
+# The demo agent and its policy (A105, server/seed/demo.sql). Sure (source).
+DEMO_HOSTNAME = "demo-linux-01"
+DEMO_SCOPE, DEMO_SCOPE_NAME = "employee", "Demo Workstation"
+# The catalog name of mock-ai (server migration 009, A102). Sure (source).
+MOCK_AI = "Mock AI"
+
+# Contract enums (contract/schemas/common.schema.json). Sure (source).
+MODES = ("monitor", "warn", "redact", "block")
+FAIL_MODES = ("open", "closed")
+# The categories the page offers (T71 card, row 2): tier 1, codename,
+# confidential_doc and Presidio's three. source_code (also in the enum) is not offered.
+TIER1 = ["iban", "credit_card", "afm", "amka", "api_key", "email"]
+PAGE_CATEGORIES = (*TIER1, "codename", "confidential_doc", "person_name", "phone", "address")
+# Limits checked before saving. Keywords: T71 card row 3 (at most 20); 2-64 characters
+# each, as the contract's keyword_list. Coach message: the contract's update_request
+# allows 280 characters, the card said 500; see the T71 report. Sure (source).
+MAX_KEYWORDS = 20
+KEYWORD_MIN, KEYWORD_MAX = 2, 64
+MAX_COACH_CHARS = 280
+# "Reset to demo default": the policy as server/seed/demo.sql writes it (A105), with
+# fail closed (T71 card, row 2). Sure (source).
+DEMO_DEFAULT = {
+    "mode": "block",
+    "dlp_categories": TIER1,
+    "fail_mode": "closed",
+    "keywords": None,
+    "coach_message": "Demo policy: sensitive data to AI tools is blocked on this workstation.",
+}
+
+SETTINGS_FIELDS = ("mode", "fail_mode", "dlp_categories", "keywords", "coach_message",
+                   "block_mock_ai")
+
 Response = tuple[int, dict[str, str], bytes]
-ScanFn = Callable[[str], list[dict]]
+# A scan gives the /scan answer {"matches", "masked_text"} or just the matches list.
+ScanFn = Callable[[str], list[dict] | dict]
 # A send gives (status, received, truncated); handle() also takes (status, received),
 # read as truncated=False.
 Sent = tuple[int | None, str | None, bool] | tuple[int | None, str | None]
@@ -193,11 +242,13 @@ def _sent_parts(answer: Sent) -> tuple[int | None, str | None, bool]:
 
 def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
            scan: ScanFn, send: SendFn, scan_file: ScanFileFn, send_file: SendFileFn) -> Response:
-    """The answer to one request: (status, headers, body). Pure apart from the four calls.
+    """The answer to one request: (status, headers, body).
 
     GET / -> index.html; POST /api/try -> scan + send + classify;
-    POST /api/try-file -> scan_file + send_file + classify; anything else 404.
-    Bad input is refused before anything is scanned or sent.
+    POST /api/try-file -> scan_file + send_file + classify; the try routes are pure
+    apart from those four calls. GET/PUT /api/settings and POST /api/settings/reset
+    -> the Demo Workstation policy on the server (_server_call). Anything else 404.
+    Bad input is refused before anything is scanned, sent or saved.
     """
     route = path.split("?", 1)[0]
     lower = {k.lower(): v for k, v in headers.items()}
@@ -215,9 +266,12 @@ def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
             return _error(400, "text is missing or empty")
         if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
             return _error(413, "text too large")
-        categories = scan(text)
+        started = time.monotonic()
+        categories, masked_text = _scan_parts(scan(text))
         status, ai_received, truncated = _sent_parts(send(text))
         answer = classify(text, status, ai_received, categories, truncated)
+        answer["masked_text"] = masked_text
+        answer["elapsed_ms"] = _elapsed_ms(started)
         logger.info("text try: %d bytes, status %s -> %s",
                     len(text.encode("utf-8")), status, answer["result"])
         return _json(200, answer)
@@ -230,14 +284,249 @@ def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
         # The page sends the name URL-encoded (header values are Latin-1). Kept only to
         # pass on: the agent's upload event carries it (contract), the log never does.
         file_name = urllib.parse.unquote(lower.get("x-file-name") or "") or None
+        started = time.monotonic()
         categories = scan_file(body, file_name)
         status, ai_received, truncated = _sent_parts(send_file(body, file_name))
         sent = body.decode("utf-8", errors="replace")
         answer = classify(sent, status, ai_received, categories, truncated)
+        answer["elapsed_ms"] = _elapsed_ms(started)
         logger.info("file try: %d bytes, status %s -> %s", len(body), status, answer["result"])
         return _json(200, answer)
 
+    if route == "/api/settings" and method == "GET":
+        return get_settings()
+    if route == "/api/settings" and method == "PUT":
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return _error(400, "body is not JSON")
+        problem = check_settings(data)
+        if problem:
+            return _error(400, problem)
+        return put_settings(data)
+    if route == "/api/settings/reset" and method == "POST":
+        return put_settings({**DEMO_DEFAULT, "block_mock_ai": False})
+
     return _error(404, "not found")
+
+
+def _elapsed_ms(started: float) -> int:
+    """Whole milliseconds since started (time.monotonic())."""
+    return int((time.monotonic() - started) * 1000)
+
+
+def _scan_parts(answer: list[dict] | dict) -> tuple[list[dict], str | None]:
+    """(matches, masked_text) from a scan: the /scan answer or just its matches."""
+    if isinstance(answer, dict):
+        matches = answer.get("matches")
+        masked = answer.get("masked_text")
+        return (matches if isinstance(matches, list) else [],
+                masked if isinstance(masked, str) else None)
+    return answer, None
+
+
+# --- settings: the Demo Workstation policy (T71) ---
+
+
+def check_settings(data: object) -> str | None:
+    """Why a PUT /api/settings body is refused, or None if it is fine. Pure.
+
+    Only the fields the page edits (SETTINGS_FIELDS); each one optional. The message
+    names the field, never its value.
+    """
+    if not isinstance(data, dict):
+        return "body must be a JSON object"
+    unknown = [key for key in data if key not in SETTINGS_FIELDS]
+    if unknown:
+        return "unknown setting"
+    if "mode" in data and data["mode"] not in MODES:
+        return "mode must be one of " + ", ".join(MODES)
+    if "fail_mode" in data and data["fail_mode"] not in FAIL_MODES:
+        return "fail_mode must be open or closed"
+    if "dlp_categories" in data:
+        cats = data["dlp_categories"]
+        if not isinstance(cats, list) or any(c not in PAGE_CATEGORIES for c in cats):
+            return "dlp_categories has an unknown category"
+    if "keywords" in data and data["keywords"] is not None:
+        words = data["keywords"]
+        if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+            return "keywords must be a list of strings"
+        if len(words) > MAX_KEYWORDS:
+            return f"at most {MAX_KEYWORDS} codenames"
+        if any(not KEYWORD_MIN <= len(w.strip()) <= KEYWORD_MAX for w in words):
+            return f"each codename must be {KEYWORD_MIN} to {KEYWORD_MAX} characters"
+    if "coach_message" in data and data["coach_message"] is not None:
+        message = data["coach_message"]
+        if not isinstance(message, str):
+            return "coach_message must be text"
+        if len(message) > MAX_COACH_CHARS:
+            return f"coach message is longer than {MAX_COACH_CHARS} characters"
+    if "block_mock_ai" in data and not isinstance(data["block_mock_ai"], bool):
+        return "block_mock_ai must be true or false"
+    return None
+
+
+def update_request(record: dict, changes: dict) -> dict:
+    """The full update_request for PUT /api/policies/{id}: the record's editable
+    fields with the changes on top (contract policy.schema.json). Pure.
+
+    allowed_mcp_servers is left out (the server keeps it). block_mock_ai adds or
+    removes "Mock AI" in blocked_ai_tools and leaves the other tools alone; a list
+    left empty goes back to null (inherit), as the seed had it.
+    """
+    request = {
+        "expected_version": record["version"],
+        "mode": record.get("mode"),
+        "fail_mode": record.get("fail_mode"),
+        "allowed_ai_tools": record.get("allowed_ai_tools"),
+        "blocked_ai_tools": record.get("blocked_ai_tools"),
+        "dlp_categories": record.get("dlp_categories"),
+        "coach_message": record.get("coach_message"),
+        "approved_alternative": record.get("approved_alternative"),
+        "keywords": record.get("keywords"),
+        "tenants": record.get("tenants"),
+    }
+    for key in ("mode", "fail_mode", "dlp_categories"):
+        if key in changes:
+            request[key] = changes[key]
+    if "keywords" in changes:
+        words = changes["keywords"]
+        # Trimmed, duplicates dropped (the contract's list is uniqueItems); none left
+        # is null (inherit), as the seed and the reset have it.
+        words = list(dict.fromkeys(w.strip() for w in words or []))
+        request["keywords"] = words or None
+    if "coach_message" in changes:
+        # An empty message means "none": null, so the policy above applies.
+        request["coach_message"] = changes["coach_message"] or None
+    if "block_mock_ai" in changes:
+        tools = [t for t in (request["blocked_ai_tools"] or []) if t != MOCK_AI]
+        if changes["block_mock_ai"]:
+            tools.append(MOCK_AI)
+        request["blocked_ai_tools"] = tools or None
+    return request
+
+
+def settings_view(record: dict, agent: dict | None) -> dict:
+    """What GET /api/settings answers: the policy fields the page shows, its version,
+    and demo-linux-01's status and policy_version (None if it never registered). Pure.
+
+    applied: the agent reports the record's version (T71 card, row 4).
+    """
+    blocked = record.get("blocked_ai_tools") or []
+    policy = {
+        "id": record["id"],
+        "version": record["version"],
+        "updated_at": record.get("updated_at"),
+        "mode": record.get("mode"),
+        "fail_mode": record.get("fail_mode"),
+        "dlp_categories": record.get("dlp_categories"),
+        "keywords": record.get("keywords"),
+        "coach_message": record.get("coach_message"),
+        "block_mock_ai": MOCK_AI in blocked,
+    }
+    agent_view = None if agent is None else {
+        "hostname": agent.get("hostname"),
+        "status": agent.get("status"),
+        "policy_version": agent.get("policy_version"),
+        "last_seen": agent.get("last_seen"),
+    }
+    applied = agent is not None and agent.get("policy_version") == record["version"]
+    return {"policy": policy, "agent": agent_view, "applied": applied}
+
+
+class ServerError(Exception):
+    """The server answered with an error status, or not at all (status None)."""
+
+    def __init__(self, status: int | None) -> None:
+        super().__init__(f"server answered {status}")
+        self.status = status
+
+
+def _server_call(method: str, path: str, payload: dict | None = None) -> object:
+    """One call to the dashboard API at SERVER_URL; the parsed JSON answer.
+
+    Raises ServerError on an error status or no answer. Direct, never through a proxy.
+    The timeout goes as a positional argument, as OpenerDirector.open takes it.
+    """
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(SERVER_URL.rstrip("/") + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json",
+                                              "Accept": "application/json"})
+    try:
+        with _DIRECT.open(request, None, HTTP_TIMEOUT) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise ServerError(exc.code) from None
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as exc:
+        logger.warning("server call failed (%s)", type(exc).__name__)
+        raise ServerError(None) from None
+
+
+def _demo_record() -> dict | None:
+    """The Demo Workstation employee override from GET /api/policies, or None."""
+    records = _server_call("GET", "/api/policies")
+    for record in records if isinstance(records, list) else []:
+        if (isinstance(record, dict) and record.get("scope") == DEMO_SCOPE
+                and record.get("scope_name") == DEMO_SCOPE_NAME):
+            return record
+    return None
+
+
+def _demo_agent() -> dict | None:
+    """demo-linux-01 from GET /api/agents, or None (not registered yet)."""
+    agents = _server_call("GET", "/api/agents")
+    for agent in agents if isinstance(agents, list) else []:
+        if isinstance(agent, dict) and agent.get("hostname") == DEMO_HOSTNAME:
+            return agent
+    return None
+
+
+NO_DEMO_POLICY = ("The Demo Workstation policy is not on the server. Is the server "
+                  "running with SEED_DEMO=true?")
+
+
+def _server_error(exc: ServerError) -> Response:
+    """A ServerError as the page's answer (T71 card, row 3)."""
+    if exc.status in (401, 403):
+        return _error(exc.status, "The server wants a login: settings need DASHBOARD_LOGIN=off.")
+    if exc.status == 409:
+        return _error(409, "Someone else changed the policy in the meantime: reload and try again.")
+    if exc.status is None:
+        return _error(502, "The server did not answer. Is the server container running?")
+    return _error(502, f"The server answered HTTP {exc.status}.")
+
+
+def get_settings() -> Response:
+    """GET /api/settings: the Demo Workstation policy and the agent's status."""
+    try:
+        record = _demo_record()
+        if record is None:
+            return _error(503, NO_DEMO_POLICY)
+        return _json(200, settings_view(record, _demo_agent()))
+    except ServerError as exc:
+        return _server_error(exc)
+
+
+def put_settings(changes: dict) -> Response:
+    """Save checked changes to the Demo Workstation policy; answer as GET.
+
+    Reads the record first, so expected_version and the unedited fields are the
+    server's current ones. Logs only which fields changed and the status.
+    """
+    try:
+        record = _demo_record()
+        if record is None:
+            return _error(503, NO_DEMO_POLICY)
+        saved = _server_call("PUT", f"/api/policies/{record['id']}",
+                             update_request(record, changes))
+        logger.info("settings saved: %s", ", ".join(sorted(changes)) or "nothing")
+        if not isinstance(saved, dict) or "version" not in saved:
+            saved = _demo_record() or record
+        return _json(200, settings_view(saved, _demo_agent()))
+    except ServerError as exc:
+        logger.info("settings not saved: %s, server status %s",
+                    ", ".join(sorted(changes)), exc.status)
+        return _server_error(exc)
 
 
 # --- network part (only run in the container) ---
@@ -284,10 +573,22 @@ def _matches(status: int | None, body: str | None) -> list[dict]:
     return matches if isinstance(matches, list) else []
 
 
-def scan_text(text: str) -> list[dict]:
-    """POST /scan on the agent's local scan API. No Origin header: a local client (A133)."""
+def scan_text(text: str) -> dict:
+    """POST /scan on the agent's local scan API: {"matches", "masked_text"}.
+
+    No Origin header: a local client (A133). On a failed scan, no matches and no
+    masked text.
+    """
     body = json.dumps({"text": text}).encode("utf-8")
-    return _matches(*_post(_DIRECT, SCAN_URL, body, {"Content-Type": "application/json"}))
+    status, answer = _post(_DIRECT, SCAN_URL, body, {"Content-Type": "application/json"})
+    masked = None
+    if status == 200 and answer is not None:
+        try:
+            value = json.loads(answer).get("masked_text")
+            masked = value if isinstance(value, str) else None
+        except (ValueError, AttributeError):
+            pass
+    return {"matches": _matches(status, answer), "masked_text": masked}
 
 
 def scan_file_bytes(data: bytes, file_name: str | None) -> list[dict]:
