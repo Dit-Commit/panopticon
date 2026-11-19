@@ -1,7 +1,7 @@
 """mock-ai: a fake AI endpoint for the Compose demo (T25, A101, A103).
 
 What it does: answers `POST /v1/chat` with a fixed reply, plus the request body
-it received ("received", T70), and everything else with 404, over HTTPS on port
+it received ("received" and "truncated", T70), and everything else with 404, over HTTPS on port
 443 inside its own container. traffic-gen sends its
 labelled prompts here through the Panopticon proxy (agent-headless), so the real
 proxy and DLP code see real HTTPS traffic (architecture doc, interface row 13).
@@ -78,15 +78,17 @@ def reply(method: str, path: str, body: bytes) -> tuple[int, dict]:
 
     The body is not parsed: the canned answer doesn't depend on it. A chat answer
     also carries "received", the body as UTF-8 (errors replaced), at most
-    MAX_ECHO_CHARS characters (T70). It goes back to the caller only; the log still
-    gets the size alone.
+    MAX_ECHO_CHARS characters, and "truncated", True only when that cut it (T70), so
+    the "Try it" page knows whether a short echo is a change or a cut. It goes back
+    to the caller only; the log still gets the size alone.
     """
     # Drop a query string before comparing; it is never logged either.
     route = path.split("?", 1)[0]
     if method == "POST" and route == CHAT_PATH:
         logger.info("chat request: %d bytes in", len(body))
-        received = body.decode("utf-8", errors="replace")[:MAX_ECHO_CHARS]
-        return 200, {**CANNED_REPLY, "received": received}
+        text = body.decode("utf-8", errors="replace")
+        return 200, {**CANNED_REPLY, "received": text[:MAX_ECHO_CHARS],
+                     "truncated": len(text) > MAX_ECHO_CHARS}
     logger.info("unknown route: %d bytes in", len(body))
     return 404, {"error": "not found"}
 

@@ -11,7 +11,7 @@ Each try (a) asks the agent's local scan API on 127.0.0.1:8897 (/scan or
 /scan-file) which categories are in it, and (b) sends it through the agent's
 proxy on 127.0.0.1:8899 to https://mock-ai/v1/chat, as a chat prompt (the same
 JSON as traffic-gen) or a multipart upload. mock-ai echoes what it received
-(server.py, "received"), so the page can tell blocked, redacted, passed and clean
+(server.py, "received", with "truncated" when cut), so the page can tell blocked, redacted, passed and clean
 apart. The proxy's events reach the server as demo-linux-01 like traffic-gen's.
 
 Why it is built this way:
@@ -90,9 +90,12 @@ ERROR_HINT = ("No answer from the agent's proxy: is agent-headless running? "
 
 Response = tuple[int, dict[str, str], bytes]
 ScanFn = Callable[[str], list[dict]]
-SendFn = Callable[[str], tuple[int | None, str | None]]
+# A send gives (status, received, truncated); handle() also takes (status, received),
+# read as truncated=False.
+Sent = tuple[int | None, str | None, bool] | tuple[int | None, str | None]
+SendFn = Callable[[str], Sent]
 ScanFileFn = Callable[[bytes, str | None], list[dict]]
-SendFileFn = Callable[[bytes, str | None], tuple[int | None, str | None]]
+SendFileFn = Callable[[bytes, str | None], Sent]
 
 
 # --- pure part ---
@@ -118,19 +121,21 @@ def coach_message(body: str | None) -> str:
 
 
 def classify(sent: str, status: int | None, ai_received: str | None,
-             categories: list[dict]) -> dict:
+             categories: list[dict], truncated: bool = False) -> dict:
     """What happened to one try (T70 card, row 3). Pure.
 
     sent: the text the visitor sent. status: the proxy's answer, None if none came.
     ai_received: the 403 body when blocked, else what mock-ai says it received.
     categories: the scan API's matches, [{"category", "count"}].
+    truncated: mock-ai cut its echo (server.py MAX_ECHO_CHARS); see _unchanged().
 
     - blocked:  403; the coach message from the T47 body.
     - redacted: 200 and mock-ai received something other than what was sent
                 (the proxy masked values in place); shows what it received.
     - passed:   200, unchanged, categories found: logged or warned, per the policy.
     - clean:    200, unchanged, no categories.
-    - error:    no answer, or any other status (it says nothing about the DLP).
+    - error:    no answer, any other status (it says nothing about the DLP), or a
+                200 whose echo could not be read (nothing to compare with).
     """
     base = {"categories": categories}
     if status is None:
@@ -140,7 +145,10 @@ def classify(sent: str, status: int | None, ai_received: str | None,
     if status != 200:
         return {**base, "result": "error",
                 "message": f"The proxy answered HTTP {status}. " + ERROR_HINT}
-    if ai_received is not None and ai_received != sent:
+    if ai_received is None:
+        return {**base, "result": "error",
+                "message": "The AI site's answer could not be read. " + ERROR_HINT}
+    if not _unchanged(sent, ai_received, truncated):
         return {**base, "result": "redacted", "ai_received": ai_received,
                 "message": "The agent masked the sensitive values; this is what the AI site received."}
     if categories:
@@ -158,18 +166,29 @@ def _error(status: int, message: str) -> Response:
     return _json(status, {"error": message})
 
 
-def _comparable(sent: str, status: int | None, ai_received: str | None) -> str:
-    """The part of `sent` to compare with what mock-ai received.
+def _unchanged(sent: str, ai_received: str, truncated: bool) -> bool:
+    """Whether mock-ai received what was sent.
 
-    mock-ai echoes at most 4000 characters (server.py MAX_ECHO_CHARS), so on a 200
-    whose echo is shorter than what was sent, only that many characters of `sent`
-    are compared. A masked value inside them still shows as a difference (the
-    "[REDACTED:...]" token starts where the value did); one masked only further in
-    is not seen, so a long text can show "passed" instead of "redacted" (T70 report).
+    Not truncated: the whole text must match, so a short echo is a change.
+    Truncated (mock-ai echoes at most 4000 characters, server.py MAX_ECHO_CHARS):
+    the echo must be the start of what was sent, after dropping its last character,
+    which the cut may have split (half of a surrogate pair from a JSON \\uXXXX
+    escape, or a byte sequence decoded with errors replaced). A masked value inside
+    the echo still shows as a difference (the "[REDACTED:...]" token starts where the
+    value did); one masked only further in is not seen, so a long text can show
+    "passed" instead of "redacted" (T70 report).
     """
-    if status == 200 and ai_received is not None and len(ai_received) < len(sent):
-        return sent[:len(ai_received)]
-    return sent
+    if not truncated:
+        return ai_received == sent
+    return sent.startswith(ai_received[:-1])
+
+
+def _sent_parts(answer: Sent) -> tuple[int | None, str | None, bool]:
+    """A send's answer as (status, received, truncated); a 2-tuple is not truncated."""
+    if len(answer) == 3:
+        return answer  # type: ignore[return-value]
+    status, received = answer[0], answer[1]
+    return status, received, False
 
 
 def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
@@ -197,9 +216,10 @@ def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
         if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
             return _error(413, "text too large")
         categories = scan(text)
-        status, ai_received = send(text)
-        answer = classify(_comparable(text, status, ai_received), status, ai_received, categories)
-        logger.info("text try: %d bytes, status %s -> %s", len(text), status, answer["result"])
+        status, ai_received, truncated = _sent_parts(send(text))
+        answer = classify(text, status, ai_received, categories, truncated)
+        logger.info("text try: %d bytes, status %s -> %s",
+                    len(text.encode("utf-8")), status, answer["result"])
         return _json(200, answer)
 
     if method == "POST" and route == "/api/try-file":
@@ -211,9 +231,9 @@ def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
         # pass on: the agent's upload event carries it (contract), the log never does.
         file_name = urllib.parse.unquote(lower.get("x-file-name") or "") or None
         categories = scan_file(body, file_name)
-        status, ai_received = send_file(body, file_name)
+        status, ai_received, truncated = _sent_parts(send_file(body, file_name))
         sent = body.decode("utf-8", errors="replace")
-        answer = classify(_comparable(sent, status, ai_received), status, ai_received, categories)
+        answer = classify(sent, status, ai_received, categories, truncated)
         logger.info("file try: %d bytes, status %s -> %s", len(body), status, answer["result"])
         return _json(200, answer)
 
@@ -271,36 +291,45 @@ def scan_text(text: str) -> list[dict]:
 
 
 def scan_file_bytes(data: bytes, file_name: str | None) -> list[dict]:
-    """POST /scan-file with the raw bytes and the optional X-File-Name."""
+    """POST /scan-file with the raw bytes and the optional X-File-Name.
+
+    The name goes percent-encoded, as the page and try.sh send it to us: header
+    values are Latin-1 (http.client), so a Greek name would raise otherwise. The
+    scan API sniffs the file's bytes, not its name (extract/files.py).
+    """
     headers = {"Content-Type": "application/octet-stream"}
     if file_name:
-        headers["X-File-Name"] = _safe_name(file_name)
+        headers["X-File-Name"] = urllib.parse.quote(_safe_name(file_name), safe="")
     return _matches(*_post(_DIRECT, SCAN_FILE_URL, data, headers))
 
 
-def _received(status: int | None, body: str | None) -> str | None:
-    """On a 200, mock-ai's "received"; otherwise the body as is (the 403 message)."""
+def _received(status: int | None, body: str | None) -> tuple[str | None, bool]:
+    """On a 200, mock-ai's ("received", "truncated"); otherwise (the body as is, False)
+    (the 403 message). An unreadable 200 gives (None, False)."""
     if status != 200 or body is None:
-        return body
+        return body, False
     try:
-        received = json.loads(body).get("received")
+        data = json.loads(body)
+        received, truncated = data.get("received"), data.get("truncated")
     except (ValueError, AttributeError):
-        return None
-    return received if isinstance(received, str) else None
+        return None, False
+    return (received if isinstance(received, str) else None), truncated is True
 
 
-def send_text(opener: urllib.request.OpenerDirector, text: str) -> tuple[int | None, str | None]:
+def send_text(opener: urllib.request.OpenerDirector,
+              text: str) -> tuple[int | None, str | None, bool]:
     """The text as a chat prompt (traffic-gen's JSON) through the proxy.
 
-    On a 200 the answer is the prompt as mock-ai received it: the "content" of the
-    echoed JSON, where a redacting proxy has masked the values.
+    Returns (status, received, truncated). On a 200, received is the prompt as
+    mock-ai received it: the "content" of the echoed JSON, where a redacting proxy
+    has masked the values; truncated is mock-ai's flag (its echo was cut).
     """
     body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode("utf-8")
     status, answer = _post(opener, TARGET_URL, body, {"Content-Type": "application/json"})
-    received = _received(status, answer)
+    received, truncated = _received(status, answer)
     if status == 200 and received is not None:
         received = _prompt_content(received)
-    return status, received
+    return status, received, truncated
 
 
 # The start of the JSON send_text() writes, as json.dumps writes it. Sure (Python docs:
@@ -338,12 +367,13 @@ def _safe_name(file_name: str) -> str:
 
 
 def send_file_bytes(opener: urllib.request.OpenerDirector, data: bytes,
-                    file_name: str | None) -> tuple[int | None, str | None]:
+                    file_name: str | None) -> tuple[int | None, str | None, bool]:
     """The file as a multipart/form-data upload (field "file") through the proxy.
 
-    On a 200 the answer is the file part as mock-ai received it (decoded as UTF-8,
-    errors replaced, at most what the 4000-character echo holds), found between our
-    own boundary lines, so handle() can compare it with what was sent.
+    Returns (status, received, truncated). On a 200, received is the file part as
+    mock-ai received it (decoded as UTF-8, errors replaced, at most what the
+    4000-character echo holds), found between our own boundary lines, so handle()
+    can compare it with what was sent; truncated is mock-ai's flag.
     """
     boundary = "try-" + uuid.uuid4().hex
     name = _safe_name(file_name or "upload")
@@ -352,14 +382,14 @@ def send_file_bytes(opener: urllib.request.OpenerDirector, data: bytes,
     tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
     status, answer = _post(opener, TARGET_URL, head + data + tail,
                            {"Content-Type": f"multipart/form-data; boundary={boundary}"})
-    received = _received(status, answer)
+    received, truncated = _received(status, answer)
     if status == 200 and received is not None:
         start = received.find("\r\n\r\n")
         if start != -1:
             part = received[start + 4:]
             end = part.find(f"\r\n--{boundary}--")
             received = part if end == -1 else part[:end]
-    return status, received
+    return status, received, truncated
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -384,10 +414,10 @@ class Handler(BaseHTTPRequestHandler):
             answer = handle(
                 self.command, self.path, dict(self.headers.items()), body,
                 scan=scan_text,
-                send=lambda text: send_text(opener, text) if opener else (None, None),
+                send=lambda text: send_text(opener, text) if opener else (None, None, False),
                 scan_file=scan_file_bytes,
                 send_file=lambda data, name: (send_file_bytes(opener, data, name)
-                                              if opener else (None, None)),
+                                              if opener else (None, None, False)),
             )
         status, headers, out = answer
         self.send_response(status)
