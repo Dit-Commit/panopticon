@@ -10,6 +10,7 @@ What runs where:
 |---|---|---|
 | Server, database, dashboard | Docker Compose | `3000` (dashboard + `/api/`) |
 | Demo services: `mock-ai`, `agent-headless` (`demo-linux-01`), `traffic-gen` | Docker Compose | none |
+| "Try it" page (`try`, in `agent-headless`'s network) | Docker Compose | `3200` (127.0.0.1 only) |
 | EDR sensor (`edr`, one-shot `edr-replay`) + `agent-sim`, `edr-mock-ai` | Docker Compose (Linux containers, so also on a Mac) | none |
 | Desktop agent | natively on your machine | `8898` PAC, `8899` proxy, `8897` local scan API |
 | Browser extension | Chrome / Edge | none |
@@ -54,7 +55,7 @@ From the repo root:
 
 ```bash
 docker compose up -d --build
-docker compose ps -a               # 10 services: 9 Up (db, agent-sim healthy); edr-replay runs once and exits, which is normal
+docker compose ps -a               # 11 services: 10 Up (db, agent-sim healthy); edr-replay runs once and exits, which is normal
 curl -s http://127.0.0.1:3000/api/health
 # {"status":"ok","db":"ok","version":"0.1.0"}
 ```
@@ -69,14 +70,45 @@ What you should see within a minute:
   scripted `agent-sim`, also on `demo-linux-01`) and `edr-replay` (recorded data, `edr-replay-demo`).
 - **Overview / Alerts:** events from `traffic-gen`, whose sensitive prompts the real agent blocks.
 
+### Try your own text (no install)
+
+Open **http://127.0.0.1:3200**, type any text or drop a file (up to 900 KB), and press Send. It
+goes through the real agent in the `agent-headless` container to the fake AI site, and the page
+shows what happened:
+
+| Result | Meaning |
+|---|---|
+| `blocked` | The agent answered 403; the page shows the company's coach message |
+| `redacted` | The AI site got the text with the values replaced, e.g. `[REDACTED:iban]`; the page shows what it received |
+| `passed` | Sensitive data found, sent on (logged or warned, per the policy) |
+| `clean` | Nothing the policy cares about |
+| `error` | No answer: is `agent-headless` running? |
+
+The same from a terminal:
+
+```bash
+scripts/try.sh "Please refund card 4111 1111 1111 1111"
+scripts/try.sh -f invoice.pdf
+```
+
+Every try is a real event for `demo-linux-01` (employee Demo Workstation), visible on the
+dashboard. Its policy blocks the six tier-1 categories. The **Settings** panel on the same page
+changes that policy: mode (Monitor / Warn / Redact / Block), which data counts (the six tier-1
+categories, plus names and phone numbers found by Presidio), blocking Mock AI entirely, fail mode
+and the coach message; **Reset** puts back the demo default. After **Save** the status line says
+"waiting for the agent" until the agent has pulled the new policy (up to about 30 seconds), then
+"applied". The same policy is also editable on the dashboard's **Policies** page (Demo
+Workstation). Settings need `DASHBOARD_LOGIN=off` (the default). Use published test values (card `4111 1111 1111 1111`, IBAN
+`GR16 0110 1250 0000 0001 2300 695`) or made-up ones, never real data.
+
 ### One-shot check (what a judge sees)
 
 ```bash
-scripts/fresh-clone-check.sh            # clones main into a temp folder, builds with no cache, 18 checks
+scripts/fresh-clone-check.sh            # clones main into a temp folder, builds with no cache, 20 checks
 ```
 
-It needs ports 3000, 5432 and 8080 free, so run `docker compose down` first. Expected last line:
-`18 passed, 0 failed`. Runs without `sudo` once you are in the `docker` group.
+It needs ports 3000, 3200, 5432 and 8080 free, so run `docker compose down` first. Expected last line:
+`20 passed, 0 failed`. Runs without `sudo` once you are in the `docker` group.
 
 ---
 

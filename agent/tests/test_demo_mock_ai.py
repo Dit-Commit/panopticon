@@ -65,3 +65,51 @@ def test_openssl_san_lists_every_host() -> None:
     assert "/CN=mock-ai" in cmd
     default = server.openssl_command(Path("/k.pem"), Path("/c.pem"))
     assert "subjectAltName=DNS:mock-ai" in default
+
+
+# --- T70 ---
+
+
+def test_mock_ai_echoes_received(caplog: pytest.LogCaptureFixture) -> None:
+    # T70: reply("POST", "/v1/chat", body) echoes the body text in data["received"] without logging body text.
+    server = _load_server()
+    body_text = json.dumps({"messages": [{"role": "user", "content": "card 4111 1111 1111 1111"}]})
+    body = body_text.encode("utf-8")
+
+    with caplog.at_level(logging.DEBUG):
+        status, data = server.reply("POST", "/v1/chat", body)
+
+    assert status == 200
+    assert data["received"] == body_text
+    for record in caplog.records:
+        msg = record.getMessage()
+        assert body_text not in msg
+        assert "4111 1111 1111 1111" not in msg
+        assert "4111111111111111" not in msg
+
+
+def test_mock_ai_received_capped() -> None:
+    # T70: reply("POST", "/v1/chat", body) caps data["received"] to the first 4000 characters.
+    server = _load_server()
+    text = ("a" * 5000) + ("b" * 5000)
+    status, data = server.reply("POST", "/v1/chat", text.encode("utf-8"))
+
+    assert status == 200
+    assert len(data["received"]) == 4000
+    assert data["received"] == text[:4000]
+
+
+# --- T70 fix round ---
+
+
+def test_mock_ai_truncated_flag() -> None:
+    # T70 fix round: reply() sets truncated=False for a 100-char body and truncated=True for a 10,000-char body.
+    server = _load_server()
+
+    status_short, data_short = server.reply("POST", "/v1/chat", b"a" * 100)
+    status_long, data_long = server.reply("POST", "/v1/chat", b"a" * 10_000)
+
+    assert status_short == 200
+    assert data_short["truncated"] is False
+    assert status_long == 200
+    assert data_long["truncated"] is True

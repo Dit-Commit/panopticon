@@ -13,8 +13,8 @@ Why it is built this way:
 - One failed step never stops the others; each one becomes a short problem line.
   Command output never goes into a problem or a log line: it can hold paths and names.
 - The per-OS commands live in `macos.py`, `linux.py` and `windows.py` (T50);
-  Firefox's `user.js` line
-  (T51) lives in `firefox.py`. This file only checks the OS, makes sure the CA file
+  Firefox (T51 `user.js` line on macOS, T67 CA in each profile's store on Linux)
+  lives in `firefox.py`. This file only checks the OS, makes sure the CA file
   exists (A60), calls them, loads / saves the state file and edits the marked block
   in a shell profile (shared by macOS and Linux; Windows uses `setx`).
 
@@ -28,10 +28,12 @@ T50: on Windows the PAC URL change is followed by a refresh (InternetSetOption);
 `install` / `uninstall` take it as `refresh`, so tests pass a fake. `--service`
 is not supported on Windows yet (A142): one problem line, the rest installed.
 
+T67: on Linux, install first checks that `certutil` exists; without it nothing is
+changed (GNOME would otherwise send Chrome to a proxy it can't trust).
+
 Not here (A56): KDE and other Linux desktops, the Linux system-wide CA
 store, Firefox's `policies.json` (T51 writes only the per-profile `user.js`; A139),
-importing the CA into Firefox's own store on Linux (asked of the user as a
-problem line instead; A140), Firefox profiles on Windows (firefox.py knows only
+Firefox profiles on Windows (firefox.py knows only
 the macOS and Linux folders, so none are found) and a Windows service (B90).
 """
 import json
@@ -271,9 +273,9 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     `refresh` (Windows only, T50): called after the PAC URL changes; None = the real
     InternetSetOption refresh. Returns problems; [] = all done.
 
-    Order: save the current settings to osconf.json, then change them, then make
-    sure the CA exists and trust it, then build the CA bundle and set the
-    variables, then tell Firefox to trust the OS store (T51), then the service,
+    Order: on Linux check certutil (T67), save the current settings to
+    osconf.json, then change them, then make sure the CA exists and trust it, then
+    build the CA bundle and set the variables, then Firefox (T51 / T67), then the service,
     then save again. The variables and the service need the CA (the bundle holds
     it; the proxy serves it), so both are skipped when the CA is missing. The
     service comes last, so it starts with everything else already in place.
@@ -281,6 +283,11 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     osmod = _os_module(system)
     if osmod is None:
         return [UNSUPPORTED]
+    # T67: on Linux every CA step needs certutil. Check before anything changes,
+    # so a missing tool leaves no half install and no osconf.json.
+    if system == "Linux" and osmod.certutil_missing(run):
+        logger.warning("install: %s", osmod.CERTUTIL_MISSING)
+        return [osmod.CERTUTIL_MISSING]
 
     # A second install keeps the originals saved by the first one (A58).
     state = _load_state(data_dir) or {}
@@ -300,10 +307,7 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     else:
         problems += osmod.trust_ca(run, state, ca_cert, home)
         problems += _set_cli_env(osmod, run, state, data_dir, ca_cert, home, save)
-    # Firefox ignores the OS store unless told otherwise (T51). Plain file edits
-    # under `home`, no command, so it runs even if the CA step had a problem.
-    # On Linux it also returns the manual Firefox step (A140).
-    problems += firefox.enable_enterprise_roots(state, home, system)
+    problems += _firefox_step(run, state, ca_cert, home, system, ca_problem)
     if service and not ca_problem:
         from panopticon_agent.osconf.service import install_service
 
@@ -314,6 +318,26 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     for problem in problems:
         logger.warning("install: %s", problem)
     return problems
+
+
+def _firefox_step(run: Runner, state: dict[str, Any], ca_cert: Path, home: Path,
+                  system: str, ca_problem: str | None) -> list[str]:
+    """The Firefox part of install (T51 / T67). T68: an OSError that still escapes
+    it (firefox.py catches the ones it knows) becomes FIREFOX_UNREADABLE, so
+    install goes on to the service and the final save instead of a traceback."""
+    try:
+        if system == "Linux":
+            if ca_problem:
+                return []
+            # T67: the user.js line does nothing on Linux; the CA goes into each
+            # profile's own store instead, so it needs the CA file.
+            return firefox.add_ca_to_profiles(run, state, ca_cert, home)
+        # Firefox ignores the OS store unless told otherwise (T51). Plain file
+        # edits under `home`, no command, so it runs even if the CA step had a problem.
+        return firefox.enable_enterprise_roots(state, home, system)
+    except OSError as exc:
+        logger.warning("Firefox step failed (%s)", type(exc).__name__)
+        return [firefox.FIREFOX_UNREADABLE]
 
 
 def _set_cli_env(osmod: Any, run: Runner, state: dict[str, Any], data_dir: Path,
@@ -354,7 +378,8 @@ def uninstall(*, data_dir: Path, home: Path,
     problems += osmod.unset_env(run, state, home)
     problems += (osmod.restore_proxy(run, state, **_refresh_arg(system, refresh))
                  + osmod.untrust_ca(run, state, home)
-                 + firefox.disable_enterprise_roots(state))
+                 + firefox.disable_enterprise_roots(state)
+                 + firefox.remove_ca_from_profiles(run, state))
 
     if problems:
         _save_state(data_dir, state)

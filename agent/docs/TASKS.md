@@ -82,7 +82,11 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
 | T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
 | T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; tests `b51fa4e`, code `9c11bb5`; review: approve with leftovers (B91); **merged Wed 18 Nov** (`cf5ba1d`) | | | |
-| T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | card drafted Thu 19 Nov from the Ubuntu 24.04 VM run; waiting for approval | | | |
+| T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | approved Thu 19 Nov; one fix round (card conflict on the Chromium fixture found by the implementer); re-review: approve with leftovers (B95); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
+| T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov; tests `75ff476`, code `1a6f8b4`; review: approve with leftovers (B96); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
+| T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
+| T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
+| T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (the server refuses keywords/tenants); fix round: tests `c8a4711`, code `b73a264`; re-review: approve with leftovers (B99); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 
 ---
 
@@ -3172,6 +3176,186 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_linux_no_chromium_snap_no_call` | no `~/snap/chromium` | no call for that store |
 | `test_linux_second_install_records_each_profile_once` | install twice | each profile once in state |
 | `test_pac_tests_skip_without_node` | `shutil.which("node")` is None | the two node PAC tests are skipped with a reason, not failed |
+
+**Fix round (Thu 19 Nov, after review: changes needed on the test side only).** Code `e56af1a` matches the card. The four failing tests follow from the approved card, so the test writer changes them; two small code fixes from the review get a test first.
+- Test writer, existing tests (only these assertions): `test_pac.py`: `@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")` on `test_pac_matches_trailing_dot_host` and `test_pac_matches_upper_case_host`. `test_osconf.py`: `test_linux_missing_tools_are_reported` expects the new `CERTUTIL_MISSING` and no `gsettings set`; `test_firefox_linux_profiles_from_profiles_ini` expects the profiles found and no `user.js` on Linux (profile discovery is what it checks); `test_firefox_linux_manual_step_problem` expects the "start Firefox once" line for a profile without `cert9.db`. `test_nssdb_certutil_missing`: its runner answers `NOT_FOUND` for every `certutil` call, and it expects `[CERTUTIL_MISSING]` from install. `test_linux_chromium_snap_store_gets_the_ca` (first round): its fixture creates `~/snap/chromium/current`, not only `~/snap/chromium` (the snap is installed and was started once); its expectations stay.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_linux_uninstall_forgets_deleted_firefox_profile` | a recorded Firefox profile whose folder (or `cert9.db`) is gone at uninstall | no `certutil -D` call for it, no problem line, the entry leaves state |
+| `test_linux_chromium_snap_needs_current` | `~/snap/chromium` exists but `~/snap/chromium/current` does not | no `certutil` call for the Chromium store and no folder created under `~/snap/chromium` |
+| `test_linux_same_certutil_problem_once` | `-A` fails for both Chrome's and the Chromium snap's store | the "certutil -A failed" line appears once |
+
+---
+
+### T68: an unreadable Firefox folder doesn't crash `install`
+
+**Status:** drafted and approved Thu 19 Nov (Evgenii: "merge T67 and start T68"). Implementer: Opus 5.5.
+**Found on:** the first real `install` on Evgenii's Mac, Thu 19 Nov. macOS privacy protection (TCC) lets Terminal see that `~/Library/Application Support/Firefox/Profiles` exists but not list it. `find_profiles` calls `root.iterdir()` unguarded, so `install` died with `PermissionError: [Errno 1] Operation not permitted` after the proxy, CA and variables were set. They had been saved to osconf.json by then, so `uninstall` still undid them, but the user saw a traceback and Firefox was not set up. On a judge's Mac with Firefox, `install` would crash the same way.
+**Files:** `agent/panopticon_agent/osconf/firefox.py`, `agent/panopticon_agent/osconf/__init__.py` (the Firefox step in `install` only), `agent/tests/test_osconf.py`.
+**Relies on:** A58, A140, T51, T67.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where to catch | In `firefox.py`, every place that touches a Firefox folder: listing the profile root, checking `prefs.js` / `cert9.db` in each profile, reading `profiles.ini` (already guarded). An `OSError` there skips that folder or profile and marks the scan "unreadable"; nothing is raised. |
+| 2 | Interface | New `scan_profiles(home: Path, system: str) -> tuple[list[Path], bool]`: the profiles found, and True if any Firefox folder or profile could not be read. `find_profiles` stays (returns only the list) so existing callers and tests don't change. `enable_enterprise_roots` (macOS, Windows) and `add_ca_to_profiles` (Linux) use `scan_profiles`. |
+| 3 | What the user sees | When the scan was unreadable: one problem line, `FIREFOX_UNREADABLE` = "Firefox profiles could not be read (on macOS: give your terminal Full Disk Access in System Settings, Privacy & Security), then run install again; or import the CA in Firefox by hand". No path or user name in it. Profiles that could be read are still set up. |
+| 4 | Belt and braces | `install` wraps the Firefox step: any `OSError` that still escapes it becomes the same problem line, and `install` goes on to the service step and the final save. `install` never ends in a traceback because of Firefox. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_profiles_unlistable_root_no_crash` | macOS; the `Profiles` folder exists but listing it raises `PermissionError` (monkeypatched), no profiles.ini | `([], True)`, no exception |
+| `test_scan_profiles_keeps_readable_ini_profiles` | profiles.ini lists a readable profile; listing the `Profiles` folder raises `PermissionError` | that profile in the list, unreadable True |
+| `test_scan_profiles_profile_stat_error_skipped` | two profiles; checking `prefs.js` in one raises `PermissionError` | the other profile found; unreadable True |
+| `test_scan_profiles_all_readable_flag_false` | normal readable profiles | the profiles; unreadable False |
+| `test_find_profiles_unchanged_on_permission_error` | as the first test | `find_profiles` returns `[]` and does not raise |
+| `test_install_macos_firefox_unreadable_finishes` | `install` on Darwin with mocked commands; listing Firefox's `Profiles` raises `PermissionError` | no exception; proxy, CA and variable steps ran; osconf.json saved with them; problems == [FIREFOX_UNREADABLE] |
+| `test_firefox_unreadable_line_no_path` | as above | the problem line contains "Full Disk Access" and neither the home path nor the user name |
+| `test_install_linux_firefox_unreadable_finishes` | Linux, a snap Firefox folder whose listing raises `PermissionError` | no exception; FIREFOX_UNREADABLE in problems; Chrome's store still got the CA |
+| `test_install_firefox_step_unexpected_oserror` | `enable_enterprise_roots` monkeypatched to raise `OSError` | `install` returns FIREFOX_UNREADABLE among the problems, runs the final save, raises nothing |
+| `test_uninstall_after_firefox_unreadable_install` | the install above, then `uninstall` | everything recorded is undone; no Firefox problem line |
+
+---
+
+### T69: traffic-gen sends fresh random values every pass
+
+**Status:** approved Thu 19 Nov (Evgenii: "make more real tests", chose "random values only", then "start the tasks"); question 5 is A148. Implementer: Opus 5.5.
+**Why:** traffic-gen sends the same 14 prompts from prompts.jsonl in a loop, so the demo feed repeats and the DLP only ever sees four fixed values. With fresh values every pass, the live precision and recall in the traffic-gen log measure the real DLP on values it has never seen.
+**Files:** `demo/traffic-gen/gen.py`, `agent/tests/test_demo_traffic_gen.py`. (AGENTS.md and A148 are already updated on main.)
+**Relies on:** T25, A99, A101, A103, A115 (AFM/AMKA need a context word), A18/A22 (API key shapes), A23 (email).
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where the values come from | New pure functions in `gen.py`, standard library only, all taking a `random.Random`: `make_card(rng) -> str` (16 digits, Visa `4` or Mastercard `51`-`55` start, Luhn valid), `make_iban(rng) -> str` (GR, 27 characters, mod-97 check digits), `make_afm(rng) -> str` (9 digits, AFM check digit, not all zeros), `make_amka(rng) -> str` (a real DDMMYY date, 4 digits, Luhn), `make_api_key(rng) -> str` (one of the shapes `sk-`, `AKIA`, `ghp_`, `AIza`, at the lengths the DLP expects), `make_email(rng) -> str` (random Latin first/last name at `example.com`, `example.org` or `example.net` only, RFC 2606). |
+| 2 | How a value is written | Cards and IBANs are written sometimes in groups of 4 with spaces, sometimes as one run; cards also with dashes. The other values plain. |
+| 3 | The prompts | New pure `make_prompts(rng, count: int) -> list[dict]`, same shape as prompts.jsonl (`{"text", "expect"}`). About 25 templates kept in `gen.py` (English and Greek, each with `{card}`, `{iban}`, `{afm}`, `{amka}`, `{api_key}`, `{email}` slots; some with two), plus about 10 clean templates (no slot). AFM and AMKA templates always have a context word next to the number (A115). `expect` is the set of slots the template used. At least a quarter of each pass is clean; when `count >= 12` every tier-1 category appears at least once. |
+| 4 | One pass | New pure `build_pass(fixed: list[dict], rng, count: int) -> list[dict]`: the fixed prompts.jsonl rows, then `count` generated ones (default 20, env `TRAFFIC_GEN_RANDOM`; 0 = the old fixed-only behaviour). `main` makes one `random.Random` per process; env `TRAFFIC_GEN_SEED` (optional) makes runs repeatable. The log line at the end of a pass also says how many prompts were generated. Prompt text and values are still never logged. |
+| 5 | Privacy rule (A148) | AGENTS.md says test data uses published test values only. A random valid card, IBAN, AFM or AMKA may by chance equal a real one. Proposal: an exception for traffic-gen only (new A-row): generated values live only in traffic-gen's memory and in requests to mock-ai inside the Compose network; mock-ai logs sizes only; the agent sends the server only a masked snippet and a keyed hash. Unit tests and prompts.jsonl keep the published values; the existing `test_prompts_use_published_test_values_only` stays. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_make_card_found_by_dlp` | `make_card` with seeds 0-199, each put in "card {value} please" | `scan` finds one `credit_card` match whose digits equal the value's digits |
+| `test_make_iban_found_by_dlp` | `make_iban`, seeds 0-199, in a sentence | one `iban` match, value equal without spaces; `iban_ok` True |
+| `test_make_afm_found_by_dlp` | `make_afm`, seeds 0-199, after "ΑΦΜ" | one `afm` match; `afm_ok` True |
+| `test_make_amka_found_by_dlp` | `make_amka`, seeds 0-199, after "ΑΜΚΑ" | one `amka` match; `amka_ok` True |
+| `test_make_api_key_found_by_dlp` | `make_api_key`, seeds 0-199 | one `api_key` match equal to the value; all four shapes appear across the seeds |
+| `test_make_email_reserved_domains_only` | `make_email`, seeds 0-199 | `scan` finds it as `email`; the domain is example.com, .org or .net |
+| `test_make_prompts_expect_equals_scan` | `make_prompts(Random(seed), 20)` for seeds 0-49 | for every prompt, the set of tier-1 categories `scan` finds equals the set in `expect` (clean prompts: none) |
+| `test_make_prompts_mix` | `make_prompts(Random(seed), 20)`, seeds 0-49 | at least 5 clean prompts; all six tier-1 categories present; every `expect` value is a contract `dlp_category` |
+| `test_make_prompts_varies` | 100 prompts from one seed | no text repeats more than twice; both Greek and English templates; cards both grouped and ungrouped |
+| `test_make_prompts_same_seed_same_prompts` | two `Random(7)` | identical lists; `Random(8)` gives a different list |
+| `test_build_pass_fixed_then_generated` | 3 fixed rows, `count=5` | 8 rows, the first 3 equal to the fixed ones |
+| `test_build_pass_zero_is_fixed_only` | `count=0` | exactly the fixed rows |
+| `test_run_once_logs_no_prompt_text` | `run_once` on generated prompts with a fake send, caplog at DEBUG | no generated value and no prompt text in any log record |
+| `test_gen_stdlib_only` | the imports in `gen.py` (ast) | only standard-library modules |
+
+---
+
+### T70: "Try it" page and `scripts/try.sh`: test the DLP in Docker with your own text
+
+**Status:** approved Thu 19 Nov (Evgenii: "approve, start T70"); the files outside `agent/` listed here are part of the approval. Implementer: Opus 5.5.
+**Why:** in Docker only traffic-gen's fixed prompts reach the agent. A judge (or Evgenii) should be able to type any text, or drop a file, and see what the real agent in the container does with it, with nothing installed on the laptop.
+**Files:** new `demo/try/` (`Dockerfile`, `try.py`, `index.html`), `demo/mock-ai/server.py` (echo, below), `docker-compose.yaml` (the `try` service; `agent-headless` gets one published port and `--local-clients`), new `scripts/try.sh`, `scripts/fresh-clone-check.sh` (two checks added at the end of the demo section), new `agent/tests/test_demo_try.py`, `agent/tests/test_demo_mock_ai.py`, `agent/tests/test_demo_compose.py`. Docs (TESTING.md, READMEs) are the advisor's after the merge.
+**Relies on:** T25, A99, A100, A101, A103, A105 (demo-linux-01 is "Demo Workstation", block policy), A67/T59 (`--local-clients`), T47 (403 body shape).
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Where it runs | A `try` service, Python 3.12 slim, standard library only, `network_mode: "service:agent-headless"` like traffic-gen (A99), so it reaches the proxy on 127.0.0.1:8899 and the scan API on 127.0.0.1:8897. It listens on 0.0.0.0:3200 inside that namespace (Docker's port publishing needs it); the port is published on `agent-headless` as `127.0.0.1:3200:3200`. The agent's own ports stay on 127.0.0.1 and are not published. |
+| 2 | What a try does | `POST /api/try {"text"}`: (a) `POST 127.0.0.1:8897/scan` → categories and masked text; (b) the text as `{"messages":[{"role":"user","content":text}]}` through the proxy to `https://mock-ai/v1/chat` (as traffic-gen, trusting only the mitmproxy CA). `POST /api/try-file` (raw bytes, `X-File-Name`): `/scan-file`, then a multipart upload through the proxy to the same mock-ai path. |
+| 3 | What the page shows | `classify(sent, status, ai_received, categories) -> dict` (pure): `blocked` (403; the coach message from the T47 error body), `redacted` (200, and what mock-ai received differs from what was sent; shows what it received), `passed` (200, unchanged, categories found: "logged or warned, per the policy"), `clean` (200, no categories), `error` (no answer: "is agent-headless running?"). Always the categories and counts, never echoing values in the server log. Plus a link to the dashboard's events page. |
+| 4 | mock-ai echo | `reply()` adds `"received"`: the request body as UTF-8 (errors replaced), at most 4000 characters. It still logs sizes only. traffic-gen ignores the body, so it is unaffected. |
+| 5 | `scripts/try.sh` | `scripts/try.sh "text"` or `scripts/try.sh -f FILE`: calls `127.0.0.1:3200`, prints the result in a few lines (result, categories, coach message or what the AI site received). Needs only `curl` and `python3` (already needed by fresh-clone-check). |
+| 6 | Privacy | The try server never logs text, file names or values (sizes and results only). Text exists only in the browser, in the request, and in the agent (which sends masked snippets). |
+| 7 | Policy | Events count for demo-linux-01 ("Demo Workstation", block for the six tier-1 categories, A105). Changing that employee's policy on the dashboard to warn or redact shows the other results within one heartbeat. |
+| 8 | fresh-clone-check | Two more checks: `127.0.0.1:3200/` serves the page; `/api/try` with the published card `4111 1111 1111 1111` returns `blocked`. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_classify_blocked` | status 403, T47 JSON error body with a message, categories `[credit_card]` | `blocked`, the message, the categories |
+| `test_classify_redacted` | 200, ai_received has `[REDACTED:iban]` where the sent text had the IBAN | `redacted`, ai_received shown |
+| `test_classify_passed_with_findings` | 200, ai_received equal to sent, categories `[email]` | `passed`, categories `[email]` |
+| `test_classify_clean` | 200, unchanged, no categories | `clean` |
+| `test_classify_no_answer` | status None | `error` with the agent-headless hint |
+| `test_handle_try_uses_injected_scan_and_send` | `handle` with fake scan and send | both called with the same text; JSON answer has the classify fields |
+| `test_handle_try_file` | `/api/try-file`, fake scan_file and send_file, `X-File-Name: a.pdf` | both called with the bytes; answer classified |
+| `test_handle_rejects_bad_input` | empty text, a non-JSON body, text over the size limit, an unknown path | 400 / 400 / 413 / 404, nothing sent |
+| `test_handle_serves_page` | `GET /` | 200, `text/html`, the contents of index.html |
+| `test_try_logs_no_text` | a try with a card number and a file name, caplog DEBUG | neither the text, the card nor the file name in any log record |
+| `test_try_stdlib_only` | the imports of `try.py` (ast) | only standard-library modules |
+| `test_mock_ai_echoes_received` | `reply("POST", "/v1/chat", body)` | `data["received"]` equals the body text; no body text in the log |
+| `test_mock_ai_received_capped` | a 10 000-character body | `received` is the first 4000 characters |
+| `test_compose_try_service` | docker-compose.yaml | `try` exists, no profile, `network_mode: service:agent-headless`; agent-headless publishes `127.0.0.1:3200:3200` and only that; its command has `--local-clients` |
+| `test_try_script_uses_try_port` | `scripts/try.sh` | exists, executable, calls `127.0.0.1:3200`, handles `-f` |
+
+**Fix round (Thu 19 Nov, after review: changes needed; approved by Evgenii: "approve, start the fix round").** Code `5970c97`; review findings 1-4. Evgenii keeps the 900 KB file cap (raising it to 10 MiB is B98).
+- `scan_file_bytes` sends `X-File-Name` to `/scan-file` still percent-encoded (ASCII only), so a Greek or other non-Latin-1 name never raises; the multipart `filename` stays as now.
+- `classify`: status 200 with `ai_received` None is `error` ("the AI site's answer could not be read"), never `clean` or `passed`.
+- mock-ai's `reply()` adds `"truncated": bool` (True only when the echo was cut at 4000 characters). try compares only the start of the sent text, and drops the echo's last character first, only when `truncated` is True; otherwise it compares the whole text, so a short echo is a change (`redacted`), and a lone surrogate at the cut never counts as one. `send`'s return and `classify`'s inputs may carry the flag; the test writer picks the shape from the code and says so in the report.
+- The text-try log line logs bytes (`len(text.encode("utf-8"))`).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_file_non_latin1_name_no_crash` | `scan_file_bytes(b"hello", "αρχείο.pdf")` with the HTTP call replaced by a fake that records the headers | no exception; the recorded `X-File-Name` is ASCII and percent-decodes to `αρχείο.pdf` |
+| `test_classify_200_without_echo_is_error` | status 200, `ai_received` None, with and without categories | `error` both times |
+| `test_classify_short_echo_not_truncated_is_redacted` | sent `"hello world"`, 200, echo `"hello"`, not truncated | `redacted` |
+| `test_classify_truncated_echo_split_emoji_not_redacted` | sent `"a" * 3951 + "😀" + "b" * 10`, 200, echo = what mock-ai's `reply()` returns for that prompt's JSON body (truncated) | not `redacted` (`clean` with no categories) |
+| `test_mock_ai_truncated_flag` | `reply()` with a 100-character body and with a 10 000-character body | `truncated` False, then True |
+
+
+**Port moved to 3200 (Thu 19 Nov, Evgenii: "move it to 3200").** After the merge, 3100 turned out to be the extension's test chat (`dev/test-chat`, fixed in `extension/manifest.json` and `sites.js`), so with the stack up the test chat could not start. The advisor changed 3100 to 3200 in the T70 files and the two port tests; no other change.
+---
+
+### T71: try page v2: policy settings on the page, a proper design, and a "Try it" link in the dashboard
+
+**Status:** approved Thu 19 Nov (Evgenii: "on the try it page add more settings and add it to the navbar"). Implementer: Opus 5.5.
+**Why:** to show the loop (detect → tighten → enforce) a visitor now has to switch to the dashboard's Policies page and find Demo Workstation. The page should let them change the demo laptop's policy right next to the composer and see the agent pick it up, and it should look like part of the product.
+**Files:** `demo/try/try.py`, `demo/try/index.html`, `docker-compose.yaml` (the `try` service gets `SERVER_URL: http://server:8080`), `agent/tests/test_demo_try.py`, `dashboard/src/components/Layout.tsx` (one nav item; Dimitris's file, approved by Evgenii for this line). Docs are the advisor's after the merge.
+**Relies on:** T70, A105, A148; contract `policy.schema.json` (`record`, `update_request`), `GET /api/policies`, `PUT /api/policies/{id}`, `GET /api/agents`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Which policy the settings change | Only the employee override "Demo Workstation" (the one `demo-linux-01` uses, A105), found by `GET /api/policies` (scope `employee`, scope_name `Demo Workstation`). Never the default or a department. |
+| 2 | Settings on the page | Mode (Monitor / Warn / Redact / Block); data categories as checkboxes: the six tier-1, `codename`, `confidential_doc`, and the Presidio three (`person_name`, `phone`, `address`, labelled "Presidio, tier 2"); codenames (the policy's `keywords`, comma-separated); "Block Mock AI entirely" (`Mock AI` in `blocked_ai_tools`); fail mode (open / closed); coach message. "Reset to demo default" puts back A105: block, the six tier-1 categories, fail closed, no keywords, Mock AI not blocked, the coach message it had at first start. |
+| 3 | How they are saved | try.py proxies: `GET /api/settings` reads the record (and the agent status below); `PUT /api/settings` sends a full `update_request` with `expected_version` to `PUT /api/policies/{id}`, keeping every field the page doesn't edit (`allowed_ai_tools`, `approved_alternative`, `tenants`; `allowed_mcp_servers` left out). A 409 comes back as 409 "someone else changed it, reload". A 401/403 (dashboard login on) comes back as "settings need DASHBOARD_LOGIN=off". Values are checked before sending (mode, fail mode and categories from the contract enums; coach message at most 500 characters; at most 20 keywords). |
+| 4 | Agent status | `GET /api/settings` also returns `demo-linux-01`'s status and `policy_version` from `GET /api/agents`, and the policy record's version. The page shows "applied by the agent" when they match, else "waiting for the agent (up to ~30 s)", polling every 3 s until it matches. |
+| 5 | Results | Each try also shows the masked text from `/scan` (the T70 card row 2 left it out) and the time it took. A history of this session's tries (newest first, at most 20) lives only in the page's memory: never stored, never logged. A link to the dashboard's Logs page. |
+| 6 | Samples | Buttons that fill the composer: card, IBAN, ΑΦΜ, ΑΜΚΑ, API key, email, person name, phone, address, a Greek sentence, a clean prompt, a mixed one. Published test values only (A148 does not apply to the page). |
+| 7 | Design | One self-contained `index.html`, no external files: the dashboard's look (system font, its neutral palette and accent, cards with 1px borders, 8px radius), light and dark from the system, works at 375 px wide, keyboard usable, visible focus, results announced to screen readers (`aria-live`). Two columns on a wide screen (composer + result left, settings + status right), one column on a phone. |
+| 8 | Dashboard link | `Layout.tsx`: a "Try it" item at the end of the nav, a plain link to `http(s)://<same host>:3200/`, opening in a new tab, marked as external. No other dashboard change. |
+| 9 | Privacy | Unchanged from T70: the try server logs no text, value, file name, coach message or keyword; the settings proxy logs only the field names changed and the status. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_settings_get_finds_demo_policy` | fake server: three policy records (default, a department, Demo Workstation) and an agents list with `demo-linux-01` | 200; the Demo Workstation fields; agent status and both versions |
+| `test_settings_get_no_demo_policy` | no Demo Workstation record | 503 with a message, nothing written |
+| `test_settings_put_sends_full_update_request` | `PUT /api/settings` mode redact, categories + person_name | one `PUT /api/policies/<id>` with `expected_version`, every required field, the unedited fields kept, no `allowed_mcp_servers` |
+| `test_settings_put_rejects_bad_values` | unknown mode; unknown category; coach message of 501 characters; 21 keywords | 400 each, nothing sent |
+| `test_settings_put_conflict` | the server answers 409 | 409 with the reload message |
+| `test_settings_put_login_on` | the server answers 401 | the "DASHBOARD_LOGIN=off" message |
+| `test_settings_block_mock_ai_toggle` | the toggle on, then off | `Mock AI` added to, then removed from `blocked_ai_tools`; other tools untouched |
+| `test_settings_reset_restores_demo_default` | `POST /api/settings/reset` | block, six tier-1 categories, closed, no keywords, Mock AI not blocked |
+| `test_try_answer_has_masked_text_and_time` | a try with a fake scan returning masked text | answer has `masked_text` and an integer `elapsed_ms` |
+| `test_settings_logs_no_values` | a PUT with a coach message and keywords, caplog DEBUG | neither appears in any log record |
+| `test_page_has_settings_and_samples` | index.html | has the mode control, every category checkbox listed in row 2, the reset button, the sample buttons, an `aria-live` region; no `<script src` or `<link href` to another host |
+| `test_compose_try_has_server_url` | docker-compose.yaml | `try` has `SERVER_URL: http://server:8080` |
+| `test_dashboard_nav_links_try_page` (vitest, `dashboard/`) | Layout rendered | a "Try it" link whose href ends in `:3200/` and opens in a new tab |
+
+**Fix round (Thu 19 Nov, after review: changes needed; Evgenii: "yes").** Code `3418daa`. The Go server's `PUT /api/policies/{id}` refuses unknown fields and knows neither `keywords` nor `tenants`, and its categories are only the six tier-1 plus `source_code`, `person_name`, `phone` (`server/internal/contract/dashboard.go`, `event.go`), so every save from the page failed.
+- The page and `try.py` send only fields the server accepts: never `keywords` or `tenants`. The codenames box goes; the category checkboxes are the six tier-1 plus `person_name` and `phone` (Presidio). `codename`, `confidential_doc` and `address` go from the page and from what `try.py` accepts (400).
+- Coach message at most 280 characters (contract, server and database), not 500.
+- Fail mode has a third choice, "company default" (`null`), selected when the record has no fail mode.
+- `dlp_categories` are de-duplicated before sending.
+- The browser sends the `version` it loaded; `try.py` uses it as `expected_version`, so a stale tab gets the 409 "reload" message.
+- The file picker shows a visible focus ring when reached with the keyboard.
+- Test writer: change only the assertions in `test_page_has_settings_and_samples`, `test_settings_put_rejects_bad_values` and `test_settings_put_sends_full_update_request` that name the removed fields or categories, or the 500 limit.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_settings_put_only_server_fields` | any `PUT /api/settings`, and reset | the body sent has no `keywords` and no `tenants` key |
+| `test_settings_put_rejects_server_unknown_categories` | `codename`, `confidential_doc` or `address` | 400 each, nothing sent |
+| `test_settings_put_dedupes_categories` | `["iban", "iban", "phone"]` | sent as `["iban", "phone"]` |
+| `test_settings_put_uses_browser_version` | the browser sends version 7, the record is now 8 | `expected_version` 7 is sent (so the server answers 409) |
+| `test_settings_fail_mode_default_is_null` | the browser sends `fail_mode: null` | `null` sent; the page has a "company default" fail-mode choice |
 
 ---
 

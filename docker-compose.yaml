@@ -1,6 +1,7 @@
 # Panopticon stack: PostgreSQL + Go server + dashboard. One command:  docker compose up --build
-# Only port 3000 is published. For host access to Postgres (5432) or the Go server (8080) while
-# developing, add docker-compose.dev.yaml (instructions inside it).
+# Only port 3000 is published, plus the demo "Try it" page on 127.0.0.1:3200 (T70). For host
+# access to Postgres (5432) or the Go server (8080) while developing, add docker-compose.dev.yaml
+# (instructions inside it).
 #
 # Settings come from two places:
 #   * .env.example (public demo values) and then .env (yours, git-ignored) are passed to the server.
@@ -8,8 +9,9 @@
 #     The defaults are the same demo values as in .env.example, so a fresh clone works as is.
 #
 # Demo services (agent team, T25): mock-ai (fake AI endpoint over HTTPS), agent-headless (the
-# real desktop agent, hostname demo-linux-01) and traffic-gen (labelled prompts through the
-# agent's proxy). No profiles, so a plain `up` starts them. mock-ai only shows up in the
+# real desktop agent, hostname demo-linux-01), traffic-gen (labelled prompts through the
+# agent's proxy) and try (T70: the "Try it" page on http://127.0.0.1:3200, your own text or
+# file through the same agent). No profiles, so a plain `up` starts them. mock-ai only shows up in the
 # agent's policy once the server catalog has the "Mock AI" tool with domain mock-ai (A102).
 
 # The Linux EDR sensor's services (edr, agent-sim, edr-mock-ai; tracee only with --profile ebpf).
@@ -92,8 +94,15 @@ services:
     # --upstream-ca: mitmproxy trusts mock-ai's certificate, verification stays on (A100).
     # --data-dir: state.json and outbox.db on the demo-agent-data volume (A106), so a
     # recreated container keeps its agent id and stays one sensor, demo-linux-01.
+    # --local-clients (T59, A133): starts the local scan API on 127.0.0.1:8897 for callers
+    # with no Origin header; the try service (T70) uses it from inside this namespace.
     command: ["--server", "http://server:8080", "--upstream-ca", "/certs/mock-ai.pem",
-              "--data-dir", "/data"]
+              "--data-dir", "/data", "--local-clients"]
+    # T70: the try page. It shares this network namespace, so its port is published here.
+    # Host loopback only. The agent's own ports (8897-8899) stay on 127.0.0.1 inside and
+    # are not published.
+    ports:
+      - "127.0.0.1:3200:3200"
     # A105: register as the seeded employee "Demo Workstation" (os_user "demo"), whose policy
     # blocks the six tier-1 categories, so traffic-gen's 403s count. getpass.getuser() reads USER first.
     # D3, A108: the enrollment code, the same ENROLL_CODE the server reads. Empty means off.
@@ -133,6 +142,24 @@ services:
       MITM_CA_FILE: /mitm/mitmproxy-ca-cert.pem
       PANOPTICON_MODE: block
       TARGET_HOSTS: "mock-ai demo-writer demo-translate"   # T77 / E174: one host per prompt, in turn
+    volumes:
+      - demo-mitm-ca:/mitm:ro
+    depends_on:
+      - agent-headless
+
+  # The "Try it" page (T70): http://127.0.0.1:3200 or scripts/try.sh. Same namespace as
+  # traffic-gen (A99): it calls the scan API on 127.0.0.1:8897 and sends through the
+  # proxy on 127.0.0.1:8899 to mock-ai, trusting only the mitmproxy CA (A101). Its
+  # tries count as demo-linux-01 (Demo Workstation, block policy, A105).
+  try:
+    build: ./demo/try
+    restart: unless-stopped
+    network_mode: "service:agent-headless"
+    environment:
+      MITM_CA_FILE: /mitm/mitmproxy-ca-cert.pem
+      # The dashboard API, for the page's policy settings (T71). Compose's DNS works in
+      # agent-headless's namespace, which is on panopticon-net.
+      SERVER_URL: http://server:8080
     volumes:
       - demo-mitm-ca:/mitm:ro
     depends_on:

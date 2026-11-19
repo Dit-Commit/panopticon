@@ -1,4 +1,5 @@
-"""Firefox trusts the CA (T51): one line in each Firefox profile's `user.js`.
+"""Firefox trusts the CA: on macOS one line in each profile's `user.js` (T51); on
+Linux the CA itself in each profile's own NSS store (T67).
 
 Firefox keeps its own certificate store and by default ignores the CA that
 `trust_ca` put in the OS store. The preference `security.enterprise_roots.enabled
@@ -7,9 +8,12 @@ the profile folder at every start and copies its prefs over `prefs.js`, so a lin
 there survives Firefox rewriting `prefs.js`. Source: Mozilla's support article
 "Setting up Certificate Authorities (CAs) in Firefox" and the `user.js` page of
 the Mozilla wiki. Fairly sure on macOS; not run against a real Firefox (AGENTS.md).
-**Linux: unverified.** Mozilla documents enterprise roots only for Windows and
-macOS, so on Linux the line most likely does nothing. We still write it and add
-one problem line asking the user to import the CA in Firefox by hand (A140).
+On Linux Mozilla documents no enterprise roots, so the line does nothing there
+(T67: checked on an Ubuntu 24.04 VM, snap Firefox: `unknown ca` with the line).
+Instead `add_ca_to_profiles` runs `certutil -d sql:<profile> -A -t C,, -n
+Panopticon -i <CA>` on each profile, the command checked by hand on that VM (the
+prompt was then scanned). The manual-import problem line (A140) is returned only
+when that fails for a profile.
 
 Why it is built this way:
 - Plain file edits, no command and no admin rights. The `ImportEnterpriseRoots`
@@ -25,14 +29,27 @@ Why it is built this way:
 - Which `user.js` files we changed, and whether we created them, goes into
   osconf.json (A58), one entry per file even after several installs; uninstall
   deletes a file only if we created it and nothing but our line was in it.
+- Linux (T67): the profiles that got the CA go into osconf.json, each once;
+  uninstall runs `certutil -D` on exactly those, and just forgets one whose
+  `cert9.db` is gone (the user deleted the profile). A profile without `cert9.db`
+  (Firefox never started with it) is skipped with a problem line: we don't create
+  Firefox's database ourselves, Firefox should own a database it made.
 - No Firefox profiles (Firefox not installed or never started) is not a problem:
   nothing is created and nothing is reported.
+- A Firefox folder or profile we may not read (T68: macOS privacy protection let
+  Terminal see that `Profiles` exists but not list it, on Evgenii's Mac) is
+  skipped, never raised: `scan_profiles` returns what it could read plus a flag,
+  and install adds one problem line, `FIREFOX_UNREADABLE`. The profiles that could
+  be read are still set up.
 """
 import configparser
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # only for the type hint; osconf/__init__ imports this module
+    from panopticon_agent.osconf import Runner
 
 logger = logging.getLogger(__name__)
 
@@ -56,66 +73,135 @@ _OUR_PREF = re.compile(
 # Key in osconf.json: list of {"path": <user.js>, "created": <bool>}.
 STATE_KEY = "firefox_user_js"
 
-# Problem line on Linux (A140). No path or user name in it.
+# Key in osconf.json (T67, Linux): list of profile folders that got the CA.
+NSS_STATE_KEY = "firefox_nss_profiles"
+
+# The certificate's name in each profile's store; the same as in Chrome's store
+# (linux.NSS_NICKNAME, not imported: linux.py imports osconf/__init__, which
+# imports this module). T10 card / T67 card.
+NSS_NICKNAME = "Panopticon"
+
+# The file of an initialised NSS database in the sql: format, as linux.NSS_DB_FILE
+# (NSS certutil(1); Firefox profiles on the T67 VM had it). Fairly sure.
+NSS_DB_FILE = "cert9.db"
+
+# Problem line for a Linux profile without cert9.db (T67 card). No path in it.
+LINUX_START_FIREFOX_ONCE = (
+    "a Firefox profile has no certificate store yet: start Firefox once, "
+    "then run install again"
+)
+
+# Problem line on Linux when certutil -A failed for a profile (A140). No path or
+# user name in it.
 LINUX_MANUAL_STEP = (
     "Firefox on Linux may not trust the CA: import the CA by hand in Firefox "
     "(Settings, Privacy & Security, Certificates)"
 )
 
-# The folder holding `profiles.ini`, and the folder where profiles normally sit
-# (Mozilla support, "Profiles - Where Firefox stores your bookmarks, passwords
-# and other user data"). macOS: sure. Linux: the classic path only; Snap
-# (~/snap/firefox/common/.mozilla/firefox) and Flatpak
-# (~/.var/app/org.mozilla.firefox/.mozilla/firefox) installs are not covered.
+# Problem line when a Firefox folder or profile could not be read (T68 card). No
+# path or user name in it. Full Disk Access is the macOS setting that lets an app
+# read other apps' data folders (Apple, "Privacy & Security" settings; what we saw
+# on Evgenii's Mac was `Operation not permitted` on listing Profiles). Fairly sure.
+FIREFOX_UNREADABLE = (
+    "Firefox profiles could not be read (on macOS: give your terminal Full Disk "
+    "Access in System Settings, Privacy & Security), then run install again; or "
+    "import the CA in Firefox by hand"
+)
+
+# Per OS: (folder holding `profiles.ini`, folder where profiles normally sit),
+# one pair per kind of install (Mozilla support, "Profiles - Where Firefox stores
+# your bookmarks, passwords and other user data"). macOS: sure. Linux (T67):
+# classic, snap (seen on the Ubuntu 24.04 VM: sure) and Flatpak (the Flatpak
+# app's home remap ~/.var/app/<id>: fairly sure, not run).
 _FIREFOX_DIRS = {
-    "Darwin": (("Library", "Application Support", "Firefox"), "Profiles"),
-    "Linux": ((".mozilla", "firefox"), ""),
+    "Darwin": [(("Library", "Application Support", "Firefox"), "Profiles")],
+    "Linux": [
+        ((".mozilla", "firefox"), ""),
+        (("snap", "firefox", "common", ".mozilla", "firefox"), ""),
+        ((".var", "app", "org.mozilla.firefox", ".mozilla", "firefox"), ""),
+    ],
 }
 
 
-def _profiles_from_ini(firefox_dir: Path) -> list[Path]:
-    """Profile folders listed in `profiles.ini` that exist; [] if there is no usable file.
+def _profiles_from_ini(firefox_dir: Path) -> tuple[list[Path], bool]:
+    """Profile folders listed in `profiles.ini` that exist, and True if something
+    could not be read (T68). ([], False) if there is no file; a file that is
+    there but broken (bad encoding, bad syntax) is ([], False) too: that is not a
+    permission problem, and the folder fallback in scan_profiles still runs.
 
     Format (Mozilla, profiles.ini): one `[ProfileN]` section per profile with
     `Path=` and `IsRelative=` (1: Path is relative to the folder holding
     profiles.ini; 0: absolute). Sure.
     """
     ini = firefox_dir / "profiles.ini"
-    if not ini.is_file():
-        return []
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     try:
+        if not ini.is_file():
+            return [], False
         parser.read_string(ini.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, configparser.Error) as exc:
+    except OSError as exc:
         logger.warning("Firefox profiles.ini not readable (%s)", type(exc).__name__)
-        return []
+        return [], True
+    except (UnicodeDecodeError, configparser.Error) as exc:
+        logger.warning("Firefox profiles.ini not readable (%s)", type(exc).__name__)
+        return [], False
     found = []
+    unreadable = False
     for section in parser.sections():
         path = parser.get(section, "Path", fallback="")
         if not section.startswith("Profile") or not path:
             continue
         relative = parser.get(section, "IsRelative", fallback="1").strip() != "0"
         profile = firefox_dir / path if relative else Path(path)
-        if profile.is_dir():
-            found.append(profile)
-    return found
+        try:
+            if profile.is_dir():
+                found.append(profile)
+        except OSError:  # 3.11 pathlib re-raises EPERM from is_dir (newer ones may return False); unverified for 3.12/3.13
+            unreadable = True
+    return found, unreadable
+
+
+def scan_profiles(home: Path, system: str) -> tuple[list[Path], bool]:
+    """Firefox profile folders: from profiles.ini, plus folders with `prefs.js`
+    in the standard profile folder. Each once, sorted; [] if Firefox has none.
+
+    T68: the second value is True if any Firefox folder or profile could not be
+    read (an OSError, e.g. macOS refusing to list `Profiles`). That folder or
+    profile is skipped; nothing is raised."""
+    found: list[Path] = []
+    unreadable = False
+    for ini_parts, sub in _FIREFOX_DIRS.get(system, []):
+        firefox_dir = home.joinpath(*ini_parts)
+        from_ini, ini_unreadable = _profiles_from_ini(firefox_dir)
+        found += from_ini
+        unreadable |= ini_unreadable
+        # Fallback: a profile is a folder holding `prefs.js`, which Firefox writes
+        # on first start. Fairly sure.
+        root = firefox_dir / sub if sub else firefox_dir
+        try:
+            if not root.is_dir():
+                continue
+            children = list(root.iterdir())
+        except OSError as exc:
+            # The path holds the user's name; only the error type is logged.
+            logger.warning("Firefox profile folder not readable (%s)", type(exc).__name__)
+            unreadable = True
+            continue
+        for p in children:
+            try:
+                if (p / "prefs.js").is_file():
+                    found.append(p)
+            except OSError as exc:
+                logger.warning("Firefox profile not readable (%s)", type(exc).__name__)
+                unreadable = True
+    unique = {p.resolve(): p for p in found}  # the same folder reached two ways counts once
+    return sorted(unique.values()), unreadable
 
 
 def find_profiles(home: Path, system: str) -> list[Path]:
-    """Firefox profile folders: from profiles.ini, plus folders with `prefs.js`
-    in the standard profile folder. Each once, sorted; [] if Firefox has none."""
-    dirs = _FIREFOX_DIRS.get(system)
-    if dirs is None:
-        return []
-    firefox_dir = home.joinpath(*dirs[0])
-    found = _profiles_from_ini(firefox_dir)
-    # Fallback: a profile is a folder holding `prefs.js`, which Firefox writes on
-    # first start. Fairly sure.
-    root = firefox_dir / dirs[1] if dirs[1] else firefox_dir
-    if root.is_dir():
-        found += [p for p in root.iterdir() if (p / "prefs.js").is_file()]
-    unique = {p.resolve(): p for p in found}  # the same folder reached two ways counts once
-    return sorted(unique.values())
+    """The profiles from scan_profiles, without the unreadable flag (kept for
+    the callers and tests from before T68)."""
+    return scan_profiles(home, system)[0]
 
 
 def _already_enabled(text: str) -> bool:
@@ -129,12 +215,15 @@ def _already_enabled(text: str) -> bool:
 def enable_enterprise_roots(state: dict[str, Any], home: Path, system: str) -> list[str]:
     """Add OUR_LINE to user.js in every profile that doesn't enable the pref yet.
 
-    On Linux with at least one profile, also returns the manual step (A140).
+    Not called on Linux, where the line does nothing (T67: add_ca_to_profiles).
+    A Firefox folder that could not be read adds FIREFOX_UNREADABLE (T68).
     """
     problems: list[str] = []
     done = state.setdefault(STATE_KEY, [])
     recorded = {entry.get("path") for entry in done}
-    profiles = find_profiles(home, system)
+    profiles, unreadable = scan_profiles(home, system)
+    if unreadable:
+        problems.append(FIREFOX_UNREADABLE)
     for profile in profiles:
         user_js = profile / "user.js"
         try:
@@ -157,8 +246,6 @@ def enable_enterprise_roots(state: dict[str, Any], home: Path, system: str) -> l
             recorded.add(str(user_js))
     if not done:
         del state[STATE_KEY]  # nothing to undo: keep osconf.json as it was
-    if system == "Linux" and profiles:
-        problems.append(LINUX_MANUAL_STEP)
     return problems
 
 
@@ -185,3 +272,66 @@ def disable_enterprise_roots(state: dict[str, Any]) -> list[str]:
     else:
         state.pop(STATE_KEY, None)
     return problems
+
+
+# --- Linux: the CA in each profile's own NSS store (T67) ---
+
+
+def add_ca_to_profiles(run: "Runner", state: dict[str, Any], ca_cert: Path,
+                       home: Path) -> list[str]:
+    """certutil -A the CA into every Linux Firefox profile that has cert9.db.
+
+    Each profile that took it is recorded once in state[NSS_STATE_KEY]. A profile
+    already recorded gets -A again (it re-sets the trust if the user removed it)
+    and stays recorded even if that fails: the CA from the first install may
+    still be there. Problem lines are given once each, without paths. A Firefox
+    folder or profile that could not be read adds FIREFOX_UNREADABLE (T68).
+    """
+    problems: list[str] = []
+    done: list[str] = state.setdefault(NSS_STATE_KEY, [])
+    profiles, unreadable = scan_profiles(home, "Linux")
+    for profile in profiles:
+        try:
+            has_db = (profile / NSS_DB_FILE).is_file()
+        except OSError as exc:
+            logger.warning("Firefox profile not readable (%s)", type(exc).__name__)
+            unreadable = True
+            continue
+        if not has_db:
+            if LINUX_START_FIREFOX_ONCE not in problems:
+                problems.append(LINUX_START_FIREFOX_ONCE)
+            continue
+        code, _ = run(["certutil", "-d", f"sql:{profile}", "-A", "-t", "C,,",
+                       "-n", NSS_NICKNAME, "-i", str(ca_cert)])
+        if code != 0:
+            logger.warning("certutil -A failed for a Firefox profile (exit %d)", code)
+            if LINUX_MANUAL_STEP not in problems:
+                problems.append(LINUX_MANUAL_STEP)
+            continue
+        if str(profile) not in done:
+            done.append(str(profile))
+    if unreadable:
+        problems.append(FIREFOX_UNREADABLE)
+    if not done:
+        del state[NSS_STATE_KEY]  # nothing to undo
+    return problems
+
+
+def remove_ca_from_profiles(run: "Runner", state: dict[str, Any]) -> list[str]:
+    """certutil -D the CA from each profile install recorded. Failed ones stay in state.
+
+    A recorded profile whose cert9.db is gone (profile deleted by the user) has
+    nothing to remove the CA from, so it is dropped without a certutil call."""
+    left: list[str] = []
+    for profile in state.get(NSS_STATE_KEY, []):
+        if not (Path(profile) / NSS_DB_FILE).is_file():
+            continue
+        code, _ = run(["certutil", "-d", f"sql:{profile}", "-D", "-n", NSS_NICKNAME])
+        if code != 0:
+            logger.warning("certutil -D failed for a Firefox profile (exit %d)", code)
+            left.append(profile)
+    if left:
+        state[NSS_STATE_KEY] = left
+        return ["could not remove the CA from a Firefox profile; run uninstall again"]
+    state.pop(NSS_STATE_KEY, None)
+    return []
