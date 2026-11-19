@@ -1340,3 +1340,13 @@ Bug (Gemini T73 review, advisor confirmed `runner.py:328-336`): when the source 
 |---|---|---|
 | `test_eof_thaws_before_drain_wait` | source ends with one queued event, server always failing (backoff 1 s), `eof_drain_s=5`, fake `thaw` records the clock | `thaw` called exactly once, at the clock time the source ended (before any drain sleep); return code 3 as before |
 Backlog (not now): drain does not check `stop()`; deadline edge `clock() < deadline` with a 1 s sleep.
+
+## T76: three fictional demo AI services for the EDR demo (glue/demo; E173; Marios Thu 19 ~20:05; tests by advisor, E76)
+Goal: the EDR demo data shows more than one AI service. Files: `edr/compose.yaml`, `edr/demo/config/ai_domains.toml`, `edr/demo/agent-sim/loop.sh` (+ `edr/README.md` one line). Steps: (1) two more services `edr-mock-code` and `edr-mock-chat`, identical to `edr-mock-ai` (image `sentinel-edr`, `pull_policy: never`, same sysctl, same command, `panopticon-net`); use a YAML anchor or copy, your choice. (2) agent-sim env `MOCK_AI_URLS: "http://edr-mock-ai:443 http://edr-mock-code:443 http://edr-mock-chat:443"` (keep `MOCK_AI_URL` as is) and `depends_on` all three mocks. (3) loop.sh: `urls=(${MOCK_AI_URLS:-$BASE_URL})` and pass `--base-url "${urls[$(( (seed - 1) % ${#urls[@]} ))]}"` so consecutive runs rotate. (4) demo overlay `ai_domains.toml`: `[domains."edr-mock-code"] vendor = "Demo Code Assistant"`, `[domains."edr-mock-chat"] vendor = "Demo Chat Assistant"`, with `source` lines citing E173; `edr-mock-ai` stays "Demo LLM API"; none of them in `config/ai_domains.toml`. (5) README default-stack service list mentions the two new mocks.
+| Test | Given | Expected |
+|---|---|---|
+| `test_three_demo_mock_services` | `edr/compose.yaml` | services `edr-mock-ai`, `edr-mock-code`, `edr-mock-chat` exist, each image `sentinel-edr`, `pull_policy: never`, same command and sysctls as `edr-mock-ai`, on `panopticon-net`, no `privileged`/`cap_add`/`ports` |
+| `test_agent_sim_waits_for_all_mocks` | agent-sim service | `depends_on` contains all three mocks |
+| `test_agent_sim_rotates_mock_urls` | agent-sim env + `loop.sh` | `MOCK_AI_URLS` hostnames are exactly the three mocks; `loop.sh` builds `urls=(${MOCK_AI_URLS:-...})` and passes `--base-url "${urls[...]}"` |
+| `test_demo_overlay_names_each_mock` | demo overlay vs base config | each mock host is an AI destination with vendors "Demo LLM API", "Demo Code Assistant", "Demo Chat Assistant" (distinct, all start with "Demo "); base config has none of them |
+Acceptance: fresh-clone run (default stack) shows EDR events for more than one demo vendor within a few minutes.
