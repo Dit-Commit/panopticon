@@ -2,5 +2,6 @@
   "id": "8a1c2d3e-0000-4000-8000-000000000001",
   "name": "Μαρία Παπαδοπούλου",
   "email": "maria.papadopoulou@demo.sentinel",
-  "os_username": "mpapadopoulou"
+  "os_username": "mpapadopoulou",
+  "hostnames": ["FIN-LAPTOP-07", "browser-k3f9a2"]
 }

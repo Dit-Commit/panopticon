@@ -21,8 +21,8 @@
       "items": { "$ref": "common.schema.json#/$defs/dlp_match" }
     },
     "employee": {
-      "description": "Pseudonym: 'emp-' + the first 4 hex characters of HMAC-SHA256(hash_key, employee_id). The same employee always gets the same pseudonym on one deployment. null when the sensor isn't linked to an employee. OPEN: D4 may reuse this scheme in the dashboard.",
-      "oneOf": [{ "type": "string", "pattern": "^emp-[0-9a-f]{4}$" }, { "type": "null" }]
+      "description": "Pseudonym: 'emp-' + the first 8 hex characters of HMAC-SHA256(hash_key, employee_id). The same employee always gets the same pseudonym on one deployment. null when the sensor isn't linked to an employee. OPEN: D4 may reuse this scheme in the dashboard.",
+      "oneOf": [{ "type": "string", "pattern": "^emp-[0-9a-f]{8}$" }, { "type": "null" }]
     },
     "department": { "type": ["string", "null"] },
     "occurred_at": { "$ref": "common.schema.json#/$defs/timestamp" },

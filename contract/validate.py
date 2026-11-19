@@ -46,6 +46,11 @@ CASES = {
     "login-request.json":              ("dashboard.schema.json", "/$defs/login_request"),
     "session.json":                    ("dashboard.schema.json", "/$defs/session"),
     "employee-reveal.json":            ("dashboard.schema.json", "/$defs/employee_reveal"),
+    "reveal-request.json":             ("dashboard.schema.json", "/$defs/reveal_request"),
+    "employee-export.json":            ("dashboard.schema.json", "/$defs/employee_export"),
+    "employee-erase-request.json":     ("dashboard.schema.json", "/$defs/employee_erase_request"),
+    "employee-erase-result.json":      ("dashboard.schema.json", "/$defs/employee_erase_result"),
+    "audit-log.json":                  ("dashboard.schema.json", "/$defs/audit_page"),
 }
 # examples that are arrays of one schema each
 LISTS = {
