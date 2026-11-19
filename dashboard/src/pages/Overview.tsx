@@ -191,25 +191,28 @@ function TopTools({ query }: { query: OverviewQuery }) {
               </li>
             ))}
           </ul>
-          <table className="sr-only">
-            <caption>Top AI tools by events, last 7 days</caption>
-            <thead>
-              <tr>
-                <th>Tool</th>
-                <th>Events</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tools.map((t) => (
-                <tr key={t.ai_tool}>
-                  <td>{t.ai_tool}</td>
-                  <td>{t.count}</td>
-                  <td>{t.sanctioned === null ? 'Not in catalog' : t.sanctioned ? 'Sanctioned' : 'Unsanctioned'}</td>
+          {/* Wrapped: a <table> ignores sr-only's 1px width and pushed the page wider than the screen. */}
+          <div className="sr-only">
+            <table>
+              <caption>Top AI tools by events, last 7 days</caption>
+              <thead>
+                <tr>
+                  <th>Tool</th>
+                  <th>Events</th>
+                  <th>Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {tools.map((t) => (
+                  <tr key={t.ai_tool}>
+                    <td>{t.ai_tool}</td>
+                    <td>{t.count}</td>
+                    <td>{t.sanctioned === null ? 'Not in catalog' : t.sanctioned ? 'Sanctioned' : 'Unsanctioned'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </Card>
