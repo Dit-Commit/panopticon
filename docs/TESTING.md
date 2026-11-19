@@ -10,7 +10,7 @@ What runs where:
 |---|---|---|
 | Server, database, dashboard | Docker Compose | `3000` (dashboard + `/api/`) |
 | Demo services: `mock-ai`, `agent-headless` (`demo-linux-01`), `traffic-gen` | Docker Compose | none |
-| EDR sensor + `agent-sim`, `edr-mock-ai` | Docker Compose (Linux containers, so also on a Mac) | none |
+| EDR sensor (`edr`, one-shot `edr-replay`) + `agent-sim`, `edr-mock-ai` | Docker Compose (Linux containers, so also on a Mac) | none |
 | Desktop agent | natively on your machine | `8898` PAC, `8899` proxy, `8897` local scan API |
 | Browser extension | Chrome / Edge | none |
 | Test chat (a fake AI chat page) | Node, natively | `3100` |
@@ -54,7 +54,7 @@ From the repo root:
 
 ```bash
 docker compose up -d --build
-docker compose ps                  # 9 services Up; db and agent-sim (healthy)
+docker compose ps -a               # 10 services: 9 Up (db, agent-sim healthy); edr-replay runs once and exits, which is normal
 curl -s http://127.0.0.1:3000/api/health
 # {"status":"ok","db":"ok","version":"0.1.0"}
 ```
@@ -65,7 +65,8 @@ No `.env` is needed; `.env.example` holds the demo defaults. The dashboard is at
 What you should see within a minute:
 
 - **Endpoints:** about 50 seeded laptops (simulated), `demo-linux-01` (the real agent in a
-  container) and one `edr` sensor, all online.
+  container) and the EDR sensors: the live `edr` (as seeded laptop NET-LIN-011) and `edr-replay`
+  (recorded data, as Demo Workstation).
 - **Overview / Alerts:** events from `traffic-gen`, whose sensitive prompts the real agent blocks.
 
 ### One-shot check (what a judge sees)
