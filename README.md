@@ -1,5 +1,6 @@
 # panopticon
 
+- **Network DLP: the desktop agent** (concept, features, architecture, how to run): [`agent/README.md`](agent/README.md)
 - **Testing on macOS and Linux** (whole stack, agent, extension, `install`, troubleshooting): [`docs/TESTING.md`](docs/TESTING.md)
 - **Server** (Go API, scoring, settings, privacy and retention): [`server/README.md`](server/README.md)
 
