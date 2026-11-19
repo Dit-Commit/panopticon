@@ -27,10 +27,17 @@ everywhere. The proxy then scans the rewritten body again; anything left over
 counts as a failed scan and fail_mode decides (A62). A value that can't be found
 at all raises RedactFailed, which the proxy also treats as a failed scan.
 
-Forms tried, in order (A70 dropped the third, JSON-escaped form from the T7a card):
+Forms tried, in order:
 1. raw: the value as it appears in the text (a plain JSON string, a text body).
 2. urllib.parse.quote_plus(raw): a field of an application/x-www-form-urlencoded
    body, where a space is "+" and "@" is "%40".
+3. JSON-escaped (T75, revisits A70): json.dumps(raw)[1:-1] as Python writes it by
+   default (ensure_ascii=True), so "Μαρία" is "\\u039c\\u03b1\\u03c1\\u03af\\u03b1".
+   Many clients send JSON like this; A70 had dropped this form while no detector
+   matched non-ASCII, but tier 2 (Greek names, T57) and tier 3 (T73) now do. Tried
+   only when it differs from raw (the value has non-ASCII, '"' or '\\'). The hex
+   digits match in either case ("\\u039C" too; JSON allows both, RFC 8259 section 7).
+   The placeholder is plain ASCII, so the JSON stays valid.
 
 Digit boundaries (A121, B54): a value that starts or ends with a digit is replaced
 only where it is not glued to another digit on that side, the same boundary the
@@ -54,6 +61,7 @@ any part of the text or a matched value, because an error can end up in a log.
 """
 
 import bisect
+import json
 import re
 import urllib.parse
 
@@ -219,8 +227,39 @@ def _word_char_at(body: str, i: int, step: int) -> bool:
     return 0 <= i < len(body) and bool(_WORD.match(body[i]))
 
 
-def _replace_unglued(body: str, form: str, replacement: str,
-                     whole_word: bool = False) -> tuple[str, int]:
+def _escaped_form(raw: str) -> re.Pattern[str] | None:
+    """The value as an ensure_ascii JSON string body would hold it (form 3, T75), as a
+    pattern whose \\uXXXX hex digits match in either case; None if it equals raw.
+
+    json.dumps writes lower-case hex (CPython's json encoder, checked: "\\u039c").
+    Sure. Everything else in the form is matched as it is.
+    """
+    escaped = json.dumps(raw)[1:-1]
+    if escaped == raw:
+        return None
+    parts = []
+    # re.split with a group keeps the escapes: odd items are "\uXXXX".
+    for i, piece in enumerate(re.split(r"(\\u[0-9a-f]{4})", escaped)):
+        if i % 2:
+            parts.append(r"\\u" + "".join(f"[{d}{d.upper()}]" if d.isalpha() else d
+                                          for d in piece[2:]))
+        else:
+            parts.append(re.escape(piece))
+    return re.compile("".join(parts))
+
+
+def _find(body: str, form: str | re.Pattern[str], pos: int) -> tuple[int, int]:
+    """(start, end) of the first occurrence of form in body at or after pos; (-1, -1)
+    if none. A pattern (form 3, T75) matches the same length as the plain form."""
+    if isinstance(form, str):
+        start = body.find(form, pos)
+        return start, (start + len(form) if start != -1 else -1)
+    found = form.search(body, pos)
+    return (found.start(), found.end()) if found is not None else (-1, -1)
+
+
+def _replace_unglued(body: str, form: str | re.Pattern[str], replacement: str,
+                     whole_word: bool = False, value: str | None = None) -> tuple[str, int]:
     """Replace each occurrence of `form` in body that is not glued to a digit (A121),
     and, with whole_word, not glued to any word character (codenames, T55 fix round),
     and, with whole_word, not part of a placeholder (T74).
@@ -228,10 +267,14 @@ def _replace_unglued(body: str, form: str, replacement: str,
     Only the sides of `form` that are digits are checked for digits: "a@b.com" is
     replaced anywhere, "4111111111111111" not inside "41111111111111112". With
     whole_word, "Atlas" is not replaced inside "Atlassian" or "atlas_id". Returns the
-    new body and how many occurrences were replaced.
+    new body and how many occurrences were replaced. `form` may be a pattern (the
+    JSON-escaped form, T75); the same rules apply to it, and `value` (the plain value)
+    then says which sides are digits: an escape such as "\\u0391" ends in a digit
+    that is not a digit of the value.
     """
-    check_left = form[:1].isdecimal()
-    check_right = form[-1:].isdecimal()
+    sides = form if isinstance(form, str) else (value or "")
+    check_left = sides[:1].isdecimal()
+    check_right = sides[-1:].isdecimal()
     # T74 (B102 (3)): for a codename, where the placeholders are in the body; an
     # occurrence that overlaps one is skipped like a glued one. Codenames only (a
     # policy has at most 200): one regex pass over the body per value, which for
@@ -242,9 +285,8 @@ def _replace_unglued(body: str, form: str, replacement: str,
     parts: list[str] = []
     replaced = 0
     pos = 0  # end of the part of body already copied into parts
-    start = body.find(form)
+    start, end = _find(body, form, 0)
     while start != -1:
-        end = start + len(form)
         glued = (check_left and _glued(body, start - 1, -1)) or \
                 (check_right and _glued(body, end, +1))
         if whole_word and not glued:
@@ -257,13 +299,13 @@ def _replace_unglued(body: str, form: str, replacement: str,
         if glued:
             # Part of a longer number or word: leave it and look further on, one character on,
             # so an occurrence that overlaps this one is still seen.
-            start = body.find(form, start + 1)
+            start, end = _find(body, form, start + 1)
             continue
         parts.append(body[pos:start])
         parts.append(replacement)
         replaced += 1
         pos = end
-        start = body.find(form, end)
+        start, end = _find(body, form, end)
     parts.append(body[pos:])
     return "".join(parts), replaced
 
@@ -273,8 +315,8 @@ def redact_body(body: str, text: str, matches: list[Match],
     """The body with every occurrence of each matched value replaced by its placeholder.
 
     body: the decoded request body (proxy_addon.read_body). text: body_text() of it,
-    which the matches point into. Raises RedactFailed if a value is in neither form
-    in the body, or only glued to other digits (A121), or, for a codename, only
+    which the matches point into. Raises RedactFailed if a value is in none of the
+    three forms in the body, or only glued to other digits (A121), or, for a codename, only
     inside a longer word (T55 fix round). No matches: the body unchanged.
 
     placeholders (T72): placeholder -> real value, filled in by this call; pass the
@@ -299,16 +341,20 @@ def redact_body(body: str, text: str, matches: list[Match],
     result = body
     for raw in sorted(values, key=len, reverse=True):
         category, placeholder = values[raw]
-        # The forms the value can take in the raw body (module docstring, A70).
-        forms = [
+        # The forms the value can take in the raw body (module docstring, A70, T75).
+        forms: list[str | re.Pattern[str]] = [
             raw,                            # as in the text: JSON string, plain text
             urllib.parse.quote_plus(raw),   # form-encoded field: " " -> "+", "@" -> "%40"
         ]
+        escaped = _escaped_form(raw)        # ensure_ascii JSON: "\u039c..." (T75)
+        if escaped is not None:
+            forms.append(escaped)
         # The first form found at a place not glued to a digit (A121) is replaced
         # there, at every such place.
         whole_word = category in WHOLE_WORD_CATEGORIES
         for form in forms:
-            result, replaced = _replace_unglued(result, form, placeholder, whole_word)
+            result, replaced = _replace_unglued(result, form, placeholder, whole_word,
+                                                value=raw)
             if replaced:
                 break
         else:

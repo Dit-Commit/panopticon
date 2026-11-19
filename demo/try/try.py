@@ -91,6 +91,7 @@ PAGE_PATH = Path(__file__).resolve().parent / "index.html"
 # (localscan.MAX_TEXT_BYTES; B80: that limit is on the JSON body, not the text).
 # JSON escaping can at most double a text of quotes and newlines; control characters
 # escape longer (\u00XX), so a text full of them can still be cut. Unverified edge.
+# Other non-ASCII goes as UTF-8 (T75, ensure_ascii=False): 2-4 bytes, not 6-12.
 # The file cap is the agent's own (extract.files.MAX_FILE_BYTES, localscan's /scan-file
 # limit, 10 MiB; T74, B98). Sure (source).
 MAX_TEXT_BYTES = 400_000
@@ -672,7 +673,10 @@ def send_text_answer(opener: urllib.request.OpenerDirector,
                      text: str) -> tuple[int | None, str | None, bool, str | None]:
     """send_text, plus the AI's answer as it reached us (T72): mock-ai's "reply_echo"
     with the prompt taken out of its JSON, "You wrote: <prompt>", or None."""
-    body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode("utf-8")
+    # T75: plain UTF-8 (ensure_ascii=False), as a browser sends it; the agent also
+    # handles the escaped "\uXXXX" form some clients send (redact.py, form 3).
+    body = json.dumps({"messages": [{"role": "user", "content": text}]},
+                      ensure_ascii=False).encode("utf-8")
     status, answer = _post(opener, TARGET_URL, body, {"Content-Type": "application/json"})
     received, truncated = _received(status, answer)
     if status == 200 and received is not None:
@@ -684,7 +688,7 @@ def send_text_answer(opener: urllib.request.OpenerDirector,
 
 
 # The start of the JSON send_text() writes, as json.dumps writes it. Sure (Python docs:
-# default separators ", " and ": "). A redacting proxy keeps it (it masks values only).
+# default separators ", " and ": "; ensure_ascii does not change them). A redacting proxy keeps it (it masks values only).
 _PROMPT_PREFIX = '{"messages": [{"role": "user", "content": "'
 
 
