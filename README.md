@@ -11,7 +11,8 @@ Panopticon puts three sensors on the endpoint and one server in the middle:
 
 - a **browser extension** that checks a paste or a file before it leaves the page,
 - a **desktop agent (network DLP)** that checks every request to an AI site, from any browser or
-  command-line tool, and logs, warns, redacts or blocks it according to company policy,
+  command-line tool, and logs, warns, redacts or blocks it according to company policy (when it
+  redacts, it puts your real values back into the AI's answer, so the AI never sees them),
 - an **EDR sensor** (Linux) that spots autonomous AI agents by what their processes do, and catches
   sensitive files flowing to AI endpoints and decoy (canary) files being touched,
 - a **server and dashboard** where security analysts see risk-scored events and alerts, set
@@ -43,7 +44,8 @@ warns, masks or blocks it, and the event appears on the dashboard. The dashboard
 and its **How it works** panels explain each page.
 
 A fresh clone needs no setup: Compose reads `.env.example`, which holds public demo values only.
-The first build takes a few minutes (the agent image includes OCR and the tier-2 language models).
+The first build takes several minutes and a few GB of downloads: the agent image includes OCR,
+the tier-2 language models (Presidio) and the tier-3 GLiNER model with CPU-only PyTorch.
 
 **What you see**
 
@@ -99,7 +101,7 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
 
 | Folder | What it is | Main features | Docs |
 |---|---|---|---|
-| [`agent/`](agent/) | **Network DLP**: desktop agent (Python, mitmproxy) for macOS, Linux and Windows | Decrypts AI hosts only; reads chat text and uploaded files (PDF, Office, images with OCR); tier-1 detection with checksums (card, IBAN, ΑΦΜ, ΑΜΚΑ, API keys, email, codenames, confidential-document fingerprints) and tier-2 (names, phones, addresses via Presidio); log / warn / redact / block; company-vs-personal account control; finds exposed local AI servers and risky MCP servers; one-command `install` / `uninstall` | [`agent/README.md`](agent/README.md) |
+| [`agent/`](agent/) | **Network DLP**: desktop agent (Python, mitmproxy) for macOS, Linux and Windows | Decrypts AI hosts only; reads chat text and uploaded files (PDF, Office, images with OCR); tier-1 detection with checksums (card, IBAN, ΑΦΜ, ΑΜΚΑ, API keys, email, codenames, confidential-document fingerprints) tier-2 (names, phones, addresses via Presidio) and tier-3 (project names, codenames, companies, passwords from context via GLiNER); log / warn / redact (numbered placeholders, real values put back in the answer) / block; company-vs-personal account control; finds exposed local AI servers and risky MCP servers; one-command `install` / `uninstall` | [`agent/README.md`](agent/README.md) |
 | [`extension/`](extension/) | Browser extension (Chrome / Edge, Manifest V3, no build step) | Checks pastes, typed prompts and files on AI sites before they are sent; banner with the policy's decision; masked events | [`extension/README.md`](extension/README.md) |
 | [`edr/`](edr/) | **Sentinel EDR** sensor for Linux (Python, standard library; Tracee eBPF or `/proc`) | Detects autonomous AI agents (statistical agent-loop detector), taint flows from sensitive files to AI endpoints, canary-file access, local model loads; optional freeze of a misbehaving agent; held-out evaluation with confidence intervals | [`edr/README.md`](edr/README.md) |
 | [`server/`](server/) | Go API + PostgreSQL | Risk scoring per event and per employee; alerts with review workflow; policy inheritance (default → department → employee); AI tool catalog with risk ratings; silent-sensor detection; pseudonymised views and logged reveals; signed alert webhook; retention | [`server/README.md`](server/README.md) |

@@ -19,7 +19,8 @@ The full design lives in `docs/Panopticon_Architecture.html`. What goes over the
 | Module | Job | State |
 |---|---|---|
 | `policy.py` | `decide()`: log / warn / redact / block from the effective policy | working, tested |
-| `dlp/` | Tier 1: regex candidates + checksum validators (card, IBAN, ΑΦΜ, ΑΜΚΑ with context words, api_key, email); codenames from the policy (`keywords.py`, T55); document fingerprints (`fingerprint.py`, T56). Tier 2: Presidio (names, phones, addresses next to a street pattern, T57) | working, tested (T2a, T2b, T18, T28, T29, T32, T55, T57) |
+| `redact.py`, `unredact.py` | Numbered placeholders out (`[REDACTED:email_1]`, `[CODENAME_1]`), real values back into the AI's answer (T72) | working, tested |
+| `dlp/` | Tier 1: regex candidates + checksum validators (card, IBAN, ΑΦΜ, ΑΜΚΑ with context words, api_key, email); codenames from the policy (`keywords.py`, T55); document fingerprints (`fingerprint.py`, T56). Tier 2: Presidio (names, phones, addresses next to a street pattern, T57). Tier 3: GLiNER (project names, codenames, company names, passwords from context, T73) | working, tested (T2a, T2b, T18, T28, T29, T32, T55, T57, T73) |
 | `pac.py` | Builds and serves `proxy.pac` from the policy's AI domains | working, tested |
 | `proxy_addon.py` | mitmproxy hooks: `http_connect`, `request`, `websocket_message` (T44); `allow_hosts` from the policy | logs, warns, redacts and blocks; sends events (T6b, T7b, T22a, T23, T30, T44) |
 | `events.py`, `outbox.py`, `sync.py` | Build contract events, queue them, talk to the server | working, tested |
@@ -76,7 +77,7 @@ The test writer and the implementer must be different agents, so the tests check
 
 **Code**
 - Python 3.12 or newer (`pyproject.toml`; Q-4: `mitmproxy>=12` needs 3.12). Don't use syntax or stdlib features newer than 3.12.
-- Runtime dependencies today: `mitmproxy`, `psutil`, `pypdf`, `pypdfium2`, `Pillow`, `pystray`; the optional `tier2` extra adds Presidio and spaCy with two models (A79). Adding any dependency needs Evgenii's approval.
+- Runtime dependencies today: `mitmproxy`, `psutil`, `pypdf`, `pypdfium2`, `Pillow`, `pystray`; the optional `tier2` extra adds Presidio and spaCy with two models (A79); the optional `tier3` extra adds GLiNER (with torch and transformers, T73). Adding any dependency needs Evgenii's approval.
 - Events sent to the server must validate against `contract/schemas/agent-event.schema.json` (use `jsonschema` in tests). Enum values (`action_taken`, `dlp_category`, `event_type`) come from `contract/schemas/common.schema.json`; don't invent new ones.
 - Sensor payloads are strict: an unknown field is rejected by the server. Don't add fields the schema doesn't have.
 

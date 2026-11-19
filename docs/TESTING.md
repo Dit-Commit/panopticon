@@ -54,7 +54,7 @@ sudo usermod -aG docker $USER      # then log out and back in, or Docker says "p
 From the repo root:
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build      # first build: several minutes, a few GB (OCR, Presidio, GLiNER + CPU PyTorch)
 docker compose ps -a               # 13 services: 12 Up (db, agent-sim healthy); edr-replay runs once and exits, which is normal
 curl -s http://127.0.0.1:3000/api/health
 # {"status":"ok","db":"ok","version":"0.1.0"}
@@ -79,7 +79,7 @@ shows what happened:
 | Result | Meaning |
 |---|---|
 | `blocked` | The agent answered 403; the page shows the company's coach message |
-| `redacted` | The AI site got the text with the values replaced, e.g. `[REDACTED:iban]`; the page shows what it received |
+| `redacted` | The AI site got the text with the values replaced, e.g. `[REDACTED:iban_1]`. The page shows **What the AI saw** (the placeholders) and **Answer you got back** (mock-ai's answer with your real values put back by the agent: unredact) |
 | `passed` | Sensitive data found, sent on (logged or warned, per the policy) |
 | `clean` | Nothing the policy cares about |
 | `error` | No answer: is `agent-headless` running? |
@@ -121,6 +121,7 @@ cd agent
 python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'           # tier 1 DLP
 .venv/bin/pip install -e '.[tier2]'          # optional: Presidio names/phones/addresses (large download)
+.venv/bin/pip install -e '.[tier3]'          # optional: GLiNER project names/codenames/companies/passwords (~2 GB with torch)
 ```
 
 ### Run it
@@ -134,6 +135,7 @@ Expected start-up lines:
 
 ```
 tier 2 ready                      (or "tier 1 only" without the tier2 extra)
+tier 3 ready                      (only with the tier3 extra; the first start downloads the model)
 PAC on http://127.0.0.1:8898/proxy.pac
 registered as agent <uuid>
 policy version <n> in use

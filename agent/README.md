@@ -29,7 +29,7 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
   English and Greek), plain text and CSV.
 - Names the program that sent the request (`Google Chrome`, `curl`, `Code Helper`).
 
-**Finds sensitive data (two tiers)**
+**Finds sensitive data (three tiers)**
 
 | Tier | What | How |
 |---|---|---|
@@ -37,10 +37,14 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
 | 1 | Company codenames (policy `keywords`) | Whole-word, case- and accent-insensitive |
 | 1 | Passages copied from confidential documents | Fingerprints: the admin hashes the documents on their own machine (`python -m panopticon_agent.fingerprint`); only hashes reach the server |
 | 2 (optional) | Person names, phone numbers, addresses (English and Greek) | Microsoft Presidio + spaCy models; if not installed, tier 1 runs alone |
+| 3 (optional) | Project names, internal codenames, company names, passwords, found from the context ("Project Bluefin", "έργο Ωκεανός") with no list typed in beforehand | GLiNER (`urchade/gliner_multi_pii-v1`, multilingual, runs on the laptop's CPU), last 2,000 characters of a prompt, score at least 0.7; reported as `codename` (passwords as `api_key`) |
 
 **Acts on the policy**
 - `log`: let it through, record it. `warn`: let it through, desktop notice to the
-  employee. `redact`: replace each value with `[REDACTED:<category>]` before it leaves.
+  employee. `redact`: replace each value with a numbered placeholder (`[REDACTED:email_1]`,
+  `[CODENAME_1]`) before it leaves, then put the real values back into the AI's answer
+  (**unredact**): the AI never sees them, the employee reads a normal answer. The
+  placeholder list lives only in that request's memory.
   `block`: answer `403` with the company's coach message. For the extension, images come
   back with the matched words painted black.
 - Allowed / blocked AI tools, per-category rules and `fail_mode` (`open` or `closed`:
@@ -81,10 +85,11 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
  │  PAC server :8898 ──▶ mitmproxy :8899 ─────────────────▶ local scan API :8897   │
  │                         │                                    │                   │
  │                         ▼                                    │                   │
- │   extract (body, files, OCR) ──▶ dlp.scan (tier 1 + tier 2) ◀┘                   │
+ │   extract (body, files, OCR) ──▶ dlp.scan (tiers 1, 2, 3)  ◀┘                    │
  │                         │                                                        │
  │                         ▼                                                        │
  │   policy.decide ──▶ pass / warn / redact / 403 ──▶ tray + OS notice              │
+ │                     redact: AI's answer ──▶ unredact (real values back)          │
  │                         │                                                        │
  │                         ▼                                                        │
  │   events (masked snippet + keyed hash) ──▶ outbox (SQLite) ──▶ sync ─────────────┼──▶ Server :3000
@@ -100,8 +105,8 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
 | PAC | `pac.py` | `proxy.pac` built from the current policy's AI domains on every request |
 | Proxy | `proxy_addon.py` | mitmproxy addon: extract → scan → decide → act → notify → event |
 | Extraction | `extract/body.py`, `extract/files.py`, `extract/image_redact.py` | Text out of request bodies, multipart uploads, documents and images |
-| Detection | `dlp/__init__.py`, `dlp/validators.py`, `dlp/keywords.py`, `dlp/tier2.py`, `fingerprint.py` | The two tiers above |
-| Decision | `policy.py`, `redact.py`, `tenants.py` | log / warn / redact / block; replacing values; tenant headers |
+| Detection | `dlp/__init__.py`, `dlp/validators.py`, `dlp/keywords.py`, `dlp/tier2.py`, `dlp/tier3.py`, `fingerprint.py` | The three tiers above |
+| Decision | `policy.py`, `redact.py`, `unredact.py`, `tenants.py` | log / warn / redact / block; numbered placeholders out, real values back into the answer; tenant headers |
 | Events | `events.py`, `outbox.py`, `sync.py` | Contract-shaped events, the disk queue, register / heartbeat / policy pull / batch upload |
 | Laptop scans | `local_ai.py`, `mcp_scan.py`, `proc.py` | Exposed model servers, MCP configs, which program sent a request |
 | Employee UI | `tray.py`, `localscan.py` | Tray icon and notices; the extension's scan API |
@@ -124,12 +129,16 @@ labelled prompts of `demo/traffic-gen/prompts.jsonl` plus 20 generated ones with
 checksum-valid values (`TRAFFIC_GEN_RANDOM=0` turns the generated ones off; A148: they never
 leave the Compose network). The laptop
 `demo-linux-01` shows up on the dashboard at `http://127.0.0.1:3000` with live events.
-The container runs tier 1 and tier 2, with Tesseract OCR for English and Greek.
+The container runs all three tiers, with Tesseract OCR for English and Greek. The agent
+image includes CPU-only PyTorch and the GLiNER model (downloaded once at build time, never at
+run time), so the first `docker compose up --build` takes several minutes and the image is a
+few GB.
 
 To test it with your own text or files, with nothing installed on the laptop: the "Try it"
 page at `http://127.0.0.1:3200` (`demo/try/`) or `scripts/try.sh "text"` / `scripts/try.sh -f FILE`
 send it through this same agent and show `blocked`, `redacted`, `passed` or `clean` with the
-categories found. Details: [`../docs/TESTING.md`](../docs/TESTING.md#try-your-own-text-no-install).
+categories found. A redacted try shows both sides of unredact: "What the AI saw" (placeholders)
+and "Answer you got back" (your values restored). Details: [`../docs/TESTING.md`](../docs/TESTING.md#try-your-own-text-no-install).
 
 ### On a laptop (macOS, Linux; Windows code exists but is not tested on a real machine)
 
@@ -140,6 +149,7 @@ cd agent
 python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'      # tier 1
 .venv/bin/pip install -e '.[tier2]'     # optional: names, phones, addresses (large download)
+.venv/bin/pip install -e '.[tier3]'     # optional: projects, codenames, companies, passwords (GLiNER + torch, ~2 GB)
 
 # run it (no system setting is changed)
 .venv/bin/python -m panopticon_agent run --server http://127.0.0.1:3000
@@ -164,13 +174,15 @@ walkthrough, including the browser extension, Firefox and troubleshooting, is in
 | `--no-mcp-events` | Log MCP changes as counts only, don't send them |
 | `--fallback-policy FILE` | Policy to use until the server sends one |
 | `--upstream-ca FILE` | Docker demo only: trust the fake AI site's certificate |
+| `--no-unredact` | Keep the placeholders in the AI's answer (default: put the values back) |
+| `--no-tier3` | Don't load GLiNER even when it is installed |
 | `--service` | With `install`: run the agent at login |
 | `PANOPTICON_ENROLL_CODE` | Environment variable: enrollment code, if the server requires one |
 
 ## Tests
 
 ```bash
-cd agent && .venv/bin/python -m pytest -q          # about 950 tests, a few seconds
+cd agent && .venv/bin/python -m pytest -q          # about 1,100 tests, about 30 seconds
 PANOPTICON_TEST_SLOWDOWN=3 .venv/bin/python -m pytest -q   # on a busy machine (CI uses 3)
 python3 ../redteam/run.py                            # ~490 obfuscated attacks on the DLP
 ```
@@ -185,6 +197,14 @@ code by another, review by a third, and a human approval at each step
   ignores both, or pins its certificates, is not.
 - Windows `install` is written and unit-tested but has not been run on a real Windows
   machine.
-- Tier 2 (names, phones, addresses) is a language model, so it is slower than tier 1
-  and can flag ordinary words.
+- Tiers 2 and 3 are language models: slower than tier 1 (tier 3 about 0.25 s for a
+  2,000-character prompt on a laptop CPU) and they can flag ordinary words. Tier 3 reads
+  only the last 2,000 characters of a prompt.
+- Unredact works on whole answers and on streamed (SSE) answers, including a placeholder
+  cut across pieces; which keys real AI sites use in their streams is still to be checked
+  live. A placeholder cut across two WebSocket messages stays as it is.
+- The server does not accept the `codename` category yet (contract allows it), so a policy
+  can't switch on tier-3 project names and codenames until it does; tier-3 passwords (as
+  `api_key`) already work. The local fallback policy and the codename list (T55) are
+  unaffected.
 - Known leftovers are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md).
