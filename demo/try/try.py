@@ -27,9 +27,12 @@ Why it is built this way:
   the tests replace with a fake server. Nothing runs at import.
 - The settings change only the employee override "Demo Workstation" (A105, the
   policy demo-linux-01 gets), never the default or a department (T71 card, row 1).
-  Every save sends a full update_request with expected_version, keeping the fields
-  the page doesn't edit (contract policy.schema.json); allowed_mcp_servers is left
-  out, so the server keeps it.
+  Every save sends a full update_request with expected_version (the version the
+  browser loaded, so a stale tab gets a 409), keeping the fields the page doesn't
+  edit; allowed_mcp_servers is left out, so the server keeps it. Only fields the Go
+  server's PUT /api/policies/{id} accepts are sent (server/internal/contract/
+  dashboard.go PolicyFields; it refuses unknown fields): never keywords or tenants,
+  which the contract schema has but the server does not (T71 fix round).
 - 127.0.0.1:8897 and :8899 work because Compose puts this container in
   agent-headless's network namespace (network_mode "service:agent-headless", A99),
   like traffic-gen, so the agent's listeners stay on loopback (A2). The scan API
@@ -110,18 +113,17 @@ DEMO_SCOPE, DEMO_SCOPE_NAME = "employee", "Demo Workstation"
 # The catalog name of mock-ai (server migration 009, A102). Sure (source).
 MOCK_AI = "Mock AI"
 
-# Contract enums (contract/schemas/common.schema.json). Sure (source).
+# Enums the server checks (server/internal/contract/event.go policyModes, failModes).
+# A fail_mode of None is "company default" (inherit). Sure (source).
 MODES = ("monitor", "warn", "redact", "block")
 FAIL_MODES = ("open", "closed")
-# The categories the page offers (T71 card, row 2): tier 1, codename,
-# confidential_doc and Presidio's three. source_code (also in the enum) is not offered.
+# The categories the page offers: tier 1 plus Presidio's person_name and phone, the
+# ones the server's dlpCategories knows (event.go; T71 fix round). source_code (also
+# known there) is not offered. Sure (source).
 TIER1 = ["iban", "credit_card", "afm", "amka", "api_key", "email"]
-PAGE_CATEGORIES = (*TIER1, "codename", "confidential_doc", "person_name", "phone", "address")
-# Limits checked before saving. Keywords: T71 card row 3 (at most 20); 2-64 characters
-# each, as the contract's keyword_list. Coach message: the contract's update_request
-# allows 280 characters, the card said 500; see the T71 report. Sure (source).
-MAX_KEYWORDS = 20
-KEYWORD_MIN, KEYWORD_MAX = 2, 64
+PAGE_CATEGORIES = (*TIER1, "person_name", "phone")
+# Coach message: at most 280 characters (contract, server dashboard.go, database
+# VARCHAR(280); T71 fix round). Sure (source).
 MAX_COACH_CHARS = 280
 # "Reset to demo default": the policy as server/seed/demo.sql writes it (A105), with
 # fail closed (T71 card, row 2). Sure (source).
@@ -129,12 +131,16 @@ DEMO_DEFAULT = {
     "mode": "block",
     "dlp_categories": TIER1,
     "fail_mode": "closed",
-    "keywords": None,
     "coach_message": "Demo policy: sensitive data to AI tools is blocked on this workstation.",
 }
 
-SETTINGS_FIELDS = ("mode", "fail_mode", "dlp_categories", "keywords", "coach_message",
-                   "block_mock_ai")
+# What PUT /api/settings takes. version: the policy version the browser loaded, sent
+# as expected_version. keywords: the first T71 page sent codenames; the server has no
+# such field, so they are accepted and dropped, never sent (T71 fix round).
+SETTINGS_FIELDS = ("version", "mode", "fail_mode", "dlp_categories", "coach_message",
+                   "block_mock_ai", "keywords")
+# The fields of a PUT /api/settings body that change the policy (what the log names).
+POLICY_SETTINGS = ("mode", "fail_mode", "dlp_categories", "coach_message", "block_mock_ai")
 
 Response = tuple[int, dict[str, str], bytes]
 # A scan gives the /scan answer {"matches", "masked_text"} or just the matches list.
@@ -331,30 +337,26 @@ def _scan_parts(answer: list[dict] | dict) -> tuple[list[dict], str | None]:
 def check_settings(data: object) -> str | None:
     """Why a PUT /api/settings body is refused, or None if it is fine. Pure.
 
-    Only the fields the page edits (SETTINGS_FIELDS); each one optional. The message
-    names the field, never its value.
+    Only SETTINGS_FIELDS; each one optional. The message names the field, never
+    its value.
     """
     if not isinstance(data, dict):
         return "body must be a JSON object"
     unknown = [key for key in data if key not in SETTINGS_FIELDS]
     if unknown:
         return "unknown setting"
+    if "version" in data:
+        version = data["version"]
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            return "version must be a positive whole number"
     if "mode" in data and data["mode"] not in MODES:
         return "mode must be one of " + ", ".join(MODES)
-    if "fail_mode" in data and data["fail_mode"] not in FAIL_MODES:
-        return "fail_mode must be open or closed"
+    if "fail_mode" in data and data["fail_mode"] is not None and data["fail_mode"] not in FAIL_MODES:
+        return "fail_mode must be open, closed or null (company default)"
     if "dlp_categories" in data:
         cats = data["dlp_categories"]
         if not isinstance(cats, list) or any(c not in PAGE_CATEGORIES for c in cats):
             return "dlp_categories has an unknown category"
-    if "keywords" in data and data["keywords"] is not None:
-        words = data["keywords"]
-        if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
-            return "keywords must be a list of strings"
-        if len(words) > MAX_KEYWORDS:
-            return f"at most {MAX_KEYWORDS} codenames"
-        if any(not KEYWORD_MIN <= len(w.strip()) <= KEYWORD_MAX for w in words):
-            return f"each codename must be {KEYWORD_MIN} to {KEYWORD_MAX} characters"
     if "coach_message" in data and data["coach_message"] is not None:
         message = data["coach_message"]
         if not isinstance(message, str):
@@ -368,14 +370,17 @@ def check_settings(data: object) -> str | None:
 
 def update_request(record: dict, changes: dict) -> dict:
     """The full update_request for PUT /api/policies/{id}: the record's editable
-    fields with the changes on top (contract policy.schema.json). Pure.
+    fields with the changes on top. Pure.
 
-    allowed_mcp_servers is left out (the server keeps it). block_mock_ai adds or
-    removes "Mock AI" in blocked_ai_tools and leaves the other tools alone; a list
-    left empty goes back to null (inherit), as the seed had it.
+    Only the fields the Go server accepts (PolicyFields): keywords and tenants are
+    never sent, and allowed_mcp_servers is left out (the server keeps it).
+    expected_version is the browser's version when it sent one, else the record's.
+    dlp_categories are de-duplicated, in order. block_mock_ai adds or removes
+    "Mock AI" in blocked_ai_tools and leaves the other tools alone; a list left
+    empty goes back to null (inherit), as the seed had it.
     """
     request = {
-        "expected_version": record["version"],
+        "expected_version": changes.get("version", record["version"]),
         "mode": record.get("mode"),
         "fail_mode": record.get("fail_mode"),
         "allowed_ai_tools": record.get("allowed_ai_tools"),
@@ -383,18 +388,12 @@ def update_request(record: dict, changes: dict) -> dict:
         "dlp_categories": record.get("dlp_categories"),
         "coach_message": record.get("coach_message"),
         "approved_alternative": record.get("approved_alternative"),
-        "keywords": record.get("keywords"),
-        "tenants": record.get("tenants"),
     }
-    for key in ("mode", "fail_mode", "dlp_categories"):
+    for key in ("mode", "fail_mode"):
         if key in changes:
             request[key] = changes[key]
-    if "keywords" in changes:
-        words = changes["keywords"]
-        # Trimmed, duplicates dropped (the contract's list is uniqueItems); none left
-        # is null (inherit), as the seed and the reset have it.
-        words = list(dict.fromkeys(w.strip() for w in words or []))
-        request["keywords"] = words or None
+    if "dlp_categories" in changes:
+        request["dlp_categories"] = list(dict.fromkeys(changes["dlp_categories"]))
     if "coach_message" in changes:
         # An empty message means "none": null, so the policy above applies.
         request["coach_message"] = changes["coach_message"] or None
@@ -409,6 +408,9 @@ def update_request(record: dict, changes: dict) -> dict:
 def settings_view(record: dict, agent: dict | None) -> dict:
     """What GET /api/settings answers: the policy fields the page shows, its version,
     and demo-linux-01's status and policy_version (None if it never registered). Pure.
+
+    keywords is passed on when the record has it (the Go server's records don't);
+    the page does not show it.
 
     applied: the agent reports the record's version (T71 card, row 4).
     """
@@ -510,22 +512,23 @@ def get_settings() -> Response:
 def put_settings(changes: dict) -> Response:
     """Save checked changes to the Demo Workstation policy; answer as GET.
 
-    Reads the record first, so expected_version and the unedited fields are the
-    server's current ones. Logs only which fields changed and the status.
+    Reads the record first, so the unedited fields are the server's current ones;
+    expected_version is the browser's version when it sent one (a stale tab gets
+    the server's 409). Logs only which fields changed and the status.
     """
+    changed = ", ".join(sorted(k for k in changes if k in POLICY_SETTINGS)) or "nothing"
     try:
         record = _demo_record()
         if record is None:
             return _error(503, NO_DEMO_POLICY)
         saved = _server_call("PUT", f"/api/policies/{record['id']}",
                              update_request(record, changes))
-        logger.info("settings saved: %s", ", ".join(sorted(changes)) or "nothing")
+        logger.info("settings saved: %s", changed)
         if not isinstance(saved, dict) or "version" not in saved:
             saved = _demo_record() or record
         return _json(200, settings_view(saved, _demo_agent()))
     except ServerError as exc:
-        logger.info("settings not saved: %s, server status %s",
-                    ", ".join(sorted(changes)), exc.status)
+        logger.info("settings not saved: %s, server status %s", changed, exc.status)
         return _server_error(exc)
 
 

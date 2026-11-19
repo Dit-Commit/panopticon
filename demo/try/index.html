@@ -70,6 +70,8 @@
   #drop { border: 1px dashed var(--ink-3); border-radius: 8px; padding: 14px; text-align: center; color: var(--ink-2); }
   #drop.over { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
   #drop label { color: var(--accent); text-decoration: underline; cursor: pointer; }
+  /* The file input itself is hidden: show its focus on the "choose one" label. */
+  #drop:has(#file:focus-visible) label { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
   #verdict { font-weight: 600; font-size: 17px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
   #verdict .time { font-weight: 400; font-size: 12px; color: var(--ink-3); }
@@ -93,7 +95,7 @@
   fieldset { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   legend { font-size: 12px; color: var(--ink-2); font-weight: 600; margin-bottom: 6px; padding: 0; }
   .seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-  .seg.two { grid-template-columns: repeat(2, 1fr); }
+  .seg.three { grid-template-columns: repeat(3, 1fr); }
   .seg label { text-align: center; padding: 6px 4px; font-size: 13px; cursor: pointer; border-left: 1px solid var(--border); }
   .seg label:first-of-type { border-left: 0; }
   .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -212,19 +214,10 @@
               <label><input type="checkbox" name="cat" value="amka"> ΑΜΚΑ</label>
               <label><input type="checkbox" name="cat" value="api_key"> API key</label>
               <label><input type="checkbox" name="cat" value="email"> Email</label>
-              <label><input type="checkbox" name="cat" value="codename"> Codename</label>
-              <label><input type="checkbox" name="cat" value="confidential_doc"> Confidential doc</label>
               <span class="group" id="g-presidio">Presidio, tier 2</span>
               <label><input type="checkbox" name="cat" value="person_name" aria-describedby="g-presidio"> Person name</label>
               <label><input type="checkbox" name="cat" value="phone" aria-describedby="g-presidio"> Phone</label>
-              <label><input type="checkbox" name="cat" value="address" aria-describedby="g-presidio"> Address</label>
             </div>
-          </fieldset>
-
-          <fieldset>
-            <legend><label for="keywords">Codenames</label></legend>
-            <input type="text" id="keywords" placeholder="e.g. ProjectApollo, Nimbus" aria-describedby="kw-hint">
-            <div class="hint" id="kw-hint">Comma-separated, at most 20. Found when "Codename" is ticked.</div>
           </fieldset>
 
           <fieldset>
@@ -234,9 +227,10 @@
 
           <fieldset>
             <legend>When scanning fails</legend>
-            <div class="seg two">
+            <div class="seg three">
               <label><input type="radio" name="fail" value="open"><span>Fail open</span></label>
               <label><input type="radio" name="fail" value="closed"><span>Fail closed</span></label>
+              <label><input type="radio" name="fail" value=""><span>Company default</span></label>
             </div>
           </fieldset>
 
@@ -396,6 +390,8 @@ drop.addEventListener("drop", (e) => {
 
 const form = $("settings");
 let pollTimer = null;
+// The policy version the form shows; saves send it, so a stale tab gets the 409 "reload".
+let formVersion = null;
 
 function note(text, cls) { const n = $("save-note"); n.textContent = text; n.className = cls || ""; }
 
@@ -404,13 +400,14 @@ $("coach").addEventListener("input", coachCount);
 
 function fill(policy) {
   for (const r of form.elements.mode) r.checked = r.value === policy.mode;
-  for (const r of form.elements.fail) r.checked = r.value === policy.fail_mode;
+  // An empty value is "company default": fail_mode null.
+  for (const r of form.elements.fail) r.checked = r.value === (policy.fail_mode || "");
   const cats = new Set(policy.dlp_categories || []);
   for (const c of form.elements.cat) c.checked = cats.has(c.value);
-  $("keywords").value = (policy.keywords || []).join(", ");
   $("block-mock").checked = !!policy.block_mock_ai;
   $("coach").value = policy.coach_message || "";
   coachCount();
+  formVersion = policy.version;
 }
 
 function showStatus(data) {
@@ -480,16 +477,14 @@ form.addEventListener("submit", (e) => {
   e.preventDefault();
   const mode = form.querySelector("input[name=mode]:checked");
   const fail = form.querySelector("input[name=fail]:checked");
-  const keywords = $("keywords").value.split(",").map((k) => k.trim()).filter(Boolean);
-  if (keywords.length > 20) { note("At most 20 codenames.", "error"); $("keywords").focus(); return; }
   const body = {
     dlp_categories: [...form.elements.cat].filter((c) => c.checked).map((c) => c.value),
-    keywords,
     block_mock_ai: $("block-mock").checked,
     coach_message: $("coach").value,
   };
   if (mode) body.mode = mode.value;
-  if (fail) body.fail_mode = fail.value;
+  if (fail) body.fail_mode = fail.value || null;
+  if (formVersion != null) body.version = formVersion;
   save("/api/settings", body);
 });
 $("reset").addEventListener("click", () => save("/api/settings/reset"));
