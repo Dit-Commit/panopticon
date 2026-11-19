@@ -84,7 +84,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; tests `b51fa4e`, code `9c11bb5`; review: approve with leftovers (B91); **merged Wed 18 Nov** (`cf5ba1d`) | | | |
 | T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | approved Thu 19 Nov; one fix round (card conflict on the Chromium fixture found by the implementer); re-review: approve with leftovers (B95); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov (Evgenii: "start T68") | | | |
-| T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | drafted Thu 19 Nov, waiting for test-list approval | | | |
+| T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148 | | | |
 
 ---
 
@@ -3217,9 +3217,9 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T69: traffic-gen sends fresh random values every pass
 
-**Status:** drafted Thu 19 Nov (Evgenii: "make more real tests", chose "random values only"). Waiting for test-list approval. Implementer: Opus 5.5.
+**Status:** approved Thu 19 Nov (Evgenii: "make more real tests", chose "random values only", then "start the tasks"); question 5 is A148. Implementer: Opus 5.5.
 **Why:** traffic-gen sends the same 14 prompts from prompts.jsonl in a loop, so the demo feed repeats and the DLP only ever sees four fixed values. With fresh values every pass, the live precision and recall in the traffic-gen log measure the real DLP on values it has never seen.
-**Files:** `demo/traffic-gen/gen.py`, `agent/tests/test_demo_traffic_gen.py`, `agent/AGENTS.md` (the test-value rule only, see question 5), `agent/docs/DECISIONS.md` (one new row).
+**Files:** `demo/traffic-gen/gen.py`, `agent/tests/test_demo_traffic_gen.py`. (AGENTS.md and A148 are already updated on main.)
 **Relies on:** T25, A99, A101, A103, A115 (AFM/AMKA need a context word), A18/A22 (API key shapes), A23 (email).
 
 | # | Question | Proposal |
@@ -3228,7 +3228,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | 2 | How a value is written | Cards and IBANs are written sometimes in groups of 4 with spaces, sometimes as one run; cards also with dashes. The other values plain. |
 | 3 | The prompts | New pure `make_prompts(rng, count: int) -> list[dict]`, same shape as prompts.jsonl (`{"text", "expect"}`). About 25 templates kept in `gen.py` (English and Greek, each with `{card}`, `{iban}`, `{afm}`, `{amka}`, `{api_key}`, `{email}` slots; some with two), plus about 10 clean templates (no slot). AFM and AMKA templates always have a context word next to the number (A115). `expect` is the set of slots the template used. At least a quarter of each pass is clean; when `count >= 12` every tier-1 category appears at least once. |
 | 4 | One pass | New pure `build_pass(fixed: list[dict], rng, count: int) -> list[dict]`: the fixed prompts.jsonl rows, then `count` generated ones (default 20, env `TRAFFIC_GEN_RANDOM`; 0 = the old fixed-only behaviour). `main` makes one `random.Random` per process; env `TRAFFIC_GEN_SEED` (optional) makes runs repeatable. The log line at the end of a pass also says how many prompts were generated. Prompt text and values are still never logged. |
-| 5 | Privacy rule (needs your OK) | AGENTS.md says test data uses published test values only. A random valid card, IBAN, AFM or AMKA may by chance equal a real one. Proposal: an exception for traffic-gen only (new A-row): generated values live only in traffic-gen's memory and in requests to mock-ai inside the Compose network; mock-ai logs sizes only; the agent sends the server only a masked snippet and a keyed hash. Unit tests and prompts.jsonl keep the published values; the existing `test_prompts_use_published_test_values_only` stays. |
+| 5 | Privacy rule (A148) | AGENTS.md says test data uses published test values only. A random valid card, IBAN, AFM or AMKA may by chance equal a real one. Proposal: an exception for traffic-gen only (new A-row): generated values live only in traffic-gen's memory and in requests to mock-ai inside the Compose network; mock-ai logs sizes only; the agent sends the server only a masked snippet and a keyed hash. Unit tests and prompts.jsonl keep the published values; the existing `test_prompts_use_published_test_values_only` stays. |
 
 | Test | Given | Expected |
 |---|---|---|

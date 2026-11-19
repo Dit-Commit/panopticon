@@ -72,7 +72,7 @@ The test writer and the implementer must be different agents, so the tests check
 - Raw content never leaves the machine. No prompt text, request body, file content or matched value goes into an event, a log line, the queue or an error message. Events carry only what the contract allows: the category counts, a `redacted_snippet` (every match masked, at most 40 characters of context each side) and a `content_hash` (`hmac:<hex>`, keyed with the `hash_key` from register).
 - Only AI domains are decrypted. Nothing may widen that: the list comes from `policy["ai_tool_domains"]` and nowhere else.
 - Every listener binds to `127.0.0.1`, never `0.0.0.0`. Ports are fixed: `8897` local scan API, `8898` PAC, `8899` proxy.
-- Test data uses published test values only (e.g. card `4111111111111111`). Never a real card, IBAN, AFM, AMKA or API key, and never anything copied from a real captured request.
+- Test data uses published test values only (e.g. card `4111111111111111`). Never a real card, IBAN, AFM, AMKA or API key, and never anything copied from a real captured request. One exception, A148: the demo's traffic-gen generates random checksum-valid values that never leave the Compose network.
 
 **Code**
 - Python 3.11 or newer (`pyproject.toml`). Don't use syntax or stdlib features newer than 3.11.
