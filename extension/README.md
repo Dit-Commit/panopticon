@@ -9,11 +9,15 @@ Manifest V3, **no build step**: load this folder as it is.
 1. Start the stack: `docker compose up --build` from the repo root (server + dashboard on :3000),
    and the test chat: `node dev/test-chat/serve.mjs` (:3100).
 2. `chrome://extensions` → **Developer mode** → **Load unpacked** → this `extension/` folder.
-   The options page opens. Keep `http://localhost:3000`, enter a seeded employee's email
-   (see `server/seed/demo.sql`, e.g. `netemployee7@…`), **Save and enroll**. The toolbar badge
-   clears when the sensor is online; the dashboard's **Endpoints** page shows a `browser-…` sensor.
-   If the server sets `ENROLL_CODE` (decision D3, off in the demo), also enter that code in
-   **Enrollment code**; without it the badge says the server needs one.
+   (Without the repo: the dashboard's **Browser extension** page, http://localhost:3000/extension,
+   offers it as `panopticon-extension.zip` with the same steps; unzip it and load that folder.
+   Once it's in the Chrome Web Store, that page shows **Add to Chrome** instead: see `store/`.)
+   Then, on http://localhost:3000/extension, pick a seeded employee's email (the field suggests
+   them) and click **Connect this browser**: no server address to type. The toolbar badge clears
+   when the sensor is online; the dashboard's **Endpoints** page shows a `browser-…` sensor.
+   The options page (it opens on install) still enrolls by hand: keep `http://localhost:3000`,
+   enter the email, **Save and enroll**. If the server sets `ENROLL_CODE` (decision D3, off in the
+   demo), both ask for that code; without it the badge says the server needs one.
 3. Open http://localhost:3100, press the **IBAN** sample button, press Enter. The banner shows the
    policy's decision; within 5 s the event is on the dashboard's **Overview** live feed and, if it's
    high or critical, in **Alerts**.
@@ -123,6 +127,28 @@ every match masked (40 characters of context, ≤160), and `hmac:<sha256>` of th
 the deployment's `hash_key`. The masking rules, snippet window and hash are the same as the
 agent's (`agent/panopticon_agent/events.py`), so repeats match across sensors.
 
+## The download on the dashboard
+
+The dashboard's **Browser extension** page offers this folder as `panopticon-extension.zip`
+(`dashboard/public/downloads/`). After changing anything here, rebuild it:
+`cd dashboard && npm run pack-extension`, and commit the zip with your change. The dashboard's
+`npm test` fails while the zip doesn't match this folder. The zip leaves out `tests/` and `store/`.
+
+**Connect this browser.** `bridge.js` runs only on the dashboard's own addresses
+(`http://localhost:3000` and `http://127.0.0.1:3000`, which `docs/TESTING.md` uses, plus the test
+ports). It tells the page the extension is there and
+whether it's enrolled there, and passes a click on **Connect this browser** (an email, and an
+enrollment code if the server asks for one) to `sw.js`. The server address is the page's origin
+as Chrome reports it (`sender.origin`), never something the page says, and only the addresses in
+`sw.js` `DASHBOARD_ORIGINS` (the same list as the manifest) are accepted. Re-enrolling a browser
+already enrolled to another server or as another person asks first (a `confirm` dialog). A
+company on its own domain adds that address to both lists.
+
+**Chrome Web Store.** Chrome installs with one click only from its store. `store/` has everything
+for an Unlisted listing (texts, privacy policy, screenshots, the steps); `npm run pack-extension
+-- --store` builds the upload (no `key`, no test addresses). When the store link is in
+`store/links.json`, re-pack: the dashboard shows **Add to Chrome**, with the zip as the fallback.
+
 ## Files
 
 | File | Job |
@@ -137,8 +163,10 @@ agent's (`agent/panopticon_agent/events.py`), so repeats match across sensors.
 | `policy.js` | `decide()` (port of `policy.py`) and the listed/unlisted split |
 | `ui.js` | The banner, in a closed Shadow DOM |
 | `hook.js` | MAIN-world fetch / XHR / WebSocket wrapper (the backstop): text, FormData and binary bodies |
-| `options.html/js` | Enrollment and status; asks Chrome for access to any server address (pre-granted for `http://localhost:3000`) |
+| `options.html/js` | Enrollment and status; asks Chrome for access to any server address (pre-granted for `http://localhost:3000` and `http://127.0.0.1:3000`) |
 | `blocked.html/js` | Shown for a blocked tool; names the approved alternative |
+| `bridge.js` | On the dashboard only: lets its **Connect this browser** button enroll the extension (see above) |
+| `store/` | Chrome Web Store listing: texts, privacy policy, screenshots, publishing steps (not in the zip) |
 | `tests/` | `node --test tests/` — validators, the shared prompt set, agent parity, masking, hash, policy rules, file reading |
 | `tests/parity/` | Rebuilds `tests/agent-parity.json` from the agent's own `scan()` |
 | `tests/browser/` | The real extension in Chromium: file picker, drop, paste, the request hook, text prompts |
@@ -183,6 +211,18 @@ is not flagged. Also ported (from the agent code, `dlp/__init__.py`): ΑΦΜ and
 with one kind of separator (T37, A125); a context word followed by a dot and a letter, or by a digit
 that isn't the number's own, doesn't count (T61, B65); an API key may not start right after a letter
 or digit even through zero-width characters (T37).
+
+Since Thu 19 Nov also the agent's evasion rules (T35, T37, T58, T61): every text is also read
+**percent-decoded**, **base64-decoded** and with **look-alike characters** turned back ("4lll llll …",
+"ΑΦΜ l23456783", Greek or Cyrillic letters in an IBAN or key), and what's found there is masked over
+the encoded form; API keys may hold zero-width characters; a random-looking token right after "key",
+"secret", "token" or "password" is an API key even without a known prefix (masked with nothing
+visible at the start); "a@2x.png", "git@github.com:…" and local parts like ".jane" are not emails;
+a card or IBAN typed as an email's name still counts; an IBAN starting inside an IBAN-shaped
+reference is found. Not ported: codenames and document fingerprints (the contract lets the extension
+ignore them) and the agent's windowed search of long number runs (same results; it only keeps
+Python's proxy responsive). Checked against the agent's own `scan()`: `tests/agent-parity.json`
+(5,316 cases), plus 90,000+ fuzz texts aimed at these rules, 0 differences.
 
 **Not ported yet** (the agent has them, the extension doesn't): the extra readings of a text —
 look-alike letters, percent-decoding, base64 (T37, T61); unknown API keys by entropy and zero-width

@@ -10,11 +10,27 @@ const CONTEXT_CHARS = 40; // agent-event.schema.json: "Up to 40 characters of co
 const MAX_SNIPPET = 160; // agent-event.schema.json: redacted_snippet maxLength
 const HASH_PREFIX = 'hmac:';
 
-// Letters/digits left visible at the (start, end) of a masked match, per category (agent decision A19/A25).
+// Letters/digits left visible at the (start, end) of a masked match, per category (agent
+// events.py VISIBLE_ENDS, decisions A19/A25/A93; T55/T56 for the last two).
 // "GR16 **** **** **** 4421", "**** **** **** 1234", "*******42", "sk-****…a9f2".
-const VISIBLE_ENDS = { iban: [4, 4], credit_card: [0, 4], afm: [0, 2], amka: [0, 2], api_key: [2, 4] };
+// The extension finds only the first six; the rest keep the table the same as the agent's.
+const VISIBLE_ENDS = {
+  iban: [4, 4], credit_card: [0, 4], afm: [0, 2], amka: [0, 2],
+  api_key: [2, 4], // with a known prefix: the first 2 are part of it (sk, AK, gh, gi, xo, AI)
+  person_name: [0, 0], phone: [0, 2], codename: [0, 0], confidential_doc: [0, 0],
+};
+// An api_key with no known prefix (the entropy rule, agent T58): its first characters are secret.
+const UNKNOWN_KEY_VISIBLE_ENDS = [0, 4];
 const DEFAULT_VISIBLE_ENDS = [0, 4]; // email and anything new
 const FULL_MASK_FACTOR = 2; // a short match (≤ 2 × visible) is masked completely
+// dlp.js's KNOWN_KEY_PREFIXES: a global in the browser, required in Node tests.
+const knownKeyPrefixes = () => (typeof KNOWN_KEY_PREFIXES !== 'undefined' ? KNOWN_KEY_PREFIXES : require('./dlp.js').KNOWN_KEY_PREFIXES);
+
+/** (visible at start, visible at end) for one match (agent events.py _visible_ends). */
+function visibleEnds(match) {
+  if (match.category === 'api_key' && !knownKeyPrefixes().some((p) => String(match.value).startsWith(p))) return UNKNOWN_KEY_VISIBLE_ENDS;
+  return VISIBLE_ENDS[match.category] || DEFAULT_VISIBLE_ENDS;
+}
 
 const isAlnum = (ch) => /[\p{L}\p{N}]/u.test(ch); // Python's str.isalnum(): Greek letters count
 
@@ -29,7 +45,7 @@ function countByCategory(matches) {
 function positionsToMask(text, match) {
   const positions = [];
   for (let i = match.start; i < match.end; i++) if (isAlnum(text[i])) positions.push(i);
-  const [keepStart, keepEnd] = VISIBLE_ENDS[match.category] || DEFAULT_VISIBLE_ENDS;
+  const [keepStart, keepEnd] = visibleEnds(match);
   if (positions.length <= FULL_MASK_FACTOR * (keepStart + keepEnd)) return positions;
   return positions.slice(keepStart, positions.length - keepEnd);
 }

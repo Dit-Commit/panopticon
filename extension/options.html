@@ -22,8 +22,9 @@
     button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
     button:disabled { opacity: .5; cursor: not-allowed; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    a { color: var(--accent); overflow-wrap: anywhere; } /* the default link blue is 2:1 on the dark background */
     dl { display: grid; grid-template-columns: 9rem 1fr; gap: 6px 10px; margin: 0; }
-    dt { color: var(--ink-3); } dd { margin: 0; word-break: break-all; }
+    dt { color: var(--ink-3); } dd { margin: 0; overflow-wrap: anywhere; } /* breaks a long sensor id, never a word ("pull|ed") */
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; background: #8a8a84; }
     .dot.ok { background: var(--ok); } .dot.degraded { background: var(--warn); } .dot.offline { background: #8a8a84; } .dot.not_enrolled { background: var(--bad); }
     .msg { margin-top: 10px; font-size: 13px; }
@@ -38,6 +39,9 @@
       It reports only the kind of data found, a masked snippet and a hash, never the text itself.</p>
 
     <h2>Enrollment</h2>
+    <p class="notice">Easiest: open your company's Panopticon dashboard (for the demo,
+      <a href="http://localhost:3000/extension" target="_blank" rel="noopener">http://localhost:3000/extension</a>)
+      and click <b>Connect this browser</b>. Or fill in the form below.</p>
     <div class="card">
       <form id="form">
         <label for="server">Server address</label>

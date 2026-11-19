@@ -19,6 +19,11 @@
 // masked and hashed from content.js.
 
 const DEFAULT_SERVER = 'http://localhost:3000';
+// Dashboard pages where bridge.js runs and may enroll this browser with one click ("Connect
+// this browser"). Keep in step with the manifest's bridge.js "matches" (a test checks it).
+// 127.0.0.1:3000 too: docs/TESTING.md tells people to use it (Colima publishes IPv4 only).
+// :3100 is the browser tests' page. Other addresses enroll on the options page.
+const DASHBOARD_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:3100', 'http://127.0.0.1:3100'];
 const VERSION = '0.1.0'; // register-request.schema.json: ^\d+\.\d+\.\d+$
 const HEARTBEAT_ALARM = 'heartbeat';
 const HEARTBEAT_MINUTES = 0.5; // Chrome's minimum alarm period (Chrome 120+) and the contract's 30 s
@@ -369,9 +374,27 @@ chrome.alarms.onAlarm.addListener((a) => {
 });
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     switch (msg && msg.type) {
+      case 'connect': {
+        // From bridge.js on a dashboard page: enroll with THAT dashboard's server. The address
+        // is the one Chrome reports for the page (sender.origin), never one from the message,
+        // so a page can only connect the extension to its own server.
+        const origin = sender && sender.tab ? sender.origin : null;
+        if (!origin || !DASHBOARD_ORIGINS.includes(origin)) return sendResponse({ error: 'not a Panopticon dashboard page' });
+        await set({
+          server_url: origin,
+          employee_email: String(msg.email || '').trim().slice(0, 254),
+          ...(msg.enroll_code ? { enroll_code: String(msg.enroll_code).slice(0, 128) } : {}),
+          token: null,
+          agent_id: null,
+          next_register_at: 0,
+        });
+        await register();
+        await heartbeat();
+        return sendResponse(await get(['status', 'status_detail', 'agent_id']));
+      }
       case 'event':
         await enqueue(msg.event);
         return sendResponse({ ok: true });

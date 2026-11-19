@@ -49,9 +49,30 @@ const eventsApi = (req, res) => {
     }, 600);
   });
 };
+// The server's enrollment calls for the one-click "Connect this browser" checks (bridge.js):
+// register answers like the real one; heartbeat and policy follow. Registrations are kept.
+const registrations = [];
+const enrollApi = (req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const json = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+    if (req.url === '/api/agents/register') {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      registrations.push(body);
+      return json(201, { agent_id: '22222222-2222-4222-a222-222222222222', token: 'k'.repeat(40), hash_key: 'ab'.repeat(32), policy_version: 3, employee_id: null });
+    }
+    if (/\/heartbeat$/.test(req.url)) return json(200, { policy_version: 3 });
+    if (/\/policy$/.test(req.url)) {
+      return json(200, { policy_version: 3, mode: 'warn', fail_mode: 'open', allowed_ai_tools: [], blocked_ai_tools: [], dlp_categories: ['iban'], ai_tool_domains: {}, heartbeat_seconds: 30, coach_message: 'x', approved_alternative: null });
+    }
+    json(404, { error: 'not found' });
+  });
+};
 const s1 = createServer((req, res) => {
-  if (req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(page_html);
+  if (req.method === 'GET' && !req.url.startsWith('/api/')) return res.writeHead(200, { 'Content-Type': 'text/html' }).end(page_html);
   if (req.url === '/api/events') return eventsApi(req, res);
+  if (req.url.startsWith('/api/agents')) return enrollApi(req, res);
   echo(req, res);
 }).listen(3100);
 const s2 = createServer((req, res) => {
@@ -337,8 +358,9 @@ const forms = received.slice(sentForms).filter((r) => r.path === '/form');
 check('redact: the same prompt part sent twice goes masked both times', forms.length === 2 && forms.every((f) => f.masked && !f.rawCard), forms);
 
 // 17. Options page: every server address is checked against Chrome's permissions on Save
-//     (http://127.0.0.1:3000 used to skip the check and then fail to enroll). Chrome's
-//     prompt is replaced by a stub that says no, so nothing is enrolled here.
+//     (http://127.0.0.1:3000 used to skip the check and then fail to enroll; it is pre-granted
+//     now, so a company address that isn't stands in for it). Chrome's prompt is replaced by a
+//     stub that says no, so nothing is enrolled here.
 await extPage.reload();
 await extPage.evaluate(() => {
   window.asked = [];
@@ -351,8 +373,8 @@ const saveWith = async (server) => {
   await extPage.waitForTimeout(300);
   return extPage.evaluate(() => ({ asked: [...window.asked], msg: document.getElementById('msg').textContent }));
 };
-let opt = await saveWith('http://127.0.0.1:3000');
-check('options: http://127.0.0.1:3000 asks Chrome for permission', opt.asked.at(-1) === 'http://127.0.0.1:3000/*' && /not granted/.test(opt.msg), opt);
+let opt = await saveWith('http://10.20.30.40:3000');
+check('options: a server address not in the manifest asks Chrome for permission', opt.asked.at(-1) === 'http://10.20.30.40:3000/*' && /not granted/.test(opt.msg), opt);
 opt = await saveWith('http://localhost:3000/');
 check('options: the default server is asked by origin too (granted in the manifest, no prompt)', opt.asked.at(-1) === 'http://localhost:3000/*', opt);
 const askedBefore = opt.asked.length;
@@ -577,6 +599,64 @@ for (const path of ['options.html', 'blocked.html?tool=DeepSeek']) {
     check(`${path.split('?')[0]} ${scheme}: every text ≥ 4.5:1 (incl. the primary button)`, bad.length === 0, bad);
   }
 }
+
+// 19. One-click "Connect this browser" (bridge.js): the dashboard page sees the extension,
+//     enrolls it with its OWN server, can't point it anywhere else, and needs the person's
+//     OK to move an enrolled browser to another employee.
+await sw.evaluate(async () => {
+  const { hostname } = await chrome.storage.local.get('hostname');
+  await chrome.storage.local.clear();
+  await chrome.storage.local.set({ hostname, server_url: 'http://localhost:3000' });
+});
+registrations.length = 0;
+const dash = await ctx.newPage();
+await dash.goto('http://localhost:3100/');
+/** Post a message as the dashboard page does and wait for the bridge's answer of `type`. */
+const bridge = (msg, type) => dash.evaluate(({ msg, type }) => new Promise((resolve) => {
+  const on = (e) => {
+    if (e.data && e.data.source === 'panopticon-extension' && e.data.type === type) {
+      removeEventListener('message', on);
+      resolve(e.data);
+    }
+  };
+  addEventListener('message', on);
+  postMessage({ source: 'panopticon-dashboard', ...msg }, location.origin);
+  setTimeout(() => resolve({ timeout: true }), 15000);
+}), { msg, type });
+
+let st = await bridge({ type: 'hello' }, 'status');
+check('bridge: the dashboard page sees the extension (version, not enrolled)', !st.timeout && st.version === '0.1.0' && st.enrolled === false, st);
+let conn = await bridge({ type: 'connect', email: 'netemployee7@example.com', server_url: 'http://evil.example' }, 'connected');
+st = await bridge({ type: 'hello' }, 'status');
+check('bridge: Connect enrolls with the page\'s own server, never one from the message',
+  conn.ok === true && st.enrolled === true && st.server_url === 'http://localhost:3100' && st.email === 'netemployee7@example.com' &&
+  registrations.length === 1 && registrations[0].os_user === 'netemployee7@example.com' && registrations[0].kind === 'extension', { conn, st, registrations });
+conn = await bridge({ type: 'connect', email: 'not an email' }, 'connected');
+check('bridge: a non-email is refused without touching the enrollment', conn.ok === false && registrations.length === 1, conn);
+
+// Moving an enrolled browser to another employee: a browser dialog asks first.
+let dialogText = '';
+dash.once('dialog', async (d) => { dialogText = d.message(); await d.dismiss(); });
+conn = await bridge({ type: 'connect', email: 'someone.else@example.com' }, 'connected');
+st = await bridge({ type: 'hello' }, 'status');
+check('bridge: re-enrolling as someone else asks first; Cancel keeps the browser as it was',
+  /connect this browser/i.test(dialogText) && conn.ok === false && st.email === 'netemployee7@example.com' && registrations.length === 1, { dialogText, conn, st });
+dash.once('dialog', (d) => d.accept());
+conn = await bridge({ type: 'connect', email: 'someone.else@example.com' }, 'connected');
+st = await bridge({ type: 'hello' }, 'status');
+check('bridge: …and OK moves it', conn.ok === true && st.email === 'someone.else@example.com' && registrations.length === 2, { conn, st });
+
+// The service worker takes "connect" only from a dashboard page's content script: not from an
+// extension page, which has no tab, so nothing can name its own server through it.
+const fromOptions = await extPage.evaluate(() => chrome.runtime.sendMessage({ type: 'connect', email: 'x@example.com' }));
+check('bridge: "connect" from anything but a dashboard page is refused', fromOptions && /not a Panopticon dashboard/.test(fromOptions.error || ''), fromOptions);
+
+// The manifest's bridge pages and the service worker's list are the same.
+const manifest = JSON.parse(readFileSync(join(ext, 'manifest.json'), 'utf8'));
+const bridgeMatches = manifest.content_scripts.find((c) => c.js.includes('bridge.js')).matches.map((m) => m.replace(/\/\*$/, ''));
+const swOrigins = JSON.parse(/const DASHBOARD_ORIGINS = (\[[^\]]*\])/.exec(readFileSync(join(ext, 'sw.js'), 'utf8'))[1].replace(/'/g, '"'));
+check('bridge: manifest pages and sw.js DASHBOARD_ORIGINS match', JSON.stringify(bridgeMatches.sort()) === JSON.stringify(swOrigins.sort()), { bridgeMatches, swOrigins });
+await dash.close();
 
 console.log(results.join('\n'));
 process.exitCode = results.some((r) => r.startsWith('FAIL')) ? 1 : 0;
