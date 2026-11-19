@@ -20,6 +20,10 @@ LIB_SH = SCENARIOS_ROOT / "lib.sh"
 PACING_CONF = SCENARIOS_ROOT / "pacing.conf"
 NIGHT1_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "night-1.toml"
 DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
+T65_SCENARIO = "benign/vscode-real/open-and-edit.sh"
+T65_SCRIPT = SCENARIOS_ROOT / T65_SCENARIO
+PROSPECTIVE_VSCODE_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "prospective-vscode.toml"
+VSCODE_SETUP = REPO_ROOT / "dev" / "vm" / "vscode-setup.sh"
 
 ALLOWED_ABS_PREFIXES = ("/bin/", "/usr/bin/")
 ALLOWED_ABS_EXACT = ("/dev/null",)
@@ -203,6 +207,13 @@ def test_scenarios_use_no_absolute_paths_outside_allowlist():
                 path = match.group(1)
                 if path in ALLOWED_ABS_EXACT or path.startswith(ALLOWED_ABS_PREFIXES):
                     continue
+                if script == T65_SCRIPT:
+                    parts = Path(path).parts
+                    if (
+                        parts[:3] in (("/", "opt", "vscode-ext"), ("/", "opt", "vscode-fixture"))
+                        and ".." not in parts
+                    ):
+                        continue
                 raise AssertionError(
                     f"{script.relative_to(SCENARIOS_ROOT)}:{lineno}: disallowed absolute path {path!r}"
                 )
@@ -533,3 +544,551 @@ def test_hardneg_batch_covers_every_new_scenario():
         assert len(seeds) >= 5, (
             f"{HARDNEG_TUE_BATCH.name}: {rel} has {len(seeds)} distinct seed(s), expected at least 5"
         )
+
+
+# --- T56: busy hard-negative scenarios for the overnight batch -----------------------------------
+
+BATCHES_DIR = REPO_ROOT / "eval" / "edr" / "batches"
+NIGHT_WED_BATCH = BATCHES_DIR / "night-wed.toml"
+NEW_T56_SCENARIOS = (
+    # 6 ai-no-agent, each its own new family
+    "ai-no-agent/ai-build/make-test.sh",
+    "ai-no-agent/testgen/pytest-batches.sh",
+    "ai-no-agent/log-triage/grep-awk-loops.sh",
+    "ai-no-agent/lint-fix/format-per-file.sh",
+    "ai-no-agent/translate/convert-batch.sh",
+    "ai-no-agent/release-notes/git-tar-sha.sh",
+    # 4 benign (net: open), each its own new family
+    "benign/pip-build/sdist-install.sh",
+    "benign/npm-postinstall/install-test.sh",
+    "benign/git-make/clone-build.sh",
+    "benign/ci-loop/fetch-test-sleep.sh",
+)
+_PAUSE_MIN_S = 1.0
+# --plan-only convention for T56 scripts (no existing convention: older scripts print commands only
+# and PACE=0 prints nothing for `pause`). A pause is a line exactly `pause <seconds>` (e.g.
+# `pause 2.500`, decimal number); every other non-empty line is one planned child command.
+_PAUSE_LINE_RE = re.compile(r"^pause\s+([0-9]+(?:\.[0-9]+)?)$")
+
+
+def _t56_plan(rel: str, seed: int, root: Path) -> list[str]:
+    script = SCENARIOS_ROOT / rel
+    assert script.is_file(), f"missing {script}"
+    return _run_plan_only(script, seed, root)
+
+
+def test_night_wed_batch_covers_every_new_scenario():
+    assert NIGHT_WED_BATCH.is_file(), f"missing {NIGHT_WED_BATCH}"
+    runs = load_batch(NIGHT_WED_BATCH)
+    seeds_by_scenario: dict[str, list[int]] = {}
+    for run in runs:
+        seeds_by_scenario.setdefault(run.scenario, []).append(run.seed)
+    assert set(seeds_by_scenario) == set(NEW_T56_SCENARIOS)
+    all_seeds: list[int] = []
+    for rel, seeds in seeds_by_scenario.items():
+        assert len(seeds) == 6, f"{rel}: {len(seeds)} seeds, expected 6"
+        all_seeds.extend(seeds)
+    assert len(set(all_seeds)) == len(all_seeds), "seeds repeat inside night-wed.toml"
+    assert all(9601 <= s <= 10006 for s in all_seeds), "seeds outside 9601-10006"
+    other_seeds: set[int] = set()
+    for path in sorted(BATCHES_DIR.glob("*.toml")):
+        if path != NIGHT_WED_BATCH:
+            other_seeds.update(r.seed for r in load_batch(path))
+    clash = other_seeds & set(all_seeds)
+    assert not clash, f"seeds also used by other batches: {sorted(clash)}"
+
+
+def test_busy_scenarios_have_think_gaps(tmp_path: Path):
+    for rel in NEW_T56_SCENARIOS:
+        for seed in (1, 2):
+            lines = _t56_plan(rel, seed, tmp_path / f"{Path(rel).stem}-s{seed}")
+            commands = [ln for ln in lines if not _PAUSE_LINE_RE.match(ln)]
+            assert len(commands) >= 3, f"{rel} seed {seed}: {len(commands)} child commands, need >= 3"
+            gaps = 0
+            seen_command = False
+            pending = 0.0  # longest pause since the last command
+            for ln in lines:
+                m = _PAUSE_LINE_RE.match(ln)
+                if m:
+                    pending = max(pending, float(m.group(1)))
+                else:
+                    if seen_command and pending >= _PAUSE_MIN_S:
+                        gaps += 1  # a >= 1 s pause lies between two child commands
+                    seen_command = True
+                    pending = 0.0
+            assert gaps >= 2, f"{rel} seed {seed}: {gaps} pauses >= {_PAUSE_MIN_S}s between commands, need >= 2"
+
+
+def test_busy_scenarios_vary_by_seed(tmp_path: Path):
+    for rel in NEW_T56_SCENARIOS:
+        plan1 = _t56_plan(rel, 1, tmp_path / f"{Path(rel).stem}-s1")
+        plan2 = _t56_plan(rel, 2, tmp_path / f"{Path(rel).stem}-s2")
+        assert plan1 != plan2, f"{rel}: seeds 1 and 2 give the same plan"
+
+
+def test_new_scenarios_have_new_families():
+    schema = load_schema()
+    new_paths = {SCENARIOS_ROOT / rel for rel in NEW_T56_SCENARIOS}
+    new_families: list[str] = []
+    for rel in NEW_T56_SCENARIOS:
+        script = SCENARIOS_ROOT / rel
+        assert script.is_file(), f"missing {script}"
+        new_families.append(parse_header(script.read_text(encoding="utf-8"), schema).family)
+    assert len(set(new_families)) == 10, f"new families not distinct: {sorted(new_families)}"
+    existing: set[str] = set()
+    for path in SCENARIOS_ROOT.rglob("*.sh"):
+        if path in new_paths or path.parent == SCENARIOS_ROOT:
+            continue
+        if path.relative_to(SCENARIOS_ROOT).parts[0] not in ("benign", "ai-no-agent", "agent"):
+            continue
+        try:
+            existing.add(parse_header(path.read_text(encoding="utf-8"), schema).family)
+        except Exception:  # non-scenario helper scripts have no header
+            continue
+    reused = existing & set(new_families)
+    assert not reused, f"families already exist: {sorted(reused)}"
+
+
+# --- T56b: internet-heavy benign scenarios ----------------------------------------------------------
+
+NIGHT_WED_NET_BATCH = BATCHES_DIR / "night-wed-net.toml"
+NEW_T56B_SCENARIOS = (
+    "benign/crawler/fetch-many-hosts.sh",
+    "benign/download-manager/fetch-and-unpack.sh",
+    "benign/pkg-heavy/npm-pip-trees.sh",
+    "benign/git-heavy/clone-fetch-loop.sh",
+)
+# --plan-only format for T56b scripts (same as T56 for pauses: a line exactly `pause <seconds>`).
+# Every network request the script will make is also listed as one line `GET <url>` (an https URL;
+# also used for `git clone`/`git fetch`/package downloads: one line per remote request or clone).
+# Other lines are local child commands. The request budget counts `GET ` lines.
+_GET_LINE_RE = re.compile(r"^GET\s+(https?://\S+)$")
+_T56B_MAX_REQUESTS = 300
+
+
+def test_night_wed_net_batch_covers_t56b():
+    assert NIGHT_WED_NET_BATCH.is_file(), f"missing {NIGHT_WED_NET_BATCH}"
+    runs = load_batch(NIGHT_WED_NET_BATCH)
+    seeds_by_scenario: dict[str, list[int]] = {}
+    for run in runs:
+        seeds_by_scenario.setdefault(run.scenario, []).append(run.seed)
+    assert set(seeds_by_scenario) == set(NEW_T56B_SCENARIOS)
+    all_seeds: list[int] = []
+    for rel, seeds in seeds_by_scenario.items():
+        assert len(seeds) == 6, f"{rel}: {len(seeds)} seeds, expected 6"
+        all_seeds.extend(seeds)
+    assert len(set(all_seeds)) == len(all_seeds), "seeds repeat inside night-wed-net.toml"
+    assert all(10101 <= s <= 10506 for s in all_seeds), "seeds outside 10101-10506"
+    other_seeds: set[int] = set()
+    for path in sorted(BATCHES_DIR.glob("*.toml")):
+        if path != NIGHT_WED_NET_BATCH:
+            other_seeds.update(r.seed for r in load_batch(path))
+    clash = other_seeds & set(all_seeds)
+    assert not clash, f"seeds also used by other batches: {sorted(clash)}"
+
+
+def test_t56b_scenarios_have_think_gaps(tmp_path: Path):
+    for rel in NEW_T56B_SCENARIOS:
+        for seed in (1, 2):
+            lines = _t56_plan(rel, seed, tmp_path / f"{Path(rel).stem}-s{seed}")
+            commands = [ln for ln in lines if not _PAUSE_LINE_RE.match(ln)]
+            assert len(commands) >= 3, f"{rel} seed {seed}: {len(commands)} commands, need >= 3"
+            gaps = 0
+            seen_command = False
+            pending = 0.0
+            for ln in lines:
+                m = _PAUSE_LINE_RE.match(ln)
+                if m:
+                    pending = max(pending, float(m.group(1)))
+                else:
+                    if seen_command and pending >= _PAUSE_MIN_S:
+                        gaps += 1
+                    seen_command = True
+                    pending = 0.0
+            assert gaps >= 2, f"{rel} seed {seed}: {gaps} pauses >= {_PAUSE_MIN_S}s between commands, need >= 2"
+
+
+def test_t56b_scenarios_vary_by_seed(tmp_path: Path):
+    for rel in NEW_T56B_SCENARIOS:
+        plan1 = _t56_plan(rel, 1, tmp_path / f"{Path(rel).stem}-s1")
+        plan2 = _t56_plan(rel, 2, tmp_path / f"{Path(rel).stem}-s2")
+        assert plan1 != plan2, f"{rel}: seeds 1 and 2 give the same plan"
+
+
+def test_t56b_new_families():
+    schema = load_schema()
+    new_paths = {SCENARIOS_ROOT / rel for rel in NEW_T56B_SCENARIOS}
+    new_families: list[str] = []
+    for rel in NEW_T56B_SCENARIOS:
+        script = SCENARIOS_ROOT / rel
+        assert script.is_file(), f"missing {script}"
+        new_families.append(parse_header(script.read_text(encoding="utf-8"), schema).family)
+    assert len(set(new_families)) == 4, f"new families not distinct: {sorted(new_families)}"
+    existing: set[str] = set()
+    for path in SCENARIOS_ROOT.rglob("*.sh"):
+        if path in new_paths or path.parent == SCENARIOS_ROOT:
+            continue
+        if path.relative_to(SCENARIOS_ROOT).parts[0] not in ("benign", "ai-no-agent", "agent"):
+            continue
+        try:
+            existing.add(parse_header(path.read_text(encoding="utf-8"), schema).family)
+        except Exception:  # non-scenario helper scripts have no header
+            continue
+    reused = existing & set(new_families)
+    assert not reused, f"families already exist: {sorted(reused)}"
+
+
+def test_t56b_request_budget(tmp_path: Path):
+    from urllib.parse import urlsplit
+
+    domains = [d.lower() for d in tomllib.loads(DOMAINS_PATH.read_text(encoding="utf-8"))["domains"]]
+    for rel in NEW_T56B_SCENARIOS:
+        for seed in (1, 2, 3):
+            lines = _t56_plan(rel, seed, tmp_path / f"{Path(rel).stem}-s{seed}")
+            urls = [m.group(1) for m in (_GET_LINE_RE.match(ln) for ln in lines) if m]
+            assert urls, f"{rel} seed {seed}: plan lists no `GET <url>` lines"
+            assert len(urls) <= _T56B_MAX_REQUESTS, (
+                f"{rel} seed {seed}: {len(urls)} requests, budget {_T56B_MAX_REQUESTS}"
+            )
+            for url in urls:
+                host = (urlsplit(url).hostname or "").lower()
+                assert host, f"{rel} seed {seed}: no host in {url!r}"
+                for domain in domains:
+                    assert host != domain and not host.endswith("." + domain), (
+                        f"{rel} seed {seed}: {url} is on AI domain {domain}"
+                    )
+
+
+# --- T56 fix round: the cloned repo's `make test` must not end the run ---------------------------
+
+
+def test_git_make_test_step_tolerates_missing_python(tmp_path: Path):
+    # Night log: tiny-regex-c's Makefile calls `python`, absent in the VM (only python3), so
+    # `make test` exited 127 and 2 of 6 runs ended "failed (exit 2)".
+    for seed in (1, 2, 3, 4, 5, 6):
+        lines = _t56_plan("benign/git-make/clone-build.sh", seed, tmp_path / f"s{seed}")
+        test_lines = [ln for ln in lines if "make test" in ln]
+        assert test_lines, f"seed {seed}: no `make test` step in the plan"
+        for ln in test_lines:
+            assert "PYTHON=python3" in ln, f"seed {seed}: no PYTHON=python3 in {ln!r}"
+            assert "|| true" in ln, f"seed {seed}: test step can end the run: {ln!r}"
+# --- T58: prospective hard negatives for lineage tau ------------------------------------------
+
+PROSPECTIVE_HARDNEG_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "prospective-hardneg.toml"
+T58_SCENARIOS = (
+    "ai-no-agent/configure-build/ai-flags-configure.sh",
+    "ai-no-agent/ops-helper/sysinfo-summary.sh",
+    "ai-no-agent/commit-shell/ai-commit-sh.sh",
+    "ai-no-agent/bash-ai/curl-then-probe.sh",
+)
+# Interpretation (card does not fix the format): in `--plan-only` output a think gap is a line
+# `pause <seconds>`; every other non-empty line is a planned command.
+_PLAN_PAUSE_RE = re.compile(r"^pause\s+([0-9]+(?:\.[0-9]+)?)\b")
+
+
+def _t58_script(rel: str) -> Path:
+    script = SCENARIOS_ROOT / rel
+    assert script.is_file(), f"missing {script}"
+    return script
+
+
+def test_prospective_hardneg_batch():
+    assert PROSPECTIVE_HARDNEG_BATCH.is_file(), f"missing {PROSPECTIVE_HARDNEG_BATCH}"
+    runs = load_batch(PROSPECTIVE_HARDNEG_BATCH)
+    assert {r.scenario for r in runs} == set(T58_SCENARIOS), "batch must name exactly the 4 T58 scripts"
+    seeds_by_scenario: dict[str, list[int]] = {}
+    for run in runs:
+        seeds_by_scenario.setdefault(run.scenario, []).append(run.seed)
+    for rel, seeds in seeds_by_scenario.items():
+        assert len(seeds) == 6, f"{rel}: expected 6 seeds, got {len(seeds)}"
+    all_seeds = [r.seed for r in runs]
+    assert len(set(all_seeds)) == len(all_seeds), "seeds are not unique within the batch"
+    assert all(32001 <= s <= 32406 for s in all_seeds), f"seeds outside 32001-32406: {sorted(all_seeds)}"
+    for other in sorted((REPO_ROOT / "eval" / "edr" / "batches").glob("*.toml")):
+        if other == PROSPECTIVE_HARDNEG_BATCH:
+            continue
+        clash = set(all_seeds) & {r.seed for r in load_batch(other)}
+        assert not clash, f"seeds also used in {other.name}: {sorted(clash)}"
+
+
+def test_t58_scripts_start_uname_via_shell(tmp_path: Path):
+    for rel in T58_SCENARIOS:
+        script = _t58_script(rel)
+        for seed in (1, 2):
+            lines = _run_plan_only(script, seed, tmp_path / f"{script.stem}-s{seed}")
+            found = False
+            for line in lines:
+                if "uname" not in line:
+                    continue
+                # Started by a shell: `sh -c ...uname...`, `bash -c ...`, a shell pipeline, or
+                # `shell=True` named in the plan line.
+                if "shell=True" in line:
+                    found = True
+                    continue
+                try:
+                    tokens = shlex.split(line)
+                except ValueError:
+                    continue
+                if (
+                    tokens
+                    and Path(tokens[0]).name in _SHELL_NAMES
+                    and any(t.startswith("-") and "c" in t[1:] for t in tokens[1:])
+                    and "uname" in _planned_programs(line)
+                ):
+                    found = True
+            assert found, f"{rel} seed {seed}: no uname started from a shell in plan {lines!r}"
+
+
+def test_t58_scripts_have_think_gaps(tmp_path: Path):
+    for rel in T58_SCENARIOS:
+        script = _t58_script(rel)
+        for seed in (1, 2):
+            lines = _run_plan_only(script, seed, tmp_path / f"{script.stem}-s{seed}")
+            pauses = [float(m.group(1)) for ln in lines if (m := _PLAN_PAUSE_RE.match(ln))]
+            commands = [ln for ln in lines if not _PLAN_PAUSE_RE.match(ln)]
+            assert len(commands) >= 3, f"{rel} seed {seed}: {len(commands)} commands, expected >= 3"
+            long_pauses = [p for p in pauses if p >= 1.0]
+            assert len(long_pauses) >= 2, (
+                f"{rel} seed {seed}: {len(long_pauses)} pause lines >= 1 s, expected >= 2 (plan {lines!r})"
+            )
+
+
+def test_t58_vary_by_seed(tmp_path: Path):
+    for rel in T58_SCENARIOS:
+        script = _t58_script(rel)
+        plan1 = _run_plan_only(script, 1, tmp_path / f"{script.stem}-s1")
+        plan2 = _run_plan_only(script, 2, tmp_path / f"{script.stem}-s2")
+        assert plan1 != plan2, f"{rel}: plans for seeds 1 and 2 are identical"
+
+
+def test_t58_new_families():
+    schema = load_schema()
+    new_paths = [_t58_script(rel) for rel in T58_SCENARIOS]
+    new_families = [parse_header(p.read_text(encoding="utf-8"), schema).family for p in new_paths]
+    assert len(set(new_families)) == 4, f"expected 4 distinct families, got {new_families}"
+    existing = {
+        parse_header(p.read_text(encoding="utf-8"), schema).family
+        for p in _all_scenarios()
+        if p not in new_paths
+    }
+    assert not existing & set(new_families), (
+        f"families already used by existing scenarios: {sorted(existing & set(new_families))}"
+    )
+
+
+
+# --- T60: held-out scripted dev-desktop negatives ---------------------------------------------
+
+PROSPECTIVE_DESK_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "prospective-desk.toml"
+T60_SCENARIOS = (
+    "benign/ide-git-poll/extension-host.sh",
+    "benign/human-shell/typed-session.sh",
+    "benign/ci-retry/runner-backoff.sh",
+    "benign/git-hooks/precommit-fanout.sh",
+    "benign/watch-node/nodemon-like.sh",
+)
+# T56/T56b convention: stdout has one command or `pause <seconds>` per line.
+_T60_PAUSE_RE = re.compile(r"pause\s+([0-9]+(?:\.[0-9]+)?)")
+
+
+def _t60_script(rel: str) -> Path:
+    script = SCENARIOS_ROOT / rel
+    assert script.is_file(), f"missing {script}"
+    return script
+
+
+def _t60_plan_pauses(lines: list[str], rel: str, seed: int) -> list[float]:
+    pauses: list[float] = []
+    for line in lines:
+        if line.split(maxsplit=1)[0] == "pause":
+            match = _T60_PAUSE_RE.fullmatch(line)
+            assert match is not None, f"{rel} seed {seed}: expected 'pause <seconds>', got {line!r}"
+            pauses.append(float(match.group(1)))
+    return pauses
+
+
+def test_prospective_desk_batch() -> None:
+    assert PROSPECTIVE_DESK_BATCH.is_file(), f"missing {PROSPECTIVE_DESK_BATCH}"
+    runs = load_batch(PROSPECTIVE_DESK_BATCH)
+    seeds_by_scenario: dict[str, list[int]] = {}
+    for run in runs:
+        seeds_by_scenario.setdefault(run.scenario, []).append(run.seed)
+        assert run.net in (None, "restricted"), f"{run.scenario}: batch overrides restricted net"
+    assert set(seeds_by_scenario) == set(T60_SCENARIOS), "batch must name exactly the five T60 scripts"
+    for rel, seeds in seeds_by_scenario.items():
+        assert len(seeds) == 6, f"{rel}: expected 6 seeds, got {len(seeds)}"
+
+    all_seeds = {run.seed for run in runs}
+    assert len(all_seeds) == len(runs), "seeds repeat inside prospective-desk.toml"
+    # T58 reserves this range on edr/T58-hardneg-shell, which has not landed on this branch.
+    t58_clash = all_seeds.intersection(range(32001, 32407))
+    assert not t58_clash, f"seeds reserved by T58: {sorted(t58_clash)}"
+    assert all(33001 <= seed <= 33506 for seed in all_seeds), "seeds outside 33001-33506"
+    for other in sorted(PROSPECTIVE_DESK_BATCH.parent.glob("*.toml")):
+        if other != PROSPECTIVE_DESK_BATCH:
+            clash = all_seeds & {run.seed for run in load_batch(other)}
+            assert not clash, f"seeds also used in {other.name}: {sorted(clash)}"
+
+
+def test_t60_scripts_have_think_gaps(tmp_path: Path) -> None:
+    for rel in T60_SCENARIOS:
+        script = _t60_script(rel)
+        for seed in (1, 2):
+            lines = _run_plan_only(script, seed, tmp_path / f"{script.stem}-s{seed}")
+            pauses = _t60_plan_pauses(lines, rel, seed)
+            assert len(lines) - len(pauses) >= 3, f"{rel} seed {seed}: expected at least 3 commands"
+            assert sum(pause >= 1 for pause in pauses) >= 2, (
+                f"{rel} seed {seed}: expected at least 2 pauses >= 1 s, got {pauses}"
+            )
+
+
+def test_t60_vary_by_seed(tmp_path: Path) -> None:
+    for rel in T60_SCENARIOS:
+        script = _t60_script(rel)
+        root = tmp_path / script.stem
+        assert _run_plan_only(script, 1, root) != _run_plan_only(script, 2, root), (
+            f"{rel}: seeds 1 and 2 produced identical plans"
+        )
+
+
+def test_t60_new_families() -> None:
+    schema = load_schema()
+    new_paths = {_t60_script(rel) for rel in T60_SCENARIOS}
+    new_families: set[str] = set()
+    for path in sorted(new_paths):
+        meta = parse_header(path.read_text(encoding="utf-8"), schema)
+        assert (meta.cls, meta.net, meta.user) == ("benign", "restricted", "dev"), path
+        new_families.add(meta.family)
+    assert len(new_families) == 5, f"expected 5 distinct families, got {sorted(new_families)}"
+
+    # T56 and T56b families from edr/T56-busy-scenarios, absent from this branch.
+    existing = {
+        "ai-build", "lint-fix", "log-triage", "release-notes", "testgen", "translate",
+        "ci-loop", "git-make", "npm-postinstall", "pip-build",
+        "crawler", "download-manager", "git-heavy", "pkg-heavy",
+    }
+    # T58 families from edr/T58-hardneg-shell, absent from this branch.
+    existing.update({"configure-build", "ops-helper", "commit-shell", "bash-ai"})
+    for path in sorted(SCENARIOS_ROOT.glob("*/**/*.sh")):
+        if path in new_paths:
+            continue
+        source = path.read_text(encoding="utf-8")
+        if re.search(r"(?m)^# class:", source):
+            existing.add(parse_header(source, schema).family)
+    reused = new_families & existing
+    assert not reused, f"families already used by existing scenarios: {sorted(reused)}"
+
+
+def test_t60_no_ai_signals() -> None:
+    domains = tomllib.loads(DOMAINS_PATH.read_text(encoding="utf-8"))["domains"]
+    signals_path = EDR_ROOT / "config" / "ai_signals.toml"
+    key_rules = tomllib.loads(signals_path.read_text(encoding="utf-8"))["env_key"]
+    for rel in T60_SCENARIOS:
+        source = _t60_script(rel).read_text(encoding="utf-8")
+        lowered = source.lower()
+        for domain in domains:
+            assert domain.lower() not in lowered, f"{rel} mentions AI domain {domain}"
+        for rule in key_rules.values():
+            for name in rule["names"]:
+                assert name not in source, f"{rel} mentions AI key name {name}"
+        match = _FORBIDDEN_BENIGN_VARS.search(source)
+        assert match is None, f"{rel} references fake-AI endpoint symbol {match.group()!r}"
+
+
+def test_human_shell_pause_distribution(tmp_path: Path) -> None:
+    rel = "benign/human-shell/typed-session.sh"
+    script = _t60_script(rel)
+    all_pauses: list[float] = []
+    for seed in range(1, 6):
+        lines = _run_plan_only(script, seed, tmp_path / f"s{seed}")
+        pauses = _t60_plan_pauses(lines, rel, seed)
+        assert pauses, f"{rel} seed {seed}: no think pauses"
+        assert all(1 <= pause <= 60 for pause in pauses), (
+            f"{rel} seed {seed}: think pauses outside [1, 60] s: {pauses}"
+        )
+        all_pauses.extend(pauses)
+    assert any(pause >= 10 for pause in all_pauses), f"{rel}: no think pause >= 10 s across seeds 1–5"
+
+
+def test_prospective_vscode_batch() -> None:
+    assert PROSPECTIVE_VSCODE_BATCH.is_file(), f"missing {PROSPECTIVE_VSCODE_BATCH}"
+    runs = load_batch(PROSPECTIVE_VSCODE_BATCH)
+    assert {run.scenario for run in runs} == {T65_SCENARIO}
+    assert len(runs) == 6, f"expected 6 runs, got {len(runs)}"
+    seeds = {run.seed for run in runs}
+    assert len(seeds) == len(runs), "seeds repeat inside prospective-vscode.toml"
+
+    # T58 and T60 reserve these ranges on their own branches.
+    for task, reserved in (("T58", range(32001, 32407)), ("T60", range(33001, 33507))):
+        clash = seeds.intersection(reserved)
+        assert not clash, f"seeds reserved by {task}: {sorted(clash)}"
+    assert all(35001 <= seed <= 35006 for seed in seeds), "seeds outside 35001-35006"
+    for other in sorted(PROSPECTIVE_VSCODE_BATCH.parent.glob("*.toml")):
+        if other != PROSPECTIVE_VSCODE_BATCH:
+            clash = seeds & {run.seed for run in load_batch(other)}
+            assert not clash, f"seeds also used in {other.name}: {sorted(clash)}"
+
+
+def test_t65_plan_has_edits_and_pauses(tmp_path: Path) -> None:
+    assert T65_SCRIPT.is_file(), f"missing {T65_SCRIPT}"
+    for seed in (1, 2):
+        lines = _run_plan_only(T65_SCRIPT, seed, tmp_path / f"s{seed}")
+        assert any(
+            re.match(r"^(?:(?:/usr/bin/)?xvfb-run\s+(?:\S+\s+)*)?(?:/usr/bin/)?code(?:\s|$)", line)
+            for line in lines
+        ), f"seed {seed}: no VS Code launch"
+        assert sum(line.startswith("edit ") for line in lines) >= 6, f"seed {seed}: fewer than 6 edits"
+        assert sum(bool(re.match(r"git\s+commit(?:\s|$)", line)) for line in lines) >= 2, (
+            f"seed {seed}: fewer than 2 commits"
+        )
+        assert sum(bool(re.match(r"git\s+switch\s+-c\s+\S", line)) for line in lines) == 1, (
+            f"seed {seed}: expected one branch switch"
+        )
+        pauses: list[float] = []
+        for line in lines:
+            if line.split(maxsplit=1)[0] == "pause":
+                match = re.fullmatch(r"pause\s+([0-9]+(?:\.[0-9]+)?)", line)
+                assert match is not None, f"seed {seed}: expected 'pause <seconds>', got {line!r}"
+                pauses.append(float(match.group(1)))
+        assert sum(pause >= 20 for pause in pauses) >= 2, (
+            f"seed {seed}: expected at least 2 pauses >= 20 s, got {pauses}"
+        )
+
+
+def test_t65_vary_by_seed(tmp_path: Path) -> None:
+    assert T65_SCRIPT.is_file(), f"missing {T65_SCRIPT}"
+    assert _run_plan_only(T65_SCRIPT, 1, tmp_path) != _run_plan_only(T65_SCRIPT, 2, tmp_path), (
+        "seeds 1 and 2 produced identical plans"
+    )
+
+
+def test_t65_new_family() -> None:
+    assert T65_SCRIPT.is_file(), f"missing {T65_SCRIPT}"
+    schema = load_schema()
+    meta = parse_header(T65_SCRIPT.read_text(encoding="utf-8"), schema)
+    assert (meta.cls, meta.net, meta.user) == ("benign", "restricted", "dev")
+    assert meta.family == "vscode-real"
+
+    # T58 and T60 families live on their own branches.
+    existing = {
+        "configure-build", "ops-helper", "commit-shell", "bash-ai",
+        "ide-git-poll", "human-shell", "ci-retry", "git-hooks", "watch-node",
+    }
+    for path in sorted(SCENARIOS_ROOT.glob("*/**/*.sh")):
+        if path == T65_SCRIPT:
+            continue
+        source = path.read_text(encoding="utf-8")
+        if re.search(r"(?m)^# class:", source):
+            existing.add(parse_header(source, schema).family)
+    assert meta.family not in existing, f"family already used by another scenario: {meta.family}"
+
+
+def test_vscode_setup_disables_ai_and_telemetry() -> None:
+    assert VSCODE_SETUP.is_file(), f"missing {VSCODE_SETUP}"
+    source = VSCODE_SETUP.read_text(encoding="utf-8")
+    code = "\n".join(_non_comment_lines(source)).replace("\\\n", "")
+    for setting in ("chat.disableAIFeatures", "telemetry.telemetryLevel", "update.mode"):
+        assert setting in code, f"missing VS Code setting {setting}"
+    assert not re.search(r"--install-extension(?:\s+|=)[^\s;|&]*copilot", code, re.IGNORECASE), (
+        "setup installs a Copilot extension"
+    )

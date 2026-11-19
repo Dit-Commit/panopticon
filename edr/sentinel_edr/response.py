@@ -23,8 +23,8 @@ Why SIGSTOP (not cgroup freeze, not kill):
 PID-reuse check with tolerance (E3, E113):
     Linux reuses PIDs, so before every ``SIGSTOP`` and every ``SIGCONT`` the responder reads
     ``/proc/<pid>/stat`` after the last ``')'`` (fields 4 ``ppid`` and 22 ``starttime``) and
-    converts clock ticks since boot (``SC_CLK_TCK`` + ``btime`` from ``/proc/stat``) into the
-    ``ProcKey.start_ns`` clock (nanoseconds since 1970 UTC). Because ``btime`` has 1-second
+    converts clock ticks to nanoseconds since boot for /proc-mode keys and adds ``btime``
+    from ``/proc/stat`` for Tracee keys (nanoseconds since 1970 UTC). Because ``btime`` has 1-second
     resolution while Tracee timestamps have nanosecond resolution, start times are accepted as
     the same process within ``start_match_tolerance_ms`` (default 1000 ms, E113). A larger gap
     means the PID was reused and is never signalled.
@@ -39,9 +39,8 @@ Honest limit (E106):
     Tracee reports events after the kernel syscall completes, so freezing **contains** the
     agent (stops whatever it tries next) rather than preventing the very first read or send;
     blocking the first operation inline needs ``fanotify`` permission events or BPF-LSM
-    (roadmap). Processes found only by the ``/proc`` re-scan are not checked against the
-    ``protect`` identity list (they are not in ``ProcessTree``), and a child reparented
-    before the re-scan can escape.
+    (roadmap). The re-scan can check the ``protect`` identity list when the process has a
+    matching node in ``ProcessTree``. A child reparented before the re-scan can escape.
 """
 
 from __future__ import annotations
@@ -79,7 +78,9 @@ _DEFAULT_PROC_ROOT = Path("/proc")
 _CONFIG_FIELDS = frozenset({"freeze", "protect", "max_passes", "start_match_tolerance_ms"})
 
 SendSignal = Callable[[int, int], None]
-ReadStat = Callable[[int], tuple[int, int] | None]
+# Injected readers may supply a single start time in the E113 two-field shape.
+ProcStat = tuple[int, int] | tuple[int, int, int]
+ReadStat = Callable[[int], ProcStat | None]
 ListPids = Callable[[], Sequence[int]]
 
 
@@ -185,8 +186,8 @@ def _default_btime_ns() -> int | None:
     return _read_btime_ns(_DEFAULT_PROC_ROOT)
 
 
-def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, int] | None:
-    """Read ``(ppid, start_ns)`` for ``pid`` from ``/proc/<pid>/stat``, or None if missing.
+def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, int, int] | None:
+    """Read ``(ppid, start_epoch_ns, start_boot_ns)`` from ``/proc/<pid>/stat``.
 
     Parses after the last ``')'`` so process names containing spaces or ``')'`` cannot shift
     field positions, and converts ``starttime`` (field 22, clock ticks since boot via
@@ -220,8 +221,10 @@ def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, i
     if btime_ns is None:
         return None
 
-    start_ns = btime_ns + (start_ticks * NS_PER_SECOND) // clk_tck
-    return ppid, start_ns
+    start_epoch_ns = btime_ns + (start_ticks * NS_PER_SECOND) // clk_tck
+    # Match procsource.py's _NS_PER_TICK conversion, which rounds before multiplying.
+    start_boot_ns = start_ticks * (NS_PER_SECOND // clk_tck)
+    return ppid, start_epoch_ns, start_boot_ns
 
 
 def list_pids(*, proc_root: Path = _DEFAULT_PROC_ROOT) -> list[int]:
@@ -306,6 +309,8 @@ class Freezer:
 
         for desc_key in self._live_descendants_bfs(target_key, tree):
             if self._is_protected(desc_key, tree, protected_pids):
+                # T74 / Astra #7: carry first-pass protection forward by PID.
+                protected_pids.add(desc_key.pid)
                 continue
             if self._try_stop(desc_key):
                 stopped.append(desc_key)
@@ -315,7 +320,7 @@ class Freezer:
 
         # Re-scan /proc to catch children forked between the tree snapshot and SIGSTOP.
         for _ in range(self._cfg.max_passes):
-            candidates: dict[int, tuple[int, int]] = {}
+            candidates: dict[int, ProcStat] = {}
             for pid in self._list_pids():
                 if pid <= 1 or pid in stopped_pids or pid in protected_pids:
                     continue
@@ -327,12 +332,16 @@ class Freezer:
             progress = True
             while progress:
                 progress = False
-                for pid, (ppid, proc_start) in list(candidates.items()):
-                    if ppid not in stopped_pids:
+                for pid, stat in list(candidates.items()):
+                    if stat[0] not in stopped_pids:
                         continue
                     del candidates[pid]
-                    cand_key = ProcKey(pid, proc_start)
-                    if cand_key in failed_keys or self._is_protected(cand_key, tree, protected_pids):
+                    cand_key = ProcKey(pid, stat[1])
+                    # T74 / Astra #7 / T68: check both start bases when supplied.
+                    if cand_key in failed_keys or any(
+                        self._is_protected(ProcKey(pid, start), tree, protected_pids)
+                        for start in stat[1:]
+                    ):
                         continue
                     if self._try_stop(cand_key):
                         stopped.append(cand_key)
@@ -363,13 +372,12 @@ class Freezer:
             stat = self._read_stat(key.pid)
             if stat is None:
                 continue
-            _, actual_start = stat
-            if not self._start_matches(key.start_ns, actual_start):
+            if not self._start_matches(key.start_ns, stat):
                 log.info(
-                    "response: pid %d start time mismatch on thaw (expected %d, got %d); skipping",
+                    "response: pid %d start time mismatch on thaw (expected %d, got %s); skipping",
                     key.pid,
                     key.start_ns,
-                    actual_start,
+                    stat[1:],
                 )
                 continue
             if self._send(key.pid, signal.SIGCONT):
@@ -383,8 +391,11 @@ class Freezer:
 
     # --- internals ---------------------------------------------------------------------------
 
-    def _start_matches(self, expected_start: int, actual_start: int) -> bool:
-        return abs(actual_start - expected_start) <= self._tolerance_ns
+    def _start_matches(self, expected_start: int, stat: ProcStat) -> bool:
+        # Range reasoning (not measured): for uptimes under ~3 years, since-boot values
+        # are < 1e17 ns and contemporary epoch values are > 1e18 ns. That gap keeps
+        # the bases distinct at the existing tolerance.
+        return any(abs(actual - expected_start) <= self._tolerance_ns for actual in stat[1:])
 
     def _protected_pids(self) -> set[int]:
         """PID 1, the sensor's own PID, and all of the sensor's ancestors from ``read_stat``."""
@@ -396,7 +407,7 @@ class Freezer:
             stat = self._read_stat(pid)
             if stat is None:
                 break
-            ppid, _ = stat
+            ppid = stat[0]
             if ppid <= 0:
                 break
             protected.add(ppid)
@@ -434,13 +445,12 @@ class Freezer:
         stat = self._read_stat(key.pid)
         if stat is None:
             return False
-        _, actual_start = stat
-        if not self._start_matches(key.start_ns, actual_start):
+        if not self._start_matches(key.start_ns, stat):
             log.info(
-                "response: pid %d start time mismatch (expected %d, got %d); skipping SIGSTOP",
+                "response: pid %d start time mismatch (expected %d, got %s); skipping SIGSTOP",
                 key.pid,
                 key.start_ns,
-                actual_start,
+                stat[1:],
             )
             return False
         return self._send(key.pid, signal.SIGSTOP)
