@@ -11,6 +11,7 @@ import type {
   AlertList,
   AlertUpdate,
   Breakdown,
+  DemoStatus,
   DepartmentList,
   Employee,
   EmployeeDetail,
@@ -43,6 +44,7 @@ export const keys = {
   mcpServers: (p: Query) => ['mcp-servers', p] as const,
   policies: ['policies'] as const,
   session: ['session'] as const,
+  demo: ['demo'] as const,
 };
 
 // ---------------------------------------------------------------- dashboard login (D4)
@@ -370,6 +372,42 @@ export function useDeletePolicy() {
     onSuccess: (_r, id) => {
       qc.setQueryData<PolicyRecord[]>(keys.policies, (list) => list?.filter((p) => p.id !== id));
       refreshAfterPolicyChange(qc);
+    },
+  });
+}
+
+// ---------------------------------------------------------------- demo data switch (PROPOSAL)
+
+/**
+ * GET /api/demo, which the server doesn't have yet (docs/proposals/demo-data-switch.md).
+ * `null` means "this server has no switch" (404): the panel then shows the manual steps.
+ */
+export function useDemoSwitch() {
+  return useQuery({
+    queryKey: keys.demo,
+    queryFn: async () => {
+      try {
+        return await api<DemoStatus>('/demo');
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+        throw e;
+      }
+    },
+    retry: false,
+    // A server without the switch won't grow one while the page is open: ask once, not every 30 s.
+    refetchInterval: (q) => (q.state.data === null ? false : 30_000),
+    staleTime: 25_000,
+  });
+}
+
+/** POST /api/demo/stop (PROPOSAL). Deletes data on the server, so every view reloads after it. */
+export function useStopDemo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<DemoStatus>('/demo/stop', { method: 'POST' }),
+    onSuccess: (status) => {
+      qc.setQueryData(keys.demo, status);
+      qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'demo' });
     },
   });
 }

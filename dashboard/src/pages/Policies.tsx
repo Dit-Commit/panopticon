@@ -129,7 +129,33 @@ export default function Policies() {
 
   return (
     <>
-      <PageHeader title="Policies">Sensors apply a saved change at their next heartbeat (about 30 seconds)</PageHeader>
+      <PageHeader
+        title="Policies"
+        description="What the sensors do when they find sensitive data: log it, warn the employee, mask it, or block the send. For everyone, a department or one person."
+        howIntro="One place to decide; every sensor follows within seconds:"
+        how={[
+          {
+            icon: 'policies',
+            title: 'One default, then overrides',
+            text: 'Set what happens for everyone, then override it for a department or one person. The most specific setting wins; anything left unset is inherited.',
+            example: 'Everyone: Warn · Finance: Block',
+          },
+          {
+            icon: 'sensor',
+            title: 'Sensors pick it up in 30 s',
+            text: 'Each sensor checks in every 30 seconds and downloads the policy when its version changed. No restart, nothing to install.',
+            example: 'policy v12 → v13 on every sensor',
+          },
+          {
+            icon: 'device',
+            title: 'Enforced on the device',
+            text: 'Block stops the send, redact masks the data, warn asks the employee, log only records. It happens before anything leaves the laptop.',
+            example: 'Block: “This message contains 1 card number”',
+          },
+        ]}
+      >
+        A saved change reaches sensors in about 30 seconds
+      </PageHeader>
 
       {policies.isLoading ? (
         <Card>

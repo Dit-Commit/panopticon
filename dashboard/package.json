@@ -14,6 +14,7 @@
     "typecheck": "tsc -b --noEmit",
     "types": "openapi-typescript ../contract/openapi.yaml -o src/api/types.ts",
     "sync-mocks": "node scripts/sync-mocks.mjs",
+    "pack-extension": "node scripts/pack-extension.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",

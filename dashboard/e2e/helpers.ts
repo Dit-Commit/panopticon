@@ -40,7 +40,9 @@ export { expect };
 /** Open a page and wait until its data has loaded (no skeletons left). */
 export async function open(page: Page, path: string, heading?: string) {
   await page.goto(path);
-  if (heading) await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+  // 20 s, not the usual 10: the first visit of a lazy page (Analytics: Recharts) has the dev
+  // server compile it, ~7 s cold, longer while every worker starts at once. Builds are fast.
+  if (heading) await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('[role="status"][aria-label^="Loading"]')).toHaveCount(0);
 }
 

@@ -125,8 +125,10 @@ test('MCP servers: allow a flagged server, it moves onto the allow list', async 
   await expect(page.getByRole('rowheader', { name: new RegExp(name) }).first()).toBeVisible();
 });
 
-test('logs: filter by account', async ({ page }) => {
+test('logs: filter by account', async ({ page }, info) => {
   await open(page, '/logs', 'Logs');
+  // Phones fold the less used filters away.
+  if (info.project.name === 'phone') await page.getByRole('button', { name: /More filters/ }).click();
   await page.getByLabel('Account').selectOption('personal');
   await expect(page).toHaveURL(/account=personal/);
   const rows = page.locator('tbody tr');

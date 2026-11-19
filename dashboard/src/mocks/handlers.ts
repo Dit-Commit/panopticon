@@ -3,12 +3,13 @@
  *
  * - The live feed grows: each ?after_seq poll may add an event (and an alert when it is
  *   high or critical), so the Overview visibly moves in a demo.
- * - Add ?mock=error or ?mock=empty to the page URL to force error / empty responses.
+ * - Add ?mock=error or ?mock=empty to the page URL to force error / empty responses;
+ *   ?mock=store shows the Browser extension page as if the extension were in the Chrome Web Store.
  *
  * Each handler behaves the way contract/openapi.yaml says the real endpoint should, so this
  * file doubles as a reference for the backend.
  */
-import { delay, http, HttpResponse } from 'msw';
+import { bypass, delay, http, HttpResponse, passthrough } from 'msw';
 import type {
   AiToolUpdate,
   AlertList,
@@ -26,7 +27,7 @@ import type {
 } from '../api/schema';
 import { athensStartOfDay, athensStartOfHour, toIso } from '../lib/format';
 import { resolve } from '../lib/policy';
-import { aiToolsView, db, employeesView, generateLiveEvent, mcpServersView, overviewView, rateTool } from './db';
+import { aiToolsView, db, demoState, employeesView, generateLiveEvent, mcpServersView, overviewView, rateTool } from './db';
 import healthJson from './data/health.json';
 
 // ---------------------------------------------------------------- helpers
@@ -110,6 +111,40 @@ const loginHandlers = [
     const e = db.employees.find((x) => x.id === params.id);
     if (!e) return notFound('Employee');
     return HttpResponse.json({ id: e.id, name: e.name, email: e.email ?? '', os_username: e.os_username ?? '' });
+  }),
+];
+
+// ---------------------------------------------------------------- demo-data switch (PROPOSAL)
+//
+// GET /api/demo and POST /api/demo/stop are not in the contract yet
+// (docs/proposals/demo-data-switch.md). Today's server answers 404, so the mock does too, unless
+// ?mock=demoswitch (stays on for this tab; ?mock=nodemoswitch turns it off), which plays the
+// proposed server: stop deletes the seeded laptops and every demo-agent event and alert.
+function demoSwitchOn(): boolean {
+  const s = storage();
+  const m = new URLSearchParams(globalThis.location?.search ?? '').get('mock');
+  if (m === 'demoswitch') s?.setItem('panopticon-mock-demoswitch', 'on');
+  if (m === 'nodemoswitch') s?.removeItem('panopticon-mock-demoswitch');
+  return s?.getItem('panopticon-mock-demoswitch') === 'on' || m === 'demoswitch';
+}
+const isSeeded = (a: { detail: string | null }) => (a.detail ?? '').startsWith('demo seed');
+const demoStatus = () => ({
+  active: !demoState.stopped,
+  seeded_sensors: db.agents.filter(isSeeded).length,
+  demo_sensors: db.agents.filter((a) => a.kind === 'demo').length,
+});
+const demoHandlers = [
+  http.get('/api/demo', () => (demoSwitchOn() ? HttpResponse.json(demoStatus()) : notFound('Route'))),
+  http.post('/api/demo/stop', () => {
+    if (!demoSwitchOn()) return notFound('Route');
+    const seeded = new Set(db.agents.filter(isSeeded).map((a) => a.id));
+    const gone = (e: StoredEvent) => e.source === 'demo' || seeded.has(e.agent_id);
+    const goneEvents = new Set(db.events.filter(gone).map((e) => e.event_id));
+    db.events = db.events.filter((e) => !goneEvents.has(e.event_id));
+    db.alerts = db.alerts.filter((a) => !goneEvents.has(a.event.event_id));
+    db.agents = db.agents.filter((a) => !seeded.has(a.id));
+    demoState.stopped = true;
+    return HttpResponse.json(demoStatus());
   }),
 ];
 
@@ -212,7 +247,18 @@ function csvCell(v: unknown) {
 
 // ---------------------------------------------------------------- handlers
 
+// ?mock=store: the extension download's description says it's published, so the Browser
+// extension page shows "Add to Chrome" (the real file names a store link only once
+// extension/store/links.json has one). Everything else about the file is the real one.
+const MOCK_STORE_URL = 'https://chromewebstore.google.com/detail/panopticon/abcdefghijklmnopabcdefghijklmnop';
+const storeMode = () => new URLSearchParams(globalThis.location?.search ?? '').get('mock') === 'store';
+
 export const handlers = [
+  http.get('/downloads/panopticon-extension.json', async ({ request }) => {
+    if (!storeMode()) return passthrough();
+    const real = await (await fetch(bypass(request))).json();
+    return HttpResponse.json({ ...real, chrome_web_store_url: MOCK_STORE_URL });
+  }),
   ...loginHandlers,
   http.all('/api/*', async () => {
     // Fake network latency in the browser, so loading states are visible; none in tests.
@@ -220,6 +266,7 @@ export const handlers = [
     if (mockMode() === 'error') return fail();
     // fall through to the specific handler
   }),
+  ...demoHandlers,
 
   http.get('/api/health', () => HttpResponse.json(healthJson)),
 

@@ -14,6 +14,7 @@ import Alerts from './pages/Alerts';
 import Logs from './pages/Logs';
 import Employees from './pages/Employees';
 import EmployeeDetail from './pages/EmployeeDetail';
+import Extension from './pages/Extension';
 
 // Analytics pulls in the chart library, so it loads only when opened.
 const Analytics = lazy(() => import('./pages/Analytics'));
@@ -44,6 +45,7 @@ const router = createBrowserRouter(
         <Route path="mcp-servers" element={<McpServers />} />
         <Route path="employees" element={<Employees />} />
         <Route path="employees/:id" element={<EmployeeDetail />} />
+        <Route path="extension" element={<Extension />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Route>,

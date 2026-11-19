@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ScrollBox } from '../components/ScrollBox';
 import { useAgents } from '../api/hooks';
 import { ENDPOINT_STATUSES, SENSOR_KINDS, type Endpoint, type EndpointStatus, type SensorKind } from '../api/schema';
@@ -33,7 +33,33 @@ export default function Endpoints() {
 
   return (
     <>
-      <PageHeader title="Endpoints">Refreshes every 15 s</PageHeader>
+      <PageHeader
+        title="Endpoints"
+        description="Every sensor that reports to this server and whether it is alive: desktop agents, browser extensions, Linux EDR sensors."
+        howIntro="How the server knows each sensor is there and up to date:"
+        how={[
+          {
+            icon: 'sensor',
+            title: 'A sensor enrolls once',
+            text: 'With an employee’s work email or user name. It gets its own secret token, and the server links it to that employee.',
+            example: 'browser-k3f9a2 → Maria Papadopoulou',
+          },
+          {
+            icon: 'server',
+            title: 'Then checks in every 30 s',
+            text: 'The heartbeat says it is alive and which policy it applies. Nothing for 90 seconds: offline. Silent for 10 minutes: an alert.',
+            example: 'Online · last seen 12 s ago',
+          },
+          {
+            icon: 'policies',
+            title: 'Up to date?',
+            text: 'A policy version lower than the current one means the sensor hasn’t picked up the latest change yet.',
+            example: 'v3 · Outdated (current: v4)',
+          },
+        ]}
+      >
+        Refreshes every 15 s
+      </PageHeader>
 
       <div className="mb-4 flex flex-wrap items-center gap-2" aria-label="Sensors by status">
         {counts.map(({ s, n }) => (
@@ -89,7 +115,11 @@ export default function Endpoints() {
             </EmptyState>
           ) : (
             <EmptyState title="No sensors enrolled yet">
-              Install the desktop agent or the browser extension; they appear here after registering.
+              Install the desktop agent or the{' '}
+              <Link to="/extension" className="text-accent underline">
+                browser extension
+              </Link>
+              ; they appear here after registering.
             </EmptyState>
           )
         ) : (

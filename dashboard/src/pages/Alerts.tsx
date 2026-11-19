@@ -49,7 +49,33 @@ export default function Alerts() {
 
   return (
     <>
-      <PageHeader title="Alerts">Raised for every high or critical event · refreshes every 15 s</PageHeader>
+      <PageHeader
+        title="Alerts"
+        description="The events that need a person: everything scored high or critical. Open one, see what happened, mark it reviewed or dismiss it."
+        howIntro="From an event to a decision by a person:"
+        how={[
+          {
+            icon: 'analytics',
+            title: 'Every event is scored',
+            text: 'From 0 to 100: the most sensitive data in it (a card number weighs more than an email) plus how risky the AI tool is.',
+            example: 'IBAN 35 + ChatGPT 30 = 65',
+          },
+          {
+            icon: 'alerts',
+            title: 'High or critical opens an alert',
+            text: 'High is 50 to 74, critical 75 and up. Blocking doesn’t lower the score: a blocked attempt is still an attempt.',
+            example: '65 → High → a new alert here',
+          },
+          {
+            icon: 'employees',
+            title: 'A person decides',
+            text: 'Open it, read the masked snippet, then mark it reviewed or dismiss it, with a note. Who did it and when is kept.',
+            example: 'Reviewed by analyst · “trained, no leak”',
+          },
+        ]}
+      >
+        Refreshes every 15 s
+      </PageHeader>
 
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div role="group" aria-label="Alert status" className="flex rounded-lg border border-line bg-surface p-0.5">

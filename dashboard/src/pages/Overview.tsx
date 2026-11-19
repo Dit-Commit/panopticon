@@ -2,18 +2,75 @@ import { Link } from 'react-router-dom';
 import { useAlerts, useLiveFeed, useOverview } from '../api/hooks';
 import type { Overview as OverviewData } from '../api/schema';
 import { SanctionedTag, SeverityBadge } from '../components/Badges';
-import { Card, KpiCard, PageHeader } from '../components/Card';
+import { Card, KpiCard, PageHeader, type HowStep } from '../components/Card';
+import { btn, btnPrimary } from '../components/Controls';
+import { Icon } from '../components/Icons';
+import { useTour } from '../components/Tour';
 import { EventRow, eventSummary } from '../components/EventRow';
 import { EmptyState, ErrorState, Skeleton, SkeletonRows } from '../components/States';
 import { employeeLabel, formatCompact, formatDateTime, formatNumber, formatTime, timeAgo, useNow } from '../lib/format';
 
+const HOW: HowStep[] = [
+  {
+    icon: 'employees',
+    title: 'Someone sends data to an AI',
+    text: 'An employee types, pastes or uploads into ChatGPT, Claude, Gemini… The browser extension or the desktop agent on that laptop sees it first.',
+    example: 'pastes “Pay GR16 0110 1250 0000 0001 2300 695”',
+  },
+  {
+    icon: 'device',
+    title: 'Checked on the laptop',
+    text: 'Card numbers, IBANs, Greek tax and social security numbers, API keys. Each is confirmed with its checksum, so a random number doesn’t count.',
+    example: '1 IBAN found (check digits OK)',
+  },
+  {
+    icon: 'policies',
+    title: 'The policy acts on the spot',
+    text: 'Log it, warn the employee, mask the data, or block the send, before anything leaves the computer.',
+    example: 'Warn: “This message contains 1 IBAN”',
+  },
+  {
+    icon: 'eye',
+    title: 'Only a masked record leaves',
+    text: 'The server gets the kind of data, a masked snippet and a one-way hash. Never the text itself.',
+    example: 'GR16 **** **** **** **** ***0 695',
+  },
+  {
+    icon: 'alerts',
+    title: 'Scored, and shown here',
+    text: 'The server scores it from 0 to 100 by the data and the AI tool’s risk. High and critical ones become alerts for a person.',
+    example: 'IBAN 35 + ChatGPT 30 = 65 → High → alert',
+  },
+];
+
 export default function Overview() {
   const overview = useOverview();
   const now = useNow();
+  const tour = useTour();
 
   return (
     <>
-      <PageHeader title="Overview">
+      <PageHeader
+        title="Overview"
+        description="What every sensor reported today, live. Start here: the numbers, the newest events and the alerts that need a person."
+        how={HOW}
+        howTitle="How Panopticon works"
+        howIntro="Company data is caught where it’s typed, before it reaches an AI tool. From a paste to an alert, in five steps:"
+        howDefaultOpen
+        howFooter={
+          <>
+            <span className="mr-1 text-sm text-ink-2">See it work yourself:</span>
+            <Link to="/extension" className={`${btnPrimary} px-3 py-2 text-sm`}>
+              <Icon name="extension" className="h-4 w-4" />
+              Get the browser extension
+            </Link>
+            <button type="button" onClick={tour.start} className={`${btn} px-3 py-2 text-sm`}>
+              <Icon name="tour" className="h-4 w-4" />
+              Take the 1-minute tour
+            </button>
+          </>
+        }
+      >
         {overview.data && <>Updated {formatTime(overview.data.generated_at)} · today = since 00:00 Athens</>}
       </PageHeader>
 
@@ -48,9 +105,11 @@ function Kpis({ query }: { query: OverviewQuery }) {
         ))}
       </div>
     );
+  const stagger = (i: number) => ({ animationDelay: `${i * 50}ms` });
   return (
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+    <div data-tour="kpis" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
       <KpiCard
+        style={stagger(0)}
         label="Active sensors"
         value={
           <>
@@ -60,11 +119,17 @@ function Kpis({ query }: { query: OverviewQuery }) {
         }
         sub="heartbeat in last 90 s"
       />
-      <KpiCard label="Events today" value={formatCompact(d.events_today)} />
-      <KpiCard label="Blocked today" value={formatCompact(d.blocked_today)} />
-      <KpiCard label="Redacted today" value={formatCompact(d.redacted_today)} />
-      <KpiCard label="High risk today" value={formatCompact(d.high_risk_today)} sub="high + critical" />
-      <KpiCard label="Open alerts" value={formatCompact(d.open_alerts)} tone={d.open_alerts > 0 ? 'alert' : 'default'} />
+      <KpiCard style={stagger(1)} label="Events today" value={formatCompact(d.events_today)} sub="all sensors" />
+      <KpiCard style={stagger(2)} label="Blocked today" value={formatCompact(d.blocked_today)} sub="stopped on the device" />
+      <KpiCard style={stagger(3)} label="Redacted today" value={formatCompact(d.redacted_today)} sub="sent, data masked" />
+      <KpiCard style={stagger(4)} label="High risk today" value={formatCompact(d.high_risk_today)} sub="high + critical" />
+      <KpiCard
+        style={stagger(5)}
+        label="Open alerts"
+        value={formatCompact(d.open_alerts)}
+        sub="waiting for review"
+        tone={d.open_alerts > 0 ? 'alert' : 'default'}
+      />
     </div>
   );
 }
@@ -75,6 +140,7 @@ function LiveFeed({ now }: { now: number }) {
     <Card
       className="lg:col-span-2"
       bodyClassName=""
+      data-tour="feed"
       title={
         <span className="flex items-center gap-2">
           <span aria-hidden className="relative flex h-2 w-2">
@@ -105,7 +171,7 @@ function LiveFeed({ now }: { now: number }) {
               Lost connection, retrying… showing the last events received.
             </p>
           )}
-          <ol aria-live="polite" aria-label="Newest events" tabIndex={0} className="max-h-[640px] divide-y divide-line overflow-y-auto">
+          <ol aria-live="polite" aria-label="Newest events" tabIndex={0} className="appear max-h-[640px] divide-y divide-line overflow-y-auto">
             {feed.items.map((e) => (
               <EventRow key={e.event_id} event={e} fresh={feed.fresh.has(e.event_id)} now={now} />
             ))}
@@ -137,7 +203,7 @@ function NewestAlerts({ now }: { now: number }) {
       ) : !alerts.data?.items.length ? (
         <EmptyState title="No open alerts">Nothing needs review right now.</EmptyState>
       ) : (
-        <ul className="divide-y divide-line">
+        <ul className="appear divide-y divide-line">
           {alerts.data.items.map((a) => (
             <li key={a.id}>
               <Link to={`/alerts?id=${a.id}`} className="block px-4 py-3 hover:bg-surface-2">
@@ -181,7 +247,7 @@ function TopTools({ query }: { query: OverviewQuery }) {
                 </div>
                 <div className="h-2 rounded-r bg-surface-2">
                   <div
-                    className="h-2 rounded-r bg-accent"
+                    className="grow-x h-2 rounded-r bg-accent"
                     style={{ width: `${Math.max(2, (t.count / max) * 100)}%` }}
                   />
                 </div>
@@ -191,25 +257,28 @@ function TopTools({ query }: { query: OverviewQuery }) {
               </li>
             ))}
           </ul>
-          <table className="sr-only">
-            <caption>Top AI tools by events, last 7 days</caption>
-            <thead>
-              <tr>
-                <th>Tool</th>
-                <th>Events</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tools.map((t) => (
-                <tr key={t.ai_tool}>
-                  <td>{t.ai_tool}</td>
-                  <td>{t.count}</td>
-                  <td>{t.sanctioned === null ? 'Not in catalog' : t.sanctioned ? 'Sanctioned' : 'Unsanctioned'}</td>
+          {/* Wrapped: a <table> ignores sr-only's 1px width and pushed the page wider than the screen. */}
+          <div className="sr-only">
+            <table>
+              <caption>Top AI tools by events, last 7 days</caption>
+              <thead>
+                <tr>
+                  <th>Tool</th>
+                  <th>Events</th>
+                  <th>Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {tools.map((t) => (
+                  <tr key={t.ai_tool}>
+                    <td>{t.ai_tool}</td>
+                    <td>{t.count}</td>
+                    <td>{t.sanctioned === null ? 'Not in catalog' : t.sanctioned ? 'Sanctioned' : 'Unsanctioned'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </Card>

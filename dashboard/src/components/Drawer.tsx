@@ -58,14 +58,14 @@ export function Drawer({
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
-      <div aria-hidden className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <div aria-hidden className="fade-in absolute inset-0 bg-black/40" onClick={onClose} />
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="relative flex h-full w-full max-w-xl flex-col border-l border-line bg-surface shadow-xl outline-none"
+        className="slide-in-right relative flex h-full w-full max-w-xl flex-col border-l border-line bg-surface shadow-xl outline-none"
       >
         <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
           <h2 id={titleId} className="min-w-0 truncate text-base font-semibold text-ink">

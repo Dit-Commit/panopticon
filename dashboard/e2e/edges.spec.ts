@@ -29,6 +29,7 @@ for (const p of PAGES) {
 }
 
 test('dark mode: the event drawer, the alert drawer and the add-override dialog are accessible', async ({ page }) => {
+  test.slow(); // three pages and three axe scans: ~15 s alone, past 45 s under the full parallel suite
   await dark(page);
   await open(page, '/logs', 'Logs');
   await page.locator('tbody button').first().click();
@@ -93,13 +94,20 @@ test('policies: leaving with unsaved edits asks; "stay" keeps them, "leave" goes
   await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible();
   const nav = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Alerts', exact: true });
 
-  page.once('dialog', (d) => d.dismiss());
-  await nav.click();
+  // Wait for each question itself: "still on /policies" is true before the question even shows,
+  // so a handler registered for the second click could otherwise get the first question. The
+  // click finishes only once the question is answered, hence answer first, then await it.
+  let asked = page.waitForEvent('dialog');
+  let clicked = nav.click();
+  await (await asked).dismiss();
+  await clicked;
   await expect(page).toHaveURL(/\/policies/);
   await expect(page.getByRole('radio', { name: /^Block Stop the send/ })).toBeChecked();
 
-  page.once('dialog', (d) => d.accept());
-  await nav.click();
+  asked = page.waitForEvent('dialog');
+  clicked = nav.click();
+  await (await asked).accept();
+  await clicked;
   await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
 });
 

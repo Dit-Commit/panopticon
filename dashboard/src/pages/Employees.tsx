@@ -34,7 +34,33 @@ export default function Employees() {
 
   return (
     <>
-      <PageHeader title="Employees">Highest risk first · risk looks at the last 30 days</PageHeader>
+      <PageHeader
+        title="Employees"
+        description="Who sends the most sensitive data to AI tools, highest risk first. Click a person for their devices, events and the policy that applies to them."
+        howIntro="One number per person, from what their sensors reported:"
+        how={[
+          {
+            icon: 'analytics',
+            title: 'Risk from the last 30 days',
+            text: '60% their single worst event, 40% how many high or critical events they had (5 points each, up to 100).',
+            example: '0.6 × 75 + 0.4 × (4 × 5) = 53',
+          },
+          {
+            icon: 'alerts',
+            title: 'It fades',
+            text: 'Recomputed every night, so an old event counts less, and drops out after 30 days.',
+            example: 'recomputed at 03:00 Athens',
+          },
+          {
+            icon: 'eye',
+            title: 'Names can be hidden',
+            text: 'With dashboard login on, analysts see pseudonyms. A reviewer can reveal a name, and the server logs who did.',
+            example: 'emp-4f2a → Maria Papadopoulou',
+          },
+        ]}
+      >
+        Last 30 days
+      </PageHeader>
 
       <Card
         bodyClassName=""
