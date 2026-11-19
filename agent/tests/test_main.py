@@ -2084,3 +2084,82 @@ def test_main_no_unredact_flag() -> None:
     # T72: Config.unredact defaults to True and --no-unredact turns it off.
     assert parse_args([]).unredact is True
     assert parse_args(["--no-unredact"]).unredact is False
+
+
+# --- T73 ---
+
+
+def test_main_no_tier3_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T73: --no-tier3 skips building Tier3; by default Tier3 is built when gliner is importable.
+    import importlib.machinery
+    import types
+    from panopticon_agent.dlp import tier3 as tier3_mod
+
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    created_tier3: list[object] = []
+
+    class _FakeTier3:
+        ready = True
+
+        def __init__(self) -> None:
+            created_tier3.append(self)
+
+    monkeypatch.setattr(tier3_mod, "Tier3", _FakeTier3)
+    monkeypatch.setattr(main_mod, "Tier3", _FakeTier3, raising=False)
+
+    if "gliner" not in sys.modules:
+        fake_gliner = types.ModuleType("gliner")
+        fake_gliner.__spec__ = importlib.machinery.ModuleSpec("gliner", None)
+        fake_gliner.GLiNER = object  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "gliner", fake_gliner)
+
+    cfg_off = parse_args(
+        [
+            "--no-tier3",
+            "--data-dir",
+            str(tmp_path / "off"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+        ]
+    )
+    assert cfg_off.tier3 is False
+    build_agent(cfg_off)
+    assert created_tier3 == []
+
+    cfg_on = parse_args(
+        [
+            "--data-dir",
+            str(tmp_path / "on"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+        ]
+    )
+    assert cfg_on.tier3 is True
+    build_agent(cfg_on)
+    assert len(created_tier3) == 1
+
+
+# --- T73 fix round ---
+
+
+@pytest.fixture(autouse=True)
+def _stub_tier3(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T73 fix round: stub Tier3 so build_agent tests do not load the real GLiNER model; test_main_no_tier3_flag overrides this.
+    from panopticon_agent.dlp import tier3 as tier3_mod
+
+    class _StubTier3:
+        ready = False
+
+        def scan(self, text: str) -> list:
+            return []
+
+    monkeypatch.setattr(tier3_mod, "Tier3", _StubTier3)
+    monkeypatch.setattr(main_mod, "Tier3", _StubTier3, raising=False)
