@@ -55,3 +55,13 @@ def test_mock_ai_logs_size_only(caplog: pytest.LogCaptureFixture) -> None:
         msg = record.getMessage()
         assert "4111 1111 1111 1111" not in msg
         assert "4111111111111111" not in msg
+
+
+def test_openssl_san_lists_every_host() -> None:
+    # T77 / E174: the certificate names every alias traffic-gen asks for.
+    server = _load_server()
+    cmd = server.openssl_command(Path("/k.pem"), Path("/c.pem"), ["mock-ai", "demo-writer"])
+    assert "subjectAltName=DNS:mock-ai,DNS:demo-writer" in cmd
+    assert "/CN=mock-ai" in cmd
+    default = server.openssl_command(Path("/k.pem"), Path("/c.pem"))
+    assert "subjectAltName=DNS:mock-ai" in default

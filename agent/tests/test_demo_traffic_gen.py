@@ -194,3 +194,12 @@ def test_send_survives_bad_response() -> None:
 
     assert gen.send_through_proxy(_FailingOpener(http.client.BadStatusLine("x")), "hello") is None
     assert gen.send_through_proxy(_FailingOpener(http.client.IncompleteRead(b"")), "hello") is None
+
+
+def test_target_url_rotates(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T77 / E174: prompts rotate across the fictional AI tools' host names.
+    monkeypatch.delenv("TARGET_HOSTS", raising=False)
+    gen = _load_gen()
+    assert gen.TARGET_HOSTS == ["mock-ai"]
+    urls = [gen.target_url(n, ["a", "b", "c"]) for n in range(6)]
+    assert urls == [f"https://{h}/v1/chat" for h in ("a", "b", "c", "a", "b", "c")]
