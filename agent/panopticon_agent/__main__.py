@@ -34,6 +34,10 @@ Why it is built this way:
 - Tier 2 (Presidio, A80) is loaded once in build_agent and the same object goes to
   the addon and the local scan API. If it can't load, it is "not ready" and tier 1
   runs alone.
+- Tier 3 (GLiNER, T73) is built the same way, once, when the optional `tier3` extra
+  is installed (the `gliner` package can be found) and --no-tier3 is not given. Without
+  the extra it is not built at all, so a laptop without it logs one INFO line, not a
+  load-failure warning.
 - State lives in a private per-OS folder (mode 0700), configured by flags only (A53).
 - Before the first sync the policy is the contract example file, overridable with
   --fallback-policy; a missing file means no policy until synced (A10, A51).
@@ -77,6 +81,7 @@ list applies: at most one tick.
 import argparse
 import asyncio
 import functools
+import importlib.util
 import json
 import logging
 import os
@@ -91,6 +96,9 @@ from typing import Any
 
 from panopticon_agent import local_ai, localscan, mcp_scan, osconf, pac, proc, tray
 from panopticon_agent.dlp.tier2 import Tier2
+# tier3 imports no gliner at import time (only inside Tier3), so this is safe without
+# the tier3 extra.
+from panopticon_agent.dlp.tier3 import Tier3
 from panopticon_agent.events import local_ai_event
 from panopticon_agent.local_ai import Listener, LocalAIWatch
 from panopticon_agent.localscan import serve_localscan
@@ -184,6 +192,8 @@ class Config:
     # T72: put the real values back into the AI's answer in redact mode; --no-unredact
     # turns it off (the placeholders are still numbered)
     unredact: bool = True
+    # T73: tier 3 (GLiNER) on when the tier3 extra is installed; --no-tier3 turns it off
+    tier3: bool = True
     # T49 fix round: the run flags given on this command line, passed on to the
     # service that `install --service` writes (--data-dir is added by osconf)
     service_flags: tuple[str, ...] = ()
@@ -249,6 +259,10 @@ def parse_args(argv: list[str]) -> Config:
     parser.add_argument("--no-unredact", action="store_false", dest="unredact",
                         help="in redact mode, leave the placeholders in the AI's answer "
                              "instead of putting the real values back (T72)")
+    parser.add_argument("--no-tier3", action="store_false", dest="tier3",
+                        help="don't load tier 3 (GLiNER: project names, codenames, "
+                             "company names, passwords), even when the tier3 extra is "
+                             "installed (T73)")
     parser.add_argument("--service", action="store_true", default=False,
                         help="with install: also run the agent as a per-user service "
                              "that starts at login (T52)")
@@ -271,7 +285,8 @@ def parse_args(argv: list[str]) -> Config:
                   extension_ids=tuple(args.extension_ids),
                   local_clients=args.local_clients, code_dirs=tuple(code_dirs),
                   send_mcp_events=args.send_mcp_events, upstream_ca=args.upstream_ca,
-                  unredact=args.unredact, service_flags=_service_flags(args))
+                  unredact=args.unredact, tier3=args.tier3,
+                  service_flags=_service_flags(args))
 
 
 def _service_flags(args: argparse.Namespace) -> tuple[str, ...]:
@@ -293,6 +308,8 @@ def _service_flags(args: argparse.Namespace) -> tuple[str, ...]:
         flags.append("--no-mcp-events")
     if not args.unredact:
         flags.append("--no-unredact")
+    if not args.tier3:
+        flags.append("--no-tier3")
     return tuple(flags)
 
 
@@ -337,11 +354,12 @@ class Agent:
 
     def __init__(self, *, outbox: EventQueue, sync: Sync, addon: PanopticonAddon | None,
                  fallback_policy: dict | None, tier2: Tier2 | None = None,
-                 upstream_ca: Path | None = None) -> None:
+                 upstream_ca: Path | None = None, tier3: Tier3 | None = None) -> None:
         self.outbox = outbox
         self.sync = sync
         self.addon = addon
         self.tier2 = tier2
+        self.tier3 = tier3  # T73; None = off
         self._fallback_policy = fallback_policy
         self._upstream_ca = upstream_ca
         # A92: run_proxy sets stop_proxy once mitmproxy is built; None before.
@@ -499,6 +517,7 @@ def build_agent(config: Config) -> Agent:
     Tier2() is built here, once (A80): loading Presidio and the spaCy models takes
     seconds. Tier2 catches its own load errors and is then "not ready" (tier 1
     alone); `Tier2` is looked up in this module at call time so tests can replace it.
+    Tier3() the same (T73), only when config.tier3 and the tier3 extra is installed.
     """
     data_dir = ensure_data_dir(config.data_dir)
     outbox = EventQueue(data_dir / OUTBOX_FILE)
@@ -523,16 +542,33 @@ def build_agent(config: Config) -> Agent:
         logger.info("tier 2 ready")
     else:
         logger.info("tier 2 not ready: tier 1 only")
+    tier3 = _build_tier3(config)
     agent = Agent(outbox=outbox, sync=sync, addon=None, fallback_policy=fallback, tier2=tier2,
-                  upstream_ca=config.upstream_ca)
+                  upstream_ca=config.upstream_ca, tier3=tier3)
     agent.addon = PanopticonAddon(
         sync=sync, outbox=outbox, fallback_policy=fallback,
         notify=decide_notify(agent, tray.Notifier(get_policy=agent.current_policy), set()),
         process_for_port=proc.process_for_port,
         tier2=tier2,
         unredact=config.unredact,
+        tier3=tier3,
     )
     return agent
+
+
+def _build_tier3(config: Config) -> Tier3 | None:
+    """T73: the one Tier3, or None when --no-tier3 is given or the tier3 extra is not
+    installed.
+
+    find_spec only looks for the `gliner` package; it does not import it (stdlib
+    importlib.util docs; sure), so checking is cheap and a laptop without the extra
+    gets no load-failure warning. Tier3() then loads the model (~10 s) and logs its
+    own state: "tier 3 ready", or one warning with the error's class name. Nothing is
+    logged here: build_agent's one start-up line stays tier 2's (A113, T23 test).
+    """
+    if not config.tier3 or importlib.util.find_spec("gliner") is None:
+        return None
+    return Tier3()
 
 
 # --- the three running parts ---
@@ -839,6 +875,7 @@ def main(argv: list[str] | None = None, *,
                                                    local_clients=config.local_clients,
                                                    get_policy=agent.current_policy,
                                                    tier2=agent.tier2,
+                                                   tier3=agent.tier3,
                                                    # T56 fix round 2 (A146): /scan and
                                                    # /scan-file use the synced set too,
                                                    # read fresh per request like the proxy.

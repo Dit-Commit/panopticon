@@ -53,6 +53,15 @@ Why it is built this way:
   returning a non-list or failing mid-way, and matches with impossible offsets
   (dropped), all handled in localscan.tier2_matches, which both entry points share (A93).
 
+- Tier 3 (GLiNER: project names, codenames, company names, passwords; T73,
+  dlp/tier3.py) is optional the same way and runs after tier 2, on the same pieces,
+  under the same PROXY_TIER2_TAIL limit and through the same tier2_matches guard. A
+  tier-3 match that shares a character with a tier-1 or tier-2 match is dropped
+  (tier3.outside): tier 3 is the least precise. Its matches go through the same
+  policy filter, redaction and numbered placeholders (T72) as every other match. With
+  tier 2 or tier 3 on, redaction makes the second pass (A113): both read the words
+  around a value.
+
 - Only AI hosts are decrypted (T30, A116, B3). The PAC file sends only AI domains
   here (A1), but a client can reach the proxy another way (HTTPS_PROXY set by a
   tool). allow_patterns() turns the same policy list into mitmproxy's `allow_hosts`
@@ -167,6 +176,9 @@ else:  # pragma: no cover
 from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.keywords import piece_keyword_matches
 from panopticon_agent.dlp.tier2 import Tier2
+# tier3 imports no gliner at import time (only inside Tier3), so this is safe without
+# the tier3 extra.
+from panopticon_agent.dlp.tier3 import Tier3, outside
 from panopticon_agent.events import ai_access_event, content_hash, dlp_match_event
 # is_json_type lives in extract.body (T64, B35): one rule for the proxy and the extractor.
 from panopticon_agent.extract.body import TooManyParts, UploadPart, is_json_type, split_body
@@ -638,8 +650,12 @@ def has_two_words(text: str) -> bool:
     return len(text.split()) >= 2
 
 
-def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
+def tier2_piece_matches(pieces: list[str], tier2: Tier2 | Tier3 | None,
+                        name: str = "tier 2") -> list[Match]:
     """Tier 2 on each extracted string on its own, offsets in "\\n".join(pieces) (A113).
+
+    T73: tier 3 goes through here too (same .ready / .scan shape), with name "tier 3"
+    for the log lines, so it gets the same pieces, limit and guard as tier 2.
 
     - Each piece is scanned alone, so Presidio never reads "user\\n..." glued to a
       prompt (T23 smoke run: a false name and a missed one).
@@ -677,7 +693,7 @@ def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
             continue
         # tier2_matches reads piece[cut:] and gives offsets in the piece; add the
         # piece's start to get offsets in the joined text.
-        for m in tier2_matches(piece, tier2, cut):
+        for m in tier2_matches(piece, tier2, cut, name):
             found.append(Match(m.category, m.value, m.start + starts[index], m.end + starts[index]))
     # Back in text order (the loop went from the end).
     found.sort(key=lambda m: (m.start, m.end))
@@ -686,8 +702,8 @@ def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
 
 def scan_pieces(pieces: list[str], tier2: Tier2 | None,
                 keywords: list[str] | None = None, fingerprints: dict | None = None,
-                hash_key: str | None = None) -> list[Match]:
-    """Tier 1 on the joined text plus tier 2 per piece, overlaps dropped as in tier 1 (A27).
+                hash_key: str | None = None, *, tier3: Tier3 | None = None) -> list[Match]:
+    """Tier 1 on the joined text plus tiers 2 and 3 per piece, overlaps dropped as in tier 1 (A27).
 
     Tier 1 reads the joined text, exactly as before T23 (A113): its regexes don't
     depend on the words around a value. `keywords` is the policy's codename list (T55):
@@ -695,6 +711,8 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None,
     two-word codename never matches across the "\n" between two fields (T55 fix round).
     fingerprints and hash_key (T56, A146): the synced document fingerprint set; with
     both, tier 1 also finds confidential_doc on the joined text.
+    tier3 (T73): run after tier 2 (keyword, so the positional callers are unchanged);
+    its matches that share a character with a tier-1 or tier-2 match are dropped.
     """
     joined = "\n".join(pieces)
     # scan(text) with one argument when there is no fingerprint set, exactly as before
@@ -703,7 +721,10 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None,
     found = (scan(joined, fingerprints=fingerprints, hash_key=hash_key)
              if fingerprints is not None and hash_key is not None else scan(joined))
     found += piece_keyword_matches(pieces, keywords)
-    return drop_overlaps(found + tier2_piece_matches(pieces, tier2))
+    found = drop_overlaps(found + tier2_piece_matches(pieces, tier2))
+    if tier3 is None:
+        return found
+    return drop_overlaps(found + outside(tier2_piece_matches(pieces, tier3, "tier 3"), found))
 
 
 def refuse(flow: http.HTTPFlow, message: str) -> None:
@@ -818,6 +839,7 @@ class PanopticonAddon:
         process_for_port: Callable[[int], str | None] | None = None,
         tier2: Tier2 | None = None,
         unredact: bool = True,
+        tier3: Tier3 | None = None,
     ) -> None:
         # sync: anything with .policy, .agent_id and .hash_key (the real Sync, or a fake);
         # .fingerprints too for confidential_doc (T56), optional
@@ -839,6 +861,9 @@ class PanopticonAddon:
         # Tier 2 (T18): loaded once by __main__ and shared with :8897 (A80);
         # None = tier 1 only (dev run, most tests)
         self._tier2 = tier2
+        # Tier 3 (T73, GLiNER): loaded once by __main__ and shared with :8897 the same
+        # way; None = off (--no-tier3, the extra not installed, most tests)
+        self._tier3 = tier3
         # T72: put real values back into the answer of a redacted request; False
         # (--no-unredact) keeps no map, so answers are never touched
         self._unredact = unredact
@@ -1049,7 +1074,7 @@ class PanopticonAddon:
             return _Upload(part, read.kind, False, "", [], [],
                            decide(policy, tool, [], scan_failed=True))
         found = scan_pieces([read.text], self._tier2, policy.get("keywords"),
-                            *self._fingerprints())
+                            *self._fingerprints(), tier3=self._tier3)
         matches = [m for m in found if m.category in policy["dlp_categories"]]
         others = [m for m in found if m.category not in policy["dlp_categories"]]
         action = decide(policy, tool, sorted({m.category for m in matches}))
@@ -1459,7 +1484,7 @@ class PanopticonAddon:
             return
         text = "\n".join(pieces)
         found_matches = scan_pieces(pieces, self._tier2, policy.get("keywords"),
-                                    *self._fingerprints())
+                                    *self._fingerprints(), tier3=self._tier3)
         # A46: only categories the policy lists are counted and decide the action.
         # A50 (4): the rest are still masked in the snippet.
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
@@ -1733,7 +1758,7 @@ class PanopticonAddon:
         # hook's except makes it scan failed.
         text = message.text
         found_matches = scan_pieces([text], self._tier2, policy.get("keywords"),
-                                    *self._fingerprints())
+                                    *self._fingerprints(), tier3=self._tier3)
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
         others = [m for m in found_matches if m.category not in policy["dlp_categories"]]
         action = decide(policy, tool, sorted({m.category for m in matches}))
@@ -1771,7 +1796,7 @@ class PanopticonAddon:
 
         A message has no body encoding or Content-Type, so the text is rewritten
         with redact_body (body and text are the same string) and scanned again: one
-        pass with tier 1 alone, two with tier 2 (A113). As _redact sets the body on
+        pass with tier 1 alone, two with tier 2 or 3 (A113). As _redact sets the body on
         each pass, message.text is set after each successful rewrite (A78, T44 fix
         round): if a later pass fails, the message holds the partly redacted text,
         and fail_mode "open" sends that, not the original. After RedactFailed in the
@@ -1786,7 +1811,7 @@ class PanopticonAddon:
         value a number already used; the server's messages are restored from it.
         """
         placeholders = self._placeholders(flow)
-        passes = 2 if self._tier2_on() else 1
+        passes = 2 if self._context_tier_on() else 1
         current, to_redact = text, matches
         redacted = list(matches)
         found_later: list[Match] = []
@@ -1800,7 +1825,7 @@ class PanopticonAddon:
             # (websocket.py:183-191, venv source, mitmproxy 12.3.1, read).
             message.text = current
             rescan = scan_pieces([current], self._tier2, policy.get("keywords"),
-                                 *self._fingerprints())
+                                 *self._fingerprints(), tier3=self._tier3)
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
                 return None
@@ -1827,12 +1852,17 @@ class PanopticonAddon:
             return {}
         return flow.metadata.setdefault(PLACEHOLDERS_KEY, {})
 
-    def _tier2_on(self) -> bool:
-        """True if tier 2 is there and ready. Reading .ready may raise: then False (A93)."""
-        try:
-            return self._tier2 is not None and bool(self._tier2.ready)
-        except Exception:  # noqa: BLE001 - A93: a tier-2 fault means tier 1 alone
-            return False
+    def _context_tier_on(self) -> bool:
+        """True if tier 2 or tier 3 is there and ready: both read the words around a
+        value, so replacing one can uncover another and redaction makes a second pass
+        (A113; T73 for tier 3). Reading .ready may raise: that tier then counts as off (A93)."""
+        for tier in (self._tier2, self._tier3):
+            try:
+                if tier is not None and bool(tier.ready):
+                    return True
+            except Exception:  # noqa: BLE001 - A93: a faulty tier counts as off
+                continue
+        return False
 
     def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
                 body: str, text: str, matches: list[Match], others: list[Match],
@@ -1867,7 +1897,7 @@ class PanopticonAddon:
         req = flow.request
         # T72: one map for every pass of this request (card row 3: numbers continue).
         placeholders = self._placeholders(flow)
-        passes = 2 if self._tier2_on() else 1
+        passes = 2 if self._context_tier_on() else 1
         current_body, current_text, to_redact = body, text, matches
         redacted = list(matches)  # every match redacted so far, offsets in `text`
         found_later: list[Match] = []  # other categories first found by a re-scan
@@ -1918,7 +1948,7 @@ class PanopticonAddon:
             pieces = fields + text_file_texts(files)
             current_text = "\n".join(pieces)
             rescan = scan_pieces(pieces, self._tier2, policy.get("keywords"),
-                                 *self._fingerprints())
+                                 *self._fingerprints(), tier3=self._tier3)
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
                 break  # the last pass failed: nothing to place or count (A121)

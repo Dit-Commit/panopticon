@@ -46,6 +46,9 @@ Why it is built this way:
   matches", logged by class name only (T22a card). tier2_matches() is the one place
   that calls Tier2, shared with the proxy: a raising .ready, a non-list result or an
   error mid-way gives []; a match with impossible offsets is dropped (A93).
+- Tier 3 (GLiNER, T73, dlp/tier3.py) is optional the same way, runs after tier 2
+  through the same tier2_matches guard, and a tier-3 match sharing a character with
+  a tier-1 or tier-2 match is dropped (tier3.outside): tier 3 is the least precise.
 - The handler checks the Origin before it reads the body (T9 review, T22a): a
   refused caller gets 403 and not one byte of its body is read.
 """
@@ -62,6 +65,9 @@ from typing import Any, BinaryIO, Protocol
 
 from .dlp import Match, drop_overlaps, scan
 from .dlp.tier2 import Tier2
+# tier3 imports no gliner at import time (only inside Tier3), so this is safe without
+# the tier3 extra.
+from .dlp.tier3 import Tier3, outside
 from .events import count_by_category
 from .redact import mask_text
 
@@ -234,8 +240,12 @@ def read_body(headers: email.message.Message, rfile: BinaryIO, limit: int) -> by
     return body
 
 
-def tier2_matches(text: str, tier2: Tier2 | None, offset: int = 0) -> list[Match]:
+def tier2_matches(text: str, tier2: Tier2 | Tier3 | None, offset: int = 0,
+                  name: str = "tier 2") -> list[Match]:
     """Tier 2 on text[offset:], with offsets in the full text. Never raises (A93).
+
+    T73: tier 3 goes through here too (same .ready / .scan shape); `name` ("tier 3")
+    only changes the log lines.
 
     Used by both the proxy (offset = start of its A91 tail) and this API (offset 0),
     so the two can't drift apart. All tier-2 work sits in one try (A93, "A50 for
@@ -272,28 +282,33 @@ def tier2_matches(text: str, tier2: Tier2 | None, offset: int = 0) -> list[Match
             # Shift from the tail back to where the match sits in the full text (A91).
             kept.append(Match(m.category, m.value, m.start + offset, m.end + offset))
     except Exception as exc:  # noqa: BLE001 - see docstring
-        logger.warning("tier 2 scan failed (%s); tier 1 only", type(exc).__name__)
+        logger.warning("%s scan failed (%s); its matches skipped", name, type(exc).__name__)
         return []
     if dropped:
-        logger.warning("tier 2: %d match(es) with bad offsets dropped", dropped)
+        logger.warning("%s: %d match(es) with bad offsets dropped", name, dropped)
     return kept
 
 
 def _policy_matches(text: str, policy: dict, tier2: Tier2 | None = None,
-                    fingerprints: dict | None = None, hash_key: str | None = None) -> list[Match]:
-    """Tier 1 + tier 2 over text (overlaps dropped as in tier 1, A27), keeping only
+                    fingerprints: dict | None = None, hash_key: str | None = None,
+                    tier3: Tier3 | None = None) -> list[Match]:
+    """Tier 1 + tiers 2 and 3 over text (overlaps dropped as in tier 1, A27), keeping only
     the categories the policy lists (A46). Tier 1 includes the policy's codenames
     (`keywords`, T55 fix round): the extension, /scan-file and clipctl find them too.
     fingerprints and hash_key (T56, A146): the synced document fingerprint set, for
-    confidential_doc; None for neither."""
+    confidential_doc; None for neither. tier3 (T73): a tier-3 match that shares a
+    character with a tier-1 or tier-2 match is dropped."""
     found = drop_overlaps(scan(text, policy.get("keywords"), fingerprints=fingerprints,
                                hash_key=hash_key)
                           + tier2_matches(text, tier2))
+    if tier3 is not None:
+        found = drop_overlaps(found + outside(tier2_matches(text, tier3, 0, "tier 3"), found))
     return [m for m in found if m.category in policy["dlp_categories"]]
 
 
 def _redacted_image(data: bytes, policy: dict, tier2: Tier2 | None,
-                    redact_image_fn: RedactImageFn | None) -> str | None:
+                    redact_image_fn: RedactImageFn | None,
+                    tier3: Tier3 | None = None) -> str | None:
     """A85: base64 PNG of the image with the policy's matches painted black, or None.
 
     The stdlib base64 module; ASCII, so it fits in JSON as it is. Any error from the
@@ -304,7 +319,8 @@ def _redacted_image(data: bytes, policy: dict, tier2: Tier2 | None,
         # are only touched when an image really needs painting.
         from .extract.image_redact import redact_image_matches as redact_image_fn
     try:
-        png = redact_image_fn(data, lambda text: _policy_matches(text, policy, tier2))
+        png = redact_image_fn(data, lambda text: _policy_matches(text, policy, tier2,
+                                                                       tier3=tier3))
     except Exception as exc:  # noqa: BLE001 - see docstring
         logger.warning("redacted image failed (%s)", type(exc).__name__)
         return None
@@ -327,6 +343,7 @@ def handle(
     local_clients: bool = False,
     get_fingerprints: Callable[[], dict | None] = lambda: None,
     get_hash_key: Callable[[], str | None] = lambda: None,
+    tier3: Tier3 | None = None,
 ) -> Response:
     """Everything the HTTP handler does, minus the socket. Returns (status, headers, body).
 
@@ -388,7 +405,8 @@ def handle(
         # 6. Text out of the file (T12). It never raises; "not scanned" means the
         # file type is unknown or the reader gave up.
         result = file_text(body, lower.get("x-file-name"))
-        matches = (_policy_matches(result.text, policy, tier2, get_fingerprints(), get_hash_key())
+        matches = (_policy_matches(result.text, policy, tier2, get_fingerprints(), get_hash_key(),
+                                   tier3)
                    if result.scanned else [])
         answer: dict[str, Any] = {
             "matches": count_by_category(matches),
@@ -398,7 +416,8 @@ def handle(
         # without matches gets null. Other kinds have no such field.
         if result.kind == "image":
             answer["redacted_image"] = (
-                _redacted_image(body, policy, tier2, redact_image_fn) if matches else None
+                _redacted_image(body, policy, tier2, redact_image_fn, tier3) if matches
+                else None
             )
         return _json(200, answer, cors)
 
@@ -416,7 +435,7 @@ def handle(
     text = payload["text"]
 
     # 7. Scan, then mask only the policy's categories (A46) with the A62 tokens.
-    matches = _policy_matches(text, policy, tier2, get_fingerprints(), get_hash_key())
+    matches = _policy_matches(text, policy, tier2, get_fingerprints(), get_hash_key(), tier3)
     return _json(200, {
         "matches": count_by_category(matches),
         "masked_text": mask_text(text, matches),
@@ -441,6 +460,7 @@ class LocalScanHandler(BaseHTTPRequestHandler):
     get_hash_key: Callable[[], str | None] = staticmethod(lambda: None)
     file_text: FileTextFn | None = None
     tier2: Tier2 | None = None
+    tier3: Tier3 | None = None  # T73
     redact_image_fn: RedactImageFn | None = None
 
     def _respond(self) -> None:
@@ -494,6 +514,7 @@ class LocalScanHandler(BaseHTTPRequestHandler):
                     tier2=self.tier2, redact_image_fn=self.redact_image_fn,
                     local_clients=self.local_clients,
                     get_fingerprints=self.get_fingerprints, get_hash_key=self.get_hash_key,
+                    tier3=self.tier3,
                 )
             except Exception as exc:  # noqa: BLE001 - a bug must not kill the handler
                 # Only the class: the message could quote the request.
@@ -533,11 +554,13 @@ def serve_localscan(
     local_clients: bool = False,
     get_fingerprints: Callable[[], dict | None] = lambda: None,
     get_hash_key: Callable[[], str | None] = lambda: None,
+    tier3: Tier3 | None = None,
 ) -> ThreadingHTTPServer:
     """Start the scan API on 127.0.0.1:8897 in a background thread, like pac.serve_pac.
 
     get_policy is called on every request. file_text=None uses extract.files.file_text
-    (T12). tier2: the one Tier2 loaded at start (A80), or None for tier 1 only.
+    (T12). tier2: the one Tier2 loaded at start (A80), or None for tier 1 only;
+    tier3 the same for the one Tier3 (T73).
     redact_image_fn=None uses extract.image_redact.redact_image_matches (A85). The caller stops it with .shutdown(). local_clients (T59): also
     allow requests with no Origin. get_fingerprints / get_hash_key (T56, A146): called
     on every request, e.g. Sync.fingerprints and Sync.hash_key. Starting it is T15 (A67: not at all when no
@@ -561,6 +584,7 @@ def serve_localscan(
         "get_hash_key": staticmethod(get_hash_key),
         "file_text": staticmethod(file_text),
         "tier2": tier2,
+        "tier3": tier3,
         "redact_image_fn": staticmethod(redact_image_fn) if redact_image_fn else None,
     })
 
