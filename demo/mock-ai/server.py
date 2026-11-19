@@ -59,9 +59,11 @@ CERT_NAME = "mock-ai.pem"
 KEY_DIR = Path(os.environ.get("MOCK_AI_KEY_DIR", "/var/lib/mock-ai"))
 KEY_NAME = "mock-ai-key.pem"
 
-# The certificate's name: the Compose service name, which is the host name
-# traffic-gen asks for, so mitmproxy's host name check passes. Ours.
-CERT_HOST = "mock-ai"
+# The certificate's names: the Compose service name plus its network aliases, which are the
+# host names traffic-gen asks for, so mitmproxy's host name check passes. One container
+# answers for several fictional AI tools (T77, E174); Compose sets MOCK_AI_HOSTS to the list,
+# separated by spaces. The first one is the CN. Ours.
+CERT_HOSTS = os.environ.get("MOCK_AI_HOSTS", "mock-ai").split()
 CERT_DAYS = 365  # long enough for the hackathon and the judging after it. Ours.
 
 # T70: the most characters of the body echoed back in "received". Enough for a
@@ -93,8 +95,11 @@ def reply(method: str, path: str, body: bytes) -> tuple[int, dict]:
     return 404, {"error": "not found"}
 
 
-def openssl_command(key_path: Path, cert_path: Path) -> list[str]:
-    """The openssl command that makes a self-signed key and certificate (A101).
+def openssl_command(key_path: Path, cert_path: Path, hosts: list[str] | None = None) -> list[str]:
+    """The openssl command that makes a self-signed key and certificate (A101, T77).
+
+    `hosts` are the names the certificate is valid for (default CERT_HOSTS): the CN is the
+    first, subjectAltName lists all of them (T77, E174).
 
     - `req -x509` writes a self-signed certificate instead of a request. A
       self-signed certificate in the trusted file is its own trust anchor, so the
@@ -103,21 +108,22 @@ def openssl_command(key_path: Path, cert_path: Path) -> list[str]:
       with mitmproxy's own client context and host-name check (pyOpenSSL on
       OpenSSL 4.0.3): host mock-ai accepted, any other host refused. Not checked
       with the openssl inside the image (Debian, 3.x).
-    - `-addext subjectAltName=DNS:mock-ai`: TLS clients check the host name
+    - `-addext subjectAltName=DNS:<host>,...`: TLS clients check the host name
       against subjectAltName, not the CN (RFC 6125). -addext needs OpenSSL 1.1.1
       or newer (openssl-req man page); Debian bookworm and trixie ship 3.x.
     - `-nodes`: the key is not encrypted, so the server starts without a
       passphrase. Deprecated in OpenSSL 3 in favour of -noenc but still accepted
       (openssl-req man page). Sure (docs).
     """
+    hosts = hosts or CERT_HOSTS
     return [
         "openssl", "req", "-x509",
         "-newkey", "rsa:2048", "-nodes",
         "-keyout", str(key_path),
         "-out", str(cert_path),
         "-days", str(CERT_DAYS),
-        "-subj", f"/CN={CERT_HOST}",
-        "-addext", f"subjectAltName=DNS:{CERT_HOST}",
+        "-subj", f"/CN={hosts[0]}",
+        "-addext", f"subjectAltName={','.join('DNS:' + h for h in hosts)}",
     ]
 
 

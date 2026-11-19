@@ -145,6 +145,30 @@ def test_demo_key_is_not_real() -> None:
     assert any("NOT-A-REAL-KEY" in v for v in env_values)
 
 
+
+DEMO_HOSTS = ["mock-ai", "demo-writer", "demo-translate"]
+
+
+def test_compose_mock_ai_aliases() -> None:
+    # T77 / E174: one mock-ai container answers for three fictional AI tools.
+    yaml = YAML(typ="safe")
+    services = yaml.load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+    nets = services["mock-ai"]["networks"]
+    assert isinstance(nets, dict)
+    aliases = set(nets["panopticon-net"]["aliases"])
+    assert {"demo-writer", "demo-translate"} <= aliases
+    assert str(services["mock-ai"]["environment"]["MOCK_AI_HOSTS"]).split() == DEMO_HOSTS
+    assert str(services["traffic-gen"]["environment"]["TARGET_HOSTS"]).split() == DEMO_HOSTS
+
+
+def test_catalog_has_demo_tools() -> None:
+    # T77 / E174: the server catalog knows both new tools, unapproved.
+    import re
+    sql = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO / "server" / "migrations").glob("*.sql")))
+    for name, host in (("Demo Writing Assistant", "demo-writer"), ("Demo Translator", "demo-translate")):
+        assert re.search(rf"\('{name}',\s*ARRAY\['{host}'\],\s*'high',\s*false\)", sql), name
+
+
 # --- T70 ---
 
 import os  # noqa: E402

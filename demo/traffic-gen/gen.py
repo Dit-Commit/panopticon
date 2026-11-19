@@ -1,12 +1,13 @@
 """traffic-gen: replays labelled prompts through the Panopticon proxy (T25, A99, A103, T69).
 
 What it does: each pass sends the prompts in prompts.jsonl and then a batch of freshly
-generated prompts (T69), one every few seconds, as `POST https://mock-ai/v1/chat`
-through the agent's proxy on 127.0.0.1:8899, sees whether the proxy stopped it, and
-logs precision and recall when a pass ends. Then it starts the next pass, so the
-dashboard's live feed keeps moving (architecture doc, interface row 13 and the
-traffic-gen row). The generated prompts hold new random checksum-valid values every
-pass, so the precision and recall measure the DLP on values it has never seen.
+generated prompts (T69), one every few seconds, as `POST https://<host>/v1/chat` (the
+hosts of the fictional AI tools, T77, E174; all served by mock-ai) through the agent's
+proxy on 127.0.0.1:8899, sees whether the proxy stopped it, and logs precision and
+recall when a pass ends. Then it starts the next pass, so the dashboard's live feed
+keeps moving (architecture doc, interface row 13 and the traffic-gen row). The
+generated prompts hold new random checksum-valid values every pass, so the precision
+and recall measure the DLP on values it has never seen.
 
 Why it is built this way:
 - Standard library only, so the image is python:3.12-slim with nothing installed.
@@ -55,8 +56,13 @@ logger = logging.getLogger("traffic-gen")
 PROXY_HOST, PROXY_PORT = "127.0.0.1", 8899
 PROXY_URL = f"http://{PROXY_HOST}:{PROXY_PORT}"
 
+# The hosts traffic-gen rotates through, one per prompt (T77, E174): mock-ai and its network
+# aliases in docker-compose.yaml, which are the domains of the demo tools in the server catalog.
+TARGET_HOSTS = os.environ.get("TARGET_HOSTS", "mock-ai").split()
+
 # mock-ai's chat route (demo/mock-ai/server.py CHAT_PATH; Compose service name as host).
-TARGET_URL = "https://mock-ai/v1/chat"
+# The first host's URL; the default of send_through_proxy.
+TARGET_URL = f"https://{TARGET_HOSTS[0]}/v1/chat"
 
 # mitmproxy's CA certificate in the demo-mitm-ca volume. File name from mitmproxy's
 # certs.py (CONF_BASENAME "mitmproxy" + "-ca-cert.pem"; venv source, 12.3.1). The
@@ -83,6 +89,11 @@ PASSED_STATUS = 200
 
 
 # --- pure part ---
+
+
+def target_url(number: int, hosts: list[str]) -> str:
+    """The chat URL for prompt number `number` (0-based): the hosts in turn (T77, E174)."""
+    return f"https://{hosts[number % len(hosts)]}/v1/chat"
 
 
 def load_prompts(path: Path) -> list[dict]:
@@ -374,9 +385,9 @@ def build_pass(fixed: list[dict], rng: random.Random, count: int) -> list[dict]:
 def make_opener(ca_file: Path) -> urllib.request.OpenerDirector:
     """urllib through the proxy, trusting only the mitmproxy CA.
 
-    ProxyHandler({"https": ...}) makes urllib send CONNECT mock-ai:443 to the proxy
-    and then do TLS to mock-ai inside the tunnel, checking the certificate against
-    the given context with host name mock-ai (urllib.request docs and source,
+    ProxyHandler({"https": ...}) makes urllib send CONNECT <host>:443 to the proxy
+    and then do TLS to that host inside the tunnel, checking the certificate against
+    the given context with the URL's host name (mock-ai or an alias; (urllib.request docs and source,
     HTTPSConnection.set_tunnel). Sure (docs); not run against mitmproxy here.
     """
     context = ssl.create_default_context(cafile=str(ca_file))
@@ -386,10 +397,11 @@ def make_opener(ca_file: Path) -> urllib.request.OpenerDirector:
     )
 
 
-def send_through_proxy(opener: urllib.request.OpenerDirector, text: str) -> int | None:
-    """POST one prompt as a JSON chat body. Returns the status, or None on no answer."""
+def send_through_proxy(opener: urllib.request.OpenerDirector, text: str,
+                       url: str = TARGET_URL) -> int | None:
+    """POST one prompt as a JSON chat body to `url`. Returns the status, or None on no answer."""
     body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode("utf-8")
-    request = urllib.request.Request(TARGET_URL, data=body, method="POST",
+    request = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
     try:
         with opener.open(request, timeout=HTTP_TIMEOUT) as response:
@@ -435,9 +447,14 @@ def main() -> None:
     wait_for_proxy(CA_FILE)
     opener = make_opener(CA_FILE)
 
+    sent = 0  # prompts sent so far; picks the next host (T77, E174)
+
     def send_slowly(text: str) -> int | None:
+        nonlocal sent
         time.sleep(SEND_EVERY)
-        return send_through_proxy(opener, text)
+        url = target_url(sent, TARGET_HOSTS)
+        sent += 1
+        return send_through_proxy(opener, text, url)
 
     while True:
         # Fresh values every pass (T69).
