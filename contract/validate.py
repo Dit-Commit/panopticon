@@ -27,6 +27,7 @@ CASES = {
     "events-batch-request.json":       ("events-batch.schema.json", "/$defs/request"),
     "events-batch-response.json":      ("events-batch.schema.json", "/$defs/response"),
     "policy-effective.json":           ("policy.schema.json", "/$defs/effective"),
+    "fingerprints.json":               ("fingerprints.schema.json", "/$defs/set"),
     "policy-create-request.json":      ("policy.schema.json", "/$defs/create_request"),
     "policy-update-request.json":      ("policy.schema.json", "/$defs/update_request"),
     "overview.json":                   ("dashboard.schema.json", "/$defs/overview"),

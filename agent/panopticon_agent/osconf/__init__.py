@@ -1,4 +1,4 @@
-"""OS setup (T10): point the system at our PAC file and trust mitmproxy's CA, and undo it.
+"""OS setup (T10, T50): point the system at our PAC file and trust mitmproxy's CA, and undo it.
 
 `python -m panopticon_agent install` / `uninstall` call `install()` / `uninstall()`
 here, once; running the agent never touches OS settings (A57).
@@ -12,10 +12,11 @@ Why it is built this way:
   even after a crash halfway through install.
 - One failed step never stops the others; each one becomes a short problem line.
   Command output never goes into a problem or a log line: it can hold paths and names.
-- The per-OS commands live in `macos.py` and `linux.py`; Firefox's `user.js` line
+- The per-OS commands live in `macos.py`, `linux.py` and `windows.py` (T50);
+  Firefox's `user.js` line
   (T51) lives in `firefox.py`. This file only checks the OS, makes sure the CA file
   exists (A60), calls them, loads / saves the state file and edits the marked block
-  in a shell profile (shared by both OSes).
+  in a shell profile (shared by macOS and Linux; Windows uses `setx`).
 
 T49 (B1): command-line tools ignore the PAC file, so install also sets
 `HTTPS_PROXY` / `HTTP_PROXY` to the proxy, `NO_PROXY` to the local addresses and
@@ -23,10 +24,15 @@ four CA variables to a combined CA bundle (`bundle.py`). Only AI hosts are decry
 T52: `install --service` also runs the agent as a per-user service (`service.py`),
 because those tools cannot connect while the agent is down.
 
-Not here (A56): Windows, KDE and other Linux desktops, the Linux system-wide CA
+T50: on Windows the PAC URL change is followed by a refresh (InternetSetOption);
+`install` / `uninstall` take it as `refresh`, so tests pass a fake. `--service`
+is not supported on Windows yet (A142): one problem line, the rest installed.
+
+Not here (A56): KDE and other Linux desktops, the Linux system-wide CA
 store, Firefox's `policies.json` (T51 writes only the per-profile `user.js`; A139),
-and importing the CA into Firefox's own store on Linux (asked of the user as a
-problem line instead; A140).
+importing the CA into Firefox's own store on Linux (asked of the user as a
+problem line instead; A140), Firefox profiles on Windows (firefox.py knows only
+the macOS and Linux folders, so none are found) and a Windows service (B90).
 """
 import json
 import logging
@@ -56,7 +62,7 @@ TIMED_OUT = 124
 # `security add-trusted-cert` counts towards this: answer it within a minute.
 COMMAND_TIMEOUT = 60
 
-UNSUPPORTED = "only macOS and Linux (GNOME) are supported for now"
+UNSUPPORTED = "only macOS, Linux (GNOME) and Windows are supported for now"  # A141
 
 # T49: the proxy that command-line tools are pointed at (A2: mitmproxy on
 # 127.0.0.1:8899; plain http://, the tools then send CONNECT for HTTPS).
@@ -234,13 +240,36 @@ def remove_profile_block(profile: Path) -> None:
 # --- install / uninstall ---
 
 
+def _os_module(system: str) -> Any:
+    """The module with the commands for `system`, or None if it isn't supported."""
+    if system == "Darwin":
+        from panopticon_agent.osconf import macos as osmod
+    elif system == "Linux":
+        from panopticon_agent.osconf import linux as osmod
+    elif system == "Windows":
+        from panopticon_agent.osconf import windows as osmod
+    else:
+        return None
+    return osmod
+
+
+def _refresh_arg(system: str, refresh: Callable[[], None] | None) -> dict[str, Any]:
+    """`refresh=` for windows.set_proxy / restore_proxy; nothing for the other OSes,
+    whose proxy commands need no refresh. None keeps windows.py's real refresh."""
+    if system == "Windows" and refresh is not None:
+        return {"refresh": refresh}
+    return {}
+
+
 def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
             run: Runner = run_command, system: str = platform.system(),
-            service: bool = False, service_flags: list[str] | None = None) -> list[str]:
+            service: bool = False, service_flags: list[str] | None = None,
+            refresh: Callable[[], None] | None = None) -> list[str]:
     """Set the system proxy to `pac_url`, trust the CA, point command-line tools at
     the proxy (T49) and, with `service`, run the agent as a service (T52) with
     `service_flags` (run flags such as --server) after its --data-dir.
-    Returns problems; [] = all done.
+    `refresh` (Windows only, T50): called after the PAC URL changes; None = the real
+    InternetSetOption refresh. Returns problems; [] = all done.
 
     Order: save the current settings to osconf.json, then change them, then make
     sure the CA exists and trust it, then build the CA bundle and set the
@@ -249,11 +278,8 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     it; the proxy serves it), so both are skipped when the CA is missing. The
     service comes last, so it starts with everything else already in place.
     """
-    if system == "Darwin":
-        from panopticon_agent.osconf import macos as osmod
-    elif system == "Linux":
-        from panopticon_agent.osconf import linux as osmod
-    else:
+    osmod = _os_module(system)
+    if osmod is None:
         return [UNSUPPORTED]
 
     # A second install keeps the originals saved by the first one (A58).
@@ -262,7 +288,8 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
 
     # The OS module records the current settings in `state`, calls save() so they
     # are on disk before anything changes, then sets ours.
-    problems = osmod.set_proxy(run, state, pac_url, lambda: _save_state(data_dir, state))
+    problems = osmod.set_proxy(run, state, pac_url, lambda: _save_state(data_dir, state),
+                               **_refresh_arg(system, refresh))
 
     def save() -> None:
         _save_state(data_dir, state)
@@ -303,17 +330,16 @@ def _set_cli_env(osmod: Any, run: Runner, state: dict[str, Any], data_dir: Path,
 
 
 def uninstall(*, data_dir: Path, home: Path,
-              run: Runner = run_command, system: str = platform.system()) -> list[str]:
+              run: Runner = run_command, system: str = platform.system(),
+              refresh: Callable[[], None] | None = None) -> list[str]:
     """Put back what install changed (A58). Returns problems; [] = all done.
+    `refresh` as in install (Windows only).
 
     Each step that succeeds is taken out of osconf.json; the file is deleted only
     when nothing is left, so running uninstall again retries just the failed steps.
     """
-    if system == "Darwin":
-        from panopticon_agent.osconf import macos as osmod
-    elif system == "Linux":
-        from panopticon_agent.osconf import linux as osmod
-    else:
+    osmod = _os_module(system)
+    if osmod is None:
         return [UNSUPPORTED]
 
     state = _load_state(data_dir)
@@ -326,7 +352,8 @@ def uninstall(*, data_dir: Path, home: Path,
     # the rest is undone. Then the variables, the proxy, the CA and Firefox.
     problems = uninstall_service(run, state, system)
     problems += osmod.unset_env(run, state, home)
-    problems += (osmod.restore_proxy(run, state) + osmod.untrust_ca(run, state, home)
+    problems += (osmod.restore_proxy(run, state, **_refresh_arg(system, refresh))
+                 + osmod.untrust_ca(run, state, home)
                  + firefox.disable_enterprise_roots(state))
 
     if problems:

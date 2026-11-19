@@ -2036,3 +2036,42 @@ def test_service_gets_run_flags(
         assert i_srv < i_ext1 < i_ext2 < i_local
 
 
+
+
+# --- T56 fix round 2 ---
+
+
+def test_main_passes_fingerprints_to_localscan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T56 fix round 2 / A146: main() hands serve_localscan callables that return the sync's
+    # current fingerprint set and hash key, so /scan and /scan-file find confidential_doc.
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+    fp_set = {"version": 7, "documents": [{"label": "Q4 Strategy", "hashes": ["0123456789abcdef"]}]}
+    monkeypatch.setattr(Sync, "fingerprints", property(lambda self: fp_set))
+    monkeypatch.setattr(Sync, "hash_key", property(lambda self: "test-hash-key"))
+    calls: list[dict] = []
+
+    def fake_serve_localscan(**kwargs):
+        calls.append(kwargs)
+        return _FakePacServer()
+
+    monkeypatch.setattr(main_mod, "serve_localscan", fake_serve_localscan)
+
+    rc = main(
+        [
+            "--data-dir",
+            str(tmp_path / "data"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+            "--extension-id",
+            "abcdefghijklmnopabcdefghijklmnop",
+        ],
+        serve_pac=lambda _get_policy: _FakePacServer(),
+        run_proxy=lambda _agent: None,
+    )
+
+    assert rc == 0
+    assert len(calls) == 1
+    assert callable(calls[0]["get_fingerprints"])
+    assert callable(calls[0]["get_hash_key"])
+    assert calls[0]["get_fingerprints"]() is fp_set
+    assert calls[0]["get_hash_key"]() == "test-hash-key"

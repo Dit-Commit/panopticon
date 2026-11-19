@@ -1932,4 +1932,261 @@ def test_linux_restart_reads_token_back(
     assert hb_calls[0].token == TOKEN
 
 
+# --- T56 fix round ---
+
+
+def test_index_built_on_sync_thread(tmp_path: Path):
+    # T56 fix round (A146): fetching a fingerprint set on the sync thread builds the index there,
+    # so scan() gets a ready index and does not iterate document hashes inside the scan.
+    import threading
+
+    from panopticon_agent.dlp import scan
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    class _TrackingList(list):
+        def __init__(self, items: list[str]) -> None:
+            super().__init__(items)
+            self.armed = False
+            self.iters_after_fetch = 0
+
+        def __iter__(self):
+            if self.armed:
+                self.iters_after_fetch += 1
+            return super().__iter__()
+
+    doc_text = (
+        "During the upcoming fiscal cycle, our European engineering division will consolidate "
+        "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+        "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+        "vendor licenses expire in October."
+    )
+    tracked_hashes = _TrackingList(fingerprint_text(doc_text, HASH_KEY))
+    fp_v1 = {"version": 1, "documents": [{"label": "Q4 Strategy", "hashes": tracked_hashes}]}
+    policy_v4 = dict(POLICY_EFFECTIVE, policy_version=4, fingerprints_version=1)
+    write_state(tmp_path / "state.json", policy_version=4, policy=policy_v4)
+
+    transport = FakeTransport()
+    transport.on("POST", "/heartbeat", (200, {"policy_version": 4, "server_time": "2026-11-16T10:00:00Z"}))
+    transport.on("GET", "/fingerprints", (200, fp_v1))
+
+    sync, _, _, _, _ = make_sync(tmp_path, transport=transport)
+    sync_thread = threading.Thread(target=sync.tick)
+    sync_thread.start()
+    sync_thread.join(timeout=5.0)
+    assert not sync_thread.is_alive()
+
+    assert sync.fingerprints is not None
+    tracked_hashes.armed = True
+
+    matches = scan(doc_text, fingerprints=sync.fingerprints, hash_key=HASH_KEY)
+    doc_matches = [m for m in matches if m.category == "confidential_doc"]
+    assert len(doc_matches) == 1
+    assert doc_matches[0].label == "Q4 Strategy"
+    assert tracked_hashes.iters_after_fetch == 0
+
+
+def test_fingerprints_fetched_when_version_differs(tmp_path: Path):
+    # T56 fix round: when the held fingerprint version is 1 and policy announces 2, Sync makes one GET and uses v2.
+    from panopticon_agent.dlp import scan
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_v1 = (
+        "During the upcoming fiscal cycle, our European engineering division will consolidate "
+        "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+        "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+        "vendor licenses expire in October."
+    )
+    doc_v2 = (
+        "On Saturday morning we walked through the neighborhood market to buy fresh tomatoes, "
+        "basil leaves, olive oil, and crusty sourdough bread for dinner. Later in the afternoon "
+        "we planted rosemary in ceramic pots on the balcony, watered the lemon tree, and read "
+        "several chapters of a mystery novel while waiting for the evening breeze."
+    )
+    fp_v1 = {"version": 1, "documents": [{"label": "Doc V1", "hashes": fingerprint_text(doc_v1, HASH_KEY)}]}
+    fp_v2 = {"version": 2, "documents": [{"label": "Doc V2", "hashes": fingerprint_text(doc_v2, HASH_KEY)}]}
+
+    policy_v4 = dict(POLICY_EFFECTIVE, policy_version=4, fingerprints_version=1)
+    policy_v5 = dict(POLICY_EFFECTIVE, policy_version=5, fingerprints_version=2)
+    write_state(tmp_path / "state.json", policy_version=4, policy=policy_v4)
+
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 4, "server_time": "2026-11-16T10:00:00Z"}),
+        (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:30Z"}),
+        (200, {"policy_version": 5, "server_time": "2026-11-16T10:01:00Z"}),
+    )
+    transport.on("GET", "/policy", (200, policy_v5))
+    transport.on("GET", "/fingerprints", (200, fp_v1), (200, fp_v2))
+
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert sync.fingerprints is not None
+    assert [m.label for m in scan(doc_v1, fingerprints=sync.fingerprints, hash_key=HASH_KEY) if m.category == "confidential_doc"] == ["Doc V1"]
+    fp_calls_before = len([c for c in transport.calls if c.url.endswith("/fingerprints")])
+
+    clock.t = 30.0
+    sync.tick()
+    fp_calls_after = [c for c in transport.calls if c.url.endswith("/fingerprints")]
+    assert len(fp_calls_after) - fp_calls_before == 1
+    assert fp_calls_after[-1].method == "GET"
+    assert sync.fingerprints is not None
+    assert [m.label for m in scan(doc_v2, fingerprints=sync.fingerprints, hash_key=HASH_KEY) if m.category == "confidential_doc"] == ["Doc V2"]
+    assert scan(doc_v1, fingerprints=sync.fingerprints, hash_key=HASH_KEY) == []
+
+    # Same announced version on next heartbeat: no second GET.
+    clock.t = 60.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/fingerprints")]) == len(fp_calls_after)
+
+
+def test_fingerprints_404_means_none(tmp_path: Path):
+    # T56 fix round: a 404 from /fingerprints clears fingerprints to None without crashing and is not retried for the same version.
+    policy_v4 = dict(POLICY_EFFECTIVE, policy_version=4, fingerprints_version=1)
+    write_state(tmp_path / "state.json", policy_version=4, policy=policy_v4)
+
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 4, "server_time": "2026-11-16T10:00:00Z"}),
+        (200, {"policy_version": 4, "server_time": "2026-11-16T10:00:30Z"}),
+    )
+    transport.on("GET", "/fingerprints", (404, {"error": "no fingerprints"}))
+
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert sync.fingerprints is None
+    assert len([c for c in transport.calls if c.url.endswith("/fingerprints")]) == 1
+
+    clock.t = 30.0
+    sync.tick()
+    assert sync.fingerprints is None
+    assert len([c for c in transport.calls if c.url.endswith("/fingerprints")]) == 1
+
+
+def test_invalid_fingerprints_keep_old_set(tmp_path: Path):
+    # T56 fix round: invalid JSON (None) or a malformed hash (including trailing newline) keeps the old fingerprint set.
+    from panopticon_agent.dlp import scan
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_v1 = (
+        "During the upcoming fiscal cycle, our European engineering division will consolidate "
+        "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+        "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+        "vendor licenses expire in October."
+    )
+    fp_v1 = {"version": 1, "documents": [{"label": "Doc V1", "hashes": fingerprint_text(doc_v1, HASH_KEY)}]}
+
+    policy_v4 = dict(POLICY_EFFECTIVE, policy_version=4, fingerprints_version=1)
+    policy_v5 = dict(POLICY_EFFECTIVE, policy_version=5, fingerprints_version=2)
+    policy_v6 = dict(POLICY_EFFECTIVE, policy_version=6, fingerprints_version=3)
+    policy_v7 = dict(POLICY_EFFECTIVE, policy_version=7, fingerprints_version=4)
+    write_state(tmp_path / "state.json", policy_version=4, policy=policy_v4)
+
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 4, "server_time": "2026-11-16T10:00:00Z"}),
+        (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:30Z"}),
+        (200, {"policy_version": 6, "server_time": "2026-11-16T10:01:00Z"}),
+        (200, {"policy_version": 7, "server_time": "2026-11-16T10:01:30Z"}),
+    )
+    transport.on("GET", "/policy", (200, policy_v5), (200, policy_v6), (200, policy_v7))
+    transport.on(
+        "GET",
+        "/fingerprints",
+        (200, fp_v1),
+        (200, None),
+        (200, {"version": 3, "documents": [{"label": "Bad", "hashes": ["not-16-hex"]}]}),
+        (200, {"version": 4, "documents": [{"label": "Bad", "hashes": ["0123456789abcdef\n"]}]}),
+    )
+
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert sync.fingerprints is not None
+
+    for t in (30.0, 60.0, 90.0):
+        clock.t = t
+        sync.tick()
+        assert sync.fingerprints is not None
+        matches = [m for m in scan(doc_v1, fingerprints=sync.fingerprints, hash_key=HASH_KEY) if m.category == "confidential_doc"]
+        assert [m.label for m in matches] == ["Doc V1"]
+
+
+# --- T55 fix round ---
+
+
+def test_policy_keywords_validated(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    # T55 fix round: invalid keywords (not a list, non-string item, >64-char item, >200 items) are rejected (A40) or dropped with a warning; valid ones pass.
+    bad_values: list[Any] = [
+        "Atlas",
+        [123],
+        ["a" * 65],
+        [f"kw{i:03d}" for i in range(201)],
+    ]
+    for i, bad_value in enumerate(bad_values):
+        case_dir = tmp_path / f"bad_{i}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        bad_policy = dict(POLICY_EFFECTIVE, policy_version=5, keywords=bad_value)
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, bad_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            sync.tick()
+
+        assert sync.policy == POLICY_EFFECTIVE or (
+            sync.policy["policy_version"] == 5 and not sync.policy.get("keywords")
+        ), f"accepted invalid keywords={bad_value!r}"
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings, f"missing warning for keywords={bad_value!r}"
+
+    good_variants: list[tuple[str, Any]] = [
+        ("null", None),
+        ("missing", ...),
+        ("list", ["Atlas", "Project Alpha"]),
+    ]
+    for label, value in good_variants:
+        case_dir = tmp_path / f"good_{label}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        good_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+        if value is ...:
+            good_policy.pop("keywords", None)
+        else:
+            good_policy["keywords"] = value
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, good_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        sync.tick()
+
+        assert sync.policy == good_policy, f"rejected valid keywords ({label})"
+
+
 

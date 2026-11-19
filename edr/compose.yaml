@@ -7,16 +7,16 @@
 #   agent-sim's healthcheck (E124), and runs `--source auto` (E88: /proc polling with PID 1 comm
 #   `bash`, or Tracee when `--profile ebpf` is active).
 #
-# Opt-in eBPF profile (`docker compose --profile ebpf up --build`):
+# Opt-in eBPF profile (`EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build`, T62 card):
 # - `tracee`: pinned aquasec/tracee:0.24.1 with the 4 capabilities measured in S1-FINDINGS
 #   (docs/S1-FINDINGS.md), writing a regular file on the shared `tracee-out` volume.
 
 services:
+  # T71: Parallel builds of sentinel-edr raced in containerd's unpack.
+  # Compose builds all images before creating containers, so only edr builds this tag.
   edr-mock-ai:  # E123: renamed from mock-ai to avoid clashing with root docker-compose.yaml
     image: sentinel-edr
-    build:
-      context: ..
-      dockerfile: edr/Dockerfile
+    pull_policy: never
     # Namespaced to edr-mock-ai's container network namespace only (no host kernel change);
     # allows non-root uid 1000 to bind port 443 (E99) without root or cap_add.
     sysctls:
@@ -63,9 +63,13 @@ services:
     # reports (the freeze, E106). Only on request; see README "Freeze in the ebpf stack".
     pid: "${EDR_PID_MODE:-service:agent-sim}"
     user: "1000:1000"         # must match agent-sim user (S1-FINDINGS experiment A)
+    # E170: show up on the dashboard as a seeded engineer's Linux laptop (server/seed/demo.sql:
+    # netemployee11 = Engineering, linux, hostname NET-LIN-011, default policy "warn", so the demo
+    # config never sees "block" and agent-sim is never frozen in the default stack).
+    hostname: NET-LIN-011
     environment:
       SENTINEL_EDR_CONFIG: /app/demo/config
-      SENTINEL_OS_USER: sentinel
+      SENTINEL_OS_USER: netemployee11
       SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}  # T43 follow-up: enrollment code from the host's ENROLL_CODE (empty if unset)
       SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E127: edr's private state dir (state.json)
       SENTINEL_EDR_CANARY_MANIFEST: /var/lib/sentinel-canaries/canaries.json  # E125/T44: agent-sim's manifest via read-only canary-state
@@ -84,11 +88,45 @@ services:
       - sentinel_edr
       - run
       - --source
-      - auto                  # E88, E124: tracee if /out/tracee.ndjson exists, else /proc
+      - auto                  # E88, E124, T62: prefer fresh Tracee output, then /proc
       - --input-path
       - /out/tracee.ndjson    # S1-FINDINGS experiment C: Tracee shared file path
+      - --tracee-wait-s
+      - "${EDR_TRACEE_WAIT_S:-0}"  # T62 card: the default stack never waits
+      - --tracee-max-age-s
+      - "120"                 # T62 card: skip Tracee output older than 120 seconds
       - --proc-pid1-comm
       - bash                  # agent-sim CMD /opt/agent-sim/loop.sh (#!/usr/bin/env bash) -> PID 1 comm is bash
+      - --server-url
+      - http://server:8080
+
+  edr-replay:
+    image: sentinel-edr
+    pull_policy: never
+    restart: "no"
+    hostname: edr-replay-demo
+    user: "1000:1000"
+    environment:
+      SENTINEL_EDR_CONFIG: /app/config  # E88: the base response config keeps replay log-only
+      # E170: recorded data, so it registers as the seeded "Demo Workstation" (department Demo),
+      # like agent-headless (docker-compose.yaml A105); its block policy is harmless: base config never freezes.
+      SENTINEL_OS_USER: demo
+      SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}
+      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr
+    volumes:
+      - edr-replay-state:/var/lib/sentinel-edr
+    depends_on:
+      - server
+    networks: [panopticon-net]
+    command:
+      - python3
+      - -m
+      - sentinel_edr
+      - run
+      - --source
+      - replay
+      - --replay
+      - /app/demo/replay/claude-taint-sample.ndjson
       - --server-url
       - http://server:8080
 
@@ -120,3 +158,4 @@ volumes:
   agent-home:    # E124: shared agent-sim home (read-only in edr)
   canary-state:  # E124: agent-sim's SENTINEL_EDR_STATE_DIR (read-only in edr at /var/lib/sentinel-canaries; edr reads the manifest there, E125)
   edr-state:     # E127: edr's own writable state dir (fresh volume copies image dir chowned 1000)
+  edr-replay-state:

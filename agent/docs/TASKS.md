@@ -65,14 +65,14 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T47 | blocks look like the provider's errors, one event per retried prompt (NEXT_STEPS 4.3) | **merged Wed 18 Nov**; leftovers B77 | | | |
 | T48 | Presidio and Tesseract in the agent image (NEXT_STEPS 4.3, 4.6; A103) | test list approved (Tue 17 Nov); branch `agent/T48-image-tier2`; tests, code and review all by Antigravity (Gemini); review: approve with leftovers (image not built yet: check on the clean VM); **merged Tue 17 Nov** | | | |
 | T49 | command-line tools through the proxy (B1, A59, NEXT_STEPS 4.3) | approved Wed 18 Nov (with T52); review approve with leftovers; fix round; re-review: approve with leftovers; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
-| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov; T49 merged, **ready to start** | | | |
+| T50 | Windows OS setup (NEXT_STEPS 4.3) | approved Wed 18 Nov; tests `ae39e5c`; implementer stopped (A141, A142); fix round: tests `0a57138`, code `7bde479`, 890 passed; re-review: approve with leftovers (B92); **merged Wed 18 Nov** (`b082674`); live Windows checks still to do | | | |
 | T51 | Firefox trusts the CA (NEXT_STEPS 4.3) | approved Wed 18 Nov; review: changes needed; fix round (A139, A140); re-review: approve with leftovers; **merged Wed 18 Nov** (`441d4d6`, conflict with T49 in `osconf/__init__.py` resolved: Firefox before the service); leftovers B87 | | | |
 | T52 | the agent runs as a service (NEXT_STEPS 4.3) | on the T49 branch; **merged Wed 18 Nov** (`756ff43`); leftovers B88 | | | |
 | T53 | the token in the OS keyring (NEXT_STEPS 4.3, A33) | approved Wed 18 Nov; A137, A138; two fix rounds; re-review: approve with leftovers; **merged Wed 18 Nov** (`0d68e7a`); live keychain check still to do | | | |
-| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T55 | codenames (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
-| T57 | addresses (NEXT_STEPS roadmap; contract first) | card drafted (Tue 17 Nov); **waiting for approval** | | | |
+| T54 | company vs personal accounts (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: changes needed; fix round (A143, A144); re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`6f93981`); Google/ChatGPT refusal bodies after the smoke run | | | |
+| T55 | codenames (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: approve with leftovers; fix round (A145); re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`40f3036`) | | | |
+| T56 | document fingerprints (NEXT_STEPS 4.3; contract first) | contract and card approved Wed 18 Nov; review: privacy issue in snippets; fix round (A146, wired into proxy and local scan); fix round 2 (merge with T55, `__main__.py` wiring); review 3: approve; **merged Wed 18 Nov** (`a3bd678`); leftovers B94; needs server storage (Dimitris) | | | |
+| T57 | addresses (NEXT_STEPS roadmap; contract first) | contract and card approved Wed 18 Nov; review: approve with leftovers; fix round (A147): 0/50 false alarms; re-review: approve with leftovers (B93); **merged Wed 18 Nov** (`161597b`) | | | |
 | T58 | unknown API keys by entropy (B7) | **merged Wed 18 Nov**; one fix round; leftovers B76 | | | |
 | T59 | the local scan API for local tools such as `clipctl` | **merged Wed 18 Nov**; one fix round; A133, leftovers B80 | | | |
 | T60 | proxy cleanups (B61, B67, B68, B71, B72) | **merged Wed 18 Nov**; leftovers B78 | | | |
@@ -81,6 +81,8 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T63 | OS setup cleanups before the first real run (B41, B42, B43, B70) | **merged Wed 18 Nov**; one fix round; leftovers B81 | | | |
 | T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
 | T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
+| T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; tests `b51fa4e`, code `9c11bb5`; review: approve with leftovers (B91); **merged Wed 18 Nov** (`cf5ba1d`) | | | |
+| T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | card drafted Thu 19 Nov from the Ubuntu 24.04 VM run; waiting for approval | | | |
 
 ---
 
@@ -2701,7 +2703,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T50: Windows OS setup (NEXT_STEPS 4.3)
 
-**Status:** drafted Tue 17 Nov. **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T49 merges (uses its variable set). Commands mocked; never run here.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Starts after T49 merges (uses its variable set). Commands mocked; never run here.
 **Files:** `osconf/windows.py` (new), `osconf/__init__.py`, `test_osconf.py`.
 
 | # | Question | Proposal |
@@ -2714,6 +2716,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_windows_install_trusts_ca_user_store` | mocked `certutil` | `-user -addstore Root` |
 | `test_windows_uninstall_restores` | saved state | old value back, CA removed |
 | `test_windows_missing_command_reported` | `reg` not found | a problem line, nothing else changed |
+
+**Fix round (implementer stopped, review of the tests; approved by Evgenii, Wed 18 Nov).** A141, A142. Test writer: change `test_other_systems_do_nothing` to FreeBSD only with the new `UNSUPPORTED` text (A141), and add:
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_windows_install_sets_cli_env_with_setx` | install (mocked) | `setx` for T49's variable set incl. `NO_PROXY`; saved in `osconf.json` |
+| `test_windows_uninstall_removes_cli_env` | saved state | each variable removed (`reg delete HKCU\Environment /v <name> /f`) |
+| `test_windows_absent_autoconfig_deleted_on_uninstall` | no `AutoConfigURL` before install | uninstall deletes the value, doesn't set it to empty |
+| `test_windows_refresh_is_injected` | install / uninstall with a fake refresh function | the fake is called after each change; `ctypes.windll` is never touched |
+| `test_windows_service_not_supported` | `install --service` on Windows | no `systemctl`, no `launchctl`, no unit file; one problem line; the rest installed |
 
 ---
 
@@ -2798,7 +2810,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T54: company vs personal accounts (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (policy: tenant settings per tool), started by Evgenii.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (policy `tenants`) **merged Wed 18 Nov**.
 **Files:** `proxy_addon.py`, `tenants.py` (new), tests.
 
 | # | Question | Proposal |
@@ -2813,11 +2825,22 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_tenant_refusal_marks_personal` | provider's refusal response | next event `account: personal` |
 | `test_no_tenant_policy_account_unknown` | no `tenants` | `account` left out |
 
+**Fix round (review of Wed 18 Nov: changes needed; approved by Evgenii, Wed 18 Nov).** A143, A144.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_refusal_from_other_provider_ignored` | ChatGPT's tenant header set; a 403 with Anthropic's refusal body | ChatGPT's account unchanged |
+| `test_get_2xx_does_not_make_corporate` | refusal (personal), then a 200 to a GET | still `personal`; a 200 to a POST → `corporate` |
+| `test_tenant_captured_at_request_time` | policy changes between request and response | the response is judged against the request's tenant |
+| `test_refusal_body_capped` | a small gzip 4xx expanding to 9 MB | at most 64 KB decompressed; no refusal read; no stall |
+| `test_non_ascii_tenant_value_rejected` | value `org-αβγ` | no header set; one log line without the value |
+| `test_refusal_sends_ai_access_blocked_personal` | a refusal, twice within 5 minutes | one `ai_access` `blocked` with `account: personal` |
+
 ---
 
 ### T55: codenames (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change:** policy `keywords` (list of strings), `dlp_category` gains `codename`.
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (policy `keywords`, category `codename`) **merged Wed 18 Nov**.
 **Files:** `dlp/keywords.py` (new), `dlp/__init__.py`, `events.py` (mask), tests.
 
 | # | Question | Proposal |
@@ -2831,11 +2854,20 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_codename_greek_accents_and_case` | `Αθηνά`, "αθηνα" | found |
 | `test_codename_masked_fully` | snippet | nothing of it visible |
 
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A145. Files also: `redact.py`, `localscan.py`, `sync.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_codename_whole_word_only` | keyword `Atlas`, body with `Atlas` and `Atlassian` and a JSON key `atlas_id`, mode redact | only the word `Atlas` becomes `[CODENAME]` |
+| `test_redact_multiword_across_fields` | `Project Atlas` split across two JSON fields | no false match, no `RedactFailed` |
+| `test_localscan_finds_codename` | `/scan` with a keyword in the policy | `codename` in the result |
+| `test_policy_keywords_validated` | `keywords` not a list / items not strings / too long | policy rejected as A40, or keywords dropped (as the card's sync rule) |
+
 ---
 
 ### T56: document fingerprints (NEXT_STEPS 4.3; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (category `confidential_doc` with a `label`, fingerprints delivered with the policy) **and server storage** (Dimitris).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (category `confidential_doc` with a `label`, fingerprints schema and endpoints) **merged Wed 18 Nov**; still needs **server storage** (Dimitris).
 **Files:** `fingerprint.py` (new, CLI and matcher), `dlp/__init__.py`, tests.
 
 | # | Question | Proposal |
@@ -2850,11 +2882,33 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_fingerprint_unrelated_text_clean` | ordinary text | nothing |
 | `test_fingerprint_file_has_no_text` | the built file | only hashes and labels |
 
+**Fix round (review of Wed 18 Nov: privacy; approved by Evgenii, Wed 18 Nov).** A146. Files also: `proxy_addon.py`, `localscan.py`, `redact.py`, `events.py`, `sync.py`.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_confidential_snippet_has_no_document_text` | a copied passage whose first kept shingle is 3 words in | snippet shows the label only; no word of the passage |
+| `test_proxy_reports_confidential_doc` | proxy request with a copied paragraph, fingerprints synced | `dlp_match` `confidential_doc` with the label |
+| `test_localscan_reports_confidential_doc` | `/scan` with a copied paragraph | `confidential_doc` with the label |
+| `test_redact_confidential` | mode redact | the matched passage replaced by `[CONFIDENTIAL]` |
+| `test_index_built_on_sync_thread` | a new set fetched | `scan()` gets a ready index; no build inside the scan |
+| `test_fingerprints_fetched_when_version_differs` | announced version 2, held 1 | one GET, new set in use |
+| `test_fingerprints_404_means_none` | 404 | no fingerprints, no crash |
+| `test_invalid_fingerprints_keep_old_set` | invalid JSON / bad hash | old set kept |
+| `test_dlp_match_label_per_document` | passages from two documents | one entry per label |
+
+**Fix round 2 (approved by Evgenii, Wed 18 Nov).** Merge main (T54, T55, T57) into the branch, keeping both codenames and fingerprints everywhere they meet (`dlp/__init__.py`, `events.py`, `localscan.py`, `proxy_addon.py`, `redact.py`); `__main__.py` passes the synced fingerprints and hash key to `serve_localscan`. Up to 3 unmasked words at each end of a redacted passage (1 in 4 shingles kept) and the other re-review leftovers go to B94.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_main_passes_fingerprints_to_localscan` | `main()` with fakes | `serve_localscan` gets callables returning the sync's fingerprints and hash key |
+| `test_codename_and_confidential_together` | one body with a codename and a copied passage, mode redact | both found; `[CODENAME]` and `[CONFIDENTIAL]` in the body; snippet shows no passage text |
+| (all T55 and T56 tests) | | still pass |
+
 ---
 
 ### T57: addresses (NEXT_STEPS roadmap; contract first)
 
-**Status:** drafted Tue 17 Nov. **Not approved yet. Needs a contract change** (`address` in `dlp_category`; changes A80).
+**Status:** drafted Tue 17 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5). Contract (`address` in `dlp_category`; changes A80) **merged Wed 18 Nov**.
 **Files:** `dlp/tier2.py`, `events.py`, tests.
 
 | # | Question | Proposal |
@@ -2866,6 +2920,16 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_greek_street_address_found` | "Λεωφ. Κηφισίας 12, 11526 Αθήνα" | `address` |
 | `test_city_alone_not_address` | "I live in Athens" | nothing |
 | `test_address_masked_fully` | snippet | `[ADDRESS]` |
+
+**Fix round (review of Wed 18 Nov; approved by Evgenii, Wed 18 Nov).** A147.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_amount_near_city_not_address` | "Paid 12000 euros in Athens" | nothing |
+| `test_saint_not_address` | "St. Andrew's day in London", "the street was busy in Paris" | nothing |
+| `test_postcode_next_to_place_found` | "11526 Αθήνα", "Athens 11526" | `address` |
+| `test_missed_formats_found` | each missed real format listed in the T57 review (finding 4) | `address` |
+| `test_ordinary_sentences_no_address` | the reviewer's 50 ordinary sentences | 0 `address` |
 
 ---
 
@@ -3051,6 +3115,64 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_windows_program_files_keeps_name` | `C:\Program Files\nodejs\node.exe server.js`; `D:\PROGRAM FILES (X86)\tool\run.exe -x` | target `node.exe`, `run.exe` |
 | `test_windows_other_folder_with_space_empty` | `C:\Users\Jane Doe\AppData\npx.cmd -y pkg` | target `""` |
 | (round 1 and 2 tests) | | still pass |
+---
+
+### T66: pre-demo cleanups: flaky timing tests, PAC host case (B74, B85, B78)
+
+**Status:** drafted Wed 18 Nov. **Merged Wed 18 Nov.** **Approved by Evgenii, Wed 18 Nov** (implementer: Opus 5.5).
+**Files:** `agent/tests/test_scan.py` (one budget), `agent/panopticon_agent/pac.py`, `agent/panopticon_agent/proxy_addon.py` (`normalise_host` only), `agent/tests/test_pac.py`, `agent/tests/test_proxy_addon.py`; advisor: `.worktrees/gen-prompts.sh` / `gen-fix.sh` (agents run pytest with `PANOPTICON_TEST_SLOWDOWN=3`).
+**Relies on:** A116, T43 (`_slowdown()`), T60.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Flaky timing | `test_scan_of_many_matches_is_fast` uses `2 * _slowdown()` like the T38 tests (B85). The real budgets stay 2 s; local agent runs set `PANOPTICON_TEST_SLOWDOWN=3` (CI's factor) because five agents share the CPU. `test_long_digit_run_is_fast` stays as it is (B74: real budget). |
+| 2 | PAC case | The PAC compares `host.toLowerCase()` (B78); browsers pass lower case, but a hand-typed or tool-built URL may not. |
+| 3 | Trailing dots | `normalise_host` strips one trailing dot, like `allow_hosts` and the PAC (B78), so `chatgpt.com..` is not an AI host anywhere. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_of_many_matches_budget_scaled` | `PANOPTICON_TEST_SLOWDOWN=3` | the budget is 6 s (read from the test's source, as `test_ci.py` does) |
+| `test_pac_matches_upper_case_host` | `CHATGPT.COM`, `Claude.AI` through the PAC in node | proxy line, not DIRECT |
+| `test_normalise_host_strips_one_dot` | `chatgpt.com.`, `chatgpt.com..` | `chatgpt.com`; `chatgpt.com.` (not an AI host) |
+
+---
+
+### T67: Linux browsers trust the CA; no half install without `certutil`
+
+**Status:** drafted Thu 19 Nov. Waiting for Evgenii's approval (implementer: Opus 5.5).
+**Found on:** Ubuntu 24.04 VM (Lima, arm64), Thu 19 Nov. Marios: "DLP doesn't log" on Ubuntu.
+- Firefox is a snap on Ubuntu. Its profiles are in `~/snap/firefox/common/.mozilla/firefox`, which `firefox.py` does not search, and on Linux the `user.js` enterprise-roots line does nothing anyway (A140). Result: `Client TLS handshake failed ... unknown ca`, the prompt never reaches the scanner, nothing is logged, and `install` says "done". After `certutil -d sql:<snap profile> -A -t "C,," -n Panopticon -i <CA>` the same prompt was `warned {'credit_card': 1}`.
+- Stock Ubuntu has no `certutil` (`libnss3-tools`). `install` sets the GNOME proxy first and then fails at the CA, so Chrome is sent to a proxy it doesn't trust.
+- `tests/test_pac.py` calls `node` and fails where Node isn't installed.
+**Files:** `agent/panopticon_agent/osconf/linux.py`, `agent/panopticon_agent/osconf/firefox.py`, `agent/panopticon_agent/osconf/__init__.py` (install order, uninstall), `agent/tests/test_osconf.py`, `agent/tests/test_pac.py` (skip only).
+**Relies on:** A56, A58, A140 (changed by this card), T10, T39, T51, T63.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Firefox on Linux | Add the CA to each Firefox profile's own NSS store with `certutil -d sql:<profile> -A -t "C,," -n Panopticon -i <CA>`, the command checked by hand on the VM. Profiles from the classic folder `~/.mozilla/firefox`, the snap folder `~/snap/firefox/common/.mozilla/firefox` and the Flatpak folder `~/.var/app/org.mozilla.firefox/.mozilla/firefox` (each via `profiles.ini` plus the `prefs.js` fallback, as today). The profiles changed go into osconf.json (A58); uninstall runs `-D -n Panopticon` on exactly those. The `user.js` line stays for macOS and Windows only. A140's manual-step line is returned only when a profile could not be changed. |
+| 2 | A profile Firefox never started | A profile without `cert9.db` is skipped with one problem line ("start Firefox once, then run install again"); we don't create Firefox's database ourselves (`-N`), since Firefox would then own a database it didn't make. |
+| 3 | Chromium snap | Same as Chrome's store, in the snap's home: `~/snap/chromium/current/.pki/nssdb`, only when `~/snap/chromium` exists. Unverified (no Chromium snap was run); the folder is from the snap's documented `$HOME` remap. Recorded and removed like the others. |
+| 4 | `certutil` missing | On Linux, `install` checks `certutil` first (one run of `certutil -H`; `NOT_FOUND` from the runner = missing) and, if missing, changes nothing and returns `CERTUTIL_MISSING`, which now reads "certutil not found: sudo apt install libnss3-tools, then run install again". No osconf.json is written. |
+| 5 | node | The two PAC tests that run the PAC in node are skipped (`pytest.mark.skipif(shutil.which("node") is None)`) with a reason; CI has node, so they still run there. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_linux_install_without_certutil_changes_nothing` | runner answers `NOT_FOUND` for `certutil` | problems == [CERTUTIL_MISSING]; no `gsettings set` call; no osconf.json |
+| `test_certutil_missing_message_names_the_package` | | `CERTUTIL_MISSING` contains `libnss3-tools` and `apt install` |
+| `test_linux_firefox_snap_profile_gets_the_ca` | a snap profile (profiles.ini + `cert9.db`) under `~/snap/firefox/common/.mozilla/firefox` | one `certutil -d sql:<that profile> -A -t C,, -n Panopticon -i <ca>` call; profile recorded in state |
+| `test_linux_firefox_classic_and_flatpak_profiles_get_the_ca` | one classic and one Flatpak profile | one `-A` call each |
+| `test_linux_firefox_profile_without_db_is_skipped` | snap profile folder with `prefs.js` but no `cert9.db` | no `certutil` call for it; one problem line saying to start Firefox once |
+| `test_linux_firefox_all_done_no_manual_step` | every profile got the CA | no A140 manual-step line in problems |
+| `test_linux_firefox_certutil_fails_manual_step` | `-A` fails for one profile | the manual-step line is returned; that profile not recorded |
+| `test_linux_no_user_js_written` | Linux, a classic profile | no `user.js` created or changed |
+| `test_macos_still_writes_user_js` | macOS profile | `user.js` line as before (T51 unchanged) |
+| `test_linux_uninstall_removes_ca_from_recorded_profiles` | state lists two Firefox profiles | `certutil -d sql:<p> -D -n Panopticon` for exactly those two; state entry removed |
+| `test_linux_uninstall_keeps_entry_when_delete_fails` | `-D` fails for one | a problem line; that profile stays in state so the next uninstall retries |
+| `test_linux_chromium_snap_store_gets_the_ca` | `~/snap/chromium` exists | `certutil` `-A` on `sql:~/snap/chromium/current/.pki/nssdb` (created with `-N` first if `cert9.db` is missing, as for Chrome) |
+| `test_linux_no_chromium_snap_no_call` | no `~/snap/chromium` | no call for that store |
+| `test_linux_second_install_records_each_profile_once` | install twice | each profile once in state |
+| `test_pac_tests_skip_without_node` | `shutil.which("node")` is None | the two node PAC tests are skipped with a reason, not failed |
+
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):

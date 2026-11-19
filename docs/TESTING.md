@@ -1,0 +1,295 @@
+# Testing Panopticon on macOS and Linux
+
+How to run the whole system on one machine, check that each part behaves as it should, and undo
+everything afterwards. Checked on macOS (Apple silicon, Colima) and Ubuntu 24.04 (arm64 VM) on
+Thu 19 Nov 2026.
+
+What runs where:
+
+| Part | Where it runs | Port |
+|---|---|---|
+| Server, database, dashboard | Docker Compose | `3000` (dashboard + `/api/`) |
+| Demo services: `mock-ai`, `agent-headless` (`demo-linux-01`), `traffic-gen` | Docker Compose | none |
+| EDR sensor (`edr`, one-shot `edr-replay`) + `agent-sim`, `edr-mock-ai` | Docker Compose (Linux containers, so also on a Mac) | none |
+| Desktop agent | natively on your machine | `8898` PAC, `8899` proxy, `8897` local scan API |
+| Browser extension | Chrome / Edge | none |
+| Test chat (a fake AI chat page) | Node, natively | `3100` |
+
+**Use `127.0.0.1`, not `localhost`.** Some Docker setups (Colima) publish port 3000 on IPv4 only,
+and a browser that tries `localhost` → `::1` first can get "connection refused".
+
+---
+
+## 1. Prerequisites
+
+### macOS
+
+```bash
+brew install colima docker docker-compose docker-buildx node   # or Docker Desktop / OrbStack
+mkdir -p ~/.docker/cli-plugins
+ln -sfn /opt/homebrew/opt/docker-compose/bin/docker-compose ~/.docker/cli-plugins/docker-compose
+ln -sfn /opt/homebrew/opt/docker-buildx/bin/docker-buildx  ~/.docker/cli-plugins/docker-buildx
+colima start --cpu 4 --memory 5 --disk 40 --vm-type vz
+```
+
+Python 3.12 or newer for the agent (`python3 --version`).
+
+### Linux (Ubuntu / Debian, GNOME desktop)
+
+```bash
+sudo apt install docker.io docker-compose-v2 python3-venv python3-pip git curl nodejs libnss3-tools
+sudo usermod -aG docker $USER      # then log out and back in, or Docker says "permission denied"
+```
+
+- `libnss3-tools` provides `certutil`. Without it the agent cannot make Chrome or Firefox trust its CA
+  (see section 6).
+- Docker Compose 2.24 or newer (`docker compose version`). Ubuntu 24.04 ships 2.40.
+- The agent's `install` supports GNOME only. On KDE or another desktop, set the proxy by hand.
+
+---
+
+## 2. Start the stack
+
+From the repo root:
+
+```bash
+docker compose up -d --build
+docker compose ps -a               # 10 services: 9 Up (db, agent-sim healthy); edr-replay runs once and exits, which is normal
+curl -s http://127.0.0.1:3000/api/health
+# {"status":"ok","db":"ok","version":"0.1.0"}
+```
+
+No `.env` is needed; `.env.example` holds the demo defaults. The dashboard is at
+**http://127.0.0.1:3000**. Login is off by default (`DASHBOARD_LOGIN=off`).
+
+What you should see within a minute:
+
+- **Endpoints:** about 50 seeded laptops (simulated), `demo-linux-01` (the real agent in a
+  container) and the EDR sensors: the live `edr` (as seeded laptop NET-LIN-011) and `edr-replay`
+  (recorded data, as Demo Workstation).
+- **Overview / Alerts:** events from `traffic-gen`, whose sensitive prompts the real agent blocks.
+
+### One-shot check (what a judge sees)
+
+```bash
+scripts/fresh-clone-check.sh            # clones main into a temp folder, builds with no cache, 18 checks
+```
+
+It needs ports 3000, 5432 and 8080 free, so run `docker compose down` first. Expected last line:
+`18 passed, 0 failed`. Runs without `sudo` once you are in the `docker` group.
+
+---
+
+## 3. The desktop agent
+
+### Install (once)
+
+```bash
+cd agent
+python3 -m venv .venv
+.venv/bin/pip install -e '.[test]'           # tier 1 DLP
+.venv/bin/pip install -e '.[tier2]'          # optional: Presidio names/phones/addresses (large download)
+```
+
+### Run it
+
+```bash
+.venv/bin/python -m panopticon_agent run --server http://127.0.0.1:3000 \
+  --extension-id gjbpdfbnbnopdpabinalmnokgomgdpoi
+```
+
+Expected start-up lines:
+
+```
+tier 2 ready                      (or "tier 1 only" without the tier2 extra)
+PAC on http://127.0.0.1:8898/proxy.pac
+registered as agent <uuid>
+policy version <n> in use
+proxy on 127.0.0.1:8899
+```
+
+`--extension-id` lets the extension use the agent's deep scan on `:8897`. The ID is fixed by the key
+in `extension/manifest.json`. On a machine with no display (a server or VM), you also get
+`no tray icon: running headless`, which is expected.
+
+### Check it without changing any system setting
+
+In a second terminal:
+
+```bash
+curl -x http://127.0.0.1:8899 --cacert ~/.mitmproxy/mitmproxy-ca-cert.pem \
+  https://api.openai.com/v1/chat/completions -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"my card is 4111 1111 1111 1111"}]}'
+```
+
+| Where | Expected |
+|---|---|
+| Agent terminal | `[OpenAI API] POST api.openai.com -> warned {'credit_card': 1}`. With the demo policy (`mode: warn`) it is `warned`; after you set **Block** (section 5) it is `blocked`. |
+| curl | the provider's own answer (`401`, there is no API key) when warned; an error shaped like the provider's when blocked (T47). |
+| Dashboard | your machine's hostname under **Endpoints**; a `dlp_match` event with snippet `**** **** **** 1111` (never the full number) and a new alert. |
+
+Prompts without sensitive data are logged as `ai_access` with `{}`. Non-AI hosts are never decrypted.
+
+---
+
+## 4. The browser extension
+
+1. `chrome://extensions` → turn on **Developer mode** → **Load unpacked** → pick `extension/`.
+2. On the options page that opens: server **`http://127.0.0.1:3000`**, email
+   `netemployee7@example.com` (any seeded employee) → **Save and enroll** → **Allow** when Chrome
+   asks for the address.
+3. The toolbar badge clears; **Endpoints** shows a `browser-…` sensor.
+
+Start the test chat:
+
+```bash
+node dev/test-chat/serve.mjs        # http://127.0.0.1:3100
+```
+
+---
+
+## 5. The loop to demo: detect → alert → tighten → enforce
+
+1. **Detect:** on http://127.0.0.1:3100, press **IBAN**, then Enter. A banner shows the policy's
+   decision.
+2. **Alert:** within about 5 s the event is on **Overview**, and in **Alerts** if it is high or
+   critical.
+3. **Tighten:** on **Policies**, set that employee's department to **Block** and save.
+4. **Enforce:** within about 30 s (the badge title shows the new policy version), the same paste is
+   blocked. The agent picks up the new version at its next heartbeat as well.
+
+---
+
+## 6. Real browsers, real AI sites and command-line tools (`install`)
+
+`install` changes system settings so that every browser and terminal goes through the agent. Run it
+only on a machine where you are happy to do that, and undo it with `uninstall`.
+
+```bash
+cd agent
+.venv/bin/python -m panopticon_agent install            # add --service to also start it at login
+```
+
+Run the agent (section 3) as well, unless you used `--service`.
+
+### What `install` changes
+
+| | macOS | Linux (GNOME) |
+|---|---|---|
+| Proxy | auto-proxy URL `http://127.0.0.1:8898/proxy.pac` on every network service (`networksetup`) | `gsettings org.gnome.system.proxy` mode `auto` + the PAC URL |
+| CA (the agent's mitmproxy certificate) | trusted in your login keychain (a password dialog) | added to Chrome's store `~/.pki/nssdb` with `certutil` |
+| Firefox | `user.js` line `security.enterprise_roots.enabled` (uses the keychain) | **see "Linux: Firefox" below** |
+| Command-line tools | `launchctl setenv` + a block in `~/.zprofile` | `~/.config/environment.d/panopticon.conf` + a block in `~/.profile` |
+| `--service` | launchd agent `~/Library/LaunchAgents/gr.panopticon.agent.plist`, log in the data folder (`service.log`) | systemd user unit `panopticon-agent.service`, log via `journalctl --user -u panopticon-agent` |
+| Data folder | `~/Library/Application Support/Panopticon` | `~/.local/share/panopticon` |
+
+The command-line variables are `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, and a CA bundle in
+`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`.
+**Open a new terminal (on Linux: log out and in) after `install`**: a terminal opened before it does
+not have them, and its traffic skips the proxy.
+
+### What to try
+
+| Test | Expected |
+|---|---|
+| Chrome / Safari / Edge: paste `4111 1111 1111 1111` into ChatGPT, Claude or Gemini | warned or blocked per policy; event on the dashboard |
+| A new terminal: the curl from section 3 **without** `-x` and `--cacert` | caught the same way |
+| Python `requests` / `urllib`, Node in a new terminal | caught the same way (checked on Ubuntu) |
+| `curl https://github.com` in a new terminal | `200`, nothing in the agent log (not an AI host, not decrypted) |
+| Chrome with the extension enrolled | each prompt reported once, not twice (T40) |
+| Ctrl-C in the agent terminal | exits within a second or two |
+
+### Linux: Firefox
+
+Ubuntu installs Firefox as a **snap**, which keeps its own certificate store. Until T67 is merged,
+`install` does not add the CA there. Firefox then refuses the proxy's certificate: the agent logs
+`Client TLS handshake failed ... unknown ca`, the prompt never reaches the scanner, and **nothing is
+logged**. Fix by hand, then restart Firefox:
+
+```bash
+certutil -d sql:$(ls -d ~/snap/firefox/common/.mozilla/firefox/*.default* | head -1) \
+  -A -t "C,," -n Panopticon -i ~/.mitmproxy/mitmproxy-ca-cert.pem
+```
+
+(Classic Firefox: `~/.mozilla/firefox/<profile>`. Flatpak: `~/.var/app/org.mozilla.firefox/.mozilla/firefox/<profile>`.)
+
+### Undo
+
+```bash
+.venv/bin/python -m panopticon_agent uninstall
+```
+
+Check: macOS `scutil --proxy` shows `ProxyAutoConfigEnable : 0` and "mitmproxy" is gone from
+Keychain Access; Linux `gsettings get org.gnome.system.proxy mode` is back to what it was
+(usually `'none'`) and `certutil -d sql:$HOME/.pki/nssdb -L` no longer lists `Panopticon`.
+
+---
+
+## 7. Automated tests
+
+```bash
+# agent (from agent/)
+.venv/bin/python -m pytest -q
+# under load (a VM, other builds running) the timing tests need more slack; CI uses 3
+PANOPTICON_TEST_SLOWDOWN=3 .venv/bin/python -m pytest -q
+
+# extension (Node 22+)
+cd extension && node --test "tests/*.test.mjs"
+
+# red team: ~490 obfuscated variants against the agent's DLP
+python3 redteam/run.py
+python3 redteam/run.py --regress     # exit 0 = no old hole reopened
+```
+
+The two PAC tests in `agent/tests/test_pac.py` run the PAC file in Node; without Node they fail until
+T67 makes them skip.
+
+---
+
+## 8. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Browser can't open `http://localhost:3000` | port published on IPv4 only (Colima) | use `http://127.0.0.1:3000` |
+| Extension won't enroll | same, or the address permission was refused | server `http://127.0.0.1:3000`; click **Allow** |
+| `permission denied ... docker.sock` (Linux) | not in the `docker` group yet | `sudo usermod -aG docker $USER`, log out and in |
+| `install: certutil not found` (Linux) | `libnss3-tools` missing; the proxy was already set | `sudo apt install libnss3-tools`, run `install` again |
+| `install: gsettings get failed` (Linux) | not a GNOME session (server, KDE, SSH without a session bus) | GNOME only; set the proxy by hand elsewhere |
+| Firefox on Linux: prompts not logged, `unknown ca` in the agent log | snap Firefox doesn't trust the CA | the `certutil` command in section 6 |
+| Browser: certificate errors on AI sites | the CA isn't trusted (install failed half-way) | fix the problem `install` printed and run it again, or `uninstall` |
+| A terminal's tools aren't caught | it was open before `install` | open a new terminal; on Linux log out and in |
+| `agent: register: no answer (URLError)` | server not reachable | `docker compose ps`; `--server http://127.0.0.1:3000` |
+| Agent can't start: port 8898/8899 in use | another agent (a service, a VM forwarding ports, an earlier run) | `uninstall` the service / stop the other one (`lsof -nP -iTCP:8899`) |
+| Timing tests fail on a slow machine | budgets are real-time | `PANOPTICON_TEST_SLOWDOWN=3` |
+
+---
+
+## 9. Stop everything
+
+```bash
+# Ctrl-C the agent and the test chat
+cd agent && .venv/bin/python -m panopticon_agent uninstall   # only if you ran install
+docker compose down            # keeps the database; add -v to wipe it
+colima stop                    # macOS with Colima
+```
+
+---
+
+## Appendix: a throwaway Ubuntu VM on a Mac
+
+To test the Linux behaviour without a Linux machine (how the Ubuntu results above were made):
+
+```bash
+brew install lima
+limactl start --name=ubu --cpus=4 --memory=4 --disk=40 --tty=false template:ubuntu-24.04
+limactl shell ubu        # then follow sections 1–7 inside it
+```
+
+- Lima forwards the VM's listening ports to the Mac, so a VM agent holds `8898`/`8899` on the Mac
+  too. Stop Colima before starting the VM (both want port 3000), and stop the VM (`limactl stop ubu`)
+  before running the agent on the Mac.
+- Snap apps (Firefox) don't run for Lima's default user, whose home folder isn't under `/home`.
+  Create a normal user (`sudo useradd -m tester`) and test Firefox as that user.
+- The VM has no desktop, so there is no tray icon; `install` needs
+  `sudo apt install libglib2.0-bin gsettings-desktop-schemas dconf-gsettings-backend dbus-x11` and a
+  session bus (`dbus-run-session -- bash`).

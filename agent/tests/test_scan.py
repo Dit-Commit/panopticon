@@ -861,7 +861,7 @@ def test_scan_of_many_matches_is_fast():
     seconds = time.perf_counter() - started
     assert len(matches) == 20_000
     assert all(m.category == "afm" for m in matches)
-    assert seconds < 2
+    assert seconds < 2 * _slowdown()
 
 
 # --- T35: fewer false alarms and a hidden IBAN (T35 card in docs/TASKS.md; decision A122) ---
@@ -1613,5 +1613,66 @@ def test_context_word_needs_word_end():
     # T61 (B65): vat1 and α.φ.μ.foo are not whole context words, so a valid AFM after them does not match
     for text in (f"vat1 {AFM}", f"α.φ.μ.foo {AFM}"):
         assert scan(text) == []
+
+
+# --- T66 ---
+
+
+def test_scan_of_many_matches_budget_scaled(monkeypatch: pytest.MonkeyPatch):
+    # T66 (B85): PANOPTICON_TEST_SLOWDOWN=3 scales test_scan_of_many_matches_is_fast's 2 s budget to 6 s; unset keeps 2 s
+    def _set_clock_step(step: float) -> None:
+        now = 0.0
+
+        def fake_perf_counter() -> float:
+            nonlocal now
+            val = now
+            now += step
+            return val
+
+        monkeypatch.setattr(time, "perf_counter", fake_perf_counter)
+
+    fake_matches = [Match("afm", AFM, 0, 9)] * 20_000
+    monkeypatch.setitem(globals(), "scan", lambda _text: fake_matches)
+
+    monkeypatch.setenv("PANOPTICON_TEST_SLOWDOWN", "3")
+    _set_clock_step(5.9)
+    test_scan_of_many_matches_is_fast()
+    _set_clock_step(6.0)
+    with pytest.raises(AssertionError):
+        test_scan_of_many_matches_is_fast()
+
+    monkeypatch.delenv("PANOPTICON_TEST_SLOWDOWN", raising=False)
+    _set_clock_step(1.99)
+    test_scan_of_many_matches_is_fast()
+    _set_clock_step(2.0)
+    with pytest.raises(AssertionError):
+        test_scan_of_many_matches_is_fast()
+
+
+# --- T55 ---
+
+
+def test_codename_whole_word():
+    # T55: a codename keyword matches as a whole word and produces one codename match
+    text = "the Atlas deal"
+    matches = scan(text, keywords=["Atlas"])
+    assert len(matches) == 1
+    assert matches[0].category == "codename"
+    assert text[matches[0].start:matches[0].end] == "Atlas"
+
+
+def test_codename_not_inside_word():
+    # T55: a codename keyword does not match inside a longer word
+    assert scan("Atlassian", keywords=["Atlas"]) == []
+
+
+def test_codename_greek_accents_and_case():
+    # T55: codename matching ignores case and Greek accents
+    text = "αθηνα"
+    matches = scan(text, keywords=["Αθηνά"])
+    assert len(matches) == 1
+    assert matches[0].category == "codename"
+    assert text[matches[0].start:matches[0].end] == "αθηνα"
+
 
 

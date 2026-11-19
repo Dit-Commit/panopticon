@@ -59,6 +59,7 @@ contract/
 | `GET /api/mcp-servers` (`mcp_server` in dashboard.schema.json) | An inventory of the MCP servers the agents report, deduplicated, with how many employees and devices have each. **Dashboard:** an "MCP servers" page or section. |
 | `enroll_code` on register (D3) | Register needs the deployment's code when the server sets `ENROLL_CODE` (off by default). **Sensors:** send `enroll_code` when configured (branches `agent/d3-enroll-code`, `edr/d3-enroll-code`). |
 | `allowed_mcp_servers` in the policy (optional; effective, record, create and update); optional `allowed` and `has_secret` on `mcp` (agent T24, A94–A97) | The two +20s of MCP scoring (architecture doc, scoring table). The agent compares each server with the list and looks for a secret in its config, then sends two booleans; the package name and the secret stay on the laptop. **Server:** resolves and returns the list like the other policy fields; +20 when `mcp.allowed` is `false`, +20 when `mcp.has_secret` is `true`; a missing field adds nothing. A PUT that leaves the list out keeps it. **Dashboard:** an "Allowed MCP servers" list on the Policies page. |
+| Heartbeat `policy_version`: a sensor pulls the policy when it is **different** from its cached version, not only higher | After a database reset the server starts again at version 1, and sensors holding a cached higher version never pulled again. **Agent:** done (T41, A129). **EDR:** already compares with `!=` (`runner.py`). **Extension:** `sw.js` still uses `>`; change it to `!==`. **Server:** no change. |
 
 ## Decisions to agree today
 
@@ -88,3 +89,10 @@ Search the schemas for `OPEN` to find them.
 - `reviewed_by` is free text until there is a login (D4).
 - Scanning file contents on upload: v1 reports name and size only (`upload.scanned: false`).
 - Prompt injection detection (bonus in the brief): no event type yet. Add `prompt_injection` to `event_type` if someone builds it.
+
+## Agent roadmap additions (T54–T57; approved by Evgenii, Wed 18 Nov)
+
+- `dlp_category` gains `address`, `codename` and `confidential_doc`; `dlp_match` entries for `confidential_doc` carry a `label` (the document's label, never its text).
+- The policy gains optional `keywords` (codenames), `tenants` (per AI tool, the tenant-restriction header the sensor sets) and `fingerprints_version`.
+- `fingerprints.schema.json`, `GET /api/agents/{agent_id}/fingerprints` (sensor) and `POST /api/fingerprints` (dashboard upload; bumps `fingerprints_version`).
+- **Server:** accept the three categories with risk scores address 20, codename 25, confidential_doc 40; store and resolve `keywords` / `tenants` per scope; store fingerprint sets and bump `fingerprints_version`. **Dashboard:** edit keywords and tenants on the Policies page; upload a fingerprint file. **Extension:** may ignore all of it.

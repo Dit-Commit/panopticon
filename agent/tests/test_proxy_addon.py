@@ -30,6 +30,7 @@ from pathlib import Path
 import brotli
 import mitmproxy.ctx as mitmproxy_ctx
 import pytest
+from mitmproxy import http
 from mitmproxy.addons.next_layer import NextLayer
 from mitmproxy.master import Master
 from mitmproxy.net import encoding as mitmproxy_encoding
@@ -3859,3 +3860,565 @@ def test_ws_message_too_big_is_scan_failed(tmp_path: Path, monkeypatch):
     assert events[0]["event_type"] == "ai_access"
     assert events[0]["action_taken"] == "blocked"
 
+
+# --- T66 ---
+
+
+def test_normalise_host_strips_one_dot():
+    # T66 (B78): normalise_host strips at most one trailing dot, matching allow_hosts and the PAC so chatgpt.com.. is not an AI host.
+    policy = make_policy()
+    assert proxy_addon.normalise_host("chatgpt.com.") == "chatgpt.com"
+    assert proxy_addon.normalise_host("chatgpt.com..") == "chatgpt.com."
+    assert tool_for_host("chatgpt.com.", policy) == "ChatGPT"
+    assert tool_for_host("chatgpt.com..", policy) is None
+
+
+# --- T56 fix round ---
+
+
+_CONFIDENTIAL_PARAGRAPH = (
+    "During the upcoming fiscal cycle, our European engineering division will consolidate "
+    "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+    "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+    "vendor licenses expire in October. Teams should prioritize database migration milestones, "
+    "automate nightly failover verification, and complete security hardening reviews before "
+    "customer onboarding expands into Nordic markets next spring."
+)
+
+
+def test_proxy_reports_confidential_doc(tmp_path: Path):
+    # T56 fix round (A146): a proxy request carrying a copied paragraph with fingerprints synced
+    # reports a dlp_match event with confidential_doc and the document's label.
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_label = "Q4 Strategy"
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": doc_label, "hashes": fingerprint_text(_CONFIDENTIAL_PARAGRAPH, HASH_KEY)}],
+    }
+    policy = make_policy(mode="warn", dlp_categories=[*BASE_POLICY["dlp_categories"], "confidential_doc"])
+    sync = FakeSync(policy=policy)
+    sync.fingerprints = fp_set  # type: ignore[attr-defined]
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"Please review: {_CONFIDENTIAL_PARAGRAPH}"}),
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    events = drain_events(outbox, clock)
+    dlp_events = [e for e in events if e["event_type"] == "dlp_match"]
+    assert len(dlp_events) == 1
+    ev = dlp_events[0]
+    EVENT_VALIDATOR.validate(ev)
+    assert ev["action_taken"] == "warned"
+    assert ev["dlp_matches"] == [{"category": "confidential_doc", "count": 1, "label": doc_label}]
+    assert doc_label in ev["redacted_snippet"]
+    assert "consolidate" not in json.dumps(ev)
+
+
+def test_redact_confidential(tmp_path: Path):
+    # T56 fix round (A146): in redact mode, a confidential_doc passage in the request body is replaced by [CONFIDENTIAL].
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_label = "Q4 Strategy"
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": doc_label, "hashes": fingerprint_text(_CONFIDENTIAL_PARAGRAPH, HASH_KEY)}],
+    }
+    policy = make_policy(mode="redact", dlp_categories=[*BASE_POLICY["dlp_categories"], "confidential_doc"])
+    sync = FakeSync(policy=policy)
+    sync.fingerprints = fp_set  # type: ignore[attr-defined]
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"Please review: {_CONFIDENTIAL_PARAGRAPH}"}),
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    rewritten_prompt = json.loads(flow.request.get_text())["prompt"]
+    assert "[CONFIDENTIAL]" in rewritten_prompt
+    assert "[REDACTED:confidential_doc]" not in rewritten_prompt
+    assert rewritten_prompt.startswith("Please review: ")
+    for word in ("consolidate", "infrastructure", "expenditure", "failover"):
+        assert word not in rewritten_prompt
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    EVENT_VALIDATOR.validate(ev)
+    assert ev["action_taken"] == "redacted"
+    assert ev["dlp_matches"] == [{"category": "confidential_doc", "count": 1, "label": doc_label}]
+
+
+# --- T54 ---
+
+
+def run_response(addon: PanopticonAddon, flow) -> None:
+    """Run addon.response(flow) whether the hook is synchronous or a coroutine."""
+    result = addon.response(flow)
+    if inspect.isawaitable(result):
+        asyncio.run(result)
+
+
+def test_client_tenant_header_replaced(tmp_path: Path):
+    # T54: a client-supplied tenant header for a configured AI tool is removed and replaced with the policy's value only.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+        extra_headers={"Anthropic-Allowed-Org-Ids": "org-personal-999"},
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.headers.get_all("anthropic-allowed-org-ids") == ["org-company-123"]
+
+
+def test_tenant_header_set_even_with_ext_header(tmp_path: Path):
+    # T54 / A45 / A128: a browser request carrying X-Panopticon-Ext skips the scan and strips the ext header, but still gets the policy's tenant header.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="block",
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=policy),
+        outbox=outbox,
+        now=clock,
+        process_for_port=lambda _port: "Google Chrome Helper",
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"card {CARD_RAW}"}),
+        content_type="application/json",
+        extra_headers={"X-Panopticon-Ext": "1"},
+    )
+    flow.client_conn.peername = ("127.0.0.1", 50123)
+    addon.client_connected(flow.client_conn)
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert "X-Panopticon-Ext" not in flow.request.headers
+    assert flow.request.headers.get_all("anthropic-allowed-org-ids") == ["org-company-123"]
+    assert outbox.pending_count() == 0
+
+
+def test_tenant_refusal_marks_personal(tmp_path: Path):
+    # T54: a provider's tenant refusal response marks that tool as personal so the next event carries account="personal".
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow1 = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow1)
+    assert flow1.response is None
+
+    flow1.response = http.Response.make(
+        403,
+        json.dumps({
+            "type": "error",
+            "error": {"type": "permission_error", "message": "Organization not allowed"},
+            "error_code": "tenant_restriction_violation",
+        }),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow1)
+
+    flow2 = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow2)
+
+    events = drain_events(outbox, clock)
+    dlp_events = [ev for ev in events if ev["event_type"] == "dlp_match"]
+    assert len(dlp_events) == 1
+    assert dlp_events[0]["ai_tool"] == "Claude"
+    assert dlp_events[0]["account"] == "personal"
+
+
+def test_no_tenant_policy_account_unknown(tmp_path: Path):
+    # T54: when the policy has no tenants configured, events omit the account field.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(mode="warn")
+    assert "tenants" not in policy
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "dlp_match"
+    assert ev["ai_tool"] == "Claude"
+    assert "account" not in ev
+
+
+# --- T54 fix round ---
+
+
+def test_refusal_from_other_provider_ignored(tmp_path: Path):
+    # T54 / A143: Anthropic's tenant error code on a tool with a non-Anthropic tenant header leaves its account unchanged.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        tenants={"ChatGPT": {"header": "ChatGPT-Allowed-Workspace-Id", "value": "ws-company-1"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow1 = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow1)
+    flow1.response = http.Response.make(
+        403,
+        json.dumps({
+            "type": "error",
+            "error": {"type": "permission_error", "message": "Organization not allowed"},
+            "error_code": "tenant_restriction_violation",
+        }),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow1)
+
+    flow2 = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow2)
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert events[0]["ai_tool"] == "ChatGPT"
+    assert "account" not in events[0]
+
+
+def test_get_2xx_does_not_make_corporate(tmp_path: Path):
+    # T54 / A143: after a tenant refusal marks a tool personal, a 200 to a GET leaves it personal; only a 2xx to a POST marks it corporate.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow_refusal = request_flow(
+        "claude.ai",
+        method="POST",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow_refusal)
+    flow_refusal.response = http.Response.make(
+        403,
+        json.dumps({"error_code": "tenant_restriction_violation"}),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow_refusal)
+
+    flow_get = request_flow(
+        "claude.ai",
+        method="GET",
+        path="/api/bootstrap",
+        body="",
+        content_type="",
+    )
+    run_request(addon, flow_get)
+    flow_get.response = http.Response.make(200, b"{}", {"Content-Type": "application/json"})
+    run_response(addon, flow_get)
+
+    flow_post1 = request_flow(
+        "claude.ai",
+        method="POST",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow_post1)
+    events1 = drain_events(outbox, clock)
+    dlp1 = [ev for ev in events1 if ev["event_type"] == "dlp_match"]
+    assert len(dlp1) == 1
+    assert dlp1[0]["account"] == "personal"
+
+    flow_post1.response = http.Response.make(200, b"{}", {"Content-Type": "application/json"})
+    run_response(addon, flow_post1)
+
+    flow_post2 = request_flow(
+        "claude.ai",
+        method="POST",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow_post2)
+    events2 = drain_events(outbox, clock)
+    dlp2 = [ev for ev in events2 if ev["event_type"] == "dlp_match"]
+    assert len(dlp2) == 1
+    assert dlp2[0]["account"] == "corporate"
+
+
+def test_tenant_captured_at_request_time(tmp_path: Path):
+    # T54 / A143: when the policy's tenant changes between request and response, the response is judged against the request's tenant and does not poison the new tenant.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    sync = FakeSync(
+        policy=make_policy(
+            mode="warn",
+            tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-1"}},
+        )
+    )
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow1 = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow1)
+
+    sync.policy = make_policy(
+        mode="warn",
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-2"}},
+    )
+    flow1.response = http.Response.make(
+        403,
+        json.dumps({"error_code": "tenant_restriction_violation"}),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow1)
+
+    flow2 = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow2)
+
+    events = drain_events(outbox, clock)
+    dlp_events = [ev for ev in events if ev["event_type"] == "dlp_match"]
+    assert len(dlp_events) == 1
+    assert "account" not in dlp_events[0]
+
+
+def test_refusal_body_capped(tmp_path: Path):
+    # T54 / A143: a small gzipped 4xx expanding to 9 MB stops at 64 KB decompressed without stalling or reading a refusal.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    raw_9mb = (
+        b'{"error_code":"tenant_restriction_violation","pad":"'
+        + b"a" * (9 * 1024 * 1024)
+        + b'"}'
+    )
+    gz = gzip.compress(raw_9mb, compresslevel=9)
+    assert len(gz) <= 64 * 1024
+
+    flow_time = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow_time)
+    flow_time.response = http.Response.make(
+        403,
+        b"",
+        {"Content-Type": "application/json", "Content-Encoding": "gzip"},
+    )
+    flow_time.response.raw_content = gz
+    slowdown = float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
+    started = time.perf_counter()
+    run_response(addon, flow_time)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.25 * slowdown
+
+    flow_mem = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow_mem)
+    flow_mem.response = http.Response.make(
+        403,
+        b"",
+        {"Content-Type": "application/json", "Content-Encoding": "gzip"},
+    )
+    flow_mem.response.raw_content = gz
+    tracemalloc.start()
+    try:
+        run_response(addon, flow_mem)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 512 * 1024
+
+    flow2 = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": f"my card is {CARD_RAW}"}),
+        content_type="application/json",
+    )
+    run_request(addon, flow2)
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    assert events[0]["event_type"] == "dlp_match"
+    assert "account" not in events[0]
+
+
+def test_non_ascii_tenant_value_rejected(tmp_path: Path, caplog):
+    # T54 / A143: a non-ASCII tenant header value is rejected with no header set and one log line omitting the value.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-\u03b1\u03b2\u03b3"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"prompt": "hello"}),
+        content_type="application/json",
+    )
+    with caplog.at_level(logging.WARNING):
+        run_request(addon, flow)
+
+    assert flow.response is None
+    assert "anthropic-allowed-org-ids" not in flow.request.headers
+    assert len(caplog.records) == 1
+    assert "org-\u03b1\u03b2\u03b3" not in caplog.text
+    assert "\u03b1\u03b2\u03b3" not in caplog.text
+
+
+def test_refusal_sends_ai_access_blocked_personal(tmp_path: Path):
+    # T54 / A144: a tenant refusal sends an ai_access blocked event with account="personal", capped at once per 5 minutes.
+    clock = Clock(0.0)
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="warn",
+        tenants={"Claude": {"header": "anthropic-allowed-org-ids", "value": "org-company-123"}},
+    )
+    addon = PanopticonAddon(sync=FakeSync(policy=policy), outbox=outbox, now=clock)
+
+    for t in (0.0, 100.0):
+        clock.t = t
+        flow = request_flow(
+            "claude.ai",
+            body=json.dumps({"prompt": "hello"}),
+            content_type="application/json",
+        )
+        run_request(addon, flow)
+        flow.response = http.Response.make(
+            403,
+            json.dumps({"error_code": "tenant_restriction_violation"}),
+            {"Content-Type": "application/json"},
+        )
+        run_response(addon, flow)
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "ai_access"
+    assert ev["ai_tool"] == "Claude"
+    assert ev["action_taken"] == "blocked"
+    assert ev["account"] == "personal"
+
+
+
+
+# --- T56 fix round 2 ---
+
+
+def test_codename_and_confidential_together(tmp_path: Path):
+    # T56 fix round 2 (A145, A146): one body with a codename and a copied passage, mode redact:
+    # both are found, the body gets [CODENAME] and [CONFIDENTIAL], and the snippet shows no
+    # word of the passage.
+    from panopticon_agent.fingerprint import fingerprint_text
+
+    doc_label = "Q4 Strategy"
+    fp_set = {
+        "version": 1,
+        "documents": [{"label": doc_label, "hashes": fingerprint_text(_CONFIDENTIAL_PARAGRAPH, HASH_KEY)}],
+    }
+    policy = make_policy(
+        mode="redact",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "codename", "confidential_doc"],
+        keywords=["Atlas"],
+    )
+    sync = FakeSync(policy=policy)
+    sync.fingerprints = fp_set  # type: ignore[attr-defined]
+
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    addon = PanopticonAddon(sync=sync, outbox=outbox, now=clock)
+
+    flow = request_flow(
+        "chatgpt.com",
+        body=json.dumps({"prompt": f"For the Atlas deal, review: {_CONFIDENTIAL_PARAGRAPH}"}),
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    rewritten_prompt = json.loads(flow.request.get_text())["prompt"]
+    assert "[CODENAME]" in rewritten_prompt
+    assert "[CONFIDENTIAL]" in rewritten_prompt
+    assert "Atlas" not in rewritten_prompt
+    for word in ("consolidate", "infrastructure", "expenditure", "failover"):
+        assert word not in rewritten_prompt
+
+    events = drain_events(outbox, clock)
+    assert len(events) == 1
+    ev = events[0]
+    EVENT_VALIDATOR.validate(ev)
+    assert ev["action_taken"] == "redacted"
+    categories = {m["category"] for m in ev["dlp_matches"]}
+    assert categories == {"codename", "confidential_doc"}
+    assert {"category": "confidential_doc", "count": 1, "label": doc_label} in ev["dlp_matches"]
+    snippet = ev["redacted_snippet"]
+    assert doc_label in snippet
+    assert "Atlas" not in snippet
+    for word in _CONFIDENTIAL_PARAGRAPH.replace(",", " ").replace(".", " ").split():
+        if len(word) > 3:
+            assert word not in snippet, word
+    assert "consolidate" not in json.dumps(ev)

@@ -22,7 +22,7 @@
       "required": ["policy_version", "server_time"],
       "properties": {
         "policy_version": {
-          "description": "If higher than the sensor's cached version, the sensor calls GET /api/agents/{agent_id}/policy.",
+          "description": "If different from the sensor's cached version (higher or lower: a server reset starts again at 1), the sensor calls GET /api/agents/{agent_id}/policy. A sensor may skip the call when it already pulled for this announced version and got another one back.",
           "type": "integer", "minimum": 1
         },
         "server_time": { "$ref": "common.schema.json#/$defs/timestamp" }
