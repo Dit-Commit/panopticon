@@ -55,7 +55,7 @@ From the repo root:
 
 ```bash
 docker compose up -d --build
-docker compose ps -a               # 11 services: 10 Up (db, agent-sim healthy); edr-replay runs once and exits, which is normal
+docker compose ps -a               # 13 services: 12 Up (db, agent-sim healthy); edr-replay runs once and exits, which is normal
 curl -s http://127.0.0.1:3000/api/health
 # {"status":"ok","db":"ok","version":"0.1.0"}
 ```
@@ -293,6 +293,7 @@ T67 makes them skip.
 | `agent: register: no answer (URLError)` | server not reachable | `docker compose ps`; `--server http://127.0.0.1:3000` |
 | Agent can't start: port 8898/8899 in use | another agent (a service, a VM forwarding ports, an earlier run) | `uninstall` the service / stop the other one (`lsof -nP -iTCP:8899`) |
 | Timing tests fail on a slow machine | budgets are real-time | `PANOPTICON_TEST_SLOWDOWN=3` |
+| After a rebuild, every try is `error` and traffic-gen logs `502`; the agent logs `Server TLS handshake failed ... self-signed certificate` | a recreated `mock-ai` made a new certificate, and the running agent still trusts the old one | `docker compose up -d --force-recreate agent-headless try traffic-gen` (`try` and `traffic-gen` share the agent's network, so they go with it). A fresh `docker compose up` never hits this |
 
 ---
 

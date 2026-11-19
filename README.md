@@ -52,7 +52,7 @@ The first build takes a few minutes (the agent image includes OCR and the tier-2
 Useful commands:
 
 ```bash
-docker compose ps                                  # 11 services; edr-replay exits after one run, as intended
+docker compose ps                                  # 13 services; edr-replay exits after one run, as intended
 docker compose stop traffic-gen agent-sim          # quiet the scripted traffic
 docker compose down                                # stop
 docker compose down -v                             # stop and wipe the database
