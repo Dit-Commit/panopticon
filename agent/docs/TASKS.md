@@ -87,7 +87,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (the server refuses keywords/tenants); fix round: tests `c8a4711`, code `b73a264`; re-review: approve with leftovers (B99); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
-| T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | card written Thu 19 Nov, waiting for approval | T71 | | |
+| T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | approved Thu 19 Nov (Evgenii: "approve, start T72") | T71 | | |
 
 ---
 
@@ -3360,7 +3360,7 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 ### T72: unredact: numbered placeholders out, real values back in the AI's answer
 
-**Status:** card written Thu 19 Nov; waiting for Evgenii's approval. Branch `agent/T72-laya-unredact` (worktree `.worktrees/T72`). The context model (Laya) is not in this task: a spike on Thu 19 Nov (multilingual and vega checkpoints, five English and Greek prompts) found it scores every word of a prompt about the same, so it can't say which words are the secret; left for later.
+**Status:** approved Thu 19 Nov (Evgenii: "approve, start T72"). Implementer: Opus 5.5. Branch `agent/T72-laya-unredact` (worktree `.worktrees/T72`). The context model (Laya) is not in this task: a spike on Thu 19 Nov (multilingual and vega checkpoints, five English and Greek prompts) found it scores every word of a prompt about the same, so it can't say which words are the secret; left for later.
 **Why:** in `redact` mode the AI's answer comes back with `[REDACTED:email]` where the user's own values were, so the answer is hard to use. With numbered placeholders the agent knows which value each one stood for and puts the real value back into the answer on the way in. The AI never sees the value; the user reads a normal answer.
 **Files:** `agent/panopticon_agent/redact.py`, new `agent/panopticon_agent/unredact.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/__main__.py` (one flag), `demo/mock-ai/server.py`, `demo/try/try.py`, `demo/try/index.html`; tests `agent/tests/test_unredact.py` (new), `test_redact.py`, `test_proxy_addon.py`, `test_main.py`, `test_demo_mock_ai.py`, `test_demo_try.py`. Docs are the advisor's after the merge.
 **Relies on:** A62, A70, A113, A121, A145, A146, T44, T70, T71.
