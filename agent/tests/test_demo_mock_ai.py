@@ -87,3 +87,19 @@ def test_mock_ai_received_capped() -> None:
     assert status == 200
     assert len(data["received"]) == 4000
     assert data["received"] == text[:4000]
+
+
+# --- T70 fix round ---
+
+
+def test_mock_ai_truncated_flag() -> None:
+    # T70 fix round: reply() sets truncated=False for a 100-char body and truncated=True for a 10,000-char body.
+    server = _load_server()
+
+    status_short, data_short = server.reply("POST", "/v1/chat", b"a" * 100)
+    status_long, data_long = server.reply("POST", "/v1/chat", b"a" * 10_000)
+
+    assert status_short == 200
+    assert data_short["truncated"] is False
+    assert status_long == 200
+    assert data_long["truncated"] is True

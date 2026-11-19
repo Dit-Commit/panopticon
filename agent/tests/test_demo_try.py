@@ -5,6 +5,7 @@ import importlib.util
 import json
 import logging
 import sys
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -309,3 +310,87 @@ def test_try_stdlib_only() -> None:
             assert node.level == 0 and node.module is not None, "Relative import in try.py"
             top_level = node.module.split(".", 1)[0]
             assert top_level in stdlib, f"Non-stdlib import: {node.module}"
+
+
+# --- T70 fix round ---
+
+
+def _load_mock_ai() -> ModuleType:
+    """Load demo/mock-ai/server.py by file path (folder name has a dash)."""
+    mock_ai_path = REPO / "demo" / "mock-ai" / "server.py"
+    spec = importlib.util.spec_from_file_location("demo_mock_ai_server_for_try", mock_ai_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_scan_file_non_latin1_name_no_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T70 fix round: scan_file_bytes percent-encodes non-Latin-1 file names so X-File-Name stays ASCII and decodes back to the original name.
+    try_mod = _load_try()
+    recorded_headers: list[dict[str, str]] = []
+
+    def fake_post(
+        _opener: object, _url: str, _body: bytes, headers: dict[str, str]
+    ) -> tuple[int, str]:
+        recorded_headers.append(dict(headers))
+        return 200, json.dumps({"matches": []})
+
+    monkeypatch.setattr(try_mod, "_post", fake_post)
+
+    matches = try_mod.scan_file_bytes(b"hello", "αρχείο.pdf")
+
+    assert matches == []
+    assert len(recorded_headers) == 1
+    x_file_name = recorded_headers[0]["X-File-Name"]
+    assert x_file_name.isascii()
+    assert urllib.parse.unquote(x_file_name) == "αρχείο.pdf"
+
+
+def test_classify_200_without_echo_is_error() -> None:
+    # T70 fix round: status 200 with ai_received=None classifies as "error", both with and without categories.
+    try_mod = _load_try()
+
+    without_categories = try_mod.classify("hello", 200, None, [])
+    with_categories = try_mod.classify(
+        "pay 4111 1111 1111 1111",
+        200,
+        None,
+        [{"category": "credit_card", "count": 1}],
+    )
+
+    assert without_categories["result"] == "error"
+    assert with_categories["result"] == "error"
+
+
+def test_classify_short_echo_not_truncated_is_redacted() -> None:
+    # T70 fix round: a shorter echo when truncated=False classifies as "redacted", not "clean".
+    try_mod = _load_try()
+
+    result = try_mod.classify("hello world", 200, "hello", [], truncated=False)
+
+    assert result["result"] == "redacted"
+
+
+def test_classify_truncated_echo_split_emoji_not_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T70 fix round: a truncated mock-ai echo that splits an escaped emoji surrogate pair classifies as "clean", not "redacted".
+    try_mod = _load_try()
+    mock_ai = _load_mock_ai()
+    sent = "a" * 3951 + "😀" + "b" * 10
+
+    def fake_post(
+        _opener: object, _url: str, body: bytes, _headers: dict[str, str]
+    ) -> tuple[int, str]:
+        status, data = mock_ai.reply("POST", "/v1/chat", body)
+        return status, json.dumps(data)
+
+    monkeypatch.setattr(try_mod, "_post", fake_post)
+
+    status, echo, truncated = try_mod.send_text(try_mod._DIRECT, sent)
+    assert status == 200
+    assert truncated is True
+
+    result = try_mod.classify(sent, status, echo, [], truncated=truncated)
+
+    assert result["result"] == "clean"
+    assert result["categories"] == []
