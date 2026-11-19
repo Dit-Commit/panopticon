@@ -3457,6 +3457,23 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_main_no_tier3_flag` (`test_main.py`) | `--no-tier3` | tier 3 not built; default on when importable |
 | `test_tier3_real_model_finds_project` (skipped unless the `tier3` extra is installed) | "Summarise Project Bluefin for the board" and a Greek one with "Ωκεανός" | a `codename` match covering Bluefin / Ωκεανός; "What is the capital of France?" → none |
 
+**Fix round (Fri 20 Nov, after review: approve with leftovers; Evgenii: "yes").** Code `96fdd70`.
+- (1) Review finding 1 (high): on the re-scan after redaction the real model tags our own placeholders (`My password is [REDACTED:api_key_1]`), so redact fails and `closed` blocks. A tier-3 match that overlaps a placeholder (`unredact.PLACEHOLDER`) is dropped.
+- (2) Coder Q1 and finding 4 (speed): tier 3 reads only the last 2,000 characters of the text it is given (proxy and local scan API alike), offsets mapped back; each chunk is also cut at 2,000 characters, so one long unbroken word can't stall it.
+- (3) Finding 2: `outside()` ignores `confidential_doc` matches, so a copied passage doesn't hide tier-3 matches inside it.
+- (4) Finding 3: the `gliner` and `transformers` loggers are raised to WARNING after the model loads too.
+- (5) Coder Q2: `test_main.py` stubs `Tier3` (a fixture), so the suite doesn't load the real model in `build_agent` tests.
+- Backlog: pin the backbone tokenizer's revision; ONNX or quantised model (B104).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_tier3_skips_placeholders` (`test_tier3.py`) | the fake returns a span over `[REDACTED:api_key_1]` and one over `[CODENAME_2]` | no match |
+| `test_tier3_redact_with_password_not_blocked` (`test_proxy_addon.py`) | redact, `fail_mode` closed, a fake tier 3 that tags any word after "password is", including a placeholder | the body goes upstream redacted, not 403 |
+| `test_tier3_reads_only_last_2000_chars` | 5,000 characters, the fake records what it was given | it got the last 2,000; a match there has full-text offsets |
+| `test_tier3_long_word_chunk_capped` | one 10,000-character word | every chunk given to the model is at most 2,000 characters |
+| `test_tier3_inside_confidential_doc_kept` | a `confidential_doc` match over a passage and a tier-3 match inside it | the tier-3 match kept |
+| `test_tier3_loggers_quiet_after_load` | `TRANSFORMERS_VERBOSITY=info`, a fake load that sets the loggers to INFO | both at WARNING or higher after `Tier3()` |
+
 ### T74: backlog sweep: easy corner cases and leftovers
 
 **Status:** approved Fri 20 Nov (Evgenii: "merge T72 and push, approve T74"; earlier: "let's fix the corner cases and code tidiness and leftovers if easy"). Starts from `main` after T72 is merged. Runs next to T73; the shared files (`__main__.py`, `dlp/__init__.py`, `proxy_addon.py`) are touched in different places, and the advisor merges.
