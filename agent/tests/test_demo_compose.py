@@ -144,3 +144,49 @@ def test_demo_key_is_not_real() -> None:
     env_values = [v for v in entry.get("env", {}).values() if isinstance(v, str)]
     assert any("NOT-A-REAL-KEY" in v for v in env_values)
 
+
+# --- T70 ---
+
+import os  # noqa: E402
+
+TRY_SCRIPT_PATH = REPO / "scripts" / "try.sh"
+
+
+def test_compose_try_service() -> None:
+    # T70: docker-compose.yaml defines try (no profile, network_mode service:agent-headless) and agent-headless publishes only 127.0.0.1:3100:3100 with --local-clients.
+    yaml = YAML(typ="safe")
+    compose = yaml.load(COMPOSE_PATH.read_text(encoding="utf-8"))
+    services = compose["services"]
+
+    assert "try" in services
+    try_svc = services["try"]
+    assert "profiles" not in try_svc
+    assert try_svc.get("network_mode") == "service:agent-headless"
+
+    agent_svc = services["agent-headless"]
+    ports = agent_svc.get("ports", [])
+    assert len(ports) == 1
+    port_entry = ports[0]
+    if isinstance(port_entry, str):
+        assert port_entry == "127.0.0.1:3100:3100"
+    elif isinstance(port_entry, dict):
+        assert port_entry.get("host_ip") == "127.0.0.1"
+        assert str(port_entry.get("published")) == "3100"
+        assert int(port_entry.get("target", 0)) == 3100
+    else:
+        raise AssertionError(f"Unexpected ports entry format: {port_entry!r}")
+
+    cmd = agent_svc["command"]
+    if isinstance(cmd, str):
+        cmd = cmd.split()
+    assert "--local-clients" in cmd
+
+
+def test_try_script_uses_try_port() -> None:
+    # T70: scripts/try.sh exists, is executable, calls 127.0.0.1:3100, and handles -f.
+    assert TRY_SCRIPT_PATH.is_file()
+    assert os.access(TRY_SCRIPT_PATH, os.X_OK)
+    script_text = TRY_SCRIPT_PATH.read_text(encoding="utf-8")
+    assert "127.0.0.1:3100" in script_text
+    assert "-f" in script_text
+
