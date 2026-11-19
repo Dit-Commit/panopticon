@@ -166,11 +166,19 @@ Prompts without sensitive data are logged as `ai_access` with `{}`. Non-AI hosts
 
 ## 4. The browser extension
 
-1. `chrome://extensions` → turn on **Developer mode** → **Load unpacked** → pick `extension/`.
-2. On the options page that opens: server **`http://127.0.0.1:3000`**, email
-   `netemployee7@example.com` (any seeded employee) → **Save and enroll** → **Allow** when Chrome
-   asks for the address.
-3. The toolbar badge clears; **Endpoints** shows a `browser-…` sensor.
+The easy way, as a judge would, without the repo:
+
+1. Open **http://127.0.0.1:3000/extension** (sidebar: **Browser extension**) and download
+   `panopticon-extension.zip`; unzip it.
+2. `chrome://extensions` → turn on **Developer mode** → **Load unpacked** → pick the unzipped folder.
+3. Reload the dashboard tab. It shows **Installed**; keep the suggested employee and click
+   **Connect this browser**. No address to type: the extension uses the page's own.
+4. **Connected as …** appears, and **Enrolled browsers** (same page) and **Endpoints** show a
+   `browser-…` sensor.
+
+By hand, from the repo: **Load unpacked** → pick `extension/`; on the options page that opens:
+server **`http://127.0.0.1:3000`**, email `netemployee7@example.com` (any seeded employee) →
+**Save and enroll**. The toolbar badge clears when it's enrolled.
 
 Start the test chat:
 
