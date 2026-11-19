@@ -432,3 +432,66 @@ def test_gen_stdlib_only() -> None:
     assert imported
     for mod in imported:
         assert mod in sys.stdlib_module_names
+
+
+# --- T74 ---
+
+
+def test_random_count_empty_uses_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T74 / B97: TRAFFIC_GEN_RANDOM="" falls back to the default 20 generated prompts per pass and starts.
+    class _StopLoop(Exception):
+        pass
+
+    monkeypatch.setenv("TRAFFIC_GEN_RANDOM", "")
+    gen = _load_gen()
+    monkeypatch.setattr(gen, "load_prompts", lambda _path: [])
+    monkeypatch.setattr(gen, "wait_for_proxy", lambda _ca: None)
+    monkeypatch.setattr(gen, "make_opener", lambda _ca: object())
+
+    seen_counts: list[int] = []
+
+    def fake_run_once(prompts: list[dict], _send: object, _mode: str) -> dict:
+        seen_counts.append(len(prompts))
+        raise _StopLoop
+
+    monkeypatch.setattr(gen, "run_once", fake_run_once)
+
+    with pytest.raises(_StopLoop):
+        gen.main()
+
+    assert seen_counts == [20]
+
+
+def test_random_count_bad_or_negative_uses_default(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T74 / B97: non-integer or negative TRAFFIC_GEN_RANDOM uses 20 and logs one warning naming the variable, not the value.
+    class _StopLoop(Exception):
+        pass
+
+    for bad_value in ("abc", "-5"):
+        monkeypatch.setenv("TRAFFIC_GEN_RANDOM", bad_value)
+        gen = _load_gen()
+        monkeypatch.setattr(gen, "load_prompts", lambda _path: [])
+        monkeypatch.setattr(gen, "wait_for_proxy", lambda _ca: None)
+        monkeypatch.setattr(gen, "make_opener", lambda _ca: object())
+
+        seen_counts: list[int] = []
+
+        def fake_run_once(prompts: list[dict], _send: object, _mode: str) -> dict:
+            seen_counts.append(len(prompts))
+            raise _StopLoop
+
+        monkeypatch.setattr(gen, "run_once", fake_run_once)
+        caplog.clear()
+
+        with caplog.at_level(logging.WARNING):
+            with pytest.raises(_StopLoop):
+                gen.main()
+
+        assert seen_counts == [20]
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "TRAFFIC_GEN_RANDOM" in warnings[0].getMessage()
+        for record in caplog.records:
+            assert bad_value not in record.getMessage()

@@ -1675,4 +1675,29 @@ def test_codename_greek_accents_and_case():
     assert text[matches[0].start:matches[0].end] == "αθηνα"
 
 
+# --- T74 ---
+
+
+def test_drop_overlaps_identical_api_key_order_free():
+    # T74 / B19: identical spans with one api_key always keep only the api_key regardless of input order
+    email = Match("email", "x", 0, 20)
+    key = Match("api_key", "x", 0, 20)
+    assert drop_overlaps([email, key]) == [key]
+    assert drop_overlaps([key, email]) == [key]
+
+
+def test_email_long_label_not_matched():
+    # T74 / B16: a domain label or TLD of 64 letters is not matched as an email
+    assert [m for m in scan(f"a@{'x' * 64}.com") if m.category == "email"] == []
+    assert [m for m in scan(f"a@b.{'x' * 64}") if m.category == "email"] == []
+
+
+def test_email_63_label_still_matched():
+    # T74 / B16: a 63-letter domain label (and 63-letter TLD) still matches as an email
+    addr_label = f"a@{'x' * 63}.com"
+    addr_tld = f"a@b.{'x' * 63}"
+    assert scan(addr_label) == [Match("email", addr_label, 0, len(addr_label))]
+    assert scan(addr_tld) == [Match("email", addr_tld, 0, len(addr_tld))]
+
+
 

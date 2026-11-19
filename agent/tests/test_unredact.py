@@ -128,3 +128,25 @@ def test_restore_html_escapes_value() -> None:
     assert restored == "<p>Hi &lt;script&gt;A &amp; B&lt;/script&gt;</p>"
     assert "<script>" not in restored
     assert count == 1
+
+
+# --- T74 ---
+
+
+def test_restore_sse_with_bom() -> None:
+    # T74 / B102 (1): restore_sse restores a placeholder in the first event after a UTF-8 BOM and keeps the BOM first.
+    from panopticon_agent.unredact import restore_sse
+
+    sse = (
+        '\ufeffdata: {"choices": [{"delta": {"content": "[REDACTED:email_1]"}}]}\n\n'
+        'data: [DONE]\n\n'
+    )
+    restored, count = restore_sse(sse, {"[REDACTED:email_1]": "alice@example.com"})
+    assert restored.startswith("\ufeff")
+    lines = [ln for ln in restored.removeprefix("\ufeff").splitlines() if ln.startswith("data: ")]
+    assert (
+        json.loads(lines[0].removeprefix("data: "))["choices"][0]["delta"]["content"]
+        == "alice@example.com"
+    )
+    assert lines[1] == "data: [DONE]"
+    assert count == 1

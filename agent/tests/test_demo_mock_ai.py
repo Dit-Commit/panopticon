@@ -130,3 +130,118 @@ def test_mock_ai_reply_echo_and_b64() -> None:
     assert status == 200
     assert data["reply_echo"].startswith("You wrote: " + body_text)
     assert base64.b64decode(data["received_b64"]).decode("utf-8") == body_text
+
+
+# --- T74 ---
+
+
+def test_mock_ai_reads_up_to_11_mb(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T74 / B98: mock-ai reads a 10 MiB request body whole while still cutting the echo to MAX_ECHO_CHARS.
+    import io
+
+    class _FakeSocket:
+        def __init__(self, raw_request: bytes) -> None:
+            self.rfile = io.BytesIO(raw_request)
+            self.wbuf = bytearray()
+
+        def makefile(self, _mode: str, *_args: object, **_kwargs: object) -> io.BytesIO:
+            return self.rfile
+
+        def sendall(self, data: bytes) -> None:
+            self.wbuf.extend(data)
+
+        def setsockopt(self, *_args: object) -> None:
+            pass
+
+        def settimeout(self, *_args: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    server = _load_server()
+    payload = b"a" * (10 * 1024 * 1024)
+    seen_lengths: list[int] = []
+    orig_reply = server.reply
+
+    def spy_reply(method: str, path: str, body: bytes) -> tuple[int, dict]:
+        seen_lengths.append(len(body))
+        return orig_reply(method, path, body)
+
+    monkeypatch.setattr(server, "reply", spy_reply)
+
+    raw_http = (
+        f"POST /v1/chat HTTP/1.0\r\n"
+        f"Host: mock-ai\r\n"
+        f"Content-Length: {len(payload)}\r\n"
+        f"\r\n"
+    ).encode("utf-8") + payload
+    sock = _FakeSocket(raw_http)
+    server.Handler(sock, ("127.0.0.1", 12345), None)  # type: ignore[arg-type]
+
+    assert seen_lengths == [len(payload)]
+    assert sock.rfile.read() == b""
+
+    head, _, json_body = bytes(sock.wbuf).partition(b"\r\n\r\n")
+    assert b" 200 " in head.splitlines()[0]
+    data = json.loads(json_body)
+    assert len(data["received"]) == server.MAX_ECHO_CHARS
+    assert data["truncated"] is True
+
+
+def test_mock_ai_cert_tmp_name_unique(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T74 / B59: ensure_certificate writes to a unique temp filename in cert_dir on each call and puts the final file in place.
+    import subprocess
+
+    server = _load_server()
+    cert_dir = tmp_path / "certs"
+    key_dir = tmp_path / "keys"
+    tmp_paths: list[Path] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        out_path = Path(cmd[cmd.index("-out") + 1])
+        key_path = Path(cmd[cmd.index("-keyout") + 1])
+        tmp_paths.append(out_path)
+        out_path.write_text("cert", encoding="utf-8")
+        key_path.write_text("key", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(server.subprocess, "run", fake_run)
+
+    cert1, key1 = server.ensure_certificate(cert_dir, key_dir)
+    cert1.unlink()
+    key1.unlink()
+    cert2, _key2 = server.ensure_certificate(cert_dir, key_dir)
+
+    assert len(tmp_paths) == 2
+    assert all(p.parent == cert_dir for p in tmp_paths)
+    assert tmp_paths[0].name != tmp_paths[1].name
+    assert cert2.is_file()
+    assert not tmp_paths[0].exists()
+    assert not tmp_paths[1].exists()
+
+
+def test_mock_ai_key_dir_chmod_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T74 / B59: ensure_certificate sets an existing key_dir's mode from 0755 to 0700.
+    import stat
+    import subprocess
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX permissions only")
+
+    server = _load_server()
+    cert_dir = tmp_path / "certs"
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir(mode=0o755)
+    key_dir.chmod(0o755)
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        Path(cmd[cmd.index("-out") + 1]).write_text("cert", encoding="utf-8")
+        Path(cmd[cmd.index("-keyout") + 1]).write_text("key", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(server.subprocess, "run", fake_run)
+
+    server.ensure_certificate(cert_dir, key_dir)
+    assert stat.S_IMODE(key_dir.stat().st_mode) == 0o700

@@ -666,7 +666,7 @@ def test_settings_get_finds_demo_policy(monkeypatch: pytest.MonkeyPatch) -> None
     assert policy_part["fail_mode"] == "closed"
     assert policy_part["dlp_categories"] == TIER1_CATEGORIES
     assert policy_part["coach_message"] == DEMO_COACH
-    assert policy_part["keywords"] == ["ProjectApollo"]
+    assert "keywords" not in policy_part
 
     agent_status = (
         agent_part.get("status")
@@ -908,7 +908,6 @@ def test_settings_logs_no_values(
 
     secret_coach = "secret-coach-text-do-not-log"
     secret_keywords = ["ProjectFalcon", "OperationNimbus"]
-    payload = {"coach_message": secret_coach, "keywords": secret_keywords}
 
     with caplog.at_level(logging.DEBUG):
         status, _, _ = _call_handle(
@@ -916,10 +915,18 @@ def test_settings_logs_no_values(
             "PUT",
             "/api/settings",
             {"Content-Type": "application/json"},
-            json.dumps(payload).encode("utf-8"),
+            json.dumps({"coach_message": secret_coach}).encode("utf-8"),
+        )
+        kw_status, _, _ = _call_handle(
+            try_mod,
+            "PUT",
+            "/api/settings",
+            {"Content-Type": "application/json"},
+            json.dumps({"keywords": secret_keywords}).encode("utf-8"),
         )
 
     assert status == 200
+    assert kw_status == 400
     for record in caplog.records:
         msg = record.getMessage()
         assert secret_coach not in msg
@@ -1275,3 +1282,95 @@ def test_page_shows_ai_saw_and_answer() -> None:
     html = INDEX_PATH.read_text(encoding="utf-8")
     assert "What the AI saw" in html
     assert "Answer you got back" in html
+
+
+# --- T74 ---
+
+
+def test_try_file_cap_is_10_mib(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T74 / B98: /api/try-file accepts a 10 MiB file and refuses 10 MiB + 1 with the cap message without sending.
+    try_mod = _load_try()
+    ten_mib = 10 * 1024 * 1024
+    ok_bytes = b"a" * ten_mib
+    over_bytes = b"a" * (ten_mib + 1)
+
+    sent_files: list[tuple[bytes, str | None]] = []
+
+    def fake_scan_file(_data: bytes, _name: str | None = None) -> list[dict]:
+        return []
+
+    def fake_send_file(
+        _opener: object, data: bytes, file_name: str | None = None
+    ) -> tuple[int, str, bool]:
+        sent_files.append((data, file_name))
+        return 200, "a" * min(len(data), 4000), len(data) > 4000
+
+    monkeypatch.setattr(try_mod, "scan_file_bytes", fake_scan_file)
+    monkeypatch.setattr(try_mod, "send_file_bytes", fake_send_file)
+    monkeypatch.setattr(try_mod.Handler, "_get_opener", classmethod(lambda cls: try_mod._DIRECT))
+
+    raw_http = (
+        f"POST /api/try-file HTTP/1.0\r\n"
+        f"Host: 127.0.0.1:3200\r\n"
+        f"X-File-Name: big.txt\r\n"
+        f"Content-Length: {len(ok_bytes)}\r\n"
+        f"\r\n"
+    ).encode("utf-8") + ok_bytes
+    sock = _FakeTrySocket(raw_http)
+    try_mod.Handler(sock, ("127.0.0.1", 12345), None)  # type: ignore[arg-type]
+
+    head, _, json_body = bytes(sock.wbuf).partition(b"\r\n\r\n")
+    assert int(head.splitlines()[0].split()[1]) == 200
+    assert json.loads(json_body)["result"] == "clean"
+    assert len(sent_files) == 1
+    assert len(sent_files[0][0]) == ten_mib
+
+    over_status, _, over_body = _call_handle(
+        try_mod,
+        "POST",
+        "/api/try-file",
+        {"X-File-Name": "big.txt"},
+        over_bytes,
+    )
+    assert over_status == 413
+    assert json.loads(over_body) == {"error": "file too large"}
+    assert len(sent_files) == 1
+
+
+def test_page_says_10_mb() -> None:
+    # T74 / B98: index.html shows the 10 MB file cap and no longer mentions "900 KB".
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    assert "10 MB" in html
+    assert "900 KB" not in html
+
+
+def test_settings_put_rejects_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T74 / B99: PUT /api/settings rejects keywords with 400 and sends nothing to the server.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"keywords": ["ProjectApollo"]}).encode("utf-8"),
+    )
+
+    assert status == 400
+    assert not any(method in ("PUT", "POST", "DELETE") for method, _, _ in server.calls)
+
+
+def test_settings_view_has_no_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T74 / B99: GET /api/settings omits keywords even when the server policy record has it.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, resp_body = _call_handle(try_mod, "GET", "/api/settings", {}, b"")
+
+    assert status == 200
+    data = json.loads(resp_body)
+    assert "keywords" not in data["policy"]
+    assert "keywords" not in data
