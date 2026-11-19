@@ -7,6 +7,9 @@ running them anyway. The commands come from the architecture doc's Linux row and
 the T10 card.
 
 What `install` does on Linux:
+0. T67: `certutil -H` once. If certutil is missing (exit 127 from the runner),
+   install changes nothing and returns CERTUTIL_MISSING, so Chrome is never sent
+   to a proxy it doesn't trust (`install` in __init__.py).
 1. `gsettings get org.gnome.system.proxy mode` / `autoconfig-url`: the current
    settings go into osconf.json; then `autoconfig-url` is set to our PAC URL and
    `mode` to `auto` (URL first, so the mode never points at an old URL).
@@ -15,13 +18,18 @@ What `install` does on Linux:
    trusted for TLS servers). If the database file `cert9.db` isn't a file it is
    created empty first (T39, T63): a folder alone isn't a database, e.g. after an
    earlier `certutil -N` failed.
+   T67: the Chromium snap keeps its store in the snap's own home,
+   `~/snap/chromium/current/.pki/nssdb`; it gets the same treatment when
+   `~/snap/chromium` exists. Unverified (the snap's documented $HOME remap; no
+   Chromium snap was run).
 3. T49: the variables go into `~/.config/environment.d/panopticon.conf` (read by
    the systemd user manager at login, so the GNOME session and user services see
    them; environment.d(5)) and into a marked block in `~/.profile` (login shells).
    The names go into osconf.json. Unverified until run on Linux (A56).
 
 Only GNOME (A56): KDE and other desktops keep their proxy settings elsewhere.
-Not here: the system-wide CA store (needs root) and Firefox's own store.
+Not here: the system-wide CA store (needs root). Firefox's own stores are in
+firefox.py (T67).
 """
 from collections.abc import Callable
 from pathlib import Path
@@ -44,7 +52,9 @@ ENV_CONF = Path(".config") / "environment.d" / "panopticon.conf"
 PROFILE = ".profile"
 
 GNOME_MISSING = "GNOME settings not found (only GNOME is supported)"
-CERTUTIL_MISSING = "certutil not found (install libnss3-tools)"
+# T67: stock Ubuntu has no certutil; the package is libnss3-tools (checked on the
+# Ubuntu 24.04 VM). Debian/Ubuntu wording; other distributions name it otherwise.
+CERTUTIL_MISSING = "certutil not found: sudo apt install libnss3-tools, then run install again"
 
 
 def _unquote(value: str) -> str:
@@ -87,6 +97,19 @@ def _nss_db(home: Path) -> Path:
     return home / ".pki" / "nssdb"
 
 
+def _snap_chromium_db(home: Path) -> Path:
+    # T67: the Chromium snap sees $HOME as ~/snap/chromium/current (snap docs, the
+    # $HOME remap), so its store is there. Unverified: no Chromium snap was run.
+    return home / "snap" / "chromium" / "current" / ".pki" / "nssdb"
+
+
+def certutil_missing(run: Runner) -> bool:
+    """True if certutil is not installed (T67). One `certutil -H` (prints help);
+    only 127 counts as missing, since -H may exit non-zero (unverified)."""
+    code, _ = run(["certutil", "-H"])
+    return code == NOT_FOUND
+
+
 # The file that marks an initialised NSS database in the "sql:" (SQLite) format:
 # cert9.db (with key4.db and pkcs11.txt); the old "dbm:" format used cert8.db.
 # Source: the NSS certutil(1) manual's description of the sql: database files,
@@ -125,8 +148,25 @@ def set_proxy(run: Runner, state: dict[str, Any], pac_url: str,
 
 
 def trust_ca(run: Runner, state: dict[str, Any], ca_cert: Path, home: Path) -> list[str]:
-    """Add the CA to ~/.pki/nssdb as "Panopticon", creating the database if needed."""
-    db = _nss_db(home)
+    """Add the CA to ~/.pki/nssdb as "Panopticon", creating the database if needed;
+    also to the Chromium snap's store when ~/snap/chromium exists (T67)."""
+    problems: list[str] = []
+    problem = _add_to_db(run, _nss_db(home), ca_cert)
+    if problem:
+        problems.append(problem)
+    else:
+        state["nss_added"] = True
+    if (home / "snap" / "chromium").is_dir():
+        problem = _add_to_db(run, _snap_chromium_db(home), ca_cert)
+        if problem:
+            problems.append(problem)
+        else:
+            state["snap_chromium_nss_added"] = True
+    return problems
+
+
+def _add_to_db(run: Runner, db: Path, ca_cert: Path) -> str | None:
+    """Add the CA to one NSS store, creating it if needed; a problem line or None."""
     db_arg = f"sql:{db}"  # "sql:" = the SQLite format Chrome uses (architecture doc)
     # Check the database file, not the folder (T39, B40): if an earlier -N failed,
     # the folder exists but is empty, and -A against it would fail. is_file(), not
@@ -139,13 +179,12 @@ def trust_ca(run: Runner, state: dict[str, Any], ca_cert: Path, home: Path) -> l
         if code != 0:
             # Stop before -A; cert9.db is still missing, so the next install
             # tries -N again.
-            return [_certutil_problem(code, "-N")]
+            return _certutil_problem(code, "-N")
     code, _ = run(["certutil", "-d", db_arg, "-A", "-t", "C,,", "-n", NSS_NICKNAME,
                    "-i", str(ca_cert)])
     if code != 0:
-        return [_certutil_problem(code, "-A")]
-    state["nss_added"] = True
-    return []
+        return _certutil_problem(code, "-A")
+    return None
 
 
 # --- uninstall ---
@@ -166,14 +205,19 @@ def restore_proxy(run: Runner, state: dict[str, Any]) -> list[str]:
 
 
 def untrust_ca(run: Runner, state: dict[str, Any], home: Path) -> list[str]:
-    """Remove "Panopticon" from the NSS store, if install added it."""
-    if not state.get("nss_added"):
-        return []
-    code, _ = run(["certutil", "-d", f"sql:{_nss_db(home)}", "-D", "-n", NSS_NICKNAME])
-    if code != 0:
-        return [_certutil_problem(code, "-D")]
-    del state["nss_added"]
-    return []
+    """Remove "Panopticon" from each NSS store install added it to (Chrome's, and
+    the Chromium snap's, T67). A store that fails stays in state for the next run."""
+    problems: list[str] = []
+    for key, db in (("nss_added", _nss_db(home)),
+                    ("snap_chromium_nss_added", _snap_chromium_db(home))):
+        if not state.get(key):
+            continue
+        code, _ = run(["certutil", "-d", f"sql:{db}", "-D", "-n", NSS_NICKNAME])
+        if code != 0:
+            problems.append(_certutil_problem(code, "-D"))
+        else:
+            del state[key]
+    return problems
 
 
 # --- command-line tools (T49) ---
