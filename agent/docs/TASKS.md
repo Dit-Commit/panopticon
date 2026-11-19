@@ -87,6 +87,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (the server refuses keywords/tenants); fix round: tests `c8a4711`, code `b73a264`; re-review: approve with leftovers (B99); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
+| T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | card written Thu 19 Nov, waiting for approval | T71 | | |
 
 ---
 
@@ -3356,6 +3357,54 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_settings_put_dedupes_categories` | `["iban", "iban", "phone"]` | sent as `["iban", "phone"]` |
 | `test_settings_put_uses_browser_version` | the browser sends version 7, the record is now 8 | `expected_version` 7 is sent (so the server answers 409) |
 | `test_settings_fail_mode_default_is_null` | the browser sends `fail_mode: null` | `null` sent; the page has a "company default" fail-mode choice |
+
+### T72: unredact: numbered placeholders out, real values back in the AI's answer
+
+**Status:** card written Thu 19 Nov; waiting for Evgenii's approval. Branch `agent/T72-laya-unredact` (worktree `.worktrees/T72`). The context model (Laya) is not in this task: a spike on Thu 19 Nov (multilingual and vega checkpoints, five English and Greek prompts) found it scores every word of a prompt about the same, so it can't say which words are the secret; left for later.
+**Why:** in `redact` mode the AI's answer comes back with `[REDACTED:email]` where the user's own values were, so the answer is hard to use. With numbered placeholders the agent knows which value each one stood for and puts the real value back into the answer on the way in. The AI never sees the value; the user reads a normal answer.
+**Files:** `agent/panopticon_agent/redact.py`, new `agent/panopticon_agent/unredact.py`, `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/__main__.py` (one flag), `demo/mock-ai/server.py`, `demo/try/try.py`, `demo/try/index.html`; tests `agent/tests/test_unredact.py` (new), `test_redact.py`, `test_proxy_addon.py`, `test_main.py`, `test_demo_mock_ai.py`, `test_demo_try.py`. Docs are the advisor's after the merge.
+**Relies on:** A62, A70, A113, A121, A145, A146, T44, T70, T71.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Placeholder format | `[REDACTED:<category>_<n>]`, e.g. `[REDACTED:email_1]`, `[REDACTED:credit_card_2]`; codenames `[CODENAME_<n>]`. Numbered per category from 1 in order of first appearance in the request. The same value twice gets the same placeholder. The `[REDACTED:` prefix stays, so the try page, docs and judges still recognise it. `[CONFIDENTIAL]` (a copied document passage, A146) stays unnumbered and is never put back. |
+| 2 | Where the value-to-placeholder map lives | Only in memory, in `flow.metadata` of that one request (or WebSocket connection), and dropped once the answer is restored. Never logged, never in an event, the outbox, a file or an error message. Events are unchanged (snippet and hash as today). |
+| 3 | Tier 2 second pass (A113) | The numbering continues across passes: one map per request. |
+| 4 | Whole answers | New `response` step (after the T54 account step, on the event loop): when the request has a map, read the answer as text (decoded, at most the same size cap as requests; over it, leave the answer as it is), replace every placeholder with its value and set the body back. JSON and SSE answers get the value JSON-escaped (`json.dumps(v)[1:-1]`), so a quote or backslash in a name can't break the JSON. |
+| 5 | Streamed answers (SSE) | mitmproxy buffers the whole answer by default (we never set `stream_large_bodies`; unverified on a real ChatGPT stream), so the `response` step sees every event. For `text/event-stream`: parse each `data:` event as JSON; join the string values under the keys `content`, `text`, `delta`, `v` across events in order; find placeholders in the joined text, even when cut across events; write the real value into the event where the placeholder starts and remove the rest of the placeholder from the following events. Events that change are written back with `json.dumps`; others are left byte for byte. A `data:` that is not JSON is handled as plain text (whole placeholders only). Which real sites use these keys is unverified (smoke run). |
+| 6 | WebSocket answers | Server-to-client text messages on a connection whose client messages were redacted: whole placeholders in one message are restored; one cut across two messages stays as it is (backlog). |
+| 7 | On/off | On by default. `--no-unredact` turns it off (placeholders still numbered). A policy field would need a contract and server change, so not now. |
+| 8 | Failure | Restoring must never break or block an answer: any error leaves the answer as the AI sent it and logs only the error's class name. A log line per answer gives only the number of placeholders put back. |
+| 9 | Demo | mock-ai adds `reply_echo`: "You wrote: " + what it received (so the placeholders are in the answer and the agent puts the values back), and `received_b64`: what it received, base64 (the agent can't touch it, so the page can still show what the AI really saw). The try page shows both on a redacted try: "What the AI saw" (placeholders) and "Answer you got back" (values restored), and uses `received_b64` instead of `received` to tell redacted from passed. |
+| 10 | Privacy | The real values come back only to the same request's own answer, on the same machine. The placeholder text is not sensitive. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_body_numbers_placeholders` (`test_redact.py`) | a body with two emails and one card | `[REDACTED:email_1]`, `[REDACTED:email_2]`, `[REDACTED:credit_card_1]`, and the map from each placeholder to its value |
+| `test_redact_body_same_value_same_placeholder` | the same email three times | all three `[REDACTED:email_1]`, one map entry |
+| `test_redact_body_codename_numbered` | two codenames | `[CODENAME_1]`, `[CODENAME_2]` |
+| `test_redact_body_confidential_not_in_map` | a fingerprinted passage | `[CONFIDENTIAL]`, nothing in the map |
+| `test_redact_numbering_continues_second_pass` | tier 1 then a tier-2 name in pass 2 (A113) | numbers don't restart; the map holds both |
+| `test_restore_text_puts_values_back` (`test_unredact.py`) | "Hi [REDACTED:email_1]" and its map | the email in place |
+| `test_restore_text_unknown_placeholder_left` | a placeholder not in the map | left as it is |
+| `test_restore_json_escapes_value` | a JSON answer, a value with `"` and `\` | still valid JSON, parses to the value |
+| `test_restore_sse_whole_placeholder` | SSE events, one holding a whole placeholder | value in that event |
+| `test_restore_sse_split_placeholder` | `[REDACT`, `ED:email`, `_1] thanks` in three `delta.content` events | first event has the value, the other two have it removed, " thanks" kept; every event still valid JSON |
+| `test_restore_sse_untouched_events_byte_identical` | events with no placeholder | unchanged byte for byte |
+| `test_restore_sse_non_json_data` | a `data:` line that is not JSON with a whole placeholder | restored as plain text |
+| `test_restore_returns_count` | three placeholders put back | count 3 |
+| `test_proxy_response_restores_answer` (`test_proxy_addon.py`) | a redacted request, then a JSON 200 answer with its placeholder | the answer body has the value; Content-Length right |
+| `test_proxy_response_gzip_answer` | the same answer gzip-encoded | restored and re-encoded |
+| `test_proxy_response_over_cap_untouched` | an answer bigger than the cap | unchanged |
+| `test_proxy_response_error_leaves_answer` | restoring raises | answer unchanged, only the class name logged |
+| `test_proxy_no_unredact_flag` | `--no-unredact` | placeholders numbered, answer not changed |
+| `test_proxy_map_never_logged_or_in_event` | a redacted request and answer, caplog DEBUG | no value in any log record or in the event |
+| `test_proxy_map_dropped_after_response` | after the answer | the map is gone from `flow.metadata` |
+| `test_ws_server_message_restored` | a redacted client message, then a server text message with the placeholder | value in the server message |
+| `test_main_no_unredact_flag` (`test_main.py`) | `--no-unredact` | config has unredact off; default on |
+| `test_mock_ai_reply_echo_and_b64` (`test_demo_mock_ai.py`) | a POST to `/v1/chat` | `reply_echo` starts "You wrote: " + the body; `received_b64` decodes to the body |
+| `test_try_redacted_shows_saw_and_answer` (`test_demo_try.py`) | a redacted try: `received_b64` has the placeholders, `reply_echo` has the values | result "redacted", `ai_received` from `received_b64`, `answer` from `reply_echo` |
+| `test_page_shows_ai_saw_and_answer` | index.html | has "What the AI saw" and "Answer you got back" |
 
 ---
 
