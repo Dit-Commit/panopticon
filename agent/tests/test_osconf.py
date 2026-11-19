@@ -2722,10 +2722,12 @@ def test_scan_profiles_profile_stat_error_skipped(tmp_path: Path, monkeypatch: p
 
     orig_is_file = Path.is_file
 
-    def fake_is_file(self: Path, *, follow_symlinks: bool = True) -> bool:
+    # **kwargs, not follow_symlinks: Path.is_file only takes follow_symlinks since Python 3.13,
+    # and CI also runs 3.12 (passing it there raises TypeError).
+    def fake_is_file(self: Path, **kwargs: bool) -> bool:
         if self == bad / "prefs.js":
             raise PermissionError(1, "Operation not permitted", str(self))
-        return orig_is_file(self, follow_symlinks=follow_symlinks)
+        return orig_is_file(self, **kwargs)
 
     monkeypatch.setattr(Path, "is_file", fake_is_file)
 
