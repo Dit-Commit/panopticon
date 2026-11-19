@@ -36,6 +36,11 @@ Why it is built this way:
   Firefox's database ourselves, Firefox should own a database it made.
 - No Firefox profiles (Firefox not installed or never started) is not a problem:
   nothing is created and nothing is reported.
+- A Firefox folder or profile we may not read (T68: macOS privacy protection let
+  Terminal see that `Profiles` exists but not list it, on Evgenii's Mac) is
+  skipped, never raised: `scan_profiles` returns what it could read plus a flag,
+  and install adds one problem line, `FIREFOX_UNREADABLE`. The profiles that could
+  be read are still set up.
 """
 import configparser
 import logging
@@ -93,6 +98,16 @@ LINUX_MANUAL_STEP = (
     "(Settings, Privacy & Security, Certificates)"
 )
 
+# Problem line when a Firefox folder or profile could not be read (T68 card). No
+# path or user name in it. Full Disk Access is the macOS setting that lets an app
+# read other apps' data folders (Apple, "Privacy & Security" settings; what we saw
+# on Evgenii's Mac was `Operation not permitted` on listing Profiles). Fairly sure.
+FIREFOX_UNREADABLE = (
+    "Firefox profiles could not be read (on macOS: give your terminal Full Disk "
+    "Access in System Settings, Privacy & Security), then run install again; or "
+    "import the CA in Firefox by hand"
+)
+
 # Per OS: (folder holding `profiles.ini`, folder where profiles normally sit),
 # one pair per kind of install (Mozilla support, "Profiles - Where Firefox stores
 # your bookmarks, passwords and other user data"). macOS: sure. Linux (T67):
@@ -108,48 +123,85 @@ _FIREFOX_DIRS = {
 }
 
 
-def _profiles_from_ini(firefox_dir: Path) -> list[Path]:
-    """Profile folders listed in `profiles.ini` that exist; [] if there is no usable file.
+def _profiles_from_ini(firefox_dir: Path) -> tuple[list[Path], bool]:
+    """Profile folders listed in `profiles.ini` that exist, and True if something
+    could not be read (T68). ([], False) if there is no file; a file that is
+    there but broken (bad encoding, bad syntax) is ([], False) too: that is not a
+    permission problem, and the folder fallback in scan_profiles still runs.
 
     Format (Mozilla, profiles.ini): one `[ProfileN]` section per profile with
     `Path=` and `IsRelative=` (1: Path is relative to the folder holding
     profiles.ini; 0: absolute). Sure.
     """
     ini = firefox_dir / "profiles.ini"
-    if not ini.is_file():
-        return []
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     try:
+        if not ini.is_file():
+            return [], False
         parser.read_string(ini.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, configparser.Error) as exc:
+    except OSError as exc:
         logger.warning("Firefox profiles.ini not readable (%s)", type(exc).__name__)
-        return []
+        return [], True
+    except (UnicodeDecodeError, configparser.Error) as exc:
+        logger.warning("Firefox profiles.ini not readable (%s)", type(exc).__name__)
+        return [], False
     found = []
+    unreadable = False
     for section in parser.sections():
         path = parser.get(section, "Path", fallback="")
         if not section.startswith("Profile") or not path:
             continue
         relative = parser.get(section, "IsRelative", fallback="1").strip() != "0"
         profile = firefox_dir / path if relative else Path(path)
-        if profile.is_dir():
-            found.append(profile)
-    return found
+        try:
+            if profile.is_dir():
+                found.append(profile)
+        except OSError:  # 3.11 pathlib re-raises EPERM from is_dir (newer ones may return False); unverified for 3.12/3.13
+            unreadable = True
+    return found, unreadable
 
 
-def find_profiles(home: Path, system: str) -> list[Path]:
+def scan_profiles(home: Path, system: str) -> tuple[list[Path], bool]:
     """Firefox profile folders: from profiles.ini, plus folders with `prefs.js`
-    in the standard profile folder. Each once, sorted; [] if Firefox has none."""
+    in the standard profile folder. Each once, sorted; [] if Firefox has none.
+
+    T68: the second value is True if any Firefox folder or profile could not be
+    read (an OSError, e.g. macOS refusing to list `Profiles`). That folder or
+    profile is skipped; nothing is raised."""
     found: list[Path] = []
+    unreadable = False
     for ini_parts, sub in _FIREFOX_DIRS.get(system, []):
         firefox_dir = home.joinpath(*ini_parts)
-        found += _profiles_from_ini(firefox_dir)
+        from_ini, ini_unreadable = _profiles_from_ini(firefox_dir)
+        found += from_ini
+        unreadable |= ini_unreadable
         # Fallback: a profile is a folder holding `prefs.js`, which Firefox writes
         # on first start. Fairly sure.
         root = firefox_dir / sub if sub else firefox_dir
-        if root.is_dir():
-            found += [p for p in root.iterdir() if (p / "prefs.js").is_file()]
+        try:
+            if not root.is_dir():
+                continue
+            children = list(root.iterdir())
+        except OSError as exc:
+            # The path holds the user's name; only the error type is logged.
+            logger.warning("Firefox profile folder not readable (%s)", type(exc).__name__)
+            unreadable = True
+            continue
+        for p in children:
+            try:
+                if (p / "prefs.js").is_file():
+                    found.append(p)
+            except OSError as exc:
+                logger.warning("Firefox profile not readable (%s)", type(exc).__name__)
+                unreadable = True
     unique = {p.resolve(): p for p in found}  # the same folder reached two ways counts once
-    return sorted(unique.values())
+    return sorted(unique.values()), unreadable
+
+
+def find_profiles(home: Path, system: str) -> list[Path]:
+    """The profiles from scan_profiles, without the unreadable flag (kept for
+    the callers and tests from before T68)."""
+    return scan_profiles(home, system)[0]
 
 
 def _already_enabled(text: str) -> bool:
@@ -164,11 +216,14 @@ def enable_enterprise_roots(state: dict[str, Any], home: Path, system: str) -> l
     """Add OUR_LINE to user.js in every profile that doesn't enable the pref yet.
 
     Not called on Linux, where the line does nothing (T67: add_ca_to_profiles).
+    A Firefox folder that could not be read adds FIREFOX_UNREADABLE (T68).
     """
     problems: list[str] = []
     done = state.setdefault(STATE_KEY, [])
     recorded = {entry.get("path") for entry in done}
-    profiles = find_profiles(home, system)
+    profiles, unreadable = scan_profiles(home, system)
+    if unreadable:
+        problems.append(FIREFOX_UNREADABLE)
     for profile in profiles:
         user_js = profile / "user.js"
         try:
@@ -229,12 +284,20 @@ def add_ca_to_profiles(run: "Runner", state: dict[str, Any], ca_cert: Path,
     Each profile that took it is recorded once in state[NSS_STATE_KEY]. A profile
     already recorded gets -A again (it re-sets the trust if the user removed it)
     and stays recorded even if that fails: the CA from the first install may
-    still be there. Problem lines are given once each, without paths.
+    still be there. Problem lines are given once each, without paths. A Firefox
+    folder or profile that could not be read adds FIREFOX_UNREADABLE (T68).
     """
     problems: list[str] = []
     done: list[str] = state.setdefault(NSS_STATE_KEY, [])
-    for profile in find_profiles(home, "Linux"):
-        if not (profile / NSS_DB_FILE).is_file():
+    profiles, unreadable = scan_profiles(home, "Linux")
+    for profile in profiles:
+        try:
+            has_db = (profile / NSS_DB_FILE).is_file()
+        except OSError as exc:
+            logger.warning("Firefox profile not readable (%s)", type(exc).__name__)
+            unreadable = True
+            continue
+        if not has_db:
             if LINUX_START_FIREFOX_ONCE not in problems:
                 problems.append(LINUX_START_FIREFOX_ONCE)
             continue
@@ -247,6 +310,8 @@ def add_ca_to_profiles(run: "Runner", state: dict[str, Any], ca_cert: Path,
             continue
         if str(profile) not in done:
             done.append(str(profile))
+    if unreadable:
+        problems.append(FIREFOX_UNREADABLE)
     if not done:
         del state[NSS_STATE_KEY]  # nothing to undo
     return problems

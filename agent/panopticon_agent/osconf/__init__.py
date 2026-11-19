@@ -307,14 +307,7 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     else:
         problems += osmod.trust_ca(run, state, ca_cert, home)
         problems += _set_cli_env(osmod, run, state, data_dir, ca_cert, home, save)
-        if system == "Linux":
-            # T67: the user.js line does nothing on Linux; the CA goes into each
-            # profile's own store instead, so it needs the CA file.
-            problems += firefox.add_ca_to_profiles(run, state, ca_cert, home)
-    if system != "Linux":
-        # Firefox ignores the OS store unless told otherwise (T51). Plain file
-        # edits under `home`, no command, so it runs even if the CA step had a problem.
-        problems += firefox.enable_enterprise_roots(state, home, system)
+    problems += _firefox_step(run, state, ca_cert, home, system, ca_problem)
     if service and not ca_problem:
         from panopticon_agent.osconf.service import install_service
 
@@ -325,6 +318,26 @@ def install(*, data_dir: Path, ca_cert: Path, pac_url: str, home: Path,
     for problem in problems:
         logger.warning("install: %s", problem)
     return problems
+
+
+def _firefox_step(run: Runner, state: dict[str, Any], ca_cert: Path, home: Path,
+                  system: str, ca_problem: str | None) -> list[str]:
+    """The Firefox part of install (T51 / T67). T68: an OSError that still escapes
+    it (firefox.py catches the ones it knows) becomes FIREFOX_UNREADABLE, so
+    install goes on to the service and the final save instead of a traceback."""
+    try:
+        if system == "Linux":
+            if ca_problem:
+                return []
+            # T67: the user.js line does nothing on Linux; the CA goes into each
+            # profile's own store instead, so it needs the CA file.
+            return firefox.add_ca_to_profiles(run, state, ca_cert, home)
+        # Firefox ignores the OS store unless told otherwise (T51). Plain file
+        # edits under `home`, no command, so it runs even if the CA step had a problem.
+        return firefox.enable_enterprise_roots(state, home, system)
+    except OSError as exc:
+        logger.warning("Firefox step failed (%s)", type(exc).__name__)
+        return [firefox.FIREFOX_UNREADABLE]
 
 
 def _set_cli_env(osmod: Any, run: Runner, state: dict[str, Any], data_dir: Path,
