@@ -732,7 +732,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(out)
 
-    do_GET = do_POST = _handle
+    # PUT is the settings save (T71); without it http.server answers 501 before handle() runs.
+    do_GET = do_POST = do_PUT = _handle
 
     @classmethod
     def _get_opener(cls) -> urllib.request.OpenerDirector | None:

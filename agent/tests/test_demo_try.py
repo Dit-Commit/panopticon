@@ -1175,3 +1175,14 @@ def test_settings_fail_mode_default_is_null(monkeypatch: pytest.MonkeyPatch) -> 
     inspector.feed(html)
     assert len(inspector.fail_radios) == 3
     assert "company default" in html.lower()
+
+
+# --- T71 live fix ---
+
+
+def test_handler_serves_every_method_handle_routes() -> None:
+    # T71 live run: Save got "501 Unsupported method ('PUT')" because the Handler had no do_PUT;
+    # the unit tests call handle() directly, so only the real server class shows it.
+    try_mod = _load_try()
+    for method in ("GET", "POST", "PUT"):
+        assert getattr(try_mod.Handler, f"do_{method}", None) is try_mod.Handler._handle
