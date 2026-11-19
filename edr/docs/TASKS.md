@@ -1333,3 +1333,10 @@ Interface: (#7) the rescan skips every PID the first pass skipped as protected, 
 | `test_sensitive_read_gives_hit` (A) | same file, open and `read()` | `poll` returns that path once |
 | `test_canary_open_without_read_still_hits` (A) | temp file registered as canary; open `"r"`, close without reading | `poll` returns that path |
 Decisions: E106 (freeze only on near-certain triggers), E131, E101/E137 (inotify attribution), T68 (two start bases), **E168 (rows approved, option A)**.
+
+## T75: thaw before the EOF drain (core; E169 (b); Marios Thu 19 ~11:25; test by advisor, E76)
+Bug (Gemini T73 review, advisor confirmed `runner.py:328-336`): when the source ends, `_drain_at_eof` waits up to `eof_drain_s` (60 s) for the server, and only then does `run()` call `thaw()`. During those 60 s `stop()` is not checked, so `docker stop` (10 s grace) SIGKILLs the sensor before the thaw and a frozen agent stays stopped (breaks E106 (e)). Fix: call `_thaw_quietly(thaw, "clean shutdown")` before the drain/flush block, nothing else. Files: `sentinel_edr/runner.py` only.
+| Test | Given | Expected |
+|---|---|---|
+| `test_eof_thaws_before_drain_wait` | source ends with one queued event, server always failing (backoff 1 s), `eof_drain_s=5`, fake `thaw` records the clock | `thaw` called exactly once, at the clock time the source ended (before any drain sleep); return code 3 as before |
+Backlog (not now): drain does not check `stop()`; deadline edge `clock() < deadline` with a 1 s sleep.
