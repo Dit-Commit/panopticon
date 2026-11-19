@@ -495,3 +495,40 @@ def test_random_count_bad_or_negative_uses_default(
         assert "TRAFFIC_GEN_RANDOM" in warnings[0].getMessage()
         for record in caplog.records:
             assert bad_value not in record.getMessage()
+
+
+# --- T75 ---
+
+
+def test_traffic_gen_sends_plain_utf8() -> None:
+    # T75: send_through_proxy sends a Greek prompt as plain UTF-8 JSON bytes without \uXXXX escapes.
+    import urllib.request
+
+    gen = _load_gen()
+    greek = "Γράψε ένα email στη Μαρία Παπαδοπούλου"
+    recorded_requests: list[urllib.request.Request] = []
+
+    class _FakeResponse:
+        status = 200
+
+        def __enter__(self) -> "_FakeResponse":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    class _RecordingOpener:
+        def open(
+            self, request: urllib.request.Request, timeout: float | None = None
+        ) -> _FakeResponse:
+            recorded_requests.append(request)
+            return _FakeResponse()
+
+    status = gen.send_through_proxy(_RecordingOpener(), greek)  # type: ignore[arg-type]
+
+    assert status == 200
+    assert len(recorded_requests) == 1
+    body = recorded_requests[0].data
+    assert isinstance(body, bytes)
+    assert greek.encode("utf-8") in body
+    assert rb"\u03" not in body

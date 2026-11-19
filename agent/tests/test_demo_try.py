@@ -1374,3 +1374,27 @@ def test_settings_view_has_no_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
     data = json.loads(resp_body)
     assert "keywords" not in data["policy"]
     assert "keywords" not in data
+
+
+# --- T75 ---
+
+
+def test_try_sends_plain_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T75: send_text sends Greek text as plain UTF-8 JSON bytes without \uXXXX escapes.
+    try_mod = _load_try()
+    greek = "Γράψε ένα email στη Μαρία Παπαδοπούλου"
+    sent_bodies: list[bytes] = []
+
+    def fake_post(
+        _opener: object, _url: str, body: bytes, _headers: dict[str, str]
+    ) -> tuple[int, str]:
+        sent_bodies.append(body)
+        return 200, json.dumps({"received": body.decode("utf-8"), "truncated": False})
+
+    monkeypatch.setattr(try_mod, "_post", fake_post)
+
+    try_mod.send_text(try_mod._DIRECT, greek)
+
+    assert len(sent_bodies) == 1
+    assert greek.encode("utf-8") in sent_bodies[0]
+    assert rb"\u03" not in sent_bodies[0]

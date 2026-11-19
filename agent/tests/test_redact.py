@@ -283,3 +283,75 @@ def test_codename_redacted_keeps_placeholders():
         "[CODENAME_1]": "REDACTED",
         "[CODENAME_2]": "CODENAME",
     }
+
+
+# --- T75 ---
+
+
+def test_redact_body_json_escaped_greek_name():
+    # T75: a JSON-escaped Greek person_name (\uXXXX) is replaced by [REDACTED:person_name_1], keeping valid JSON and the plain name in the map.
+    name = "Μαρία Παπαδοπούλου"
+    sentence = f"Γράψε ένα email στη {name}"
+    body = json.dumps({"text": sentence}, ensure_ascii=True)
+    text = body_text("application/json", body)
+    idx = text.index(name)
+    matches = [Match("person_name", name, idx, idx + len(name))]
+    placeholders: dict[str, str] = {}
+
+    result = redact_body(body, text, matches, placeholders=placeholders)
+
+    assert "[REDACTED:person_name_1]" in result
+    assert json.loads(result) == {"text": "Γράψε ένα email στη [REDACTED:person_name_1]"}
+    assert placeholders == {"[REDACTED:person_name_1]": name}
+
+
+def test_redact_body_json_escaped_upper_hex():
+    # T75: upper-case hex digits in \uXXXX escapes are also matched and replaced in JSON bodies.
+    import re
+
+    name = "Μαρία Παπαδοπούλου"
+    sentence = f"Γράψε ένα email στη {name}"
+    lower_body = json.dumps({"text": sentence}, ensure_ascii=True)
+    upper_body = re.sub(
+        r"\\u([0-9a-f]{4})",
+        lambda m: r"\u" + m.group(1).upper(),
+        lower_body,
+    )
+    text = body_text("application/json", upper_body)
+    idx = text.index(name)
+    matches = [Match("person_name", name, idx, idx + len(name))]
+    placeholders: dict[str, str] = {}
+
+    result = redact_body(upper_body, text, matches, placeholders=placeholders)
+
+    assert "[REDACTED:person_name_1]" in result
+    assert json.loads(result) == {"text": "Γράψε ένα email στη [REDACTED:person_name_1]"}
+    assert placeholders == {"[REDACTED:person_name_1]": name}
+
+
+def test_redact_body_escaped_form_respects_word_boundary():
+    # T75: a non-ASCII codename appearing only inside a longer JSON-escaped word is not replaced and raises RedactFailed.
+    codename = "Άλφα"
+    text = codename
+    matches = scan(text, keywords=[codename])
+    assert len(matches) == 1
+    for longer_word in ("Άλφαβήτα", "ΥπερΆλφα"):
+        body = json.dumps({"text": longer_word}, ensure_ascii=True)
+        with pytest.raises(RedactFailed):
+            redact_body(body, text, matches)
+
+
+def test_redact_body_raw_greek_unchanged():
+    # T75: plain UTF-8 JSON containing the same Greek sentence still redacts via the raw form.
+    name = "Μαρία Παπαδοπούλου"
+    sentence = f"Γράψε ένα email στη {name}"
+    body = json.dumps({"text": sentence}, ensure_ascii=False)
+    text = body_text("application/json", body)
+    idx = text.index(name)
+    matches = [Match("person_name", name, idx, idx + len(name))]
+    placeholders: dict[str, str] = {}
+
+    result = redact_body(body, text, matches, placeholders=placeholders)
+
+    assert json.loads(result) == {"text": "Γράψε ένα email στη [REDACTED:person_name_1]"}
+    assert placeholders == {"[REDACTED:person_name_1]": name}
