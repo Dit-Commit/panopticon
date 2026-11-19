@@ -82,6 +82,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T64 | file extraction cleanups (B33, B35, B56) | **merged Wed 18 Nov**; leftovers B85 | | | |
 | T65 | MCP scan cleanups (B52, B57, B60) | **merged Wed 18 Nov**; three fix rounds; A134, A135, leftovers B82 | | | |
 | T66 | Pre-demo cleanups: timing tests that flake under load (B74, B85); PAC host case (B78) | approved Wed 18 Nov; tests `b51fa4e`, code `9c11bb5`; review: approve with leftovers (B91); **merged Wed 18 Nov** (`cf5ba1d`) | | | |
+| T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | card drafted Thu 19 Nov from the Ubuntu 24.04 VM run; waiting for approval | | | |
 
 ---
 
@@ -3133,6 +3134,44 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_scan_of_many_matches_budget_scaled` | `PANOPTICON_TEST_SLOWDOWN=3` | the budget is 6 s (read from the test's source, as `test_ci.py` does) |
 | `test_pac_matches_upper_case_host` | `CHATGPT.COM`, `Claude.AI` through the PAC in node | proxy line, not DIRECT |
 | `test_normalise_host_strips_one_dot` | `chatgpt.com.`, `chatgpt.com..` | `chatgpt.com`; `chatgpt.com.` (not an AI host) |
+
+---
+
+### T67: Linux browsers trust the CA; no half install without `certutil`
+
+**Status:** drafted Thu 19 Nov. Waiting for Evgenii's approval (implementer: Opus 5.5).
+**Found on:** Ubuntu 24.04 VM (Lima, arm64), Thu 19 Nov. Marios: "DLP doesn't log" on Ubuntu.
+- Firefox is a snap on Ubuntu. Its profiles are in `~/snap/firefox/common/.mozilla/firefox`, which `firefox.py` does not search, and on Linux the `user.js` enterprise-roots line does nothing anyway (A140). Result: `Client TLS handshake failed ... unknown ca`, the prompt never reaches the scanner, nothing is logged, and `install` says "done". After `certutil -d sql:<snap profile> -A -t "C,," -n Panopticon -i <CA>` the same prompt was `warned {'credit_card': 1}`.
+- Stock Ubuntu has no `certutil` (`libnss3-tools`). `install` sets the GNOME proxy first and then fails at the CA, so Chrome is sent to a proxy it doesn't trust.
+- `tests/test_pac.py` calls `node` and fails where Node isn't installed.
+**Files:** `agent/panopticon_agent/osconf/linux.py`, `agent/panopticon_agent/osconf/firefox.py`, `agent/panopticon_agent/osconf/__init__.py` (install order, uninstall), `agent/tests/test_osconf.py`, `agent/tests/test_pac.py` (skip only).
+**Relies on:** A56, A58, A140 (changed by this card), T10, T39, T51, T63.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Firefox on Linux | Add the CA to each Firefox profile's own NSS store with `certutil -d sql:<profile> -A -t "C,," -n Panopticon -i <CA>`, the command checked by hand on the VM. Profiles from the classic folder `~/.mozilla/firefox`, the snap folder `~/snap/firefox/common/.mozilla/firefox` and the Flatpak folder `~/.var/app/org.mozilla.firefox/.mozilla/firefox` (each via `profiles.ini` plus the `prefs.js` fallback, as today). The profiles changed go into osconf.json (A58); uninstall runs `-D -n Panopticon` on exactly those. The `user.js` line stays for macOS and Windows only. A140's manual-step line is returned only when a profile could not be changed. |
+| 2 | A profile Firefox never started | A profile without `cert9.db` is skipped with one problem line ("start Firefox once, then run install again"); we don't create Firefox's database ourselves (`-N`), since Firefox would then own a database it didn't make. |
+| 3 | Chromium snap | Same as Chrome's store, in the snap's home: `~/snap/chromium/current/.pki/nssdb`, only when `~/snap/chromium` exists. Unverified (no Chromium snap was run); the folder is from the snap's documented `$HOME` remap. Recorded and removed like the others. |
+| 4 | `certutil` missing | On Linux, `install` checks `certutil` first (one run of `certutil -H`; `NOT_FOUND` from the runner = missing) and, if missing, changes nothing and returns `CERTUTIL_MISSING`, which now reads "certutil not found: sudo apt install libnss3-tools, then run install again". No osconf.json is written. |
+| 5 | node | The two PAC tests that run the PAC in node are skipped (`pytest.mark.skipif(shutil.which("node") is None)`) with a reason; CI has node, so they still run there. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_linux_install_without_certutil_changes_nothing` | runner answers `NOT_FOUND` for `certutil` | problems == [CERTUTIL_MISSING]; no `gsettings set` call; no osconf.json |
+| `test_certutil_missing_message_names_the_package` | | `CERTUTIL_MISSING` contains `libnss3-tools` and `apt install` |
+| `test_linux_firefox_snap_profile_gets_the_ca` | a snap profile (profiles.ini + `cert9.db`) under `~/snap/firefox/common/.mozilla/firefox` | one `certutil -d sql:<that profile> -A -t C,, -n Panopticon -i <ca>` call; profile recorded in state |
+| `test_linux_firefox_classic_and_flatpak_profiles_get_the_ca` | one classic and one Flatpak profile | one `-A` call each |
+| `test_linux_firefox_profile_without_db_is_skipped` | snap profile folder with `prefs.js` but no `cert9.db` | no `certutil` call for it; one problem line saying to start Firefox once |
+| `test_linux_firefox_all_done_no_manual_step` | every profile got the CA | no A140 manual-step line in problems |
+| `test_linux_firefox_certutil_fails_manual_step` | `-A` fails for one profile | the manual-step line is returned; that profile not recorded |
+| `test_linux_no_user_js_written` | Linux, a classic profile | no `user.js` created or changed |
+| `test_macos_still_writes_user_js` | macOS profile | `user.js` line as before (T51 unchanged) |
+| `test_linux_uninstall_removes_ca_from_recorded_profiles` | state lists two Firefox profiles | `certutil -d sql:<p> -D -n Panopticon` for exactly those two; state entry removed |
+| `test_linux_uninstall_keeps_entry_when_delete_fails` | `-D` fails for one | a problem line; that profile stays in state so the next uninstall retries |
+| `test_linux_chromium_snap_store_gets_the_ca` | `~/snap/chromium` exists | `certutil` `-A` on `sql:~/snap/chromium/current/.pki/nssdb` (created with `-N` first if `cert9.db` is missing, as for Chrome) |
+| `test_linux_no_chromium_snap_no_call` | no `~/snap/chromium` | no call for that store |
+| `test_linux_second_install_records_each_profile_once` | install twice | each profile once in state |
+| `test_pac_tests_skip_without_node` | `shutil.which("node")` is None | the two node PAC tests are skipped with a reason, not failed |
 
 ---
 
