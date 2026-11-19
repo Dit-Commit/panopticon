@@ -73,9 +73,15 @@ services:
     restart: unless-stopped
     environment:
       MOCK_AI_CERT_DIR: /certs
+      # T77 / E174: one container answers for three fictional AI tools. The certificate lists all
+      # three names; the aliases below make them resolve here; the server catalog has their domains.
+      MOCK_AI_HOSTS: "mock-ai demo-writer demo-translate"
     volumes:
       - demo-certs:/certs                 # writes mock-ai.pem here; agent-headless reads it
-    networks: [panopticon-net]            # no ports: only containers reach it, as https://mock-ai
+    # no ports: only containers reach it, as https://mock-ai (or an alias, T77)
+    networks:
+      panopticon-net:
+        aliases: [demo-writer, demo-translate]
 
   # The real desktop agent in a container (T25). Tier 1 only, headless (no display, A82).
   # It registers with the server like a laptop called demo-linux-01 and sends real events.
@@ -126,6 +132,7 @@ services:
     environment:
       MITM_CA_FILE: /mitm/mitmproxy-ca-cert.pem
       PANOPTICON_MODE: block
+      TARGET_HOSTS: "mock-ai demo-writer demo-translate"   # T77 / E174: one host per prompt, in turn
     volumes:
       - demo-mitm-ca:/mitm:ro
     depends_on:
