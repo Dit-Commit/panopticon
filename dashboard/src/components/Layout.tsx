@@ -80,6 +80,18 @@ export default function Layout() {
             </NavLink>
           </li>
         ))}
+        {/* The demo's "Try it" page (agent T71): served by the try container on port 3200 of this host. */}
+        <li>
+          <a
+            href={`${window.location.protocol}//${window.location.hostname}:3200/`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block rounded-md px-3 py-2 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink"
+          >
+            Try it <span aria-hidden="true">↗</span>
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        </li>
       </ul>
     </nav>
   );
