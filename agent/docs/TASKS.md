@@ -90,6 +90,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | approved Thu 19 Nov (Evgenii: "approve, start T72"); tests `4cf0e59`, Q1 fix `8347520`; code `ca4f19a`; review: approve (4 low leftovers, B102); 1037 passed on 3.14 and 3.12; **merged Fri 20 Nov** | T71 | | |
 | T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | approved Thu 19 Nov (Evgenii: "ok"); tests `105dbd8`, code `96fdd70`; review: approve with leftovers (placeholder re-scan, speed); fix round (Evgenii: "yes"): tests `624c76b`, code `510ef6c`; re-review (Argon): approve; 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72; server accepts `codename` (Dimitris, B99) | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
 | T74 | Backlog sweep: 11 easy corner cases and leftovers (B4, B16, B19, B59, B83, B91, B97, B98, B99 try half, B102 (1)(3)) | approved Fri 20 Nov (Evgenii: "merge T72 and push, approve T74"); tests `61b7050`, Q1/Q2 fix `8b4f8b4`; code `6011b46`; review (Argon): approve with leftovers (B105); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
+| T75 | Redact values in escaped JSON (`\\uXXXX`): Greek names redacted, not blocked (A70 revisited) | approved Fri 20 Nov (Evgenii: "you'll do that") | T72 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 
 ---
 
@@ -3527,6 +3528,30 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | Test | Given | Expected |
 |---|---|---|
 | `test_keyword_inside_placeholder_skipped` (where the keyword tests are) | keyword `REDACTED`, text `see [REDACTED:email_1] and REDACTED here` | one match, the second word only |
+
+### T75: redact values in escaped JSON (`\uXXXX`), so a Greek name is redacted, not blocked
+
+**Status:** approved Fri 20 Nov (Evgenii: "you'll do that"). Implementer: Opus 5.5.
+**Why:** found in the general test on Fri 20 Nov: on the try page, "Γράψε ένα email στη Μαρία Παπαδοπούλου" in redact mode was **blocked** ("value not found for redaction"). The page, traffic-gen and many Python clients send JSON with `json.dumps`' default `ensure_ascii=True`, so the body holds `\u039c\u03b1...`, while the match is the plain text. A70 dropped the JSON-escaped form because "no current detector matches non-ASCII"; tier 2 (Greek names, T57) and tier 3 (T73) now do. It fails safe (nothing leaks) but the action is wrong.
+**Files:** `agent/panopticon_agent/redact.py`, `demo/try/try.py`, `demo/traffic-gen/gen.py`; tests `agent/tests/test_redact.py`, `agent/tests/test_proxy_addon.py`, `agent/tests/test_demo_try.py`, `agent/tests/test_demo_traffic_gen.py`.
+**Relies on:** A62, A70 (revisited), A121, T72.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Forms tried | After the raw form and `quote_plus`, a third form: the value as `json.dumps(raw)[1:-1]` with `ensure_ascii=True` (only when it differs from raw, i.e. the value has non-ASCII, `"` or `\`). Lower-case hex as Python writes it; an upper-case `\u039C` body is also matched (case-insensitive on the hex digits only). The placeholder replaces it as plain ASCII, so the JSON stays valid. |
+| 2 | Digit and word boundaries | Same rules as the other forms (A121, whole-word codenames). |
+| 3 | Demo senders | `try.py` and `gen.py` send `ensure_ascii=False` (plain UTF-8), as browsers do; the agent fix is what makes escaped clients work. |
+| 4 | A70 | Recorded as revisited in DECISIONS.md by the advisor after the merge. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_body_json_escaped_greek_name` (`test_redact.py`) | body `{"text": "\u039c\u03b1\u03c1\u03af\u03b1 ..."}` (json.dumps of a Greek sentence), a person_name match on "Μαρία Παπαδοπούλου" | the escaped name replaced by `[REDACTED:person_name_1]`, the body still valid JSON, the map holds the plain name |
+| `test_redact_body_json_escaped_upper_hex` | the same with upper-case hex digits | replaced |
+| `test_redact_body_escaped_form_respects_word_boundary` | a codename with non-ASCII inside a longer escaped word | not replaced (RedactFailed as before) |
+| `test_redact_body_raw_greek_unchanged` | the same sentence as plain UTF-8 JSON | replaced as before (raw form) |
+| `test_proxy_redacts_escaped_greek_name` (`test_proxy_addon.py`) | redact mode, `fail_mode` closed, fake tier 2 finding the name, an escaped JSON body | goes upstream redacted, not 403; the answer gets the name back |
+| `test_try_sends_plain_utf8` (`test_demo_try.py`) | `send_text` with Greek text | the body bytes contain the UTF-8 Greek, no `\u03` |
+| `test_traffic_gen_sends_plain_utf8` (`test_demo_traffic_gen.py`) | a Greek prompt | the same |
 
 ---
 
