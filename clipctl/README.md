@@ -11,7 +11,7 @@ clipctl watch   # check every new copy until Ctrl+C
 ```
 
 `check` exits with 0 when the clipboard is clean or empty, 1 when sensitive data is
-found, and 2 on an error (agent not running, no policy yet, text over 1 MiB).
+found, and 2 on an error (agent not running, no policy yet, text over 1 MiB once JSON-encoded).
 `watch` prints a line only for findings and errors, and keeps going after an error.
 
 ## What it reads and shows
@@ -25,11 +25,11 @@ found, and 2 on an error (agent not running, no policy yet, text over 1 MiB).
 
 ## Status
 
-- **The agent refuses clipctl today (403).** `:8897` only accepts callers with
-  `Origin: chrome-extension://<allowed id>` (A67). How a local CLI is allowed in is a
-  decision for the agent team; until then every real check ends in the 403 message.
-- Open items (privacy sign-off, password-manager copies, packaging): `server/TODO.md`,
-  section "clipctl".
+- **The agent must run with `--local-clients`** (A133, agent task T59), e.g.
+  `python -m panopticon_agent --local-clients`. Without it the scan API refuses
+  clipctl (403), or isn't started at all when no `--extension-id` is given either.
+- Open items (privacy sign-off for `watch`, password-manager copies, packaging):
+  `server/TODO.md`, section "clipctl".
 
 ## Build and test
 
