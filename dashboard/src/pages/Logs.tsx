@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { qs, type Query } from '../api/client';
 import { useAiTools, useDebounced, useDepartments, useEmployees, useEventsPaged } from '../api/hooks';
 import { SENSOR_KINDS, SEVERITIES, type ActionTaken, type EventType } from '../api/schema';
@@ -67,12 +67,12 @@ function timeRange(p: URLSearchParams): { from?: string; to?: string } {
 }
 
 export default function Logs() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const now = useNow();
   const get = (k: string) => params.get(k) ?? '';
 
   const set = (changes: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     for (const [k, v] of Object.entries(changes)) {
       if (v) next.set(k, v);
       else next.delete(k);

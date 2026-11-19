@@ -1,4 +1,5 @@
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { ScrollBox } from '../components/ScrollBox';
 import { useAgents } from '../api/hooks';
 import { ENDPOINT_STATUSES, SENSOR_KINDS, type Endpoint, type EndpointStatus, type SensorKind } from '../api/schema';
@@ -8,7 +9,7 @@ import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { employeeLabel, formatDateTime, label, timeAgo, useNow } from '../lib/format';
 
 export default function Endpoints() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const kind = (params.get('kind') as SensorKind | null) ?? '';
   const status = (params.get('status') as EndpointStatus | null) ?? '';
   const now = useNow();
@@ -19,7 +20,7 @@ export default function Endpoints() {
   const filtered = useAgents({ kind, status });
 
   const setFilter = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });

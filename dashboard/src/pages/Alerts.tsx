@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { useAlertsPaged, useOverview, useSession, useUpdateAlert } from '../api/hooks';
 import type { Alert, AlertStatus, Severity } from '../api/schema';
 import { SeverityBadge } from '../components/Badges';
@@ -18,7 +18,7 @@ const DONE_TEXT: Record<AlertStatus, string> = { new: 'Reopened', reviewed: 'Mar
 type Flash = { id: string; status: AlertStatus; previous: AlertStatus };
 
 export default function Alerts() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const status = (STATUSES.find((s) => s === params.get('status')) ?? 'new') as AlertStatus;
   const severity = params.get('severity') ?? '';
   const selectedId = params.get('id');
@@ -30,7 +30,7 @@ export default function Alerts() {
   const undo = useUpdateAlert();
 
   const set = (changes: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     for (const [k, v] of Object.entries(changes)) {
       if (v) next.set(k, v);
       else next.delete(k);

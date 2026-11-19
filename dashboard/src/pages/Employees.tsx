@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ScrollBox } from '../components/ScrollBox';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { useDebounced, useDepartments, useEmployees } from '../api/hooks';
 import { Card, PageHeader } from '../components/Card';
 import { Select, TextField } from '../components/Controls';
@@ -9,13 +10,13 @@ import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { formatDateTime, timeAgo, useNow } from '../lib/format';
 
 export default function Employees() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const department = params.get('department') ?? '';
   const q = params.get('q') ?? '';
   const now = useNow();
 
   const set = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });

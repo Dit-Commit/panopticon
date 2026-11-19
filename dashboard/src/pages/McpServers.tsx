@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { useEmployees, useMcpServers, usePolicies, useUpdatePolicy } from '../api/hooks';
 import type { McpServer, PolicyRecord } from '../api/schema';
 import { Card, PageHeader } from '../components/Card';
@@ -28,7 +29,7 @@ const STATUS_FILTER = [
 ];
 
 export default function McpServers() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const now = useNow(60_000);
   const q = params.get('q') ?? '';
   const client = params.get('client') ?? '';
@@ -42,7 +43,7 @@ export default function McpServers() {
   const allowList = def?.allowed_mcp_servers ?? null;
 
   const set = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });

@@ -221,7 +221,16 @@ function ManualSteps() {
       <h3 className="mb-1 text-sm font-semibold text-ink">Switch it off</h3>
       <p className="mb-3">
         This server doesn’t have the one-click switch yet, so it’s done where the server runs, in the folder with{' '}
-        <code className="font-mono text-xs">docker-compose.yaml</code>:
+        <code className="font-mono text-xs">docker-compose.yaml</code>.
+      </p>
+      <p className="mb-1">
+        <b className="text-ink">Just quiet the scripted traffic</b> (the seeded history stays):
+      </p>
+      <div className="mb-4">
+        <Value text="docker compose stop traffic-gen agent-sim" what="the command that stops the demo traffic" />
+      </div>
+      <p className="mb-2">
+        <b className="text-ink">Or keep only real data:</b>
       </p>
       <ol className="space-y-3">
         <li>

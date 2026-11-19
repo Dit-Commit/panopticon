@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ScrollBox } from '../components/ScrollBox';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { useAiTools, useUpdateAiTool } from '../api/hooks';
 import type { AiTool, AiToolUpdate, DataRegion, RatingReason, RiskRating } from '../api/schema';
 import { Card, PageHeader } from '../components/Card';
@@ -27,7 +28,7 @@ const REGIONS: { value: DataRegion; label: string }[] = [
 ];
 
 export default function AiTools() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const q = params.get('q') ?? '';
   const approval = params.get('approval') ?? '';
   const now = useNow(60_000);
@@ -35,7 +36,7 @@ export default function AiTools() {
   const [editing, setEditing] = useState<string | null>(null);
 
   const set = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });

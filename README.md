@@ -36,6 +36,12 @@ It goes through the real desktop agent in its container, and the page shows whet
 blocked, redacted, passed or clean, and which data it found; the event appears on the dashboard.
 From a terminal: `scripts/try.sh "my card is 4111 1111 1111 1111"`.
 
+**Or in your own browser** (Chrome / Edge): open **http://127.0.0.1:3000/extension**, download the
+extension, load it (Developer mode → Load unpacked), reload the page and click **Connect this
+browser**. Then paste one of the test values from that page into ChatGPT or Claude: the extension
+warns, masks or blocks it, and the event appears on the dashboard. The dashboard's first-visit tour
+and its **How it works** panels explain each page.
+
 A fresh clone needs no setup: Compose reads `.env.example`, which holds public demo values only.
 The first build takes a few minutes (the agent image includes OCR and the tier-2 language models).
 
