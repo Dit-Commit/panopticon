@@ -2478,7 +2478,7 @@ def test_linux_chromium_snap_store_gets_the_ca(tmp_path: Path) -> None:
     ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
     data_dir = tmp_path / "data"
     home = tmp_path / "home"
-    (home / "snap" / "chromium").mkdir(parents=True)
+    (home / "snap" / "chromium" / "current").mkdir(parents=True)
     snap_db = f"sql:{home / 'snap' / 'chromium' / 'current' / '.pki' / 'nssdb'}"
 
     runner = _FakeRunner(_linux_install_handler)
