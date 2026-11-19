@@ -2669,3 +2669,258 @@ def test_linux_same_certutil_problem_once(tmp_path: Path) -> None:
 
     assert len(problems) == 1
     assert "certutil -A failed" in problems[0]
+
+
+# --- T68 ---
+
+
+def _deny_iterdir(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
+    """Monkeypatch Path.iterdir so listing `target` raises PermissionError."""
+    orig_iterdir = Path.iterdir
+
+    def fake_iterdir(self: Path):
+        if self == target:
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return orig_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", fake_iterdir)
+
+
+def test_scan_profiles_unlistable_root_no_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: scan_profiles returns ([], True) without raising when Darwin Profiles exists but listing it raises PermissionError.
+    from panopticon_agent.osconf.firefox import scan_profiles
+
+    home = tmp_path / "home"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    assert scan_profiles(home, "Darwin") == ([], True)
+
+
+def test_scan_profiles_keeps_readable_ini_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: scan_profiles keeps readable profiles listed in profiles.ini and flags unreadable=True when listing Profiles raises PermissionError.
+    from panopticon_agent.osconf.firefox import scan_profiles
+
+    home = tmp_path / "home"
+    (profile,) = _make_macos_profiles_with_ini(home, ["aaa.default-release"])
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    profiles, unreadable = scan_profiles(home, "Darwin")
+    assert profile in profiles
+    assert unreadable is True
+
+
+def test_scan_profiles_profile_stat_error_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: scan_profiles skips a profile whose prefs.js check raises PermissionError, keeps the readable profile, and returns unreadable=True.
+    from panopticon_agent.osconf.firefox import scan_profiles
+
+    home = tmp_path / "home"
+    good = _make_firefox_profile(home, "aaa.good")
+    bad = _make_firefox_profile(home, "bbb.bad")
+
+    orig_is_file = Path.is_file
+
+    def fake_is_file(self: Path, *, follow_symlinks: bool = True) -> bool:
+        if self == bad / "prefs.js":
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return orig_is_file(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+
+    profiles, unreadable = scan_profiles(home, "Darwin")
+    assert profiles == [good]
+    assert unreadable is True
+
+
+def test_scan_profiles_all_readable_flag_false(tmp_path: Path) -> None:
+    # T68: scan_profiles returns the found profiles and unreadable=False when every folder and profile is readable.
+    from panopticon_agent.osconf.firefox import scan_profiles
+
+    home = tmp_path / "home"
+    expected = _make_macos_profiles_with_ini(home, ["aaa.default-release", "bbb.work"])
+
+    profiles, unreadable = scan_profiles(home, "Darwin")
+    assert profiles == expected
+    assert unreadable is False
+
+
+def test_find_profiles_unchanged_on_permission_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: find_profiles keeps its list[Path] signature and returns [] without raising when listing Profiles raises PermissionError.
+    from panopticon_agent.osconf.firefox import find_profiles
+
+    home = tmp_path / "home"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    assert find_profiles(home, "Darwin") == []
+
+
+def test_install_macos_firefox_unreadable_finishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: Darwin install finishes proxy, CA, and env steps, saves osconf.json, and returns [FIREFOX_UNREADABLE] when Firefox Profiles raises PermissionError.
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, sha1 = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    runner = _FakeRunner(_macos_install_handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Darwin",
+    )
+
+    assert problems == [FIREFOX_UNREADABLE]
+    assert ["networksetup", "-setautoproxyurl", "Wi-Fi", PAC_URL] in runner.calls
+    assert any(c[:2] == ["security", "add-trusted-cert"] and c[-1] == str(ca_cert) for c in runner.calls)
+    assert any(c[:3] == ["launchctl", "setenv", "HTTPS_PROXY"] for c in runner.calls)
+    assert (home / ".zprofile").is_file()
+    state = json.loads((data_dir / OSCONF_STATE).read_text(encoding="utf-8"))
+    assert "services" in state
+    assert sha1 in state.get("ca_sha1", [])
+    assert "env" in state
+
+
+def test_firefox_unreadable_line_no_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: the unreadable-Firefox problem line mentions Full Disk Access and leaks neither the home path nor the user name.
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "alice_secret"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+
+    assert problems == [FIREFOX_UNREADABLE]
+    assert "Full Disk Access" in problems[0]
+    assert "alice_secret" not in problems[0]
+    assert str(home) not in problems[0]
+    assert str(tmp_path) not in problems[0]
+
+
+def test_install_linux_firefox_unreadable_finishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: Linux install does not crash when listing snap Firefox raises PermissionError; FIREFOX_UNREADABLE is returned and Chrome's store still gets the CA.
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    snap_fx = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox"
+    snap_fx.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, snap_fx)
+
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert FIREFOX_UNREADABLE in problems
+    chrome_db = f"sql:{home / '.pki' / 'nssdb'}"
+    assert ["certutil", "-d", chrome_db, "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)] in runner.calls
+
+
+def test_install_firefox_step_unexpected_oserror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: an unexpected OSError escaping enable_enterprise_roots is caught by install, turned into FIREFOX_UNREADABLE, and followed by the final save.
+    import panopticon_agent.osconf as osconf_mod
+    from panopticon_agent.osconf import firefox
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, sha1 = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    orig_save_state = osconf_mod._save_state
+    save_calls_after_firefox: list[dict] = []
+    firefox_raised = False
+
+    def spy_save_state(d: Path, s: dict) -> None:
+        if firefox_raised:
+            save_calls_after_firefox.append(dict(s))
+        orig_save_state(d, s)
+
+    def boom(*args, **kwargs):
+        nonlocal firefox_raised
+        firefox_raised = True
+        raise OSError("unexpected disk error")
+
+    monkeypatch.setattr(osconf_mod, "_save_state", spy_save_state)
+    monkeypatch.setattr(firefox, "enable_enterprise_roots", boom)
+
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+
+    assert FIREFOX_UNREADABLE in problems
+    assert len(save_calls_after_firefox) >= 1
+    state = json.loads((data_dir / OSCONF_STATE).read_text(encoding="utf-8"))
+    assert "services" in state
+    assert sha1 in state.get("ca_sha1", [])
+    assert "env" in state
+
+
+def test_uninstall_after_firefox_unreadable_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: uninstall after an install with unreadable Firefox Profiles undoes everything recorded without any Firefox problem line.
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, sha1 = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_macos_install_handler),
+            system="Darwin",
+        )
+        == [FIREFOX_UNREADABLE]
+    )
+
+    uninstall_runner = _FakeRunner()
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Darwin")
+
+    assert problems == []
+    assert ["networksetup", "-setautoproxystate", "Wi-Fi", "off"] in uninstall_runner.calls
+    assert [
+        "security",
+        "delete-certificate",
+        "-Z",
+        sha1,
+        "-t",
+        str(home / "Library/Keychains/login.keychain-db"),
+    ] in uninstall_runner.calls
+    assert any(c[:2] == ["launchctl", "unsetenv"] for c in uninstall_runner.calls)
+    assert "HTTPS_PROXY" not in (home / ".zprofile").read_text(encoding="utf-8")
+    assert not (data_dir / OSCONF_STATE).exists()
