@@ -86,6 +86,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov; tests `75ff476`, code `1a6f8b4`; review: approve with leftovers (B96); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
+| T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | drafted Thu 19 Nov, waiting for test-list approval | | | |
 
 ---
 
@@ -3302,6 +3303,43 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 
 **Port moved to 3200 (Thu 19 Nov, Evgenii: "move it to 3200").** After the merge, 3100 turned out to be the extension's test chat (`dev/test-chat`, fixed in `extension/manifest.json` and `sites.js`), so with the stack up the test chat could not start. The advisor changed 3100 to 3200 in the T70 files and the two port tests; no other change.
+---
+
+### T71: try page v2: policy settings on the page, a proper design, and a "Try it" link in the dashboard
+
+**Status:** drafted Thu 19 Nov (Evgenii: "your try page is slop, add more settings, and a link to it on the dashboard's navbar"). Waiting for test-list approval. Implementer: Opus 5.5.
+**Why:** to show the loop (detect → tighten → enforce) a visitor now has to switch to the dashboard's Policies page and find Demo Workstation. The page should let them change the demo laptop's policy right next to the composer and see the agent pick it up, and it should look like part of the product.
+**Files:** `demo/try/try.py`, `demo/try/index.html`, `docker-compose.yaml` (the `try` service gets `SERVER_URL: http://server:8080`), `agent/tests/test_demo_try.py`, `dashboard/src/components/Layout.tsx` (one nav item; Dimitris's file, approved by Evgenii for this line). Docs are the advisor's after the merge.
+**Relies on:** T70, A105, A148; contract `policy.schema.json` (`record`, `update_request`), `GET /api/policies`, `PUT /api/policies/{id}`, `GET /api/agents`.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Which policy the settings change | Only the employee override "Demo Workstation" (the one `demo-linux-01` uses, A105), found by `GET /api/policies` (scope `employee`, scope_name `Demo Workstation`). Never the default or a department. |
+| 2 | Settings on the page | Mode (Monitor / Warn / Redact / Block); data categories as checkboxes: the six tier-1, `codename`, `confidential_doc`, and the Presidio three (`person_name`, `phone`, `address`, labelled "Presidio, tier 2"); codenames (the policy's `keywords`, comma-separated); "Block Mock AI entirely" (`Mock AI` in `blocked_ai_tools`); fail mode (open / closed); coach message. "Reset to demo default" puts back A105: block, the six tier-1 categories, fail closed, no keywords, Mock AI not blocked, the coach message it had at first start. |
+| 3 | How they are saved | try.py proxies: `GET /api/settings` reads the record (and the agent status below); `PUT /api/settings` sends a full `update_request` with `expected_version` to `PUT /api/policies/{id}`, keeping every field the page doesn't edit (`allowed_ai_tools`, `approved_alternative`, `tenants`; `allowed_mcp_servers` left out). A 409 comes back as 409 "someone else changed it, reload". A 401/403 (dashboard login on) comes back as "settings need DASHBOARD_LOGIN=off". Values are checked before sending (mode, fail mode and categories from the contract enums; coach message at most 500 characters; at most 20 keywords). |
+| 4 | Agent status | `GET /api/settings` also returns `demo-linux-01`'s status and `policy_version` from `GET /api/agents`, and the policy record's version. The page shows "applied by the agent" when they match, else "waiting for the agent (up to ~30 s)", polling every 3 s until it matches. |
+| 5 | Results | Each try also shows the masked text from `/scan` (the T70 card row 2 left it out) and the time it took. A history of this session's tries (newest first, at most 20) lives only in the page's memory: never stored, never logged. A link to the dashboard's Logs page. |
+| 6 | Samples | Buttons that fill the composer: card, IBAN, ΑΦΜ, ΑΜΚΑ, API key, email, person name, phone, address, a Greek sentence, a clean prompt, a mixed one. Published test values only (A148 does not apply to the page). |
+| 7 | Design | One self-contained `index.html`, no external files: the dashboard's look (system font, its neutral palette and accent, cards with 1px borders, 8px radius), light and dark from the system, works at 375 px wide, keyboard usable, visible focus, results announced to screen readers (`aria-live`). Two columns on a wide screen (composer + result left, settings + status right), one column on a phone. |
+| 8 | Dashboard link | `Layout.tsx`: a "Try it" item at the end of the nav, a plain link to `http(s)://<same host>:3200/`, opening in a new tab, marked as external. No other dashboard change. |
+| 9 | Privacy | Unchanged from T70: the try server logs no text, value, file name, coach message or keyword; the settings proxy logs only the field names changed and the status. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_settings_get_finds_demo_policy` | fake server: three policy records (default, a department, Demo Workstation) and an agents list with `demo-linux-01` | 200; the Demo Workstation fields; agent status and both versions |
+| `test_settings_get_no_demo_policy` | no Demo Workstation record | 503 with a message, nothing written |
+| `test_settings_put_sends_full_update_request` | `PUT /api/settings` mode redact, categories + person_name | one `PUT /api/policies/<id>` with `expected_version`, every required field, the unedited fields kept, no `allowed_mcp_servers` |
+| `test_settings_put_rejects_bad_values` | unknown mode; unknown category; coach message of 501 characters; 21 keywords | 400 each, nothing sent |
+| `test_settings_put_conflict` | the server answers 409 | 409 with the reload message |
+| `test_settings_put_login_on` | the server answers 401 | the "DASHBOARD_LOGIN=off" message |
+| `test_settings_block_mock_ai_toggle` | the toggle on, then off | `Mock AI` added to, then removed from `blocked_ai_tools`; other tools untouched |
+| `test_settings_reset_restores_demo_default` | `POST /api/settings/reset` | block, six tier-1 categories, closed, no keywords, Mock AI not blocked |
+| `test_try_answer_has_masked_text_and_time` | a try with a fake scan returning masked text | answer has `masked_text` and an integer `elapsed_ms` |
+| `test_settings_logs_no_values` | a PUT with a coach message and keywords, caplog DEBUG | neither appears in any log record |
+| `test_page_has_settings_and_samples` | index.html | has the mode control, every category checkbox listed in row 2, the reset button, the sample buttons, an `aria-live` region; no `<script src` or `<link href` to another host |
+| `test_compose_try_has_server_url` | docker-compose.yaml | `try` has `SERVER_URL: http://server:8080` |
+| `test_dashboard_nav_links_try_page` (vitest, `dashboard/`) | Layout rendered | a "Try it" link whose href ends in `:3200/` and opens in a new tab |
+
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
