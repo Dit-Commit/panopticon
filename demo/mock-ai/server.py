@@ -22,7 +22,7 @@ Why it is built this way:
   reads it through --upstream-ca (A100). The private key stays in this
   container's own filesystem (KEY_DIR), not in the volume: the agent only needs
   the certificate to check mock-ai.
-- Scope for Wed 18 Nov was text prompts only (A103). The page on :3100 came with
+- Scope for Wed 18 Nov was text prompts only (A103). The try page on :3200 came with
   T70 as its own service (demo/try); still no ChatGPT-shaped path and no fake
   tenant switch (architecture doc, later).
 """

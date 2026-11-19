@@ -1,5 +1,5 @@
 # Panopticon stack: PostgreSQL + Go server + dashboard. One command:  docker compose up --build
-# Only port 3000 is published, plus the demo "Try it" page on 127.0.0.1:3100 (T70). For host
+# Only port 3000 is published, plus the demo "Try it" page on 127.0.0.1:3200 (T70). For host
 # access to Postgres (5432) or the Go server (8080) while developing, add docker-compose.dev.yaml
 # (instructions inside it).
 #
@@ -10,7 +10,7 @@
 #
 # Demo services (agent team, T25): mock-ai (fake AI endpoint over HTTPS), agent-headless (the
 # real desktop agent, hostname demo-linux-01), traffic-gen (labelled prompts through the
-# agent's proxy) and try (T70: the "Try it" page on http://127.0.0.1:3100, your own text or
+# agent's proxy) and try (T70: the "Try it" page on http://127.0.0.1:3200, your own text or
 # file through the same agent). No profiles, so a plain `up` starts them. mock-ai only shows up in the
 # agent's policy once the server catalog has the "Mock AI" tool with domain mock-ai (A102).
 
@@ -96,7 +96,7 @@ services:
     # Host loopback only. The agent's own ports (8897-8899) stay on 127.0.0.1 inside and
     # are not published.
     ports:
-      - "127.0.0.1:3100:3100"
+      - "127.0.0.1:3200:3200"
     # A105: register as the seeded employee "Demo Workstation" (os_user "demo"), whose policy
     # blocks the six tier-1 categories, so traffic-gen's 403s count. getpass.getuser() reads USER first.
     # D3, A108: the enrollment code, the same ENROLL_CODE the server reads. Empty means off.
@@ -140,7 +140,7 @@ services:
     depends_on:
       - agent-headless
 
-  # The "Try it" page (T70): http://127.0.0.1:3100 or scripts/try.sh. Same namespace as
+  # The "Try it" page (T70): http://127.0.0.1:3200 or scripts/try.sh. Same namespace as
   # traffic-gen (A99): it calls the scan API on 127.0.0.1:8897 and sends through the
   # proxy on 127.0.0.1:8899 to mock-ai, trusting only the mitmproxy CA (A101). Its
   # tries count as demo-linux-01 (Demo Workstation, block policy, A105).

@@ -85,7 +85,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | approved Thu 19 Nov; one fix round (card conflict on the Chromium fixture found by the implementer); re-review: approve with leftovers (B95); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov; tests `75ff476`, code `1a6f8b4`; review: approve with leftovers (B96); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
-| T70 | "Try it" page on :3100 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round approved Thu 19 Nov | | | |
+| T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 
 ---
 
@@ -3259,14 +3259,14 @@ All commands mocked (AGENTS.md: no real `certutil`).
 
 | # | Question | Proposal |
 |---|---|---|
-| 1 | Where it runs | A `try` service, Python 3.12 slim, standard library only, `network_mode: "service:agent-headless"` like traffic-gen (A99), so it reaches the proxy on 127.0.0.1:8899 and the scan API on 127.0.0.1:8897. It listens on 0.0.0.0:3100 inside that namespace (Docker's port publishing needs it); the port is published on `agent-headless` as `127.0.0.1:3100:3100`. The agent's own ports stay on 127.0.0.1 and are not published. |
+| 1 | Where it runs | A `try` service, Python 3.12 slim, standard library only, `network_mode: "service:agent-headless"` like traffic-gen (A99), so it reaches the proxy on 127.0.0.1:8899 and the scan API on 127.0.0.1:8897. It listens on 0.0.0.0:3200 inside that namespace (Docker's port publishing needs it); the port is published on `agent-headless` as `127.0.0.1:3200:3200`. The agent's own ports stay on 127.0.0.1 and are not published. |
 | 2 | What a try does | `POST /api/try {"text"}`: (a) `POST 127.0.0.1:8897/scan` → categories and masked text; (b) the text as `{"messages":[{"role":"user","content":text}]}` through the proxy to `https://mock-ai/v1/chat` (as traffic-gen, trusting only the mitmproxy CA). `POST /api/try-file` (raw bytes, `X-File-Name`): `/scan-file`, then a multipart upload through the proxy to the same mock-ai path. |
 | 3 | What the page shows | `classify(sent, status, ai_received, categories) -> dict` (pure): `blocked` (403; the coach message from the T47 error body), `redacted` (200, and what mock-ai received differs from what was sent; shows what it received), `passed` (200, unchanged, categories found: "logged or warned, per the policy"), `clean` (200, no categories), `error` (no answer: "is agent-headless running?"). Always the categories and counts, never echoing values in the server log. Plus a link to the dashboard's events page. |
 | 4 | mock-ai echo | `reply()` adds `"received"`: the request body as UTF-8 (errors replaced), at most 4000 characters. It still logs sizes only. traffic-gen ignores the body, so it is unaffected. |
-| 5 | `scripts/try.sh` | `scripts/try.sh "text"` or `scripts/try.sh -f FILE`: calls `127.0.0.1:3100`, prints the result in a few lines (result, categories, coach message or what the AI site received). Needs only `curl` and `python3` (already needed by fresh-clone-check). |
+| 5 | `scripts/try.sh` | `scripts/try.sh "text"` or `scripts/try.sh -f FILE`: calls `127.0.0.1:3200`, prints the result in a few lines (result, categories, coach message or what the AI site received). Needs only `curl` and `python3` (already needed by fresh-clone-check). |
 | 6 | Privacy | The try server never logs text, file names or values (sizes and results only). Text exists only in the browser, in the request, and in the agent (which sends masked snippets). |
 | 7 | Policy | Events count for demo-linux-01 ("Demo Workstation", block for the six tier-1 categories, A105). Changing that employee's policy on the dashboard to warn or redact shows the other results within one heartbeat. |
-| 8 | fresh-clone-check | Two more checks: `127.0.0.1:3100/` serves the page; `/api/try` with the published card `4111 1111 1111 1111` returns `blocked`. |
+| 8 | fresh-clone-check | Two more checks: `127.0.0.1:3200/` serves the page; `/api/try` with the published card `4111 1111 1111 1111` returns `blocked`. |
 
 | Test | Given | Expected |
 |---|---|---|
@@ -3283,8 +3283,8 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_try_stdlib_only` | the imports of `try.py` (ast) | only standard-library modules |
 | `test_mock_ai_echoes_received` | `reply("POST", "/v1/chat", body)` | `data["received"]` equals the body text; no body text in the log |
 | `test_mock_ai_received_capped` | a 10 000-character body | `received` is the first 4000 characters |
-| `test_compose_try_service` | docker-compose.yaml | `try` exists, no profile, `network_mode: service:agent-headless`; agent-headless publishes `127.0.0.1:3100:3100` and only that; its command has `--local-clients` |
-| `test_try_script_uses_try_port` | `scripts/try.sh` | exists, executable, calls `127.0.0.1:3100`, handles `-f` |
+| `test_compose_try_service` | docker-compose.yaml | `try` exists, no profile, `network_mode: service:agent-headless`; agent-headless publishes `127.0.0.1:3200:3200` and only that; its command has `--local-clients` |
+| `test_try_script_uses_try_port` | `scripts/try.sh` | exists, executable, calls `127.0.0.1:3200`, handles `-f` |
 
 **Fix round (Thu 19 Nov, after review: changes needed; approved by Evgenii: "approve, start the fix round").** Code `5970c97`; review findings 1-4. Evgenii keeps the 900 KB file cap (raising it to 10 MiB is B98).
 - `scan_file_bytes` sends `X-File-Name` to `/scan-file` still percent-encoded (ASCII only), so a Greek or other non-Latin-1 name never raises; the multipart `filename` stays as now.
@@ -3300,6 +3300,8 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_classify_truncated_echo_split_emoji_not_redacted` | sent `"a" * 3951 + "😀" + "b" * 10`, 200, echo = what mock-ai's `reply()` returns for that prompt's JSON body (truncated) | not `redacted` (`clean` with no categories) |
 | `test_mock_ai_truncated_flag` | `reply()` with a 100-character body and with a 10 000-character body | `truncated` False, then True |
 
+
+**Port moved to 3200 (Thu 19 Nov, Evgenii: "move it to 3200").** After the merge, 3100 turned out to be the extension's test chat (`dev/test-chat`, fixed in `extension/manifest.json` and `sites.js`), so with the stack up the test chat could not start. The advisor changed 3100 to 3200 in the T70 files and the two port tests; no other change.
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):

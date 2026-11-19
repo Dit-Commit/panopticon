@@ -31,6 +31,11 @@ docker compose up --build
 
 Then open **http://127.0.0.1:3000** (no login by default).
 
+**Try it yourself:** open **http://127.0.0.1:3200**, type any text (or drop a file) and send it.
+It goes through the real desktop agent in its container, and the page shows whether it was
+blocked, redacted, passed or clean, and which data it found; the event appears on the dashboard.
+From a terminal: `scripts/try.sh "my card is 4111 1111 1111 1111"`.
+
 A fresh clone needs no setup: Compose reads `.env.example`, which holds public demo values only.
 The first build takes a few minutes (the agent image includes OCR and the tier-2 language models).
 
@@ -41,12 +46,13 @@ The first build takes a few minutes (the agent image includes OCR and the tier-2
 | 50 employees, 14 days of history, 4 risky employees | `server/seed/demo.sql`, loaded once (`SEED_DEMO=true`) | Synthetic data, labelled "demo seed: status simulated" |
 | Live events from `demo-linux-01` (network DLP) | The **real desktop agent** in a container; `traffic-gen` sends labelled prompts (clean and sensitive) through it to a fake AI site every 5 s | Real detection and blocking, scripted input |
 | Live events from `demo-linux-01` (EDR) | The **real EDR sensor** watching `agent-sim`, a scripted AI coding agent | Real detection, scripted behaviour |
+| Your own tries from http://127.0.0.1:3200 (`demo-linux-01`) | The **real desktop agent**, your text | Real detection, real input |
 | One taint finding from `edr-replay-demo` | A recorded Claude agent session replayed through the EDR once | Real detection, recorded input |
 
 Useful commands:
 
 ```bash
-docker compose ps                                  # 10 services; edr-replay exits after one run, as intended
+docker compose ps                                  # 11 services; edr-replay exits after one run, as intended
 docker compose stop traffic-gen agent-sim          # quiet the scripted traffic
 docker compose down                                # stop
 docker compose down -v                             # stop and wipe the database
@@ -106,7 +112,7 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
   (`openssl rand -hex 32`), database password and dashboard users. Sensor tokens are stored hashed
   on the server and in the OS keyring on the laptop; dashboard passwords as bcrypt.
 - **Containers:** official `postgres:16` for the database, every other image built from this repo.
-  Only port 3000 is published. The EDR runs unprivileged by default (no root, no added
+  Only port 3000 is published, plus the try page on `127.0.0.1:3200`. The EDR runs unprivileged by default (no root, no added
   capabilities); the eBPF mode is opt-in (`EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build`).
 - **All data is synthetic:** published test values (card `4111 1111 1111 1111`), `example.com`
   emails, generated demo employees, and a fake AI site. No real personal data.

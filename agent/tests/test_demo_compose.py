@@ -153,7 +153,7 @@ TRY_SCRIPT_PATH = REPO / "scripts" / "try.sh"
 
 
 def test_compose_try_service() -> None:
-    # T70: docker-compose.yaml defines try (no profile, network_mode service:agent-headless) and agent-headless publishes only 127.0.0.1:3100:3100 with --local-clients.
+    # T70: docker-compose.yaml defines try (no profile, network_mode service:agent-headless) and agent-headless publishes only 127.0.0.1:3200:3200 with --local-clients.
     yaml = YAML(typ="safe")
     compose = yaml.load(COMPOSE_PATH.read_text(encoding="utf-8"))
     services = compose["services"]
@@ -168,11 +168,11 @@ def test_compose_try_service() -> None:
     assert len(ports) == 1
     port_entry = ports[0]
     if isinstance(port_entry, str):
-        assert port_entry == "127.0.0.1:3100:3100"
+        assert port_entry == "127.0.0.1:3200:3200"
     elif isinstance(port_entry, dict):
         assert port_entry.get("host_ip") == "127.0.0.1"
-        assert str(port_entry.get("published")) == "3100"
-        assert int(port_entry.get("target", 0)) == 3100
+        assert str(port_entry.get("published")) == "3200"
+        assert int(port_entry.get("target", 0)) == 3200
     else:
         raise AssertionError(f"Unexpected ports entry format: {port_entry!r}")
 
@@ -183,10 +183,10 @@ def test_compose_try_service() -> None:
 
 
 def test_try_script_uses_try_port() -> None:
-    # T70: scripts/try.sh exists, is executable, calls 127.0.0.1:3100, and handles -f.
+    # T70: scripts/try.sh exists, is executable, calls 127.0.0.1:3200, and handles -f.
     assert TRY_SCRIPT_PATH.is_file()
     assert os.access(TRY_SCRIPT_PATH, os.X_OK)
     script_text = TRY_SCRIPT_PATH.read_text(encoding="utf-8")
-    assert "127.0.0.1:3100" in script_text
+    assert "127.0.0.1:3200" in script_text
     assert "-f" in script_text
 

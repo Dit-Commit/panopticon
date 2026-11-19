@@ -4,7 +4,7 @@
 #
 #   scripts/fresh-clone-check.sh [repo-url-or-path] [--branch main] [--keep]
 #
-# Needs: git, curl, python3, and docker compose or podman compose. Ports 3000, 3100, 5432 and 8080
+# Needs: git, curl, python3, and docker compose or podman compose. Ports 3000, 3200, 5432 and 8080
 # must be free (stop any running Panopticon stack first). By default the stack and its volume are
 # removed at the end; --keep leaves them running for a look in the browser.
 set -euo pipefail
@@ -96,9 +96,9 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [ "$BLOCKED" -gt 0 ] && ok "traffic-gen's sensitive prompts are blocked by the real agent ($BLOCKED so far)" || bad "no blocked events from demo-linux-01"
-# T70: the "Try it" page on 127.0.0.1:3100 (the try service, in agent-headless's namespace)
-[ "$(curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:3100/)" = 200 ] && ok "try page on 127.0.0.1:3100 is served" || bad "try page /"
-TRY="$(curl -s --max-time 60 -X POST 127.0.0.1:3100/api/try -H 'Content-Type: application/json' \
+# T70: the "Try it" page on 127.0.0.1:3200 (the try service, in agent-headless's namespace)
+[ "$(curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:3200/)" = 200 ] && ok "try page on 127.0.0.1:3200 is served" || bad "try page /"
+TRY="$(curl -s --max-time 60 -X POST 127.0.0.1:3200/api/try -H 'Content-Type: application/json' \
   -d '{"text": "Please charge card 4111 1111 1111 1111"}' | json 'd["result"]' 2>/dev/null || true)"
 [ "$TRY" = blocked ] && ok "try: the published test card is blocked" || bad "try card: '$TRY'"
 

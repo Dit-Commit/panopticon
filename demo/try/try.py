@@ -1,6 +1,6 @@
 """try: the "Try it" page for the Compose demo (T70).
 
-What it does: serves index.html on :3100 and two JSON endpoints. A visitor types
+What it does: serves index.html on :3200 and two JSON endpoints. A visitor types
 a text (or drops a file) and sees what the real agent in agent-headless does with
 it, with nothing installed on the laptop:
 
@@ -24,9 +24,9 @@ Why it is built this way:
   like traffic-gen, so the agent's listeners stay on loopback (A2). The scan API
   answers us because agent-headless runs with --local-clients (A133: no Origin,
   Host 127.0.0.1).
-- This server listens on 0.0.0.0:3100 inside that namespace: Docker's port
+- This server listens on 0.0.0.0:3200 inside that namespace: Docker's port
   publishing reaches a container through its network interface, not its loopback
-  (T70 card, row 1). Compose publishes it on the host as 127.0.0.1:3100 only.
+  (T70 card, row 1). Compose publishes it on the host as 127.0.0.1:3200 only.
 - It trusts only the mitmproxy CA (A101), like traffic-gen: every HTTPS answer
   must have come through the proxy.
 - Privacy (T70 card, row 6): no text, file name, file content or value is ever
@@ -50,8 +50,8 @@ from pathlib import Path
 logger = logging.getLogger("try")
 
 # T70 card row 1: listens inside agent-headless's namespace; Compose publishes
-# 127.0.0.1:3100:3100 on agent-headless. Ours.
-HOST, PORT = "0.0.0.0", 3100
+# 127.0.0.1:3200:3200 on agent-headless. Ours.
+HOST, PORT = "0.0.0.0", 3200
 
 # The agent's listeners, on loopback in the shared namespace (A2, A99). Sure (decided).
 SCAN_URL = "http://127.0.0.1:8897/scan"

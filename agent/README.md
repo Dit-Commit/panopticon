@@ -126,6 +126,11 @@ leave the Compose network). The laptop
 `demo-linux-01` shows up on the dashboard at `http://127.0.0.1:3000` with live events.
 The container runs tier 1 and tier 2, with Tesseract OCR for English and Greek.
 
+To test it with your own text or files, with nothing installed on the laptop: the "Try it"
+page at `http://127.0.0.1:3200` (`demo/try/`) or `scripts/try.sh "text"` / `scripts/try.sh -f FILE`
+send it through this same agent and show `blocked`, `redacted`, `passed` or `clean` with the
+categories found. Details: [`../docs/TESTING.md`](../docs/TESTING.md#try-your-own-text-no-install).
+
 ### On a laptop (macOS, Linux; Windows code exists but is not tested on a real machine)
 
 Python 3.12+:

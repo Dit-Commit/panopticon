@@ -4,13 +4,13 @@
 #   scripts/try.sh "Please charge card 4111 1111 1111 1111"
 #   scripts/try.sh -f path/to/file.pdf
 #
-# Calls the try service on http://127.0.0.1:3100 (docker compose up first; the same as the
+# Calls the try service on http://127.0.0.1:3200 (docker compose up first; the same as the
 # page in a browser) and prints the result: blocked / redacted / passed / clean / error,
 # the categories found, and the coach message or what the AI site received.
 # Needs curl and python3. Use published test values only.
 set -euo pipefail
 
-URL="http://127.0.0.1:3100"
+URL="http://127.0.0.1:3200"
 
 usage() { echo "usage: $0 \"text\"  |  $0 -f FILE" >&2; exit 2; }
 command -v curl >/dev/null || { echo "need curl" >&2; exit 2; }
