@@ -65,8 +65,8 @@ No `.env` is needed; `.env.example` holds the demo defaults. The dashboard is at
 What you should see within a minute:
 
 - **Endpoints:** about 50 seeded laptops (simulated), `demo-linux-01` (the real agent in a
-  container) and the EDR sensors: the live `edr` (as seeded laptop NET-LIN-011) and `edr-replay`
-  (recorded data, as Demo Workstation).
+  container) and the EDR sensors, both as Demo Workstation (E171): the live `edr` (watching the
+  scripted `agent-sim`, also on `demo-linux-01`) and `edr-replay` (recorded data, `edr-replay-demo`).
 - **Overview / Alerts:** events from `traffic-gen`, whose sensitive prompts the real agent blocks.
 
 ### One-shot check (what a judge sees)

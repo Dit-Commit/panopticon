@@ -83,7 +83,8 @@ T="$(curl -s localhost:3000/api/ai-tools | json 'sum(1 for t in d if t["in_catal
 echo "== demo services (agent T25): demo-linux-01 behind mock-ai, traffic-gen"
 DEMO=""
 for _ in $(seq 1 60); do
-  DEMO="$(curl -s localhost:3000/api/agents | json '",".join(a["status"] + "/" + str(a["employee_name"]) for a in d if a["hostname"] == "demo-linux-01")')"
+  # kind "agent" only: since E171 the live edr also registers as demo-linux-01 / Demo Workstation
+  DEMO="$(curl -s localhost:3000/api/agents | json '",".join(a["status"] + "/" + str(a["employee_name"]) for a in d if a["hostname"] == "demo-linux-01" and a["kind"] == "agent")')"
   [ "$DEMO" = "online/Demo Workstation" ] && break
   sleep 2
 done
