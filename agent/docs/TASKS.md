@@ -88,6 +88,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T70 | "Try it" page on :3200 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round: tests `1f0b3c5`, code `7c5b2aa`; re-review: approve; **merged Thu 19 Nov**; port moved to 3200 | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T71 | Try page v2: policy settings on the page, real design, "Try it" link in the dashboard nav | approved Thu 19 Nov; tests `6ae0864`, code `3418daa`; review: changes needed (the server refuses keywords/tenants); fix round: tests `c8a4711`, code `b73a264`; re-review: approve with leftovers (B99); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | approved Thu 19 Nov (Evgenii: "approve, start T72") | T71 | | |
+| T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | card written Thu 19 Nov, waiting for approval | T72; server accepts `codename` (Dimitris, B99) | | |
 
 ---
 
@@ -3405,6 +3406,47 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_mock_ai_reply_echo_and_b64` (`test_demo_mock_ai.py`) | a POST to `/v1/chat` | `reply_echo` starts "You wrote: " + the body; `received_b64` decodes to the body |
 | `test_try_redacted_shows_saw_and_answer` (`test_demo_try.py`) | a redacted try: `received_b64` has the placeholders, `reply_echo` has the values | result "redacted", `ai_received` from `received_b64`, `answer` from `reply_echo` |
 | `test_page_shows_ai_saw_and_answer` | index.html | has "What the AI saw" and "Answer you got back" |
+
+### T73: tier 3, GLiNER: project names, codenames, company names and passwords found from context
+
+**Status:** card written Thu 19 Nov; waiting for Evgenii's approval. Starts after T72 is merged (it needs T72's numbered placeholders, so the values it finds are put back in the answer).
+**Why:** tier 1 and Presidio miss company secrets that have no fixed shape: "Project Bluefin", the codename "Nightjar", "Ωκεανός", the companies on a customer list, a password in a sentence. The policy's codename list (T55) only catches words an admin typed in beforehand.
+**Spike (Thu 19 Nov, Evgenii's Mac, 24 made-up prompts, 12 secret and 12 fine, English and Greek; script in the advisor's scratchpad):**
+- Laya (multilingual and vega) and an mDeBERTa zero-shot classifier: no use (Laya caught 0–2 of 12; mDeBERTa marked all 24).
+- Piiranha: names only.
+- `urchade/gliner_multi_pii-v1`, labels "project name", "internal codename", "password", "company name", threshold 0.7: found the secret word in 9 of 12 secret prompts, including Greek (Ωκεανός, Alpha Logistics), and nothing in the 12 fine ones. 45 ms per prompt on the M-series CPU. "person" was dropped as a label: it marked "colleague" and "beginner", and Presidio already finds names.
+- Whole-prompt LLM verdicts (Gemma 3 4B: 12/12 caught, 2 false alarms, 1.1 s; Ministral 3B: 11/12, 1, 0.5 s) can't point at words, so they can't feed redact or unredact: later, not this task.
+**Files:** new `agent/panopticon_agent/dlp/tier3.py`, `agent/panopticon_agent/dlp/__init__.py` (if `scan_pieces` lives there), `agent/panopticon_agent/proxy_addon.py`, `agent/panopticon_agent/localscan.py`, `agent/panopticon_agent/__main__.py`, `agent/pyproject.toml` (a `tier3` extra), `agent/Dockerfile`; tests `agent/tests/test_tier3.py` (new), `test_proxy_addon.py`, `test_main.py`. Docs are the advisor's after the merge.
+**Relies on:** T72, A79 (how tier 2 is an optional extra), A113 (re-scan passes), A145 (codename token), B99 (server category list).
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Model | `urchade/gliner_multi_pii-v1` (Apache 2.0, 1.16 GB, multilingual; Greek not in its card's language tags, but it worked on the Greek spike prompts). Pinned to one revision. Loaded through the `gliner` package. |
+| 2 | Labels and categories | Agent constants (the server refuses new policy fields): "project name", "internal codename", "company name" → category `codename`; "password" → `api_key` (a credential). Score at least 0.7 (spike). Never "person": Presidio does names. |
+| 3 | Where it runs | A `Tier3` class with the same shape as `Tier2`: built once at start, `ready` flag, `scan(text) -> list[Match]`, any error → `[]` and the class name logged once. `scan_pieces` runs it after tier 2 when it is ready. Long text in chunks of the model's window (384 words), offsets mapped back. |
+| 4 | Overlaps | A tier-1 or tier-2 match wins over a tier-3 match on the same characters (tier 3 is the least precise). |
+| 5 | Unredact | Tier-3 matches go through T72's numbered placeholders (`[CODENAME_1]`, `[REDACTED:api_key_1]`), so the values are put back in the answer. |
+| 6 | On/off | Installed with the `tier3` extra. On when installed; `--no-tier3` turns it off. Acts only when the category (`codename` or `api_key`) is in the policy's `dlp_categories`, as every detector does. |
+| 7 | Docker | `agent/Dockerfile` installs CPU-only torch (PyTorch's CPU wheel index), the `tier3` extra, and downloads the pinned model at build time, so nothing is downloaded at run time. The image grows by about 2 GB; the first `docker compose up --build` gets slower. |
+| 8 | Server (blocker for the dashboard) | The Go server refuses the category `codename` in events and policies (B99: `server/internal/contract/event.go:89`, Dimitris's file), although the contract allows it. Until it accepts `codename`, a tier-3 codename can't be in the demo policy and its events are refused. Proposal: Evgenii asks Dimitris tonight to add `codename`, `address`, `confidential_doc` to that set and the policy check (one line each); this task does not touch `server/`. The `password` → `api_key` matches work without it. |
+| 9 | Privacy | Same as tier 2: nothing found is logged, only counts; the model runs on the machine; the gliner and transformers loggers are raised to WARNING so no text reaches a log. |
+| 10 | Speed | Budget: under 150 ms for a 2,000-character prompt on a laptop CPU; measured once, over budget goes to Questions. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_tier3_maps_labels_to_categories` (`test_tier3.py`, fake model) | the fake returns "project name", "internal codename", "company name", "password" spans | categories `codename`, `codename`, `codename`, `api_key`, right offsets |
+| `test_tier3_drops_low_scores` | a span at 0.69 and one at 0.7 | only the 0.7 one |
+| `test_tier3_never_person` | the labels passed to the model | no "person" |
+| `test_tier3_not_ready_returns_empty` | the model fails to load | `ready` False, `scan()` → `[]`, class name logged once |
+| `test_tier3_error_in_scan_returns_empty` | the fake raises on predict | `[]`, no text in the log |
+| `test_tier3_long_text_chunked_offsets` | 3,000 characters, a span in the second chunk | the match's offsets point at it in the full text |
+| `test_tier3_logs_no_text` | a scan, caplog DEBUG | no input text or match in any record |
+| `test_scan_pieces_runs_tier3_after_tier2` (`test_proxy_addon.py`) | fake tier 2 and tier 3 | both kinds of match returned |
+| `test_tier1_wins_over_tier3_overlap` | tier 1 email and a tier-3 span over the same characters | only the email |
+| `test_tier3_match_redacted_and_restored` | redact mode, `codename` in the policy, a fake tier-3 "Bluefin" | upstream body has `[CODENAME_1]`; the answer gets "Bluefin" back (T72) |
+| `test_tier3_category_not_in_policy_ignored` | `codename` not in `dlp_categories` | body unchanged, no event |
+| `test_main_no_tier3_flag` (`test_main.py`) | `--no-tier3` | tier 3 not built; default on when importable |
+| `test_tier3_real_model_finds_project` (skipped unless the `tier3` extra is installed) | "Summarise Project Bluefin for the board" and a Greek one with "Ωκεανός" | a `codename` match covering Bluefin / Ωκεανός; "What is the capital of France?" → none |
 
 ---
 
