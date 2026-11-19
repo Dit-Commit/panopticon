@@ -1,9 +1,12 @@
 """mock-ai: a fake AI endpoint for the Compose demo (T25, A101, A103).
 
-What it does: answers `POST /v1/chat` with a fixed reply and everything else with
-404, over HTTPS on port 443 inside its own container. traffic-gen sends its
+What it does: answers `POST /v1/chat` with a fixed reply, plus the request body
+it received ("received", T70), and everything else with 404, over HTTPS on port
+443 inside its own container. traffic-gen sends its
 labelled prompts here through the Panopticon proxy (agent-headless), so the real
 proxy and DLP code see real HTTPS traffic (architecture doc, interface row 13).
+The "Try it" page (demo/try, T70) reads "received" to show what a redacting proxy
+let through; traffic-gen ignores the body of the answer.
 
 Why it is built this way:
 - Standard library only, so the image is python:3.12-slim with nothing installed.
@@ -19,8 +22,9 @@ Why it is built this way:
   reads it through --upstream-ca (A100). The private key stays in this
   container's own filesystem (KEY_DIR), not in the volume: the agent only needs
   the certificate to check mock-ai.
-- Scope for Wed 18 Nov is text prompts only (A103): no chat page on :3100, no
-  ChatGPT-shaped path, no fake tenant switch yet (architecture doc, later).
+- Scope for Wed 18 Nov was text prompts only (A103). The page on :3100 came with
+  T70 as its own service (demo/try); still no ChatGPT-shaped path and no fake
+  tenant switch (architecture doc, later).
 """
 import json
 import logging
@@ -60,6 +64,10 @@ KEY_NAME = "mock-ai-key.pem"
 CERT_HOST = "mock-ai"
 CERT_DAYS = 365  # long enough for the hackathon and the judging after it. Ours.
 
+# T70: the most characters of the body echoed back in "received". Enough for a
+# prompt and the start of a file on the "Try it" page; keeps the answer small. Ours.
+MAX_ECHO_CHARS = 4000
+
 # The biggest request body read. A chat prompt is far smaller; this stops a
 # wrong Content-Length from making us read forever. Ours.
 MAX_BODY = 1_000_000
@@ -68,13 +76,17 @@ MAX_BODY = 1_000_000
 def reply(method: str, path: str, body: bytes) -> tuple[int, dict]:
     """The answer to one request: (HTTP status, JSON body). Logs sizes only.
 
-    The body is not parsed: the canned answer doesn't depend on it.
+    The body is not parsed: the canned answer doesn't depend on it. A chat answer
+    also carries "received", the body as UTF-8 (errors replaced), at most
+    MAX_ECHO_CHARS characters (T70). It goes back to the caller only; the log still
+    gets the size alone.
     """
     # Drop a query string before comparing; it is never logged either.
     route = path.split("?", 1)[0]
     if method == "POST" and route == CHAT_PATH:
         logger.info("chat request: %d bytes in", len(body))
-        return 200, CANNED_REPLY
+        received = body.decode("utf-8", errors="replace")[:MAX_ECHO_CHARS]
+        return 200, {**CANNED_REPLY, "received": received}
     logger.info("unknown route: %d bytes in", len(body))
     return 404, {"error": "not found"}
 

@@ -1,0 +1,425 @@
+"""try: the "Try it" page for the Compose demo (T70).
+
+What it does: serves index.html on :3100 and two JSON endpoints. A visitor types
+a text (or drops a file) and sees what the real agent in agent-headless does with
+it, with nothing installed on the laptop:
+
+- POST /api/try       {"text": str}                -> the classify() answer
+- POST /api/try-file  raw file bytes, X-File-Name  -> the classify() answer
+
+Each try (a) asks the agent's local scan API on 127.0.0.1:8897 (/scan or
+/scan-file) which categories are in it, and (b) sends it through the agent's
+proxy on 127.0.0.1:8899 to https://mock-ai/v1/chat, as a chat prompt (the same
+JSON as traffic-gen) or a multipart upload. mock-ai echoes what it received
+(server.py, "received"), so the page can tell blocked, redacted, passed and clean
+apart. The proxy's events reach the server as demo-linux-01 like traffic-gen's.
+
+Why it is built this way:
+- Standard library only, so the image is python:3.12-slim with nothing installed.
+- classify() and handle() are pure: handle() gets scan, send, scan_file and
+  send_file as arguments, so the tests run every rule without a socket. The
+  network part runs only under `if __name__ == "__main__":`.
+- 127.0.0.1:8897 and :8899 work because Compose puts this container in
+  agent-headless's network namespace (network_mode "service:agent-headless", A99),
+  like traffic-gen, so the agent's listeners stay on loopback (A2). The scan API
+  answers us because agent-headless runs with --local-clients (A133: no Origin,
+  Host 127.0.0.1).
+- This server listens on 0.0.0.0:3100 inside that namespace: Docker's port
+  publishing reaches a container through its network interface, not its loopback
+  (T70 card, row 1). Compose publishes it on the host as 127.0.0.1:3100 only.
+- It trusts only the mitmproxy CA (A101), like traffic-gen: every HTTPS answer
+  must have come through the proxy.
+- Privacy (T70 card, row 6): no text, file name, file content or value is ever
+  logged, here or in an error. Log lines carry sizes, statuses and results only,
+  and the request line (which holds the path) is switched off (log_message).
+"""
+import http.client
+import json
+import logging
+import os
+import re
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from collections.abc import Callable, Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+logger = logging.getLogger("try")
+
+# T70 card row 1: listens inside agent-headless's namespace; Compose publishes
+# 127.0.0.1:3100:3100 on agent-headless. Ours.
+HOST, PORT = "0.0.0.0", 3100
+
+# The agent's listeners, on loopback in the shared namespace (A2, A99). Sure (decided).
+SCAN_URL = "http://127.0.0.1:8897/scan"
+SCAN_FILE_URL = "http://127.0.0.1:8897/scan-file"
+PROXY_URL = "http://127.0.0.1:8899"
+
+# mock-ai's chat route, as traffic-gen (demo/mock-ai/server.py CHAT_PATH). Sure (source).
+TARGET_URL = "https://mock-ai/v1/chat"
+
+# mitmproxy's CA in the demo-mitm-ca volume, as traffic-gen (gen.py CA_FILE). Sure (source).
+CA_FILE = Path(os.environ.get("MITM_CA_FILE", "/mitm/mitmproxy-ca-cert.pem"))
+
+PAGE_PATH = Path(__file__).resolve().parent / "index.html"
+
+# Size limits. Ours. Both must fit mock-ai's MAX_BODY (1_000_000 bytes read, server.py)
+# after JSON or multipart wrapping, and the text also the scan API's 1 MiB /scan body
+# (localscan.MAX_TEXT_BYTES; B80: that limit is on the JSON body, not the text).
+# JSON escaping can at most double a text of quotes and newlines; control characters
+# escape longer (\u00XX), so a text full of them can still be cut. Unverified edge.
+MAX_TEXT_BYTES = 400_000
+MAX_FILE_BYTES = 900_000
+# The longest body the socket layer reads at all; anything longer is 413 unread. Ours.
+MAX_REQUEST_BYTES = 2 * 1024 * 1024
+
+# Timeout for one call to the agent. Tier 2 and file extraction can take seconds
+# (proxy_addon T33 notes up to 6-19 s for built bodies). Ours.
+HTTP_TIMEOUT = 30.0
+
+# The proxy's block status (proxy_addon refuse: 403). Sure (source).
+BLOCKED_STATUS = 403
+# A coach message longer than this is cut on the page. Ours.
+MAX_MESSAGE_CHARS = 500
+
+ERROR_HINT = ("No answer from the agent's proxy: is agent-headless running? "
+              "(docker compose ps; docker compose logs agent-headless)")
+
+Response = tuple[int, dict[str, str], bytes]
+ScanFn = Callable[[str], list[dict]]
+SendFn = Callable[[str], tuple[int | None, str | None]]
+ScanFileFn = Callable[[bytes, str | None], list[dict]]
+SendFileFn = Callable[[bytes, str | None], tuple[int | None, str | None]]
+
+
+# --- pure part ---
+
+
+def coach_message(body: str | None) -> str:
+    """The message of a 403 from the proxy.
+
+    A JSON request gets the T47 shape {"error": {"message": ..., "type":
+    "panopticon_blocked"}}; any other request (a multipart upload) gets the
+    message as plain text (proxy_addon refuse). Sure (source).
+    """
+    if not body:
+        return "Blocked by the company policy."
+    try:
+        data = json.loads(body)
+        message = data["error"]["message"]
+        if isinstance(message, str) and message:
+            return message[:MAX_MESSAGE_CHARS]
+    except (ValueError, TypeError, KeyError):
+        pass
+    return body[:MAX_MESSAGE_CHARS]
+
+
+def classify(sent: str, status: int | None, ai_received: str | None,
+             categories: list[dict]) -> dict:
+    """What happened to one try (T70 card, row 3). Pure.
+
+    sent: the text the visitor sent. status: the proxy's answer, None if none came.
+    ai_received: the 403 body when blocked, else what mock-ai says it received.
+    categories: the scan API's matches, [{"category", "count"}].
+
+    - blocked:  403; the coach message from the T47 body.
+    - redacted: 200 and mock-ai received something other than what was sent
+                (the proxy masked values in place); shows what it received.
+    - passed:   200, unchanged, categories found: logged or warned, per the policy.
+    - clean:    200, unchanged, no categories.
+    - error:    no answer, or any other status (it says nothing about the DLP).
+    """
+    base = {"categories": categories}
+    if status is None:
+        return {**base, "result": "error", "message": ERROR_HINT}
+    if status == BLOCKED_STATUS:
+        return {**base, "result": "blocked", "message": coach_message(ai_received)}
+    if status != 200:
+        return {**base, "result": "error",
+                "message": f"The proxy answered HTTP {status}. " + ERROR_HINT}
+    if ai_received is not None and ai_received != sent:
+        return {**base, "result": "redacted", "ai_received": ai_received,
+                "message": "The agent masked the sensitive values; this is what the AI site received."}
+    if categories:
+        return {**base, "result": "passed",
+                "message": "Sensitive data found but sent unchanged: logged or warned, per the policy."}
+    return {**base, "result": "clean", "message": "Nothing sensitive found; sent unchanged."}
+
+
+def _json(status: int, payload: dict) -> Response:
+    return status, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
+
+
+def _error(status: int, message: str) -> Response:
+    # Fixed strings only: nothing from the request comes back in an error.
+    return _json(status, {"error": message})
+
+
+def _comparable(sent: str, status: int | None, ai_received: str | None) -> str:
+    """The part of `sent` to compare with what mock-ai received.
+
+    mock-ai echoes at most 4000 characters (server.py MAX_ECHO_CHARS), so on a 200
+    whose echo is shorter than what was sent, only that many characters of `sent`
+    are compared. A masked value inside them still shows as a difference (the
+    "[REDACTED:...]" token starts where the value did); one masked only further in
+    is not seen, so a long text can show "passed" instead of "redacted" (T70 report).
+    """
+    if status == 200 and ai_received is not None and len(ai_received) < len(sent):
+        return sent[:len(ai_received)]
+    return sent
+
+
+def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
+           scan: ScanFn, send: SendFn, scan_file: ScanFileFn, send_file: SendFileFn) -> Response:
+    """The answer to one request: (status, headers, body). Pure apart from the four calls.
+
+    GET / -> index.html; POST /api/try -> scan + send + classify;
+    POST /api/try-file -> scan_file + send_file + classify; anything else 404.
+    Bad input is refused before anything is scanned or sent.
+    """
+    route = path.split("?", 1)[0]
+    lower = {k.lower(): v for k, v in headers.items()}
+
+    if method == "GET" and route in ("/", "/index.html"):
+        return 200, {"Content-Type": "text/html; charset=utf-8"}, PAGE_PATH.read_bytes()
+
+    if method == "POST" and route == "/api/try":
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return _error(400, "body is not JSON")
+        text = data.get("text") if isinstance(data, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            return _error(400, "text is missing or empty")
+        if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+            return _error(413, "text too large")
+        categories = scan(text)
+        status, ai_received = send(text)
+        answer = classify(_comparable(text, status, ai_received), status, ai_received, categories)
+        logger.info("text try: %d bytes, status %s -> %s", len(text), status, answer["result"])
+        return _json(200, answer)
+
+    if method == "POST" and route == "/api/try-file":
+        if not body:
+            return _error(400, "file is empty")
+        if len(body) > MAX_FILE_BYTES:
+            return _error(413, "file too large")
+        # The page sends the name URL-encoded (header values are Latin-1). Kept only to
+        # pass on: the agent's upload event carries it (contract), the log never does.
+        file_name = urllib.parse.unquote(lower.get("x-file-name") or "") or None
+        categories = scan_file(body, file_name)
+        status, ai_received = send_file(body, file_name)
+        sent = body.decode("utf-8", errors="replace")
+        answer = classify(_comparable(sent, status, ai_received), status, ai_received, categories)
+        logger.info("file try: %d bytes, status %s -> %s", len(body), status, answer["result"])
+        return _json(200, answer)
+
+    return _error(404, "not found")
+
+
+# --- network part (only run in the container) ---
+
+
+def make_opener(ca_file: Path) -> urllib.request.OpenerDirector:
+    """urllib through the proxy, trusting only the mitmproxy CA (as traffic-gen)."""
+    context = ssl.create_default_context(cafile=str(ca_file))
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({"https": PROXY_URL}),
+        urllib.request.HTTPSHandler(context=context),
+    )
+
+
+# Straight to the scan API, never through a proxy (an HTTP_PROXY in the
+# environment would otherwise be used for 127.0.0.1 too).
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _post(opener: urllib.request.OpenerDirector, url: str, body: bytes,
+          headers: dict[str, str]) -> tuple[int | None, str | None]:
+    """POST and return (status, body as text), or (None, None) on no answer."""
+    request = urllib.request.Request(url, data=body, method="POST", headers=headers)
+    try:
+        with opener.open(request, timeout=HTTP_TIMEOUT) as response:
+            return response.status, response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:  # a 403 is an answer, not a failure
+        return exc.code, exc.read().decode("utf-8", errors="replace")
+    # As traffic-gen: HTTPException is not an OSError; log the class name only.
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        logger.warning("request failed (%s)", type(exc).__name__)
+        return None, None
+
+
+def _matches(status: int | None, body: str | None) -> list[dict]:
+    """The "matches" of a scan API answer; [] when it failed (logged by status only)."""
+    if status != 200 or body is None:
+        logger.warning("scan API answered %s", status)
+        return []
+    try:
+        matches = json.loads(body).get("matches", [])
+    except (ValueError, AttributeError):
+        return []
+    return matches if isinstance(matches, list) else []
+
+
+def scan_text(text: str) -> list[dict]:
+    """POST /scan on the agent's local scan API. No Origin header: a local client (A133)."""
+    body = json.dumps({"text": text}).encode("utf-8")
+    return _matches(*_post(_DIRECT, SCAN_URL, body, {"Content-Type": "application/json"}))
+
+
+def scan_file_bytes(data: bytes, file_name: str | None) -> list[dict]:
+    """POST /scan-file with the raw bytes and the optional X-File-Name."""
+    headers = {"Content-Type": "application/octet-stream"}
+    if file_name:
+        headers["X-File-Name"] = _safe_name(file_name)
+    return _matches(*_post(_DIRECT, SCAN_FILE_URL, data, headers))
+
+
+def _received(status: int | None, body: str | None) -> str | None:
+    """On a 200, mock-ai's "received"; otherwise the body as is (the 403 message)."""
+    if status != 200 or body is None:
+        return body
+    try:
+        received = json.loads(body).get("received")
+    except (ValueError, AttributeError):
+        return None
+    return received if isinstance(received, str) else None
+
+
+def send_text(opener: urllib.request.OpenerDirector, text: str) -> tuple[int | None, str | None]:
+    """The text as a chat prompt (traffic-gen's JSON) through the proxy.
+
+    On a 200 the answer is the prompt as mock-ai received it: the "content" of the
+    echoed JSON, where a redacting proxy has masked the values.
+    """
+    body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode("utf-8")
+    status, answer = _post(opener, TARGET_URL, body, {"Content-Type": "application/json"})
+    received = _received(status, answer)
+    if status == 200 and received is not None:
+        received = _prompt_content(received)
+    return status, received
+
+
+# The start of the JSON send_text() writes, as json.dumps writes it. Sure (Python docs:
+# default separators ", " and ": "). A redacting proxy keeps it (it masks values only).
+_PROMPT_PREFIX = '{"messages": [{"role": "user", "content": "'
+
+
+def _prompt_content(echo: str) -> str:
+    """The prompt text inside mock-ai's echo of send_text()'s JSON.
+
+    A whole echo is parsed as JSON. One cut at 4000 characters isn't valid JSON, so
+    the string after _PROMPT_PREFIX is decoded up to the cut: a JSON escape is at most
+    12 characters (a \\uXXXX surrogate pair), so at most 12 characters are dropped
+    from the end until it decodes. Anything else is shown as it came.
+    """
+    try:
+        return json.loads(echo)["messages"][0]["content"]
+    except (ValueError, TypeError, KeyError, IndexError):
+        pass
+    if not echo.startswith(_PROMPT_PREFIX):
+        return echo
+    rest = echo[len(_PROMPT_PREFIX):]
+    for cut in range(0, 13):
+        try:
+            value = json.loads('"' + rest[:len(rest) - cut] + '"')
+        except ValueError:
+            continue
+        return value if isinstance(value, str) else echo
+    return echo
+
+
+def _safe_name(file_name: str) -> str:
+    """A file name safe in a header: no quotes, backslashes or control characters."""
+    return re.sub(r'[\x00-\x1f\x7f"\\]', "_", file_name)[:200] or "upload"
+
+
+def send_file_bytes(opener: urllib.request.OpenerDirector, data: bytes,
+                    file_name: str | None) -> tuple[int | None, str | None]:
+    """The file as a multipart/form-data upload (field "file") through the proxy.
+
+    On a 200 the answer is the file part as mock-ai received it (decoded as UTF-8,
+    errors replaced, at most what the 4000-character echo holds), found between our
+    own boundary lines, so handle() can compare it with what was sent.
+    """
+    boundary = "try-" + uuid.uuid4().hex
+    name = _safe_name(file_name or "upload")
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+            f"filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+    tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
+    status, answer = _post(opener, TARGET_URL, head + data + tail,
+                           {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    received = _received(status, answer)
+    if status == 200 and received is not None:
+        start = received.find("\r\n\r\n")
+        if start != -1:
+            part = received[start + 4:]
+            end = part.find(f"\r\n--{boundary}--")
+            received = part if end == -1 else part[:end]
+    return status, received
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Reads the body, asks handle(), writes the answer. Nothing about the request is logged."""
+
+    _opener: urllib.request.OpenerDirector | None = None
+    timeout = 60  # seconds a silent client may hold a thread (socketserver). Ours.
+
+    def _handle(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            answer = _error(400, "bad Content-Length")
+        elif length > MAX_REQUEST_BYTES:
+            answer = _error(413, "too large")
+            self.close_connection = True  # the body is left unread
+        else:
+            body = self.rfile.read(length)
+            opener = self._get_opener()
+            answer = handle(
+                self.command, self.path, dict(self.headers.items()), body,
+                scan=scan_text,
+                send=lambda text: send_text(opener, text) if opener else (None, None),
+                scan_file=scan_file_bytes,
+                send_file=lambda data, name: (send_file_bytes(opener, data, name)
+                                              if opener else (None, None)),
+            )
+        status, headers, out = answer
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(out)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(out)
+
+    do_GET = do_POST = _handle
+
+    @classmethod
+    def _get_opener(cls) -> urllib.request.OpenerDirector | None:
+        """The proxy opener, made once mitmproxy has written its CA file (as
+        traffic-gen waits for it). Until then a try gets "error", but the page is
+        already served. Two threads may both make one at first; either is fine."""
+        if cls._opener is None and CA_FILE.exists():
+            cls._opener = make_opener(CA_FILE)
+        return cls._opener
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - base class name
+        # http.server logs the request line, which holds the path, to stderr. Off.
+        return
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    logger.info("listening on %s:%d", HOST, PORT)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

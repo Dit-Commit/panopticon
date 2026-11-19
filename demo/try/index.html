@@ -1,0 +1,154 @@
+<!doctype html>
+<!-- "Try it" page (T70): served by demo/try/try.py on 127.0.0.1:3100. No external files.
+     Everything shown from an answer goes through textContent, never innerHTML. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panopticon: try it</title>
+<style>
+  :root { --bg: #f7f7f8; --card: #fff; --ink: #1d1d1f; --ink2: #5f6368; --line: #d9dbe0;
+          --blocked: #b3261e; --redacted: #8a5a00; --passed: #1a5fb4; --clean: #1e7b34; --error: #5f6368; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16171a; --card: #202125; --ink: #ececf1; --ink2: #a0a3aa; --line: #3a3c42;
+            --blocked: #f28b82; --redacted: #fdd663; --passed: #8ab4f8; --clean: #81c995; --error: #a0a3aa; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lead { color: var(--ink2); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  textarea { width: 100%; min-height: 120px; resize: vertical; font: inherit; color: inherit;
+             background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--ink); color: var(--card); cursor: pointer; }
+  button.ghost { background: transparent; color: var(--ink); }
+  button:disabled { opacity: .5; cursor: default; }
+  #drop { border: 2px dashed var(--line); border-radius: 8px; padding: 16px; text-align: center; color: var(--ink2); }
+  #drop.over { border-color: var(--ink); color: var(--ink); }
+  #result { display: none; }
+  #verdict { font-weight: 600; font-size: 18px; }
+  .blocked { color: var(--blocked); } .redacted { color: var(--redacted); } .passed { color: var(--passed); }
+  .clean { color: var(--clean); } .error { color: var(--error); }
+  ul { margin: 6px 0; padding-left: 20px; }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line);
+        border-radius: 8px; padding: 10px; margin: 6px 0 0; max-height: 300px; overflow: auto; }
+  small, .muted { color: var(--ink2); }
+  a { color: var(--passed); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Try the Panopticon agent</h1>
+  <p class="lead">Type a prompt or drop a file. It goes through the real desktop agent running in Docker
+    (demo-linux-01) to a fake AI site, and you see what the agent did with it.
+    Use published test values only, e.g. card <code>4111 1111 1111 1111</code>.</p>
+
+  <div class="card">
+    <textarea id="text" placeholder="e.g. Please charge card 4111 1111 1111 1111 for the order"></textarea>
+    <div class="row">
+      <button id="send">Send to the AI</button>
+      <button class="ghost" data-sample="Please charge card 4111 1111 1111 1111 for the order.">Card</button>
+      <button class="ghost" data-sample="Transfer the money to GR1601101250000000012300695 today.">IBAN</button>
+      <button class="ghost" data-sample="Write a short poem about the sea in Athens.">Clean</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div id="drop">Drop a file here or <label><u>choose one</u><input id="file" type="file" hidden></label>
+      <br><small>Text, PDF, Office documents or images, up to 900 KB.</small></div>
+  </div>
+
+  <div class="card" id="result" aria-live="polite">
+    <div id="verdict"></div>
+    <div id="message"></div>
+    <div id="cats"></div>
+    <div id="received"></div>
+    <p class="muted"><small>The event is on the dashboard in a few seconds:
+      <a id="logs" target="_blank" rel="noopener">Logs for demo-linux-01</a>.
+      The result follows demo-linux-01's policy (Demo Workstation); change it on the dashboard to see warn or redact.</small></p>
+  </div>
+</main>
+<script>
+"use strict";
+const LABELS = {
+  blocked: "Blocked", redacted: "Redacted", passed: "Sent, with findings",
+  clean: "Clean", error: "No answer"
+};
+const $ = (id) => document.getElementById(id);
+$("logs").href = location.protocol + "//" + location.hostname + ":3000/logs?q=demo-linux-01";
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+function show(answer) {
+  $("result").style.display = "block";
+  const result = answer.result || "error";
+  $("verdict").textContent = LABELS[result] || result;
+  $("verdict").className = result;
+  $("message").textContent = answer.message || answer.error || "";
+  const cats = $("cats"); cats.replaceChildren();
+  const list = answer.categories || [];
+  if (list.length) {
+    cats.append(el("div", "Found:", "muted"));
+    const ul = el("ul");
+    for (const c of list) ul.append(el("li", c.category + " × " + c.count));
+    cats.append(ul);
+  } else if (result !== "error") {
+    cats.append(el("div", "No sensitive categories found.", "muted"));
+  }
+  const rec = $("received"); rec.replaceChildren();
+  if (answer.ai_received) {
+    rec.append(el("div", "What the AI site received:", "muted"), el("pre", answer.ai_received));
+  }
+}
+
+async function call(url, options) {
+  for (const b of document.querySelectorAll("button")) b.disabled = true;
+  $("result").style.display = "block";
+  $("verdict").textContent = "Sending…"; $("verdict").className = "muted";
+  for (const id of ["message", "cats", "received"]) $(id).replaceChildren();
+  try {
+    const response = await fetch(url, options);
+    show(await response.json());
+  } catch (e) {
+    show({ result: "error", message: "The try service did not answer. Is the try container running?" });
+  } finally {
+    for (const b of document.querySelectorAll("button")) b.disabled = false;
+  }
+}
+
+$("send").addEventListener("click", () => {
+  const text = $("text").value;
+  if (!text.trim()) return;
+  call("/api/try", { method: "POST", headers: { "Content-Type": "application/json" },
+                     body: JSON.stringify({ text }) });
+});
+for (const b of document.querySelectorAll("[data-sample]")) {
+  b.addEventListener("click", () => { $("text").value = b.dataset.sample; });
+}
+
+function sendFile(file) {
+  if (!file) return;
+  // HTTP header values are Latin-1: encode the name so any name fits.
+  const name = encodeURIComponent(file.name);
+  call("/api/try-file", { method: "POST", headers: { "X-File-Name": name }, body: file });
+}
+$("file").addEventListener("change", (e) => sendFile(e.target.files[0]));
+const drop = $("drop");
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => {
+  e.preventDefault(); drop.classList.remove("over");
+  sendFile(e.dataTransfer.files[0]);
+});
+</script>
+</body>
+</html>
