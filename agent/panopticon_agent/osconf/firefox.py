@@ -30,7 +30,8 @@ Why it is built this way:
   osconf.json (A58), one entry per file even after several installs; uninstall
   deletes a file only if we created it and nothing but our line was in it.
 - Linux (T67): the profiles that got the CA go into osconf.json, each once;
-  uninstall runs `certutil -D` on exactly those. A profile without `cert9.db`
+  uninstall runs `certutil -D` on exactly those, and just forgets one whose
+  `cert9.db` is gone (the user deleted the profile). A profile without `cert9.db`
   (Firefox never started with it) is skipped with a problem line: we don't create
   Firefox's database ourselves, Firefox should own a database it made.
 - No Firefox profiles (Firefox not installed or never started) is not a problem:
@@ -252,9 +253,14 @@ def add_ca_to_profiles(run: "Runner", state: dict[str, Any], ca_cert: Path,
 
 
 def remove_ca_from_profiles(run: "Runner", state: dict[str, Any]) -> list[str]:
-    """certutil -D the CA from each profile install recorded. Failed ones stay in state."""
+    """certutil -D the CA from each profile install recorded. Failed ones stay in state.
+
+    A recorded profile whose cert9.db is gone (profile deleted by the user) has
+    nothing to remove the CA from, so it is dropped without a certutil call."""
     left: list[str] = []
     for profile in state.get(NSS_STATE_KEY, []):
+        if not (Path(profile) / NSS_DB_FILE).is_file():
+            continue
         code, _ = run(["certutil", "-d", f"sql:{profile}", "-D", "-n", NSS_NICKNAME])
         if code != 0:
             logger.warning("certutil -D failed for a Firefox profile (exit %d)", code)

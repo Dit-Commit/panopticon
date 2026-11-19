@@ -20,7 +20,8 @@ What `install` does on Linux:
    earlier `certutil -N` failed.
    T67: the Chromium snap keeps its store in the snap's own home,
    `~/snap/chromium/current/.pki/nssdb`; it gets the same treatment when
-   `~/snap/chromium` exists. Unverified (the snap's documented $HOME remap; no
+   `~/snap/chromium/current` exists (snapd makes that link to the active
+   revision; we never create it ourselves). Unverified (the snap's documented $HOME remap; no
    Chromium snap was run).
 3. T49: the variables go into `~/.config/environment.d/panopticon.conf` (read by
    the systemd user manager at login, so the GNOME session and user services see
@@ -149,17 +150,22 @@ def set_proxy(run: Runner, state: dict[str, Any], pac_url: str,
 
 def trust_ca(run: Runner, state: dict[str, Any], ca_cert: Path, home: Path) -> list[str]:
     """Add the CA to ~/.pki/nssdb as "Panopticon", creating the database if needed;
-    also to the Chromium snap's store when ~/snap/chromium exists (T67)."""
+    also to the Chromium snap's store when ~/snap/chromium/current exists (T67).
+    An identical problem line from both stores is reported once."""
     problems: list[str] = []
     problem = _add_to_db(run, _nss_db(home), ca_cert)
     if problem:
         problems.append(problem)
     else:
         state["nss_added"] = True
-    if (home / "snap" / "chromium").is_dir():
+    # Check `current`, not ~/snap/chromium: snapd owns `current` (a link to the
+    # active revision), and creating the store's folders would make it a real
+    # folder (T67 fix round).
+    if (home / "snap" / "chromium" / "current").is_dir():
         problem = _add_to_db(run, _snap_chromium_db(home), ca_cert)
         if problem:
-            problems.append(problem)
+            if problem not in problems:
+                problems.append(problem)
         else:
             state["snap_chromium_nss_added"] = True
     return problems
