@@ -85,7 +85,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T67 | Linux browsers trust the CA (Firefox snap/Flatpak/classic, Chromium snap); `install` stops before any change when `certutil` is missing; PAC node tests skip without node | approved Thu 19 Nov; one fix round (card conflict on the Chromium fixture found by the implementer); re-review: approve with leftovers (B95); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T68 | Firefox folders the agent may not read (macOS privacy) no longer crash `install` | approved Thu 19 Nov; tests `75ff476`, code `1a6f8b4`; review: approve with leftovers (B96); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
 | T69 | traffic-gen sends fresh random valid values every pass (demo feed stops repeating) | approved Thu 19 Nov (Evgenii: "start the tasks"); A148; tests `41e333a`, code `c69ed51`; review: approve with leftovers (B97); **merged Thu 19 Nov** | | Antigravity (Gemini) | Claude Code (Opus 5.5) |
-| T70 | "Try it" page on :3100 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70") | | | |
+| T70 | "Try it" page on :3100 and `scripts/try.sh`: your own text or file through the real agent in Docker | approved Thu 19 Nov (Evgenii: "approve, start T70"); tests `a9e4492`, code `5970c97`; review: changes needed; fix round approved Thu 19 Nov | | | |
 
 ---
 
@@ -3285,6 +3285,20 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_mock_ai_received_capped` | a 10 000-character body | `received` is the first 4000 characters |
 | `test_compose_try_service` | docker-compose.yaml | `try` exists, no profile, `network_mode: service:agent-headless`; agent-headless publishes `127.0.0.1:3100:3100` and only that; its command has `--local-clients` |
 | `test_try_script_uses_try_port` | `scripts/try.sh` | exists, executable, calls `127.0.0.1:3100`, handles `-f` |
+
+**Fix round (Thu 19 Nov, after review: changes needed; approved by Evgenii: "approve, start the fix round").** Code `5970c97`; review findings 1-4. Evgenii keeps the 900 KB file cap (raising it to 10 MiB is B98).
+- `scan_file_bytes` sends `X-File-Name` to `/scan-file` still percent-encoded (ASCII only), so a Greek or other non-Latin-1 name never raises; the multipart `filename` stays as now.
+- `classify`: status 200 with `ai_received` None is `error` ("the AI site's answer could not be read"), never `clean` or `passed`.
+- mock-ai's `reply()` adds `"truncated": bool` (True only when the echo was cut at 4000 characters). try compares only the start of the sent text, and drops the echo's last character first, only when `truncated` is True; otherwise it compares the whole text, so a short echo is a change (`redacted`), and a lone surrogate at the cut never counts as one. `send`'s return and `classify`'s inputs may carry the flag; the test writer picks the shape from the code and says so in the report.
+- The text-try log line logs bytes (`len(text.encode("utf-8"))`).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_scan_file_non_latin1_name_no_crash` | `scan_file_bytes(b"hello", "αρχείο.pdf")` with the HTTP call replaced by a fake that records the headers | no exception; the recorded `X-File-Name` is ASCII and percent-decodes to `αρχείο.pdf` |
+| `test_classify_200_without_echo_is_error` | status 200, `ai_received` None, with and without categories | `error` both times |
+| `test_classify_short_echo_not_truncated_is_redacted` | sent `"hello world"`, 200, echo `"hello"`, not truncated | `redacted` |
+| `test_classify_truncated_echo_split_emoji_not_redacted` | sent `"a" * 3951 + "😀" + "b" * 10`, 200, echo = what mock-ai's `reply()` returns for that prompt's JSON body (truncated) | not `redacted` (`clean` with no categories) |
+| `test_mock_ai_truncated_flag` | `reply()` with a 100-character body and with a 10 000-character body | `truncated` False, then True |
 
 ---
 
