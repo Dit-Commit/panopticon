@@ -3,12 +3,21 @@
 Two jobs, both pure (standard library only, no I/O):
 
 - mask_text(text, matches): the text the matches point into, with each match
-  replaced by "[REDACTED:<category>]" ("[CODENAME]" for a codename, A145;
-  "[CONFIDENTIAL]" for a passage copied from a fingerprinted document, A146). The
-  local scan API (T9) returns this to the browser extension.
-- redact_body(body, text, matches): the decoded request body with each matched
-  value replaced by the same token. The proxy (T7b) sends this upstream in
-  `redact` mode.
+  replaced by a numbered placeholder "[REDACTED:<category>_<n>]" ("[CODENAME_<n>]"
+  for a codename, A145; "[CONFIDENTIAL]", never numbered, for a passage copied from
+  a fingerprinted document, A146). The local scan API (T9) returns this to the
+  browser extension.
+- redact_body(body, text, matches, placeholders): the decoded request body with each
+  matched value replaced by the same placeholder. The proxy (T7b) sends this upstream
+  in `redact` mode.
+
+Numbered placeholders (T72): each distinct value gets its own number, per category,
+from 1 in order of first appearance in the text; the same value again gets the same
+placeholder. redact_body writes placeholder -> value into the `placeholders` dict it
+is given, so the proxy can put the real values back into the AI's answer
+(unredact.py). Numbering continues in the same dict: a second redaction pass (A113)
+or a later message on the same WebSocket never reuses a number for another value.
+[CONFIDENTIAL] is never in the dict: a document passage is never put back (A146).
 
 Why redact_body searches for values instead of using positions: the matches point
 into the *extracted* text (body_text: JSON strings unescaped, form fields
@@ -35,19 +44,27 @@ whole word in the body, the boundary dlp.keywords uses, so with the keyword "Atl
 neither "Atlassian" nor a JSON key "atlas_id" is touched. An escape right next to it
 (JSON "\\n" or "\\u00a0", form "%0A") counts as the character it stands for.
 
+Placeholders already in the body are never touched by a codename (T74, B102 (3)): a codename
+"REDACTED" or "CODENAME" is replaced only outside "[REDACTED:email_1]" or
+"[CODENAME_1]", whether that placeholder was written by this call, an earlier pass
+(A113) or was in the body as sent.
+
 Error messages (RedactFailed, ValueError) carry only categories and numbers, never
 any part of the text or a matched value, because an error can end up in a log.
 """
 
+import bisect
 import re
 import urllib.parse
 
 from .dlp import ZERO_WIDTH, Match
+from .unredact import PLACEHOLDER
 
-# The replacement for a matched value. Fixed by A62; T7b and T9 must agree on it.
-REDACT_TOKEN = "[REDACTED:{category}]"
-# A codename (T55) is replaced by this instead (A145).
-CODENAME_TOKEN = "[CODENAME]"
+# The replacement for a matched value: A62, numbered by T72 (card row 1). T7b and T9
+# must agree on it; unredact.PLACEHOLDER must match both forms.
+REDACT_TOKEN = "[REDACTED:{category}_{n}]"
+# A codename (T55) is replaced by this instead (A145; numbered, T72).
+CODENAME_TOKEN = "[CODENAME_{n}]"
 # Categories replaced only where they are a whole word (T55 fix round).
 WHOLE_WORD_CATEGORIES = frozenset({"codename"})
 
@@ -67,14 +84,34 @@ class RedactFailed(Exception):
     """A matched value can't be found in the body. The message never contains the value."""
 
 
-def token(category: str) -> str:
-    """The token that replaces a value of this category: "[REDACTED:credit_card]";
-    "[CODENAME]" for a codename (A145); "[CONFIDENTIAL]" for confidential_doc (A146)."""
+def token(category: str, n: int = 1) -> str:
+    """The n-th placeholder of this category: "[REDACTED:credit_card_1]";
+    "[CODENAME_1]" for a codename (A145, T72); "[CONFIDENTIAL]" for confidential_doc,
+    whatever n (A146)."""
     if category == "confidential_doc":
         return CONFIDENTIAL_TOKEN
     if category == "codename":
-        return CODENAME_TOKEN
-    return REDACT_TOKEN.format(category=category)
+        return CODENAME_TOKEN.format(n=n)
+    return REDACT_TOKEN.format(category=category, n=n)
+
+
+def _placeholder(value: str, category: str, placeholders: dict[str, str]) -> str:
+    """The placeholder for this value (T72): the one it already has in `placeholders`,
+    or the next free number of its category, added to the dict. [CONFIDENTIAL] is
+    returned without touching the dict (never put back, A146).
+
+    Numbers of a category are given 1, 2, 3, ... with no gap, so walking them from 1
+    finds both the value's own placeholder and the first free one.
+    """
+    if category == "confidential_doc":
+        return CONFIDENTIAL_TOKEN
+    n = 1
+    while (placeholder := token(category, n)) in placeholders:
+        if placeholders[placeholder] == value:
+            return placeholder
+        n += 1
+    placeholders[placeholder] = value
+    return placeholder
 
 
 def _check_positions(text: str, match: Match) -> None:
@@ -115,14 +152,20 @@ def _merged_spans(text: str, matches: list[Match]) -> list[tuple[int, int, str]]
 
 
 def mask_text(text: str, matches: list[Match]) -> str:
-    """The text with each match replaced by token(category). No matches: text unchanged.
+    """The text with each match replaced by its numbered placeholder (T72). No
+    matches: text unchanged.
 
-    Works from the last span to the first, so replacing one span (which changes the
-    length) doesn't move the positions of the spans before it.
+    Placeholders are given in text order first (numbered by first appearance), then
+    the spans are replaced from the last to the first, so replacing one span (which
+    changes the length) doesn't move the positions of the spans before it.
     """
+    spans = _merged_spans(text, matches)
+    numbering: dict[str, str] = {}
+    tokens = [_placeholder(text[start:end], category, numbering)
+              for start, end, category in spans]
     result = text
-    for start, end, category in reversed(_merged_spans(text, matches)):
-        result = result[:start] + token(category) + result[end:]
+    for (start, end, _category), placeholder in zip(reversed(spans), reversed(tokens)):
+        result = result[:start] + placeholder + result[end:]
     return result
 
 
@@ -179,7 +222,8 @@ def _word_char_at(body: str, i: int, step: int) -> bool:
 def _replace_unglued(body: str, form: str, replacement: str,
                      whole_word: bool = False) -> tuple[str, int]:
     """Replace each occurrence of `form` in body that is not glued to a digit (A121),
-    and, with whole_word, not glued to any word character (codenames, T55 fix round).
+    and, with whole_word, not glued to any word character (codenames, T55 fix round),
+    and, with whole_word, not part of a placeholder (T74).
 
     Only the sides of `form` that are digits are checked for digits: "a@b.com" is
     replaced anywhere, "4111111111111111" not inside "41111111111111112". With
@@ -188,6 +232,13 @@ def _replace_unglued(body: str, form: str, replacement: str,
     """
     check_left = form[:1].isdecimal()
     check_right = form[-1:].isdecimal()
+    # T74 (B102 (3)): for a codename, where the placeholders are in the body; an
+    # occurrence that overlaps one is skipped like a glued one. Codenames only (a
+    # policy has at most 200): one regex pass over the body per value, which for
+    # thousands of distinct emails or cards would be slow, and none of those can be
+    # inside a placeholder. Starts and ends, both in body order.
+    held = [(m.start(), m.end()) for m in PLACEHOLDER.finditer(body)] if whole_word else []
+    held_ends = [end for _start, end in held]
     parts: list[str] = []
     replaced = 0
     pos = 0  # end of the part of body already copied into parts
@@ -198,6 +249,11 @@ def _replace_unglued(body: str, form: str, replacement: str,
                 (check_right and _glued(body, end, +1))
         if whole_word and not glued:
             glued = _word_char_at(body, start - 1, -1) or _word_char_at(body, end, +1)
+        if not glued and held:
+            # The first placeholder ending after this start overlaps it if it starts
+            # before this end (placeholders never overlap each other).
+            k = bisect.bisect_right(held_ends, start)
+            glued = k < len(held) and held[k][0] < end
         if glued:
             # Part of a longer number or word: leave it and look further on, one character on,
             # so an occurrence that overlaps this one is still seen.
@@ -212,26 +268,37 @@ def _replace_unglued(body: str, form: str, replacement: str,
     return "".join(parts), replaced
 
 
-def redact_body(body: str, text: str, matches: list[Match]) -> str:
-    """The body with every occurrence of each matched value replaced by its token.
+def redact_body(body: str, text: str, matches: list[Match],
+                placeholders: dict[str, str] | None = None) -> str:
+    """The body with every occurrence of each matched value replaced by its placeholder.
 
     body: the decoded request body (proxy_addon.read_body). text: body_text() of it,
     which the matches point into. Raises RedactFailed if a value is in neither form
     in the body, or only glued to other digits (A121), or, for a codename, only
     inside a longer word (T55 fix round). No matches: the body unchanged.
+
+    placeholders (T72): placeholder -> real value, filled in by this call; pass the
+    same dict to every pass of one request (A113) so the numbers continue. It is
+    changed only when the call succeeds: after RedactFailed it is as it was, so it
+    never names a value that did not leave as a placeholder. None: numbered all the
+    same, the map is just not kept.
     """
     # One entry per distinct value: the same card twice in the text is one value,
     # and _replace_unglued() below already replaces every occurrence of it.
-    values: dict[str, str] = {}
+    # The spans come in text order, so placeholders are numbered by first appearance.
+    found = dict(placeholders) if placeholders is not None else {}
+    values: dict[str, tuple[str, str]] = {}  # value -> (category, placeholder)
     for start, end, category in _merged_spans(text, matches):
-        values.setdefault(text[start:end], category)
+        raw = text[start:end]
+        if raw not in values:
+            values[raw] = (category, _placeholder(raw, category, found))
 
     # Longest value first: if a short value also appears inside a longer one
     # elsewhere (an AFM that is part of an IBAN), replacing the short one first
     # would break the longer one, which then could not be found.
     result = body
     for raw in sorted(values, key=len, reverse=True):
-        category = values[raw]
+        category, placeholder = values[raw]
         # The forms the value can take in the raw body (module docstring, A70).
         forms = [
             raw,                            # as in the text: JSON string, plain text
@@ -241,7 +308,7 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str:
         # there, at every such place.
         whole_word = category in WHOLE_WORD_CATEGORIES
         for form in forms:
-            result, replaced = _replace_unglued(result, form, token(category), whole_word)
+            result, replaced = _replace_unglued(result, form, placeholder, whole_word)
             if replaced:
                 break
         else:
@@ -249,4 +316,6 @@ def redact_body(body: str, text: str, matches: list[Match]) -> str:
             raise RedactFailed(
                 f"a {category} value ({len(raw)} characters) was not found in the body"
             )
+    if placeholders is not None:
+        placeholders.update(found)
     return result

@@ -6,11 +6,32 @@ import {
   employeeLabel,
   formatBytes,
   formatCompact,
+  formatDateTime,
+  formatDayLong,
   label,
   riskLevel,
+  sanctionedLabel,
   timeAgo,
   toIso,
+  validDateInput,
 } from '../src/lib/format';
+
+// Review 2026-11-18: a bad date in a shared link used to throw (Invalid time value) and blank the app.
+describe('bad dates never throw', () => {
+  it('accepts only real calendar dates from a date input', () => {
+    expect(validDateInput('2026-11-18')).toBe('2026-11-18');
+    expect(validDateInput('2028-02-29')).toBe('2028-02-29');
+    for (const bad of ['not-a-date', '2026-02-30', '2026-13-01', '2026-1-1', '', null, undefined, '2026-11-18T00:00']) {
+      expect(validDateInput(bad)).toBeNull();
+    }
+  });
+
+  it('formats an invalid date as a dash', () => {
+    expect(formatDateTime('garbage')).toBe('—');
+    expect(formatDayLong('2026-99-99')).toBe('—');
+    expect(timeAgo('nope')).toBe('—');
+  });
+});
 
 const at = (iso: string) => Date.parse(iso);
 
@@ -74,8 +95,10 @@ describe('labels and numbers', () => {
     ]);
   });
 
-  it('labels an unknown employee', () => {
+  it('shows the contract rules for unknown values', () => {
     expect(employeeLabel(null)).toBe('Unknown employee');
+    expect(sanctionedLabel(null)).toBe('Not in catalog');
+    expect(sanctionedLabel(true)).toBe('Sanctioned');
   });
 
   it('turns enum values into readable labels', () => {

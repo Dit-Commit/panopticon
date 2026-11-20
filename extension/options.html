@@ -5,7 +5,10 @@
   <title>Panopticon · enrollment</title>
   <style>
     :root { --bg: #f5f5f3; --surface: #fcfcfb; --ink: #1a1a19; --ink-2: #4a4a46; --ink-3: #5e5d57; --line: rgba(11,11,11,.12); --accent: #4f46e5; --ok: #0ca30c; --warn: #fab219; --bad: #d03b3b; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #121211; --surface: #1a1a19; --ink: #f2f2ef; --ink-2: #c3c2b7; --ink-3: #9a998f; --line: rgba(255,255,255,.12); --accent: #8b85f5; } }
+    /* --on-accent: text on an accent background. White on the dark-mode accent is 3.1:1, so dark
+       text there (6:1), as the dashboard does. */
+    :root { --on-accent: #fff; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #121211; --surface: #1a1a19; --ink: #f2f2ef; --ink-2: #c3c2b7; --ink-3: #9a998f; --line: rgba(255,255,255,.12); --accent: #8b85f5; --on-accent: #121211; } }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
     main { max-width: 560px; margin: 0 auto; padding: 28px 16px 40px; }
@@ -16,11 +19,12 @@
     input { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
     .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
     button { font: inherit; font-size: 13px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
-    button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
+    button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
     button:disabled { opacity: .5; cursor: not-allowed; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    a { color: var(--accent); overflow-wrap: anywhere; } /* the default link blue is 2:1 on the dark background */
     dl { display: grid; grid-template-columns: 9rem 1fr; gap: 6px 10px; margin: 0; }
-    dt { color: var(--ink-3); } dd { margin: 0; word-break: break-all; }
+    dt { color: var(--ink-3); } dd { margin: 0; overflow-wrap: anywhere; } /* breaks a long sensor id, never a word ("pull|ed") */
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; background: #8a8a84; }
     .dot.ok { background: var(--ok); } .dot.degraded { background: var(--warn); } .dot.offline { background: #8a8a84; } .dot.not_enrolled { background: var(--bad); }
     .msg { margin-top: 10px; font-size: 13px; }
@@ -35,12 +39,17 @@
       It reports only the kind of data found, a masked snippet and a hash, never the text itself.</p>
 
     <h2>Enrollment</h2>
+    <p class="notice">Easiest: open your company's Panopticon dashboard (for the demo,
+      <a href="http://localhost:3000/extension" target="_blank" rel="noopener">http://localhost:3000/extension</a>)
+      and click <b>Connect this browser</b>. Or fill in the form below.</p>
     <div class="card">
       <form id="form">
         <label for="server">Server address</label>
         <input id="server" type="url" placeholder="http://localhost:3000" required />
         <label for="email">Your work email</label>
         <input id="email" type="email" placeholder="name@company.gr" required autocomplete="email" />
+        <label for="enroll">Enrollment code (only if your IT team gave you one)</label>
+        <input id="enroll" type="password" maxlength="128" autocomplete="off" placeholder="leave empty if you have none" />
         <div class="row">
           <button type="submit" class="primary" id="save">Save and enroll</button>
           <button type="button" id="check">Check now</button>

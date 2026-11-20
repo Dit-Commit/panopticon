@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import type { Placement } from '@floating-ui/react';
+import { useLogout, useSession } from '../api/hooks';
+import { useTour } from '../components/Tour';
 import { formatNumber } from '../lib/format';
 import { dockCatalog, hiddenDockItems, useDockState, visibleDockItems, type DockItemMeta } from './dockStore';
 import { Icon } from './icons';
@@ -19,7 +21,8 @@ export const shortcutFor = (route: { key: string }) => `G ${route.key.toUpperCas
 
 export function pageTitle(pathname: string) {
   return dockCatalog.find((item) => item.to === pathname)?.label
-    ?? (pathname.startsWith('/employees/') ? 'Person' : 'Page not found');
+    ?? (pathname === '/extension' ? 'Browser extension' : pathname === '/help' ? 'How Panopticon works'
+      : pathname.startsWith('/employees/') ? 'Person' : 'Page not found');
 }
 
 export function useMediaQuery(query: string) {
@@ -39,6 +42,7 @@ type Chrome = {
   onHelp: () => void;
   onDesign: () => void;
   onCustomizeDock: () => void;
+  onDemo: () => void;
   warm: (path: string) => void;
 };
 
@@ -85,6 +89,9 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const dock = useDockState();
+  const session = useSession().data;
+  const logout = useLogout();
+  const tour = useTour();
   const visible = visibleDockItems(dock);
   const hiddenRoutes = hiddenDockItems(dock);
   const wrap = useRef<HTMLDivElement>(null);
@@ -172,14 +179,21 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
   }
 
   return (
-    <div className="s-dock-wrap" ref={wrap} data-hidden={hidden || undefined} onFocusCapture={() => setHidden(false)}>
+    <div className="s-dock-wrap" ref={wrap} data-hidden={(hidden && !tour.running) || undefined} onFocusCapture={() => setHidden(false)}>
       <div className="s-dock">
         <Tooltip content="Sentinel home" placement={tipPlacement}>
           <Link className="s-brand" to="/" aria-label="Sentinel home">
             <span className="s-brand-icon"><Icon name="logo" /></span>
           </Link>
         </Tooltip>
-        <nav aria-label="Main">
+        <Tooltip content="Demo environment" placement={tipPlacement}>
+          <button type="button" className="s-demo-marker" aria-label="Demo environment" data-tour="demo-data" onClick={chrome.onDemo}>
+            <span className="s-demo-marker-dot" aria-hidden="true" />
+            <span className="s-demo-marker-text"><strong>Demo environment</strong></span>
+            <span className="s-demo-marker-badge" aria-hidden="true">Demo</span>
+          </button>
+        </Tooltip>
+        <nav aria-label="Main" data-tour="nav">
           <ul ref={navList} className="s-dock-items">
             {visible.map((route, index) => {
               const split = index > 0 && visible[index - 1].group !== route.group;
@@ -189,6 +203,15 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
                 </li>
               );
             })}
+            <li className="s-dock-item" data-split>
+              <Tooltip content="Try it (opens a new tab)" placement={tipPlacement}>
+                <a className="s-dock-link" href={`${location.protocol}//${location.hostname}:3200/`}
+                  target="_blank" rel="noopener noreferrer" data-tour="nav-try">
+                  <Icon name="external" />
+                  <span className="s-nav-text">Try it ↗</span>
+                </a>
+              </Tooltip>
+            </li>
           </ul>
         </nav>
         <span className="s-dock-split" aria-hidden="true" />
@@ -219,7 +242,7 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
           }}
         >
           <Tooltip content="More Sentinel options" placement={tipPlacement}>
-            <summary className="s-icon-button" aria-label="More Sentinel options"><Icon name="more" /></summary>
+            <summary className={`s-icon-button ${tour.nudge ? 'nudge' : ''}`} aria-label="More Sentinel options" data-tour="dock-menu"><Icon name="more" /></summary>
           </Tooltip>
           <div className="s-paper s-dock-menu">
             {hiddenRoutes.length > 0 && (
@@ -238,12 +261,23 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
                 ))}
               </div>
             )}
+            <NavLink to="/extension" data-tour="nav-extension" onClick={() => fromOverflow(() => {})}><Icon name="extension" />Browser extension</NavLink>
+            <NavLink to="/help" onClick={() => fromOverflow(() => {})}><Icon name="info" />How it works</NavLink>
+            <button type="button" data-tour="tour-button" onClick={() => fromOverflow(tour.start)}><Icon name="help" />Take the tour</button>
             <button type="button" onClick={() => fromOverflow(chrome.onCustomizeDock)}><Icon name="sliders" />Customize dock</button>
             <button type="button" onClick={() => fromOverflow(chrome.onDesign)}><Icon name="design" />Design</button>
             <button type="button" onClick={() => fromOverflow(chrome.onHelp)}><Icon name="help" />Help and shortcuts</button>
             <button type="button" className="s-dock-mobile-mode" onClick={() => fromOverflow(chrome.onTheme)}>
               <Icon name={chrome.dark ? 'sun' : 'moon'} />{modeLabel}
             </button>
+            {session?.login_required && session.username && (
+              <div className="s-dock-menu-account">
+                <p className="px-2 py-1 text-xs text-ink-3 break-all">{session.username} · {session.role === 'reviewer' ? 'Reviewer' : 'Analyst'}</p>
+                <button type="button" disabled={logout.isPending} onClick={() => logout.mutate()}>
+                  <Icon name="signOut" />{logout.isPending ? 'Signing out…' : 'Sign out'}
+                </button>
+              </div>
+            )}
           </div>
         </details>
       </div>

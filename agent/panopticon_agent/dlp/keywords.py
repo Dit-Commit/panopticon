@@ -13,11 +13,13 @@ the hash need no change (A13).
 """
 
 import re
+from bisect import bisect_right
 from functools import lru_cache
 
 # Imported from the package, which imports this module only inside scan(): by then
 # dlp/__init__.py has finished loading, so there is no import cycle.
 from . import Match, _fold, _is_combining_mark, _to_ascii
+from ..unredact import PLACEHOLDER
 
 CATEGORY = "codename"
 
@@ -61,6 +63,11 @@ def keyword_matches(text: str, keywords: list[str] | None) -> list[Match]:
     if pattern is None:
         return []
     folded, origin = _fold(text)
+    # A codename named "REDACTED" or "CODENAME" would otherwise be found inside the
+    # proxy's own placeholders ("[REDACTED:email_1]") when it scans the rewritten body
+    # again, so a hit that overlaps a placeholder is skipped (T74 Q3, B102 (3)).
+    holders = [(p.start(), p.end()) for p in PLACEHOLDER.finditer(text)]
+    holder_ends = [end for _, end in holders]
     found: list[Match] = []
     for hit in pattern.finditer(folded):
         start = origin[hit.start()]
@@ -69,6 +76,11 @@ def keyword_matches(text: str, keywords: list[str] | None) -> list[Match]:
         # right after the last letter belongs to the word, so it is masked too
         while end < len(text) and _is_combining_mark(text[end]):
             end += 1
+        # placeholders never overlap each other, so the first one ending after
+        # `start` is the only one that can overlap [start, end)
+        i = bisect_right(holder_ends, start)
+        if i < len(holders) and holders[i][0] < end:
+            continue
         value = canonical[" ".join(hit.group().split())]
         found.append(Match(category=CATEGORY, value=value, start=start, end=end))
     return found

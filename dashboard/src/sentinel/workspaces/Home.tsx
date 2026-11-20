@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { formatDayLong } from '../../lib/format';
 import { Icon } from '../icons';
 import { Tooltip } from '../Tooltip';
@@ -128,7 +128,8 @@ export default function Home() {
 
   return <div className="s-home" onKeyDown={shortcuts}>
     <header className="s-home-head">
-      <div className="s-home-title"><h1>Home</h1><p>{formatDayLong(new Date().toISOString())} · Athens</p></div>
+      <div data-tour="home-heading" className="s-home-title"><h1>Home</h1><p>{formatDayLong(new Date().toISOString())} · Athens</p></div>
+      <Link to={workspace.id === 'insights' ? '/help#insights' : '/help'} data-tour="how-button" className="s-button"><Icon name="info" />How it works</Link>
     </header>
     <WorkspaceTabs state={state} active={workspace.id} open={open} actions={!editing && editToggle} />
     <section role="tabpanel" id={`ws-panel-${workspace.id}`} aria-labelledby={`ws-tab-${workspace.id}`} className="s-home-panel">

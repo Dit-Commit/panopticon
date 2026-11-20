@@ -2189,4 +2189,37 @@ def test_policy_keywords_validated(tmp_path: Path, caplog: pytest.LogCaptureFixt
         assert sync.policy == good_policy, f"rejected valid keywords ({label})"
 
 
+# --- T74 ---
+
+
+def test_policy_with_bad_domain_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T74 / B91: policies with ai_tool_domains hosts failing ^[a-z0-9.-]+$ or empty are refused and the cached policy stays.
+    for i, bad_host in enumerate(("ChatGPT.com.", "", "a b")):
+        case_dir = tmp_path / f"bad_domain_{i}"
+        case_dir.mkdir()
+        write_state(case_dir / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+
+        bad_policy = dict(POLICY_EFFECTIVE, policy_version=5)
+        bad_policy["ai_tool_domains"] = {"ChatGPT": [bad_host]}
+
+        transport = FakeTransport()
+        transport.on(
+            "POST",
+            "/heartbeat",
+            (200, {"policy_version": 5, "server_time": "2026-11-16T10:00:00Z"}),
+        )
+        transport.on("GET", "/policy", (200, bad_policy))
+
+        sync, _, _, _, _ = make_sync(case_dir, transport=transport)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            sync.tick()
+
+        assert sync.policy == POLICY_EFFECTIVE, f"accepted bad domain {bad_host!r}"
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings, f"missing warning for bad domain {bad_host!r}"
+
+
 

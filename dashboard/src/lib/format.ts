@@ -14,15 +14,29 @@ const dateTimeFmt = new Intl.DateTimeFormat('en-GB', {
 const timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
 const numberFmt = new Intl.NumberFormat('en-GB');
 
+/**
+ * A date that can be formatted, else null. Intl throws on an invalid date, and a bad value from
+ * a URL or a server bug must show a dash, not take the page down.
+ */
+const dateOf = (isoString: string | null | undefined) => {
+  if (!isoString) return null;
+  const d = new Date(isoString);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+const formatWith = (fmt: Intl.DateTimeFormat, isoString: string | null | undefined) => {
+  const d = dateOf(isoString);
+  return d ? fmt.format(d) : '—';
+};
+
 /** "16 Nov 2026, 11:58:02" in Athens time. */
-export const formatDateTime = (isoString: string | null | undefined) =>
-  isoString ? dateTimeFmt.format(new Date(isoString)) : '—';
+export const formatDateTime = (isoString: string | null | undefined) => formatWith(dateTimeFmt, isoString);
 
 /** "11:58" in Athens time. */
-export const formatTime = (isoString: string) => timeFmt.format(new Date(isoString));
+export const formatTime = (isoString: string) => formatWith(timeFmt, isoString);
+
 const weekdayFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short' });
 const athensWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-export const athensWeekday = (isoString: string) => athensWeekdays.indexOf(weekdayFmt.format(new Date(isoString)));
+export const athensWeekday = (isoString: string) => athensWeekdays.indexOf(formatWith(weekdayFmt, isoString));
 
 export const formatNumber = (n: number) => numberFmt.format(n);
 /** 1,284 / 12.9K / 4.2M / 1.5B. Own suffixes: Intl's compact notation gives "k" or "K" depending on the ICU build. */
@@ -46,6 +60,7 @@ export function formatBytes(n: number) {
 /** "just now", "42 s ago", "2 min ago", "3 h ago", "5 d ago". */
 export function timeAgo(isoString: string | null | undefined, now = Date.now()) {
   if (!isoString) return 'never';
+  if (!dateOf(isoString)) return '—';
   const s = Math.max(0, Math.round((now - Date.parse(isoString)) / 1000));
   if (s < 10) return 'just now';
   if (s < 60) return `${s} s ago`;
@@ -115,7 +130,16 @@ export function athensStartOfWeek(ms = Date.now()) {
   return athensWallToUtc(p.y, p.m, p.d - dow);
 }
 
-/** "2026-11-16" from an <input type="date"> → 00:00 Athens that day (plus `addDays`). */
+/** A <input type="date"> value (YYYY-MM-DD) that is a real calendar date, else null. */
+export function validDateInput(value: string | null | undefined): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? '');
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? m[0] : null;
+}
+
+/** "2026-11-16" from a date input → 00:00 Athens that day (plus `addDays`). */
 export function athensDateInputToUtc(value: string, addDays = 0) {
   const [y, m, d] = value.split('-').map(Number);
   return athensWallToUtc(y, m, d + addDays);
@@ -125,16 +149,19 @@ const dayFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: '2-digit', 
 const dayLongFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short', day: '2-digit', month: 'short' });
 
 /** "16 Nov" */
-export const formatDay = (isoString: string) => dayFmt.format(new Date(isoString));
+export const formatDay = (isoString: string) => formatWith(dayFmt, isoString);
 /** "Mon, 16 Nov" */
-export const formatDayLong = (isoString: string) => dayLongFmt.format(new Date(isoString));
+export const formatDayLong = (isoString: string) => formatWith(dayLongFmt, isoString);
 
 /** Same bands the server uses for severity: 0–24 low, 25–49 medium, 50–74 high, 75–100 critical. */
 export function riskLevel(score: number): 'low' | 'medium' | 'high' | 'critical' {
   return score >= 75 ? 'critical' : score >= 50 ? 'high' : score >= 25 ? 'medium' : 'low';
 }
 
-export const employeeLabel =(name: string | null | undefined) => name || 'Unknown employee';
+export const employeeLabel = (name: string | null | undefined) => name || 'Unknown employee';
+
+export const sanctionedLabel = (s: boolean | null | undefined) =>
+  s === true ? 'Sanctioned' : s === false ? 'Unsanctioned' : 'Not in catalog';
 
 const LABELS: Record<string, string> = {
   // event types
@@ -158,6 +185,10 @@ const LABELS: Record<string, string> = {
   source_code: 'Source code',
   person_name: 'Person name',
   phone: 'Phone number',
+  // added to the contract on main (agent T55–T57); shown nicely as soon as the agent sends them
+  address: 'Address',
+  codename: 'Codename',
+  confidential_doc: 'Confidential document',
   // sensor kinds
   agent: 'Desktop agent',
   extension: 'Extension',

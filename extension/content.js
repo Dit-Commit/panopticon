@@ -96,12 +96,23 @@
 
   // ---------------------------------------------------------------- the composer
 
+  // A one-line text box can be a composer too. Only where the employee is actually typing: it is
+  // never picked as the "last composer" or as a fallback (a search box isn't the chat).
+  const TEXT_INPUT = 'input[type="text"], input[type="search"], input:not([type])';
   const isEditable = (el) =>
-    !!el && (el.tagName === 'TEXTAREA' || (el.isContentEditable && !el.closest('[contenteditable="false"]')));
+    !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.matches(TEXT_INPUT)) ||
+      (el.isContentEditable && !el.closest('[contenteditable="false"]')));
+
+  /**
+   * The element an event really happened on. At `window`, e.target of an event from inside a
+   * shadow root (web-component editors) is the shadow host; composedPath()[0] is the element
+   * itself (for open shadow roots, which is what editors use).
+   */
+  const realTarget = (e) => (e.composedPath && e.composedPath()[0]) || e.target;
 
   /** The editor the event came from, else the last one the employee focused, else the site's hint, else any. */
   function composerFor(target) {
-    const own = target && target.closest ? target.closest(GENERIC_COMPOSER) : null;
+    const own = target && target.closest ? target.closest(`${GENERIC_COMPOSER}, ${TEXT_INPUT}`) : null;
     if (isEditable(own)) return topEditable(own);
     if (lastComposer && lastComposer.isConnected) return lastComposer;
     return document.querySelector(site.composer) || document.querySelector(GENERIC_COMPOSER);
@@ -114,7 +125,8 @@
   }
 
   window.addEventListener('focusin', (e) => {
-    const el = e.target && e.target.closest ? e.target.closest(GENERIC_COMPOSER) : null;
+    const t = realTarget(e);
+    const el = t && t.closest ? t.closest(GENERIC_COMPOSER) : null;
     if (isEditable(el) && topEditable(el) !== lastComposer) {
       lastComposer = topEditable(el);
       const hint = lastComposer.matches(site.composer) ? 'matches the site selector' : 'found generically';
@@ -145,7 +157,13 @@
 
   const LABEL = { iban: 'IBAN', credit_card: 'card number', afm: 'ΑΦΜ', amka: 'ΑΜΚΑ', api_key: 'API key', email: 'email address', person_name: 'name', phone: 'phone number' };
   const describe = (listed) => countByCategory(listed).map((c) => `${c.count} ${LABEL[c.category] || c.category}`).join(', ');
-  const alternative = () => (state.policy.approved_alternative ? ` Use ${state.policy.approved_alternative} instead.` : '');
+  // The approved tool, unless the policy's message already names it ("…Use Microsoft Copilot with
+  // your work account instead." + " Use Microsoft Copilot instead." read twice).
+  const alternative = () => {
+    const alt = state.policy.approved_alternative;
+    if (!alt || (state.policy.coach_message || '').toLowerCase().includes(alt.toLowerCase())) return '';
+    return ` Use ${alt} instead.`;
+  };
 
   /** scan + policy split + decide, for one piece of text. */
   function check(text) {
@@ -229,6 +247,13 @@
 
   function reportUpload(r, action) {
     if (!state.enrolled) return;
+    if (action === 'redacted' && r.listed.length) {
+      // The contract allows "redacted" on dlp_match events only (agent-event.schema.json, last
+      // allOf rule; the server rejects upload + redacted). Like the agent (proxy_addon.py), a file
+      // masked in place is reported as one dlp_match built from its own text.
+      reportDlp('redacted', r.ft.text, r.listed, r.other);
+      return;
+    }
     uploadEvent({
       tool: toolName(), domain, action, file: r.file, scanned: r.ft.scanned,
       text: r.ft.text, matches: r.listed, alsoMask: r.other, hashKey: state.hashKey,
@@ -317,7 +342,6 @@
   }
 
   const filesOf = (list) => (list ? [...list].filter((f) => f instanceof File) : []);
-  const realTarget = (e) => (e.composedPath && e.composedPath()[0]) || e.target;
 
   // File picker: browsers fire `input` then `change` on <input type="file">. Both are held;
   // the decision runs once, on `change`, and both are replayed.
@@ -391,7 +415,7 @@
     if (replaying.has(e) || !state.policy) return;
     const pastedFiles = filesOf(e.clipboardData && e.clipboardData.files);
     if (pastedFiles.length) return onPasteFiles(e, pastedFiles);
-    const el = composerFor(e.target);
+    const el = composerFor(realTarget(e));
     if (!isEditable(el)) return;
     const text = e.clipboardData && e.clipboardData.getData('text/plain');
     if (!text) return;
@@ -449,20 +473,25 @@
       return;
     }
     stop(e);
-    confirmedText = text;
     PanopticonUI.show({
       kind: 'warn',
       title: `This message contains ${describe(listed)}.`,
       text: `${state.policy.coach_message}${alternative()}\nPress Enter (or Send) again to send anyway.`,
       actions: [{ label: 'Cancel', onClick: () => { confirmedText = null; } }],
       sticky: true,
+      // × or Escape is a "no" too: the next Enter warns again instead of sending silently.
+      onDismiss: () => { confirmedText = null; },
     });
+    // After show(): showing this banner dismisses the one before it, whose onDismiss clears
+    // confirmedText (an earlier warning for other text).
+    confirmedText = text;
   }
 
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-    const el = composerFor(e.target);
-    if (isEditable(el) && el.contains(e.target)) onSendAttempt(e, el, 'Enter');
+    const t = realTarget(e);
+    const el = composerFor(t);
+    if (isEditable(el) && el.contains(t)) onSendAttempt(e, el, 'Enter');
   }, true);
 
   /** The button element if this click is on a send button: the site's selector first, then generic labels. */
@@ -477,13 +506,66 @@
   }
 
   window.addEventListener('click', (e) => {
-    const button = sendButtonOf(e.target);
+    const button = sendButtonOf(realTarget(e));
     if (!button) return;
     debug(`send button clicked: <${button.tagName.toLowerCase()}> ${button.getAttribute('aria-label') || button.getAttribute('data-testid') || ''} (${button.matches(site.send) ? 'site selector' : 'generic label'})`);
     onSendAttempt(e, composerFor(null), 'button');
   }, true);
 
   // ---------------------------------------------------------------- request-level check (hook.js)
+
+  // A request body is scanned up to the same length as a file's text (a full scan of more would
+  // freeze the tab). Like a long file: data found in that first part decides (redact becomes
+  // block: the unread rest can't be masked), and a clean first part says nothing about the
+  // rest, so it is a failed scan and fail_mode decides ('unchecked' = blocked by fail_mode).
+  // Padding a prompt past the limit is therefore never a way round the check.
+  const SCAN_MAX = FILE_LIMITS.maxTextChars;
+  function checkBody(full) {
+    if (full.length <= SCAN_MAX) return check(full);
+    const c = check(full.slice(0, SCAN_MAX));
+    if (c.action === 'clean') return { ...c, action: decide(state.policy, toolName(), [], true) === 'blocked' ? 'unchecked' : 'clean' };
+    if (c.action === 'redacted') return { ...c, action: 'blocked' };
+    return c;
+  }
+  const showUnchecked = () => PanopticonUI.show({
+    kind: 'block',
+    title: 'Blocked: this request is too long to check.',
+    text: `Your company’s policy blocks what can’t be checked. ${state.policy.coach_message}${alternative()}`,
+    sticky: true,
+  });
+
+  // Held requests waiting on one warning. A site may send the same prompt in two requests at
+  // once; a second one joins the banner already showing (replacing it used to refuse the first
+  // request). One click decides them all: Send anyway sends each, Cancel / × / Escape drops each.
+  let warnGroup = null; // { items: [{ listed, send, cancel }], upload, replacing }
+  const uniqueValues = (matches) => [...new Map(matches.map((m) => [`${m.category}\0${m.value}`, m])).values()];
+  function holdForWarning(listed, upload, send, cancel) {
+    if (warnGroup) {
+      warnGroup.items.push({ listed, send, cancel });
+      warnGroup.upload = warnGroup.upload || upload;
+    } else {
+      warnGroup = { items: [{ listed, send, cancel }], upload, replacing: false };
+    }
+    const g = warnGroup;
+    const finish = (go) => {
+      if (warnGroup !== g) return;
+      warnGroup = null;
+      for (const item of g.items) (go ? item.send : item.cancel)();
+    };
+    g.replacing = true; // show() dismisses this group's own previous banner: not a "no"
+    PanopticonUI.show({
+      kind: 'warn',
+      title: `This ${g.upload ? 'upload' : 'message'} contains ${describe(uniqueValues(g.items.flatMap((i) => i.listed)))}.`,
+      text: `${state.policy.coach_message}${alternative()}`,
+      sticky: true,
+      actions: [
+        { label: 'Send anyway', primary: true, onClick: () => finish(true) },
+        { label: 'Cancel', onClick: () => finish(false) },
+      ],
+      onDismiss: () => { if (!g.replacing) finish(false); },
+    });
+    g.replacing = false;
+  }
 
   // hook.js holds a request to the site's own server and asks: { source, id, url, body, contentType, kind }.
   // We answer { source: 'panopticon-content', id, action: 'allow' | 'block' | 'redact', body? }.
@@ -498,12 +580,24 @@
     if (e.data.parts || e.data.blob) {
       return onHookBinary(e.data, reply).catch(() => reply({ action: 'allow' }));
     }
+    if (e.data.tooBig) {
+      // Too big to hand over at all (hook.js): unread, so fail_mode decides.
+      if (decide(state.policy, toolName(), [], true) !== 'blocked') return reply({ action: 'allow' });
+      debug(`${kind}: a request too big to check → blocked (fail_mode ${state.policy.fail_mode})`);
+      showUnchecked();
+      return reply({ action: 'block' });
+    }
     if (typeof body !== 'string') return reply({ action: 'allow' });
 
     const text = bodyText(body, contentType);
-    const { listed, other, action } = check(text);
+    const { listed, other, action } = checkBody(text);
     const path = (() => { try { return new URL(url, location.href).pathname; } catch { return '?'; } })();
     if (action === 'clean') return reply({ action: 'allow' });
+    if (action === 'unchecked') {
+      debug(`${kind} ${path}: ${text.length} chars, clean as far as checked, too long to check in full → blocked (fail_mode closed)`);
+      showUnchecked();
+      return reply({ action: 'block' });
+    }
     if (isApproved(listed)) {
       debug(`${kind} ${path}: ${describe(listed)} already decided in the composer → allow`);
       return reply({ action: 'allow' });
@@ -526,17 +620,12 @@
       return reply({ action: 'redact', body: maskBody(body, contentType, policyMatches) });
     }
     // warned: hold the request; the employee's own click releases or drops it.
-    PanopticonUI.show({
-      kind: 'warn',
-      title: `This message contains ${describe(listed)}.`,
-      text: `${state.policy.coach_message}${alternative()}`,
-      sticky: true,
-      actions: [
-        { label: 'Send anyway', primary: true, onClick: () => { approve(listed); reportDlp('warned', text, listed, other); reply({ action: 'allow' }); } },
-        { label: 'Cancel', onClick: () => reply({ action: 'block' }) },
-      ],
-      onDismiss: () => reply({ action: 'block' }),
-    });
+    holdForWarning(
+      listed,
+      false,
+      () => { approve(listed); reportDlp('warned', text, listed, other); reply({ action: 'allow' }); },
+      () => reply({ action: 'block' }),
+    );
   });
 
   /**
@@ -554,11 +643,17 @@
     const texts = []; // { i, text, raw, asBlob, listed, other, action, matches }
     const files = []; // { i, r }
     const swaps = []; // { i, masked }: an original whose masked copy was made when it was attached
+    const blockUnchecked = () => {
+      debug(`${kind} ${path}: a text part too long to check in full → blocked (fail_mode closed)`);
+      showUnchecked();
+      return reply({ action: 'block' });
+    };
     for (let i = 0; i < entries.length; i++) {
       const v = entries[i].value;
       if (typeof v === 'string') {
         const text = bodyText(v, '');
-        const c = check(text);
+        const c = checkBody(text);
+        if (c.action === 'unchecked') return blockUnchecked();
         if (c.action !== 'clean' && !isApproved(c.listed)) texts.push({ i, text, raw: v, ...c });
         continue;
       }
@@ -581,10 +676,14 @@
       const named = v instanceof File && !!v.name;
       if (!named) {
         const k = sniffBytes(new Uint8Array(await v.slice(0, 8192).arrayBuffer()));
-        if (k === 'text' && v.size <= 1_000_000) {
+        if (k === 'text') {
+          // hook.js hands over at most 25 MB; checkBody() scans the first part of a long one.
+          // Data found there decides. A clean first part of a long anonymous blob passes: past
+          // 2M characters it is a chunk of an upload (checked when attached), not a prompt.
           const raw = await v.text();
           const text = bodyText(raw, contentType);
-          const c = check(text);
+          const c = checkBody(text);
+          if (c.action === 'unchecked') continue;
           if (c.action !== 'clean' && !isApproved(c.listed)) texts.push({ i, text, raw, asBlob: true, ...c });
           continue;
         }
@@ -646,17 +745,7 @@
 
     if (all.includes('warned')) {
       const listed = [...texts.flatMap((t) => t.listed), ...files.flatMap((f) => f.r.listed)];
-      PanopticonUI.show({
-        kind: 'warn',
-        title: `This ${files.length ? 'upload' : 'message'} contains ${describe(listed)}.`,
-        text: `${state.policy.coach_message}${alternative()}`,
-        sticky: true,
-        actions: [
-          { label: 'Send anyway', primary: true, onClick: () => { done(false); send(); } },
-          { label: 'Cancel', onClick: () => reply({ action: 'block' }) },
-        ],
-        onDismiss: () => reply({ action: 'block' }),
-      });
+      holdForWarning(listed, files.length > 0, () => { done(false); send(); }, () => reply({ action: 'block' }));
       return;
     }
     if (anyRedacted) {

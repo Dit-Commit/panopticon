@@ -10,18 +10,19 @@ import pytest
 
 from panopticon_agent.dlp import Match, scan
 from panopticon_agent.extract.body import body_text, split_body
+from panopticon_agent.fingerprint import fingerprint_text
 from panopticon_agent.proxy_addon import scan_pieces
 from panopticon_agent.redact import RedactFailed, mask_text, redact_body, token
 
 
 def test_token_names_category():
-    assert token("credit_card") == "[REDACTED:credit_card]"
+    assert token("credit_card") == "[REDACTED:credit_card_1]"
 
 
 def test_mask_text_replaces_each_match():
     text = "card 4111111111111111 mail a@example.com"
     matches = scan(text)
-    assert mask_text(text, matches) == "card [REDACTED:credit_card] mail [REDACTED:email]"
+    assert mask_text(text, matches) == "card [REDACTED:credit_card_1] mail [REDACTED:email_1]"
 
 
 def test_mask_text_order_of_matches_does_not_matter():
@@ -30,7 +31,7 @@ def test_mask_text_order_of_matches_does_not_matter():
     assert len(matches) == 2
     assert (
         mask_text(text, list(reversed(matches)))
-        == "card [REDACTED:credit_card] mail [REDACTED:email]"
+        == "card [REDACTED:credit_card_1] mail [REDACTED:email_1]"
     )
 
 
@@ -44,8 +45,8 @@ def test_mask_text_overlapping_matches_leave_nothing():
     assert len(text) == 24
     card = Match(category="credit_card", value="4111111122223333", start=0, end=19)
     afm = Match(category="afm", value="333344445", start=15, end=24)
-    assert mask_text(text, [card, afm]) == "[REDACTED:credit_card]"
-    assert mask_text(text, [afm, card]) == "[REDACTED:credit_card]"
+    assert mask_text(text, [card, afm]) == "[REDACTED:credit_card_1]"
+    assert mask_text(text, [afm, card]) == "[REDACTED:credit_card_1]"
 
 
 def test_mask_text_match_outside_text_raises():
@@ -65,7 +66,7 @@ def test_redact_body_json_value():
     text = body_text("application/json", body)
     matches = scan(text)
     result = redact_body(body, text, matches)
-    assert json.loads(result)["prompt"] == "pay [REDACTED:credit_card] now"
+    assert json.loads(result)["prompt"] == "pay [REDACTED:credit_card_1] now"
 
 
 def test_redact_body_every_occurrence():
@@ -74,8 +75,8 @@ def test_redact_body_every_occurrence():
     matches = scan(text)
     result = redact_body(body, text, matches)
     assert json.loads(result) == {
-        "first": "[REDACTED:credit_card]",
-        "second": "[REDACTED:credit_card]",
+        "first": "[REDACTED:credit_card_1]",
+        "second": "[REDACTED:credit_card_1]",
     }
     assert "4111" not in result
 
@@ -84,7 +85,7 @@ def test_redact_body_form_encoded_value():
     body = "q=card+4111+1111+1111+1111"
     text = body_text("application/x-www-form-urlencoded", body)
     matches = scan(text)
-    assert redact_body(body, text, matches) == "q=card+[REDACTED:credit_card]"
+    assert redact_body(body, text, matches) == "q=card+[REDACTED:credit_card_1]"
 
 
 def test_redact_body_value_not_found_raises():
@@ -119,7 +120,7 @@ def test_redact_separated_value():
     assert len(matches) == 1
     assert matches[0].category == "iban"
     result = redact_body(body, text, matches)
-    assert json.loads(result)["prompt"] == "send [REDACTED:iban] now"
+    assert json.loads(result)["prompt"] == "send [REDACTED:iban_1] now"
     assert "GR16" not in result
 
 
@@ -131,7 +132,7 @@ def test_redact_does_not_cut_a_longer_number():
     body = "4111111111111111 and 41111111111111112"
     matches = scan(body)
     assert len(matches) == 1
-    assert redact_body(body, body, matches) == "[REDACTED:credit_card] and 41111111111111112"
+    assert redact_body(body, body, matches) == "[REDACTED:credit_card_1] and 41111111111111112"
 
 
 def test_redact_glued_value_only_fails():
@@ -148,13 +149,13 @@ def test_redact_glued_value_only_fails():
 
 
 def test_redact_codename_whole_word_only():
-    # T55 fix round / A145: redact_body replaces only whole-word codename hits with [CODENAME], leaving longer words and JSON keys untouched.
+    # T55 fix round / A145: redact_body replaces only whole-word codename hits with [CODENAME_1], leaving longer words and JSON keys untouched.
     body = json.dumps({"atlas_id": 1, "prompt": "Atlas and Atlassian"})
     text = body_text("application/json", body)
     matches = scan(text, keywords=["Atlas"])
     assert len(matches) == 1
     result = redact_body(body, text, matches)
-    assert json.loads(result) == {"atlas_id": 1, "prompt": "[CODENAME] and Atlassian"}
+    assert json.loads(result) == {"atlas_id": 1, "prompt": "[CODENAME_1] and Atlassian"}
 
 
 def test_redact_multiword_across_fields():
@@ -164,3 +165,121 @@ def test_redact_multiword_across_fields():
     matches = scan_pieces(fields, None, ["Project Atlas"])
     assert matches == []
     assert redact_body(body, "\n".join(fields), matches) == body
+
+
+# --- T72 ---
+
+
+def test_redact_body_numbers_placeholders():
+    # T72: distinct values are numbered per category from 1 in order of first appearance, populating the placeholder map.
+    body = json.dumps({
+        "prompt": "first a@example.com card 4111111111111111 second longer.addr@example.com"
+    })
+    text = body_text("application/json", body)
+    matches = scan(text)
+    placeholders: dict[str, str] = {}
+    result = redact_body(body, text, matches, placeholders=placeholders)
+    assert json.loads(result)["prompt"] == (
+        "first [REDACTED:email_1] card [REDACTED:credit_card_1] second [REDACTED:email_2]"
+    )
+    assert placeholders == {
+        "[REDACTED:email_1]": "a@example.com",
+        "[REDACTED:credit_card_1]": "4111111111111111",
+        "[REDACTED:email_2]": "longer.addr@example.com",
+    }
+
+
+def test_redact_body_same_value_same_placeholder():
+    # T72: repeating the same email reuses [REDACTED:email_1] and creates only one map entry.
+    body = json.dumps({"prompt": "one a@example.com two a@example.com three a@example.com"})
+    text = body_text("application/json", body)
+    matches = scan(text)
+    placeholders: dict[str, str] = {}
+    result = redact_body(body, text, matches, placeholders=placeholders)
+    assert json.loads(result)["prompt"] == (
+        "one [REDACTED:email_1] two [REDACTED:email_1] three [REDACTED:email_1]"
+    )
+    assert placeholders == {"[REDACTED:email_1]": "a@example.com"}
+
+
+def test_redact_body_codename_numbered():
+    # T72: distinct codenames are numbered [CODENAME_1], [CODENAME_2] in order of first appearance.
+    body = json.dumps({"prompt": "merge Project Apollo with Project Zeus"})
+    text = body_text("application/json", body)
+    matches = scan(text, keywords=["Project Apollo", "Project Zeus"])
+    placeholders: dict[str, str] = {}
+    result = redact_body(body, text, matches, placeholders=placeholders)
+    assert json.loads(result)["prompt"] == "merge [CODENAME_1] with [CODENAME_2]"
+    assert placeholders == {
+        "[CODENAME_1]": "Project Apollo",
+        "[CODENAME_2]": "Project Zeus",
+    }
+
+
+def test_redact_body_confidential_not_in_map():
+    # T72: fingerprinted passages stay unnumbered [CONFIDENTIAL] and are never added to the map.
+    passage = (
+        "During the upcoming fiscal cycle, our European engineering division will consolidate "
+        "regional infrastructure across Athens and Berlin into a single resilient cluster. "
+        "Leadership expects operating expenditure to decline by fourteen percent once redundant "
+        "vendor licenses expire in October. Teams should prioritize database migration milestones, "
+        "automate nightly failover verification, and complete security hardening reviews before "
+        "customer onboarding expands into Nordic markets next spring."
+    )
+    hash_key = "0123456789abcdef" * 4
+    fp_set = {"version": 1, "documents": [{"label": "Q4 Plan", "hashes": fingerprint_text(passage, hash_key)}]}
+    body = json.dumps({"prompt": f"Please review: {passage}"})
+    text = body_text("application/json", body)
+    matches = [m for m in scan(text, fingerprints=fp_set, hash_key=hash_key) if m.category == "confidential_doc"]
+    assert len(matches) == 1
+    placeholders: dict[str, str] = {}
+    result = redact_body(body, text, matches, placeholders=placeholders)
+    prompt = json.loads(result)["prompt"]
+    assert "[CONFIDENTIAL]" in prompt
+    assert "[CONFIDENTIAL_" not in prompt
+    assert placeholders == {}
+
+
+def test_redact_numbering_continues_second_pass():
+    # T72 / A113: across a second redaction pass, numbering continues without restarting and the map holds both passes.
+    body = json.dumps({"prompt": "Call Alice Smith about 4111111111111111 and Maria Papadopoulou"})
+    text = body_text("application/json", body)
+    placeholders: dict[str, str] = {}
+
+    pass1_matches = scan(text) + [
+        Match("person_name", "Alice Smith", text.index("Alice Smith"), text.index("Alice Smith") + len("Alice Smith")),
+    ]
+    body1 = redact_body(body, text, pass1_matches, placeholders=placeholders)
+    text1 = body_text("application/json", body1)
+    idx = text1.index("Maria Papadopoulou")
+    pass2_matches = [Match("person_name", "Maria Papadopoulou", idx, idx + len("Maria Papadopoulou"))]
+    body2 = redact_body(body1, text1, pass2_matches, placeholders=placeholders)
+
+    assert json.loads(body2)["prompt"] == (
+        "Call [REDACTED:person_name_1] about [REDACTED:credit_card_1] and [REDACTED:person_name_2]"
+    )
+    assert placeholders == {
+        "[REDACTED:person_name_1]": "Alice Smith",
+        "[REDACTED:credit_card_1]": "4111111111111111",
+        "[REDACTED:person_name_2]": "Maria Papadopoulou",
+    }
+
+
+# --- T74 ---
+
+
+def test_codename_redacted_keeps_placeholders():
+    # T74 / B102 (3): policy codenames REDACTED and CODENAME replace the words themselves without rewriting existing placeholders.
+    body = json.dumps({"prompt": "Email a@example.com about REDACTED and CODENAME"})
+    text = body_text("application/json", body)
+    matches = scan(text, keywords=["REDACTED", "CODENAME"])
+    placeholders: dict[str, str] = {}
+
+    result = redact_body(body, text, matches, placeholders=placeholders)
+
+    assert json.loads(result)["prompt"] == "Email [REDACTED:email_1] about [CODENAME_1] and [CODENAME_2]"
+    assert placeholders == {
+        "[REDACTED:email_1]": "a@example.com",
+        "[CODENAME_1]": "REDACTED",
+        "[CODENAME_2]": "CODENAME",
+    }

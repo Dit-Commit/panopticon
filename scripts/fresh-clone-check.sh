@@ -4,8 +4,8 @@
 #
 #   scripts/fresh-clone-check.sh [repo-url-or-path] [--branch main] [--keep]
 #
-# Needs: git, curl, python3, and docker compose or podman compose. Ports 3000, 5432 and 8080 must
-# be free (stop any running Panopticon stack first). By default the stack and its volume are
+# Needs: git, curl, python3, and docker compose or podman compose. Ports 3000, 3200, 5432 and 8080
+# must be free (stop any running Panopticon stack first). By default the stack and its volume are
 # removed at the end; --keep leaves them running for a look in the browser.
 set -euo pipefail
 
@@ -83,7 +83,8 @@ T="$(curl -s localhost:3000/api/ai-tools | json 'sum(1 for t in d if t["in_catal
 echo "== demo services (agent T25): demo-linux-01 behind mock-ai, traffic-gen"
 DEMO=""
 for _ in $(seq 1 60); do
-  DEMO="$(curl -s localhost:3000/api/agents | json '",".join(a["status"] + "/" + str(a["employee_name"]) for a in d if a["hostname"] == "demo-linux-01")')"
+  # kind "agent" only: since E171 the live edr also registers as demo-linux-01 / Demo Workstation
+  DEMO="$(curl -s localhost:3000/api/agents | json '",".join(a["status"] + "/" + str(a["employee_name"]) for a in d if a["hostname"] == "demo-linux-01" and a["kind"] == "agent")')"
   [ "$DEMO" = "online/Demo Workstation" ] && break
   sleep 2
 done
@@ -95,6 +96,11 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [ "$BLOCKED" -gt 0 ] && ok "traffic-gen's sensitive prompts are blocked by the real agent ($BLOCKED so far)" || bad "no blocked events from demo-linux-01"
+# T70: the "Try it" page on 127.0.0.1:3200 (the try service, in agent-headless's namespace)
+[ "$(curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:3200/)" = 200 ] && ok "try page on 127.0.0.1:3200 is served" || bad "try page /"
+TRY="$(curl -s --max-time 60 -X POST 127.0.0.1:3200/api/try -H 'Content-Type: application/json' \
+  -d '{"text": "Please charge card 4111 1111 1111 1111"}' | json 'd["result"]' 2>/dev/null || true)"
+[ "$TRY" = blocked ] && ok "try: the published test card is blocked" || bad "try card: '$TRY'"
 
 echo "== a sensor's round trip (register → heartbeat → policy → events)"
 REG="$(curl -s -X POST localhost:3000/api/agents/register -H 'Content-Type: application/json' \

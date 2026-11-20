@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-font="plex" data-sentinel-theme="graphite">
+<html lang="en" data-sentinel-theme="graphite">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -8,9 +8,7 @@
     <script>
       try {
         var design = new URLSearchParams(location.search);
-        var font = design.get('font') || localStorage.getItem('sentinel.design.font');
         var colour = design.get('theme') || localStorage.getItem('sentinel.design.theme');
-        if (['plex', 'inter', 'noto', 'roboto'].includes(font)) document.documentElement.dataset.font = font;
         if (['graphite', 'indigo', 'paper', 'contrast'].includes(colour)) document.documentElement.dataset.sentinelTheme = colour;
         if (localStorage.getItem('sentinel.reduceMotion') === '1') document.documentElement.dataset.motion = 'reduce';
         var t = localStorage.getItem('theme');

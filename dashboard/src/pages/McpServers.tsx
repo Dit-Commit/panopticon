@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { useEmployees, useMcpServers, usePolicies, useUpdatePolicy } from '../api/hooks';
 import type { McpServer, PolicyRecord } from '../api/schema';
 import { Card, PageHeader } from '../components/Card';
@@ -30,7 +31,7 @@ const STATUS_FILTER = [
 ];
 
 export default function McpServers() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const now = useNow(60_000);
   const q = params.get('q') ?? '';
   const client = params.get('client') ?? '';
@@ -44,7 +45,7 @@ export default function McpServers() {
   const allowList = def?.allowed_mcp_servers ?? null;
 
   const set = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
+    const next = latest();
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });
@@ -66,7 +67,33 @@ export default function McpServers() {
 
   return (
     <>
-      <PageHeader title="MCP servers">Found in AI clients’ config files by the desktop agent</PageHeader>
+      <PageHeader
+        title="MCP servers"
+        description="The tools that AI assistants on employees’ laptops can use (files, databases, GitHub…), found in their config files. Which are allowed, which are not."
+        howIntro="AI assistants can be given tools (files, databases, GitHub…). These are the ones found on laptops:"
+        how={[
+          {
+            icon: 'devices',
+            title: 'The agent reads the configs',
+            text: 'Claude Desktop, Claude Code, Cursor and VS Code list their MCP servers in a config file. The desktop agent reads it on the laptop.',
+            example: '~/.cursor/mcp.json',
+          },
+          {
+            icon: 'info',
+            title: 'Secrets stay on the laptop',
+            text: 'Only the server’s name and how it runs (a local command or a remote host) are sent, and whether the config holds a secret. Never the secret.',
+            example: 'github · http · api.githubcopilot.com',
+          },
+          {
+            icon: 'policies',
+            title: 'An allow list',
+            text: 'A server not on the policy’s allow list adds 20 points, a secret in its config 20 more. Enough to raise an alert.',
+            example: '10 + Claude Desktop 20 + not allowed 20 = 50 → alert',
+          },
+        ]}
+      >
+        Found by the desktop agent
+      </PageHeader>
 
       {servers.data && (
         <p className="mb-4 text-sm text-ink-2">

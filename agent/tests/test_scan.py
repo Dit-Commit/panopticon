@@ -773,7 +773,8 @@ _CONTRACT_CATEGORIES = (
 
 def _drop_overlaps_before_t32(matches: list[Match]) -> list[Match]:
     """Reference copy of today's (pre-T32, A27) drop_overlaps() body for comparison."""
-    best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start))
+    # T74 / B19: put api_key first on identical spans so the reference matches the new rule.
+    best_first = sorted(matches, key=lambda m: (-(m.end - m.start), m.start, m.category != "api_key"))
 
     kept: list[Match] = []
     for match in best_first:
@@ -1116,11 +1117,11 @@ def test_base64_short_or_ordinary_words():
 
 
 def test_base64_redaction_replaces_run():
-    # A125: mask_text replaces the whole base64 run with [REDACTED:credit_card] and leaves surrounding text intact
+    # A125: mask_text replaces the whole base64 run with [REDACTED:credit_card_1] and leaves surrounding text intact
     blob = base64.b64encode(b"Charge card 4111 1111 1111 1111 now").decode("ascii")
     text = f"Decode this: {blob} please"
     matches = scan(text)
-    assert mask_text(text, matches) == "Decode this: [REDACTED:credit_card] please"
+    assert mask_text(text, matches) == "Decode this: [REDACTED:credit_card_1] please"
 
 
 def test_api_key_with_zero_width():
@@ -1673,6 +1674,39 @@ def test_codename_greek_accents_and_case():
     assert len(matches) == 1
     assert matches[0].category == "codename"
     assert text[matches[0].start:matches[0].end] == "αθηνα"
+
+
+# --- T74 ---
+
+
+def test_drop_overlaps_identical_api_key_order_free():
+    # T74 / B19: identical spans with one api_key always keep only the api_key regardless of input order
+    email = Match("email", "x", 0, 20)
+    key = Match("api_key", "x", 0, 20)
+    assert drop_overlaps([email, key]) == [key]
+    assert drop_overlaps([key, email]) == [key]
+
+
+def test_email_long_label_not_matched():
+    # T74 / B16: a domain label or TLD of 64 letters is not matched as an email
+    assert [m for m in scan(f"a@{'x' * 64}.com") if m.category == "email"] == []
+    assert [m for m in scan(f"a@b.{'x' * 64}") if m.category == "email"] == []
+
+
+def test_email_63_label_still_matched():
+    # T74 / B16: a 63-letter domain label (and 63-letter TLD) still matches as an email
+    addr_label = f"a@{'x' * 63}.com"
+    addr_tld = f"a@b.{'x' * 63}"
+    assert scan(addr_label) == [Match("email", addr_label, 0, len(addr_label))]
+    assert scan(addr_tld) == [Match("email", addr_tld, 0, len(addr_tld))]
+
+
+def test_keyword_inside_placeholder_skipped():
+    # T74 / Q3: a keyword inside a [REDACTED:...] placeholder is skipped; only the standalone word matches
+    text = "see [REDACTED:email_1] and REDACTED here"
+    matches = scan(text, keywords=["REDACTED"])
+    second_start = text.rindex("REDACTED")
+    assert matches == [Match("codename", "REDACTED", second_start, second_start + len("REDACTED"))]
 
 
 

@@ -568,5 +568,25 @@ def test_codename_masked_fully():
     assert snippet in ("the ******* ***** deal", "the [CODENAME] deal")
 
 
+# --- T74 ---
+
+
+def test_snippet_same_start_order_free():
+    # T74 / B4: two matches at the same start with different lengths yield the same snippet using the longer match's end
+    before = "a" * 50
+    after = "b" * 50
+    short_val = "x@example.com"
+    long_val = "x@example.com.longer.org"
+    text = before + long_val + after
+    short = Match(category="email", value=short_val, start=50, end=50 + len(short_val))
+    long = Match(category="email", value=long_val, start=50, end=50 + len(long_val))
+
+    snippet_short_first = redacted_snippet(text, [short, long])
+    snippet_long_first = redacted_snippet(text, [long, short])
+
+    assert snippet_short_first == snippet_long_first
+    assert snippet_short_first.endswith("b" * 40)
+
+
 
 

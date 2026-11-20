@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useBlocker, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import { EmptyState, ErrorState, Skeleton } from '../components/States';
 import { useNow } from '../lib/format';
@@ -235,6 +235,22 @@ export default function Policies() {
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dirty]);
+  const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
+    if (!dirty) return false;
+    if (currentLocation.pathname !== nextLocation.pathname) return true;
+    if (historyAction !== 'POP') return false;
+    const scope = (search: string) => {
+      const params = new URLSearchParams(search);
+      return ['scope', 'target', 'id'].map((key) => params.get(key)).join('|');
+    };
+    return scope(currentLocation.search) !== scope(nextLocation.search);
+  });
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return;
+    if (window.confirm('You have unsaved policy changes. Leave this page and discard them?')) blocker.proceed();
+    else blocker.reset();
+  }, [blocker]);
+
 
   // Preserve deep-link focus to Blocked AI tools from /ai-tools (?focus=blocked-ai-tools&tool=...).
   useEffect(() => {
@@ -503,7 +519,9 @@ export default function Policies() {
       <PageHeading
         title="Policies"
         description="Define what sensors allow, warn, redact, or block. Saved changes roll out at the next sensor heartbeat (~30 s)."
-      />
+      >
+        <Link to="/help#policies" className="s-button"><Icon name="info" />How it works</Link>
+      </PageHeading>
 
       {policiesQuery.isLoading ? (
         <PoliciesSkeleton />

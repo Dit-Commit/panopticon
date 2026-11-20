@@ -158,6 +158,11 @@ FAIL_MODES = ("open", "closed")
 KEYWORDS_MAX = 200
 KEYWORD_MIN_LEN = 2
 KEYWORD_MAX_LEN = 64
+# A host in ai_tool_domains: common.schema.json $defs/domain ("pattern": "^[a-z0-9.-]+$";
+# fullmatch, so a trailing newline doesn't slip past "$"). An empty, mixed-case or
+# spaced host would make a PAC entry that never matches, or matches every host (B91,
+# T74). Sure (source).
+DOMAIN_PATTERN = re.compile(r"[a-z0-9.-]+")
 
 # Length limits from the contract; longer values are cut so the body still validates.
 # Source: register-request.schema.json (hostname 128, os_version 64, os_user 254) and
@@ -329,6 +334,9 @@ def _valid_policy(body: Any) -> bool:
         return False
     for tool, hosts in domains.items():
         if not isinstance(tool, str) or not _is_str_list(hosts) or len(hosts) == 0:
+            return False
+        # T74 (B91): every host as the contract allows it, so pac.py can use it as given.
+        if not all(DOMAIN_PATTERN.fullmatch(host) for host in hosts):
             return False
     # T24 (A95): optional; missing or null = no list, else a list of strings. Its
     # entries are only compared with names (mcp_scan._is_allowed), so their length

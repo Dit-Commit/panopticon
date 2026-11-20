@@ -3,12 +3,13 @@
  *
  * - The live feed grows: each ?after_seq poll may add an event (and an alert when it is
  *   high or critical), so the Overview visibly moves in a demo.
- * - Add ?mock=error or ?mock=empty to the page URL to force error / empty responses.
+ * - Add ?mock=error or ?mock=empty to the page URL to force error / empty responses;
+ *   ?mock=store shows the Browser extension page as if the extension were in the Chrome Web Store.
  *
  * Each handler behaves the way contract/openapi.yaml says the real endpoint should, so this
  * file doubles as a reference for the backend.
  */
-import { delay, http, HttpResponse } from 'msw';
+import { bypass, delay, http, HttpResponse, passthrough } from 'msw';
 import type {
   AiToolUpdate,
   AlertList,
@@ -36,6 +37,94 @@ function mockMode(): 'error' | 'empty' | null {
   const m = new URLSearchParams(globalThis.location?.search ?? '').get('mock');
   return m === 'error' || m === 'empty' ? m : null;
 }
+
+// ---------------------------------------------------------------- dashboard login (D4), mocked
+//
+// Off by default, like the server. ?mock=login turns it on for this browser tab (it stays on
+// across reloads and links; ?mock=nologin turns it off). Same demo accounts as .env.example:
+// analyst / analyst-demo and reviewer / reviewer-demo. With it on, like the real server:
+// every /api route except login, logout, session and health answers 401 until signed in, and
+// employees are pseudonyms (emp-xxxx, no email or OS user) that a reviewer can reveal.
+const MOCK_USERS: Record<string, { password: string; role: 'analyst' | 'reviewer' }> = {
+  analyst: { password: 'analyst-demo', role: 'analyst' },
+  reviewer: { password: 'reviewer-demo', role: 'reviewer' },
+};
+const storage = () => {
+  try {
+    return globalThis.sessionStorage ?? null; // Node (contract tests): none, so login is off
+  } catch {
+    return null;
+  }
+};
+function mockLoginOn(): boolean {
+  const s = storage();
+  if (!s) return false;
+  const m = new URLSearchParams(globalThis.location?.search ?? '').get('mock');
+  if (m === 'login') s.setItem('panopticon-mock-login', 'on');
+  if (m === 'nologin') {
+    s.removeItem('panopticon-mock-login');
+    s.removeItem('panopticon-mock-user');
+  }
+  return s.getItem('panopticon-mock-login') === 'on';
+}
+const mockUser = (): { username: string; role: 'analyst' | 'reviewer' } | null => {
+  try {
+    return JSON.parse(storage()?.getItem('panopticon-mock-user') ?? 'null');
+  } catch {
+    return null;
+  }
+};
+const unauthorized = () => HttpResponse.json({ error: 'sign in first' }, { status: 401 });
+const pseudonym = <T extends { id: string; name: string; email: string | null; os_username: string | null }>(e: T): T =>
+  mockLoginOn() ? { ...e, name: `emp-${e.id.replace(/-/g, '').slice(-4)}`, email: null, os_username: null } : e;
+
+const loginHandlers = [
+  // First in the list: with login on and nobody signed in, everything else is a 401.
+  http.all('/api/*', ({ request }) => {
+    const path = new URL(request.url).pathname;
+    if (!mockLoginOn() || mockUser() || ['/api/login', '/api/logout', '/api/session', '/api/health'].includes(path)) return undefined;
+    return unauthorized();
+  }),
+  http.get('/api/session', () => {
+    if (!mockLoginOn()) return HttpResponse.json({ login_required: false, username: null, role: null });
+    const u = mockUser();
+    return u ? HttpResponse.json({ login_required: true, username: u.username, role: u.role }) : unauthorized();
+  }),
+  http.post('/api/login', async ({ request }) => {
+    if (!mockLoginOn()) return HttpResponse.json({ error: 'dashboard login is off' }, { status: 404 });
+    const body = (await request.json().catch(() => null)) as { username?: unknown; password?: unknown } | null;
+    if (!body || typeof body.username !== 'string' || typeof body.password !== 'string' || !body.username || !body.password)
+      return badRequest('username and password are required');
+    const u = MOCK_USERS[body.username];
+    if (!u || u.password !== body.password) return HttpResponse.json({ error: 'wrong username or password' }, { status: 401 });
+    storage()?.setItem('panopticon-mock-user', JSON.stringify({ username: body.username, role: u.role }));
+    return HttpResponse.json({ login_required: true, username: body.username, role: u.role });
+  }),
+  http.post('/api/logout', () => {
+    storage()?.removeItem('panopticon-mock-user');
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.post('/api/employees/:id/reveal', ({ params }) => {
+    const u = mockUser();
+    if (!mockLoginOn() || !u) return HttpResponse.json({ error: 'dashboard login is off: names are not pseudonymized' }, { status: 404 });
+    if (u.role !== 'reviewer') return HttpResponse.json({ error: 'only a reviewer can reveal an employee' }, { status: 403 });
+    const e = db.employees.find((x) => x.id === params.id);
+    if (!e) return notFound('Employee');
+    return HttpResponse.json({ id: e.id, name: e.name, email: e.email ?? '', os_username: e.os_username ?? '' });
+  }),
+];
+
+let showDemo = true;
+const demoHandlers = [
+  http.get('/api/demo-mode', () => HttpResponse.json({ show_demo: showDemo })),
+  http.put('/api/demo-mode', async ({ request }) => {
+    const body = await request.json().catch(() => null);
+    const show = body && typeof body === 'object' && 'show_demo' in body ? body.show_demo : undefined;
+    if (typeof show !== 'boolean') return badRequest('show_demo must be a boolean');
+    showDemo = show;
+    return HttpResponse.json({ show_demo: showDemo });
+  }),
+];
 
 const fail = () => HttpResponse.json({ error: 'Mock failure (remove ?mock=error from the URL)' }, { status: 500 });
 const badRequest = (msg: string) => HttpResponse.json({ error: msg }, { status: 400 });
@@ -136,13 +225,26 @@ function csvCell(v: unknown) {
 
 // ---------------------------------------------------------------- handlers
 
+// ?mock=store: the extension download's description says it's published, so the Browser
+// extension page shows "Add to Chrome" (the real file names a store link only once
+// extension/store/links.json has one). Everything else about the file is the real one.
+const MOCK_STORE_URL = 'https://chromewebstore.google.com/detail/panopticon/abcdefghijklmnopabcdefghijklmnop';
+const storeMode = () => new URLSearchParams(globalThis.location?.search ?? '').get('mock') === 'store';
+
 export const handlers = [
+  http.get('/downloads/panopticon-extension.json', async ({ request }) => {
+    if (!storeMode()) return passthrough();
+    const real = await (await fetch(bypass(request))).json();
+    return HttpResponse.json({ ...real, chrome_web_store_url: MOCK_STORE_URL });
+  }),
+  ...loginHandlers,
   http.all('/api/*', async () => {
     // Fake network latency in the browser, so loading states are visible; none in tests.
     if (typeof document !== 'undefined') await delay(150 + Math.random() * 250);
     if (mockMode() === 'error') return fail();
     // fall through to the specific handler
   }),
+  ...demoHandlers,
 
   http.get('/api/health', () => HttpResponse.json(healthJson)),
 
@@ -221,7 +323,8 @@ export const handlers = [
       alert.reviewed_by = null;
       alert.reviewed_at = null;
     } else {
-      alert.reviewed_by = body.reviewed_by || 'analyst';
+      // Like the server (dash_alerts.go reviewer()): signed in, the session user is the reviewer.
+      alert.reviewed_by = (mockLoginOn() && mockUser()?.username) || body.reviewed_by || 'analyst';
       alert.reviewed_at = toIso(Date.now());
     }
     return HttpResponse.json(alert);
@@ -300,17 +403,20 @@ export const handlers = [
     const dept = p.get('department');
     const q = p.get('q')?.toLowerCase();
     return HttpResponse.json(
-      employeesView().filter(
-        (e) =>
-          (!dept || e.department === dept) &&
-          (!q || [e.name, e.email, e.os_username].some((s) => !!s?.toLowerCase().includes(q))),
-      ),
+      employeesView()
+        .map(pseudonym)
+        .filter(
+          (e) =>
+            (!dept || e.department === dept) &&
+            (!q || [e.name, e.email, e.os_username].some((s) => !!s?.toLowerCase().includes(q))),
+        ),
     );
   }),
 
   http.get('/api/employees/:id', ({ params }) => {
-    const emp = employeesView().find((e) => e.id === params.id);
-    if (!emp) return notFound('Employee');
+    const found = employeesView().find((e) => e.id === params.id);
+    if (!found) return notFound('Employee');
+    const emp = pseudonym(found);
     return HttpResponse.json({
       ...emp,
       agents: db.agents.filter((a) => a.employee_id === emp.id),

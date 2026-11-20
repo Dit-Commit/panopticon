@@ -1,0 +1,104 @@
+diff --git a/contract/examples/demo-status.json b/contract/examples/demo-status.json
+new file mode 100644
+index 0000000..5031066
+--- /dev/null
++++ b/contract/examples/demo-status.json
+@@ -0,0 +1,5 @@
++{
++  "active": true,
++  "seeded_sensors": 50,
++  "demo_sensors": 1
++}
+diff --git a/contract/openapi.yaml b/contract/openapi.yaml
+index b2c4643..84f3e92 100644
+--- a/contract/openapi.yaml
++++ b/contract/openapi.yaml
+@@ -586,6 +586,41 @@ paths:
+         '403': { $ref: '#/components/responses/Error' }
+         '404': { $ref: '#/components/responses/Error' }
+ 
++  # Demo data switch (docs/proposals/demo-data-switch.md). "Demo data" = the seed (SEED_DEMO)
++  # and the demo containers' automatic traffic. What people type on the Try it page is real.
++  /api/demo:
++    get:
++      tags: [dashboard]
++      summary: >-
++        Is the demo data on? The dashboard's "Demo data" button shows it, and the demo containers
++        (traffic-gen, agent-sim) pause while it is off. No login needed, like /api/health: the
++        containers have no dashboard session, and the answer is only a flag and two counts.
++      responses:
++        '200':
++          description: OK
++          content:
++            application/json:
++              schema: { $ref: './schemas/dashboard.schema.json#/$defs/demo_status' }
++
++  /api/demo/stop:
++    post:
++      tags: [dashboard]
++      summary: >-
++        Switch the demo data off for good: delete the seeded sensors with their events and alerts,
++        delete the events and alerts of the demo employee's sensors (OS user "demo": the kind "demo"
++        agent and the EDR demo), stop the demo keepalive, and store the switch so the demo
++        containers pause their traffic and a restart keeps it off. Real sensors and their events
++        stay; the demo employee's sensors stay enrolled (the Try it page sends real input through
++        one). Idempotent. With dashboard login on: reviewers only.
++      responses:
++        '200':
++          description: Off (also when it already was)
++          content:
++            application/json:
++              schema: { $ref: './schemas/dashboard.schema.json#/$defs/demo_status' }
++        '401': { $ref: '#/components/responses/Error' }
++        '403': { $ref: '#/components/responses/Error' }
++
+   # ---------------------------------------------------------------- ops
+   /api/health:
+     get:
+diff --git a/contract/schemas/dashboard.schema.json b/contract/schemas/dashboard.schema.json
+index 01dd9da..dd6a6d0 100644
+--- a/contract/schemas/dashboard.schema.json
++++ b/contract/schemas/dashboard.schema.json
+@@ -795,6 +795,30 @@
+         }
+       }
+     },
++    "demo_status": {
++      "description": "GET /api/demo and POST /api/demo/stop. active: the demo data is on (seeded laptops kept alive, demo containers sending traffic). After POST /api/demo/stop it is false for good (stored in the database), seeded_sensors is 0 and the demo containers pause; sensors of kind demo stay enrolled, because the Try it page sends real input through one.",
++      "type": "object",
++      "required": [
++        "active",
++        "seeded_sensors",
++        "demo_sensors"
++      ],
++      "properties": {
++        "active": {
++          "type": "boolean"
++        },
++        "seeded_sensors": {
++          "description": "Sensors from the demo seed still in the database (agents.demo_status not null).",
++          "type": "integer",
++          "minimum": 0
++        },
++        "demo_sensors": {
++          "description": "Enrolled sensors of kind demo (agent-headless).",
++          "type": "integer",
++          "minimum": 0
++        }
++      }
++    },
+     "health": {
+       "description": "GET /api/health, for the Docker healthcheck.",
+       "type": "object",
+diff --git a/contract/validate.py b/contract/validate.py
+index cb129fb..e7e0ffc 100644
+--- a/contract/validate.py
++++ b/contract/validate.py
+@@ -41,6 +41,7 @@ CASES = {
+     "ai-tool-update-request.json":     ("dashboard.schema.json", "/$defs/ai_tool_update_request"),
+     "departments.json":                ("dashboard.schema.json", "/$defs/department_list"),
+     "health.json":                     ("dashboard.schema.json", "/$defs/health"),
++    "demo-status.json":                ("dashboard.schema.json", "/$defs/demo_status"),
+     "error.json":                      ("common.schema.json", "/$defs/error"),
+     "alert-webhook.json":              ("alert-webhook.schema.json", ""),
+     "login-request.json":              ("dashboard.schema.json", "/$defs/login_request"),

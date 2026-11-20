@@ -2075,3 +2075,216 @@ def test_main_passes_fingerprints_to_localscan(tmp_path: Path, monkeypatch: pyte
     assert callable(calls[0]["get_hash_key"])
     assert calls[0]["get_fingerprints"]() is fp_set
     assert calls[0]["get_hash_key"]() == "test-hash-key"
+
+
+# --- T72 ---
+
+
+def test_main_no_unredact_flag() -> None:
+    # T72: Config.unredact defaults to True and --no-unredact turns it off.
+    assert parse_args([]).unredact is True
+    assert parse_args(["--no-unredact"]).unredact is False
+
+
+# --- T73 ---
+
+
+def test_main_no_tier3_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T73: --no-tier3 skips building Tier3; by default Tier3 is built when gliner is importable.
+    import importlib.machinery
+    import types
+    from panopticon_agent.dlp import tier3 as tier3_mod
+
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    created_tier3: list[object] = []
+
+    class _FakeTier3:
+        ready = True
+
+        def __init__(self) -> None:
+            created_tier3.append(self)
+
+    monkeypatch.setattr(tier3_mod, "Tier3", _FakeTier3)
+    monkeypatch.setattr(main_mod, "Tier3", _FakeTier3, raising=False)
+
+    if "gliner" not in sys.modules:
+        fake_gliner = types.ModuleType("gliner")
+        fake_gliner.__spec__ = importlib.machinery.ModuleSpec("gliner", None)
+        fake_gliner.GLiNER = object  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "gliner", fake_gliner)
+
+    cfg_off = parse_args(
+        [
+            "--no-tier3",
+            "--data-dir",
+            str(tmp_path / "off"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+        ]
+    )
+    assert cfg_off.tier3 is False
+    build_agent(cfg_off)
+    assert created_tier3 == []
+
+    cfg_on = parse_args(
+        [
+            "--data-dir",
+            str(tmp_path / "on"),
+            "--fallback-policy",
+            str(EXAMPLE_POLICY_PATH),
+        ]
+    )
+    assert cfg_on.tier3 is True
+    build_agent(cfg_on)
+    assert len(created_tier3) == 1
+
+
+# --- T73 fix round ---
+
+
+@pytest.fixture(autouse=True)
+def _stub_tier3(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T73 fix round: stub Tier3 so build_agent tests do not load the real GLiNER model; test_main_no_tier3_flag overrides this.
+    from panopticon_agent.dlp import tier3 as tier3_mod
+
+    class _StubTier3:
+        ready = False
+
+        def scan(self, text: str) -> list:
+            return []
+
+    monkeypatch.setattr(tier3_mod, "Tier3", _StubTier3)
+    monkeypatch.setattr(main_mod, "Tier3", _StubTier3, raising=False)
+
+
+# --- T74 ---
+
+
+def test_main_restores_signals_when_localscan_stop_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T74 / B83: main() still restores signal handlers in finally when _stop_server raises for localscan_server.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _UnavailableTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            pass
+
+    pac_server = _FakePacServer()
+    localscan_server = _FakePacServer()
+    monkeypatch.setattr(main_mod, "serve_localscan", lambda **_kwargs: localscan_server)
+
+    orig_stop_server = main_mod._stop_server
+
+    def failing_stop_server(server) -> None:
+        if server is localscan_server:
+            raise RuntimeError("localscan stop failed")
+        orig_stop_server(server)
+
+    monkeypatch.setattr(main_mod, "_stop_server", failing_stop_server)
+
+    restore_calls: list[dict] = []
+    orig_restore = main_mod._restore_signal_handlers
+
+    def spy_restore(old: dict) -> None:
+        restore_calls.append(dict(old))
+        orig_restore(old)
+
+    monkeypatch.setattr(main_mod, "_restore_signal_handlers", spy_restore)
+
+    try:
+        main(
+            [
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--fallback-policy",
+                str(EXAMPLE_POLICY_PATH),
+                "--extension-id",
+                "abcdefghijklmnopabcdefghijklmnop",
+            ],
+            serve_pac=lambda _get_policy: pac_server,
+            run_proxy=lambda _agent: None,
+            make_tray=_UnavailableTray,
+        )
+    except RuntimeError:
+        pass
+
+    assert len(restore_calls) == 1
+
+
+def test_upstream_ca_strips_spaces() -> None:
+    # T74 / B59: --upstream-ca strips leading and trailing spaces around the path.
+    assert parse_args(["--upstream-ca", " /certs/mock-ai.pem "]).upstream_ca == Path("/certs/mock-ai.pem")
+
+
+def test_enroll_code_blank_or_long_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T74 / B59: blank or >128-char PANOPTICON_ENROLL_CODE logs one warning at start without logging the value.
+    _isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sync, "tick", lambda self: None)
+
+    class _FakeTier2:
+        ready = False
+
+    monkeypatch.setattr(tier2_mod, "Tier2", _FakeTier2)
+    monkeypatch.setattr(main_mod, "Tier2", _FakeTier2, raising=False)
+
+    class _UnavailableTray:
+        def __init__(self, *, on_quit, status) -> None:
+            pass
+
+        def run(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            pass
+
+        def record(self, tool: str, action: str, categories: list[str]) -> None:
+            pass
+
+    for idx, bad_code in enumerate(("   ", "E" * 129)):
+        monkeypatch.setenv("PANOPTICON_ENROLL_CODE", bad_code)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            rc = main(
+                [
+                    "--data-dir",
+                    str(tmp_path / f"data_{idx}"),
+                    "--fallback-policy",
+                    str(EXAMPLE_POLICY_PATH),
+                ],
+                serve_pac=lambda _get_policy: _FakePacServer(),
+                run_proxy=lambda _agent: None,
+                make_tray=_UnavailableTray,
+            )
+
+        assert rc == 0
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        for record in caplog.records:
+            assert bad_code not in record.getMessage()

@@ -33,10 +33,10 @@ test('logs: filter by severity, open details, close with Escape, export CSV', as
   await page.getByRole('button', { name: 'Critical', exact: true }).click();
   await expect(page).toHaveURL(/severity=critical/);
   await expect(page.locator('[role="status"][aria-label^="Loading"]')).toHaveCount(0);
-
-  const severities = await page.locator('tbody tr td:nth-child(2)').allTextContents();
-  expect(severities.length).toBeGreaterThan(0);
-  expect(new Set(severities.map((s) => s.trim()))).toEqual(new Set(['Critical']));
+  // Poll, don't read once: under load the old table, or a refresh of the new one, can be on screen.
+  await expect
+    .poll(async () => [...new Set((await page.locator('tbody tr td:nth-child(2)').allTextContents()).map((s) => s.trim()))])
+    .toEqual(['Critical']);
 
   const openButton = page.locator('tbody button').first();
   await openButton.click();
@@ -121,15 +121,21 @@ test('MCP servers: allow a flagged server, it moves onto the allow list', async 
   await expect(page.getByRole('rowheader', { name: new RegExp(name) }).first()).toBeVisible();
 });
 
-test('logs: filter by account', async ({ page }) => {
+test('logs: filter by account', async ({ page }, info) => {
   await open(page, '/logs', 'Logs');
+  // Phones fold the less used filters away.
+  if (info.project.name === 'phone') await page.getByRole('button', { name: /More filters/ }).click();
   await page.getByLabel('Account').selectOption('personal');
   await expect(page).toHaveURL(/account=personal/);
   const rows = page.locator('tbody tr');
   await expect(rows.first()).toBeVisible();
-  const accounts = await page.locator('tbody tr td:nth-child(6)').allInnerTexts();
-  expect(accounts.length).toBeGreaterThan(0);
-  expect(accounts.every((a) => a.includes('Personal'))).toBe(true);
+  // Poll, don't read once: under load the old table, or a refresh of the new one, can be on screen.
+  await expect
+    .poll(async () => {
+      const accounts = await page.locator('tbody tr td:nth-child(6)').allInnerTexts();
+      return accounts.length > 0 && accounts.every((a) => a.includes('Personal'));
+    })
+    .toBe(true);
 });
 
 test('policies: add an MCP server to the allow list and save', async ({ page }) => {

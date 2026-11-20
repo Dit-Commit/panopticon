@@ -1,9 +1,10 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { api } from '../api/client';
-import { keys, useAiTools } from '../api/hooks';
-import type { AlertStatus, StoredEvent } from '../api/schema';
+import { keys, useAiTools, useSession } from '../api/hooks';
+import { SEVERITIES, type AlertStatus, type StoredEvent } from '../api/schema';
 import { athensStartOfDay, athensWeekday, formatDay, formatNumber, formatTime, label, toIso, useNow } from '../lib/format';
 import { prefetchEvent, useActivity, useReviewQueue } from './data';
 import { useDecisions } from './decisions';
@@ -27,6 +28,7 @@ const filterNames = { severity: 'Risk', team: 'Team', data: 'Data', outcome: 'Ou
 type Filter = typeof filters[number];
 const storedFilters = ['q', 'sort', ...filters];
 const preferenceKey = 'sentinel.inbox';
+const reviewerKey = 'panopticon.reviewer';
 const emptyEntries: Entry[] = [];
 const readView = (value: string | null): View => views.find((view) => view.value === value)?.value ?? 'new';
 const isEventView = (view: View) => view === 'activity' || view === 'stopped';
@@ -72,7 +74,7 @@ const AttemptOptions = memo(function AttemptOptions({ entries }: { entries: Entr
 });
 
 export default function Inbox() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const workspace = useWorkspace();
   const { review } = useDecisions();
   const client = useQueryClient();
@@ -86,6 +88,8 @@ export default function Inbox() {
   const [mobileList, setMobileList] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
+  const signedInAs = useSession().data?.username;
+  const [reviewer, setReviewer] = useState(() => stored(reviewerKey));
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const detail = useRef<HTMLElement>(null);
@@ -153,7 +157,7 @@ export default function Inbox() {
     : undefined, [activityScope, activityIncidents, params]);
   const legacyTools = useMemo(() => toolFilter === 'Other tools' ? outsideTop(activityScope ?? activityIncidents, reportedTool, 7)
     : undefined, [activityScope, activityIncidents, toolFilter]);
-  const severityFilter = params.get('severity');
+  const severityFilter = SEVERITIES.find((severity) => severity === params.get('severity'));
   const teamFilter = params.get('team');
   const dataFilter = params.get('data');
   const rows = useMemo(() => {
@@ -228,7 +232,7 @@ export default function Inbox() {
   });
 
   function update(values: Record<string, string | null>, replace = false, persist = false) {
-    const next = new URLSearchParams(params);
+    const next = latest();
     for (const [key, value] of Object.entries(values)) {
       if (value) next.set(key, value);
       else next.delete(key);
@@ -269,7 +273,14 @@ export default function Inbox() {
       rowMotion.remove();
     }
     const returning = !eventView && activeAlert.status === view ? activeGroup?.key : undefined;
-    review(activeAlert, status, noteOpen ? note : undefined, returning ? () => rowMotion.restore(returning) : undefined);
+    const name = signedInAs ? '' : reviewer.trim();
+    if (name && status !== 'new') remember(reviewerKey, name);
+    review(activeAlert, status, {
+      note: noteOpen ? note.trim() || null : undefined,
+      reviewedBy: status === 'new' ? undefined : name || undefined,
+      signedIn: !!signedInAs,
+      beforeUndo: returning ? () => rowMotion.restore(returning) : undefined,
+    });
     if (!eventView && activeAlert.status === view) {
       const next = rows[position + 1] ?? (position > 0 ? rows[position - 1] : undefined);
       const nextInGroup = activeGroup?.entries.find((entry) => entry.alert?.id !== activeAlert.id);
@@ -321,7 +332,8 @@ export default function Inbox() {
     return key === 'team' ? teamName(incident) : key === 'data' ? dataGroup(incident)
       : key === 'outcome' ? event.action_taken : key === 'tool' ? resolveTool(event)?.name ?? toolName(event) : event.severity;
   }))).sort();
-  const activeFilters = filters.filter((key) => params.has(key));
+  const filterParam = (key: Filter) => key === 'severity' ? severityFilter : params.get(key);
+  const activeFilters = filters.filter((key) => !!filterParam(key));
   const chartScope = [
     edrOnly && 'EDR detections',
     from && Number.isFinite(Date.parse(from)) && formatDay(from),
@@ -335,6 +347,7 @@ export default function Inbox() {
 
   return <div className="s-inbox" data-density={workspace.density} data-mobile-detail={!mobileList && (compactDetail || !!selectedId)}>
     <PageHeading title="Inbox" description="Review incidents and see what Sentinel recorded.">
+      <Link to="/help#inbox" className="s-button"><Icon name="info" />How it works</Link>
       <label className="s-select s-density"><span className="sr-only">Row density</span><Icon name="stack" />
         <select value={workspace.density} onChange={(event) => workspace.setDensity(event.target.value)}>
           <option value="comfortable">Comfortable</option><option value="compact">Compact</option>
@@ -366,9 +379,9 @@ export default function Inbox() {
             <div className="s-more-filters-popover">
               {(['team', 'data', 'outcome', 'tool'] as const).map((key) => <label className="s-select" key={key}>
                 <span>{filterNames[key]}</span>
-                <select value={params.get(key) ?? ''} onChange={(event) => filterValue(key, event.target.value)}>
+                <select value={filterParam(key) ?? ''} onChange={(event) => filterValue(key, event.target.value)}>
                   <option value="">Any</option>
-                  {Array.from(new Set([...uniqueOptions(key), params.get(key)].filter((value): value is string => !!value))).map((value) => <option key={value} value={value}>{readable(key, value)}</option>)}
+                  {Array.from(new Set([...uniqueOptions(key), filterParam(key)].filter((value): value is string => !!value))).map((value) => <option key={value} value={value}>{readable(key, value)}</option>)}
                 </select>
               </label>)}
             </div>
@@ -387,7 +400,7 @@ export default function Inbox() {
           {otherDestinations && <button onClick={() => { update({ toolGroup: null, event: null }); search.current?.focus(); }} aria-label="Remove Other tools filter">Tool · Other<Icon name="close" /></button>}
           {query && <button onClick={() => { update({ q: null, id: null, event: null }, false, true); search.current?.focus(); }} aria-label={`Remove search ${query}`}>{query}<Icon name="close" /></button>}
           {activeFilters.map((key) => <button key={key} onClick={() => { filterValue(key, ''); search.current?.focus(); }}
-            aria-label={`Remove ${filterNames[key]} filter`}>{filterNames[key]} · {readable(key, params.get(key)!)}<Icon name="close" /></button>)}
+            aria-label={`Remove ${filterNames[key]} filter`}>{filterNames[key]} · {readable(key, filterParam(key)!)}<Icon name="close" /></button>)}
         </div>}
       </div>
       {view === 'activity' && !longRange && !activity.isPending && !!activity.data && <WeekTimeline rows={timelineRows}
@@ -445,10 +458,19 @@ export default function Inbox() {
                     <button className="s-button s-primary" onClick={() => act('reviewed', true)} aria-keyshortcuts="E"><Icon name="check" />Resolve alert <kbd>E</kbd></button>
                     <button className="s-button" onClick={() => act('dismissed', true)} aria-keyshortcuts="D">Dismiss <kbd>D</kbd></button>
                     <button className="s-inline-link" aria-expanded={noteOpen} onClick={() => { setNoteOpen(!noteOpen); setNote(activeAlert.note ?? ''); }}>{noteOpen ? 'Hide note' : 'Add note'}</button>
+                    {signedInAs
+                      ? <p className="s-review-note text-ink-3">Recorded as reviewed by {signedInAs}.</p>
+                      : <label className="s-review-note text-ink-3">Your name
+                        <input type="text" value={reviewer} maxLength={100} placeholder="analyst"
+                          onChange={(event) => setReviewer(event.target.value)} />
+                      </label>}
                     {noteOpen && <label className="s-review-note">Review note<textarea maxLength={1000} value={note} onChange={(event) => setNote(event.target.value)} /></label>}
                   </> : <>
                     <span className="s-current-status"><Icon name="check" />{statusNames[activeAlert.status]}</span>
                     <button className="s-button" onClick={() => act('new', true)}><Icon name="undo" />Reopen alert</button>
+                    {activeAlert.reviewed_by && <p className="s-review-note text-ink-3">
+                      Reviewed by {activeAlert.reviewed_by}{activeAlert.reviewed_at && <> · <HumanTime time={activeAlert.reviewed_at} /></>}
+                    </p>}
                     {activeAlert.note && <p className="s-existing-note">{activeAlert.note}</p>}
                   </>}
                 </div>}

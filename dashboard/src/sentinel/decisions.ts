@@ -80,13 +80,15 @@ export function useDecisions() {
     }
   }
 
-  function review(alert: Alert, status: AlertStatus, note?: string, beforeUndo?: () => void) {
+  function review(alert: Alert, status: AlertStatus, { note, reviewedBy, signedIn, beforeUndo }: {
+    note?: string | null; reviewedBy?: string; signedIn: boolean; beforeUndo?: () => void;
+  }) {
     const patch = (json: AlertUpdate) => api<Alert>(`/alerts/${alert.id}`, { method: 'PATCH', json });
     commit({
-      key: `alert:${alert.id}`, subject: 'alert', before: alert, after: { ...alert, status, note: note ?? alert.note },
+      key: `alert:${alert.id}`, subject: 'alert', before: alert, after: { ...alert, status, note: note === undefined ? alert.note : note },
       message: { reviewed: 'Alert resolved', dismissed: 'Alert dismissed', new: 'Alert reopened' }[status],
-      beforeUndo, place: placeAlert, save: () => patch({ status, note }),
-      restore: () => patch({ status: alert.status, note: alert.note, reviewed_by: alert.reviewed_by ?? undefined }),
+      beforeUndo, place: placeAlert, save: () => patch({ status, note, reviewed_by: reviewedBy }),
+      restore: () => patch({ status: alert.status, note: alert.note, reviewed_by: signedIn ? undefined : alert.reviewed_by ?? undefined }),
     });
   }
 

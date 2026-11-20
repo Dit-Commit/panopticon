@@ -126,6 +126,10 @@ const DATA_WEIGHT: Record<DlpCategory, number> = {
   email: 10,
   person_name: 10,
   phone: 10,
+  // contract/README.md (T54-T57): the server scores these three like this.
+  address: 20,
+  codename: 25,
+  confidential_doc: 40,
 };
 
 /** Already-masked snippets, as a sensor would send them. Never raw values. */

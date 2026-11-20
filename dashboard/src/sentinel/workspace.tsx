@@ -1,13 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { DemoData } from '../components/DemoData';
 import { api } from '../api/client';
 import { keys, useAiTools, useEmployees } from '../api/hooks';
 import { timeAgo } from '../lib/format';
 import { activityOptions, alertOptions, useReviewQueue } from './data';
 import { DesignPanel, useDesign } from './design';
 import { DockCustomizerModal } from './DockCustomizer';
-import { Icon, IconDesign } from './icons';
+import { Icon } from './icons';
 import { incidents, incidentTitle, personName, sortIncidents, toolName } from './model';
 import { animateExit, transitionView } from './motion';
 import { Dock, pageTitle, routes, shortcutFor, useGoShortcuts, useMediaQuery } from './nav';
@@ -198,7 +199,7 @@ export default function WorkspaceLayout() {
   const [designOpen, setDesignOpen] = useState(false);
   const phone = useMediaQuery('(max-width: 730px)');
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
-  const [modal, setModal] = useState<'commands' | 'shortcuts' | 'dock' | null>(null);
+  const [modal, setModal] = useState<'commands' | 'shortcuts' | 'dock' | 'demo' | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   const counter = useRef(0);
   const main = useRef<HTMLElement>(null);
@@ -239,14 +240,14 @@ export default function WorkspaceLayout() {
   useEffect(() => {
     if (previousPath.current === location.pathname) return;
     previousPath.current = location.pathname;
-    window.scrollTo(0, 0);
+    if (!location.hash) window.scrollTo(0, 0);
     setAnnouncement(`${pageTitle(location.pathname)} page`);
     const active = document.activeElement;
     // Keep tab order in the dock when its links are used.
     const keep = !focusMainNext.current && active instanceof HTMLElement && active !== document.body && active.isConnected
       && !!active.closest('.s-dock');
     focusMainNext.current = false;
-    if (!keep) main.current?.focus({ preventScroll: true });
+    if (!keep && !location.hash) main.current?.focus({ preventScroll: true });
   }, [location.pathname]);
 
   const toggleTheme = () => transitionView('design', () => setDark((current) => !current));
@@ -275,7 +276,7 @@ export default function WorkspaceLayout() {
     if (path === '/alerts') void import('./Inbox').catch(() => {});
     if (path === '/ai-tools') void import('./Tools').catch(() => {});
     if (path === '/') void import('./widgets/AnalyticsWidget').catch(() => {});
-    if (['/employees', '/endpoints', '/policies', '/logs', '/mcp-servers'].includes(path)) void import('../pages/SecondaryRoutes').catch(() => {});
+    if (['/employees', '/endpoints', '/policies', '/logs', '/mcp-servers', '/help'].includes(path)) void import('../pages/SecondaryRoutes').catch(() => {});
   }
 
   function warmPalette() {
@@ -295,11 +296,12 @@ export default function WorkspaceLayout() {
     onHelp: () => setModal('shortcuts'),
     onDesign: () => setDesignOpen((open) => !open),
     onCustomizeDock: () => setModal('dock'),
+    onDemo: () => setModal('demo'),
     warm,
   };
 
   const placement = phone ? 'bottom' : design.dock;
-  return <TooltipProvider><IconDesign.Provider value={design.icons}><WorkspaceContext.Provider value={context}>
+  return <TooltipProvider><WorkspaceContext.Provider value={context}>
     <div className="s-shell" data-dock={placement} data-density={density}>
       <a className="s-skip" href="#main">Skip to content</a>
       <Dock chrome={chrome} placement={placement} />
@@ -319,11 +321,12 @@ export default function WorkspaceLayout() {
       {designOpen && <DesignPanel {...appearance} close={() => setDesignOpen(false)} />}
     </div>
     {modal === 'commands' && <Palette close={() => setModal(null)} dark={dark} toggleTheme={toggleTheme} onCustomizeDock={() => setModal('dock')} onGo={goByKeyboard} />}
+    {modal === 'demo' && <DemoData onClose={() => setModal(null)} />}
     {modal === 'dock' && <DockCustomizerModal close={() => setModal(null)} />}
     {modal === 'shortcuts' && <Modal title="Help and keyboard shortcuts" onClose={() => setModal(null)}>
       <div className="s-dialog-head"><h2>Help and keyboard shortcuts</h2><button className="s-icon-button" aria-label="Close shortcuts" onClick={() => setModal(null)}><Icon name="close" /></button></div>
       <dl className="s-shortcuts">{shortcuts.map(([key, action]) => <div key={key}><dt>{action}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl>
       <div className="s-help-design"><button className="s-button" onClick={() => { setModal(null); setDesignOpen(true); }}><Icon name="design" />Design</button></div>
     </Modal>}
-  </WorkspaceContext.Provider></IconDesign.Provider></TooltipProvider>;
+  </WorkspaceContext.Provider></TooltipProvider>;
 }

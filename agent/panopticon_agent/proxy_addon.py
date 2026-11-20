@@ -21,8 +21,8 @@ Why it is built this way:
   notify call: tool, the policy's domain, method, action and category names or
   counts only (AGENTS.md, "Data and privacy"; A50 (3)).
 - "warned" passes and calls notify (A61). "redacted" (A62, replaces A44) replaces
-  each matched value in the body with "[REDACTED:<category>]", or "[CODENAME]" for a
-  codename (A145) (redact.redact_body,
+  each matched value in the body with a numbered "[REDACTED:<category>_<n>]", or
+  "[CODENAME_<n>]" for a codename (A145, T72) (redact.redact_body,
   two body forms only, A70), sets the body back and scans the rewritten body again.
   With tier 2 on, what that re-scan finds is redacted too and the body scanned once
   more (A113: replacing one value can uncover a name). Anything of the policy's
@@ -52,6 +52,18 @@ Why it is built this way:
   must not block traffic tier 1 already passed. That includes .ready raising, scan()
   returning a non-list or failing mid-way, and matches with impossible offsets
   (dropped), all handled in localscan.tier2_matches, which both entry points share (A93).
+
+- Tier 3 (GLiNER: project names, codenames, company names, passwords; T73,
+  dlp/tier3.py) is optional the same way and runs after tier 2, on the same pieces,
+  under the same PROXY_TIER2_TAIL limit and through the same tier2_matches guard;
+  Tier3 itself reads only the last 2,000 characters of each piece (tier3.TAIL_CHARS,
+  for speed). A tier-3 match that shares a character with a tier-1 or tier-2 match
+  is dropped (tier3.outside; a confidential_doc passage doesn't count): tier 3 is
+  the least precise. Tier3 never matches our own placeholders, so the re-scan after
+  redaction doesn't tag "[REDACTED:api_key_1]" again. Its matches go through the same
+  policy filter, redaction and numbered placeholders (T72) as every other match. With
+  tier 2 or tier 3 on, redaction makes the second pass (A113): both read the words
+  around a value.
 
 - Only AI hosts are decrypted (T30, A116, B3). The PAC file sends only AI domains
   here (A1), but a client can reach the proxy another way (HTTPS_PROXY set by a
@@ -99,8 +111,22 @@ Why it is built this way:
 - WebSocket prompts (T44, Q-3): websocket_message scans each text message the client
   sends to an AI host, with the same tier 1 + tier 2 scan and decide() as a request
   body, on the same worker thread. block drops the message, redact rewrites its text,
-  warn notifies; messages from the server and binary messages are left alone. A
-  socket whose handshake carried X-Panopticon-Ext from a browser is skipped (A128).
+  warn notifies; messages from the server are only read to put values back (T72,
+  below), binary messages are left alone. A socket whose handshake carried
+  X-Panopticon-Ext from a browser is skipped (A128).
+
+- Values back in the answer (T72, unredact.py): a redacted request keeps the map
+  placeholder -> real value in flow.metadata[PLACEHOLDERS_KEY], in memory only (card
+  row 2). The response hook, after the T54 account step, reads the answer as text
+  (decompressed, at most MAX_SCAN_BYTES; over it the answer is left as it is), puts
+  the values back (JSON-escaped in JSON and SSE answers, HTML-escaped in HTML), sets the body again and
+  drops the map. On a WebSocket the map belongs to the connection (one dict for all
+  its client messages, so the numbers never repeat) and server text messages get
+  whole placeholders put back; websocket_end drops it. Any error leaves the answer
+  as the AI sent it (card row 8). --no-unredact (unredact=False) keeps no map.
+  mitmproxy holds the whole answer before the response hook unless
+  stream_large_bodies is set, which we never set (unverified on a real ChatGPT
+  stream, card row 5).
 
 - Company vs personal accounts (T54, tenants.py): when the policy names a
   tenant-restriction header for the tool (policy["tenants"]), the request hook removes
@@ -115,7 +141,7 @@ Why it is built this way:
   left out (T54 card).
 
 Hooks used: client_connected, client_disconnected, http_connect, next_layer,
-tls_failed_client, request, response, websocket_message, done.
+tls_failed_client, request, response, websocket_message, websocket_end, done.
 
 This module reads no file when it is imported (A109): the installed agent has only
 the package, not contract/examples, so an import-time read crashed
@@ -153,6 +179,9 @@ else:  # pragma: no cover
 from panopticon_agent.dlp import Match, drop_overlaps, scan
 from panopticon_agent.dlp.keywords import piece_keyword_matches
 from panopticon_agent.dlp.tier2 import Tier2
+# tier3 imports no gliner at import time (only inside Tier3), so this is safe without
+# the tier3 extra.
+from panopticon_agent.dlp.tier3 import Tier3, outside
 from panopticon_agent.events import ai_access_event, content_hash, dlp_match_event
 # is_json_type lives in extract.body (T64, B35): one rule for the proxy and the extractor.
 from panopticon_agent.extract.body import TooManyParts, UploadPart, is_json_type, split_body
@@ -162,6 +191,8 @@ from panopticon_agent.outbox import EventQueue
 from panopticon_agent.policy import decide
 from panopticon_agent.redact import RedactFailed, redact_body
 from panopticon_agent.tenants import is_tenant_refusal, set_tenant_header, tenant_for
+from panopticon_agent.unredact import (PLACEHOLDER, restore_html, restore_json, restore_sse,
+                                       restore_text)
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +237,10 @@ EXT_SKIP_KEY = "panopticon_ext_skip"
 # (tool, domain, (header lowercased, value)) as they were at request time (A143). Only
 # those responses say anything about the account. Our own name. Sure.
 TENANT_KEY = "panopticon_tenant"
+
+# T72 (card row 2): the key in flow.metadata for the map placeholder -> real value of a
+# redacted request (or of a WebSocket connection). In memory only; never logged. Ours. Sure.
+PLACEHOLDERS_KEY = "panopticon_placeholders"
 
 # T54, A143: a refusal is a short JSON error; a response body bigger than this (raw or
 # decompressed) is not read for an error code, and decompressing stops at this size.
@@ -618,8 +653,12 @@ def has_two_words(text: str) -> bool:
     return len(text.split()) >= 2
 
 
-def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
+def tier2_piece_matches(pieces: list[str], tier2: Tier2 | Tier3 | None,
+                        name: str = "tier 2") -> list[Match]:
     """Tier 2 on each extracted string on its own, offsets in "\\n".join(pieces) (A113).
+
+    T73: tier 3 goes through here too (same .ready / .scan shape), with name "tier 3"
+    for the log lines, so it gets the same pieces, limit and guard as tier 2.
 
     - Each piece is scanned alone, so Presidio never reads "user\\n..." glued to a
       prompt (T23 smoke run: a false name and a missed one).
@@ -657,7 +696,7 @@ def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
             continue
         # tier2_matches reads piece[cut:] and gives offsets in the piece; add the
         # piece's start to get offsets in the joined text.
-        for m in tier2_matches(piece, tier2, cut):
+        for m in tier2_matches(piece, tier2, cut, name):
             found.append(Match(m.category, m.value, m.start + starts[index], m.end + starts[index]))
     # Back in text order (the loop went from the end).
     found.sort(key=lambda m: (m.start, m.end))
@@ -666,8 +705,8 @@ def tier2_piece_matches(pieces: list[str], tier2: Tier2 | None) -> list[Match]:
 
 def scan_pieces(pieces: list[str], tier2: Tier2 | None,
                 keywords: list[str] | None = None, fingerprints: dict | None = None,
-                hash_key: str | None = None) -> list[Match]:
-    """Tier 1 on the joined text plus tier 2 per piece, overlaps dropped as in tier 1 (A27).
+                hash_key: str | None = None, *, tier3: Tier3 | None = None) -> list[Match]:
+    """Tier 1 on the joined text plus tiers 2 and 3 per piece, overlaps dropped as in tier 1 (A27).
 
     Tier 1 reads the joined text, exactly as before T23 (A113): its regexes don't
     depend on the words around a value. `keywords` is the policy's codename list (T55):
@@ -675,6 +714,9 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None,
     two-word codename never matches across the "\n" between two fields (T55 fix round).
     fingerprints and hash_key (T56, A146): the synced document fingerprint set; with
     both, tier 1 also finds confidential_doc on the joined text.
+    tier3 (T73): run after tier 2 (keyword, so the positional callers are unchanged);
+    its matches that share a character with a tier-1 or tier-2 match (not
+    confidential_doc) are dropped.
     """
     joined = "\n".join(pieces)
     # scan(text) with one argument when there is no fingerprint set, exactly as before
@@ -683,7 +725,10 @@ def scan_pieces(pieces: list[str], tier2: Tier2 | None,
     found = (scan(joined, fingerprints=fingerprints, hash_key=hash_key)
              if fingerprints is not None and hash_key is not None else scan(joined))
     found += piece_keyword_matches(pieces, keywords)
-    return drop_overlaps(found + tier2_piece_matches(pieces, tier2))
+    found = drop_overlaps(found + tier2_piece_matches(pieces, tier2))
+    if tier3 is None:
+        return found
+    return drop_overlaps(found + outside(tier2_piece_matches(pieces, tier3, "tier 3"), found))
 
 
 def refuse(flow: http.HTTPFlow, message: str) -> None:
@@ -797,6 +842,8 @@ class PanopticonAddon:
         notify: Callable[[str, str, list[str]], None] | None = None,
         process_for_port: Callable[[int], str | None] | None = None,
         tier2: Tier2 | None = None,
+        unredact: bool = True,
+        tier3: Tier3 | None = None,
     ) -> None:
         # sync: anything with .policy, .agent_id and .hash_key (the real Sync, or a fake);
         # .fingerprints too for confidential_doc (T56), optional
@@ -818,6 +865,12 @@ class PanopticonAddon:
         # Tier 2 (T18): loaded once by __main__ and shared with :8897 (A80);
         # None = tier 1 only (dev run, most tests)
         self._tier2 = tier2
+        # Tier 3 (T73, GLiNER): loaded once by __main__ and shared with :8897 the same
+        # way; None = off (--no-tier3, the extra not installed, most tests)
+        self._tier3 = tier3
+        # T72: put real values back into the answer of a redacted request; False
+        # (--no-unredact) keeps no map, so answers are never touched
+        self._unredact = unredact
         # T33 (A120): the one thread that runs the request hook's body, off mitmproxy's
         # event loop. One worker, so Presidio, the outbox and notify see one request at
         # a time, as before. The thread starts on the first request (concurrent.futures
@@ -1025,7 +1078,7 @@ class PanopticonAddon:
             return _Upload(part, read.kind, False, "", [], [],
                            decide(policy, tool, [], scan_failed=True))
         found = scan_pieces([read.text], self._tier2, policy.get("keywords"),
-                            *self._fingerprints())
+                            *self._fingerprints(), tier3=self._tier3)
         matches = [m for m in found if m.category in policy["dlp_categories"]]
         others = [m for m in found if m.category not in policy["dlp_categories"]]
         action = decide(policy, tool, sorted({m.category for m in matches}))
@@ -1233,14 +1286,18 @@ class PanopticonAddon:
         Only text messages from the client are scanned (card row 1): those carry the
         prompt; server messages are the answer, binary ones are not text. They are
         filtered here, on the loop, so the many server messages of a streamed answer
-        never wait for the worker.
+        never wait for the worker. A server text message on a connection with a map
+        gets its placeholders put back here, on the loop (T72, _ws_restore).
         """
         message = None
         try:
             if flow.websocket is None or not flow.websocket.messages:
                 return
             message = flow.websocket.messages[-1]
-            if not message.from_client or not message.is_text or message.dropped:
+            if not message.is_text or message.dropped:
+                return
+            if not message.from_client:
+                self._ws_restore(flow, message)
                 return
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(self._worker, self._ws_in_worker, flow, message)
@@ -1283,17 +1340,32 @@ class PanopticonAddon:
             message.drop()
 
     def response(self, flow: http.HTTPFlow) -> None:
-        """The server answered a decrypted request: read the account outcome (T54).
+        """The server answered a decrypted request: read the account outcome (T54),
+        then put the real values back into the answer of a redacted request (T72).
 
-        Runs on mitmproxy's event loop (a plain function, not the worker): it only
-        looks at the status code and, for a small error body, its JSON error code.
-        Never raises (A50 (1)); an error leaves the account as it was, logged by class
-        name. The body is never kept, logged or sent.
+        Runs on mitmproxy's event loop (a plain function, not the worker). The account
+        step only looks at the status code and, for a small error body, its JSON error
+        code; the body is never kept, logged or sent. Each step has its own try, so
+        one failing never stops the other. Never raises (A50 (1)); an error is logged
+        by class name only and leaves the account and the answer as they were.
         """
         try:
             self._response(flow)
         except Exception as exc:  # noqa: BLE001 - A50 (1); only the class is logged
             logger.warning("response hook failed (%s)", type(exc).__name__)
+        # T72 card row 2: the map is taken out of the flow first, so it is gone after
+        # this answer whatever happens below.
+        placeholders = flow.metadata.pop(PLACEHOLDERS_KEY, None)
+        if not placeholders or flow.response is None:
+            return
+        try:
+            self._restore_answer(flow.response, placeholders)
+        except Exception as exc:  # noqa: BLE001 - card row 8; only the class is logged
+            logger.warning("unredact: answer left as sent (%s)", type(exc).__name__)
+
+    def websocket_end(self, flow: http.HTTPFlow) -> None:
+        """A WebSocket connection closed: drop its placeholder map (T72 card row 2)."""
+        flow.metadata.pop(PLACEHOLDERS_KEY, None)
 
     def done(self) -> None:
         """mitmproxy is shutting down (or the addon is removed): stop the worker (T33).
@@ -1416,7 +1488,7 @@ class PanopticonAddon:
             return
         text = "\n".join(pieces)
         found_matches = scan_pieces(pieces, self._tier2, policy.get("keywords"),
-                                    *self._fingerprints())
+                                    *self._fingerprints(), tier3=self._tier3)
         # A46: only categories the policy lists are counted and decide the action.
         # A50 (4): the rest are still masked in the snippet.
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
@@ -1579,6 +1651,81 @@ class PanopticonAddon:
         except ScanFailed:
             return None
 
+    @staticmethod
+    def _restore_answer(response: http.Response, placeholders: dict[str, str]) -> None:
+        """T72 card row 4: the answer with the real values in place of the placeholders.
+
+        Read like a request body (read_body_and_bom): raw_content, never .content or
+        .text (they decompress again with no cap), at most MAX_SCAN_BYTES raw and
+        decompressed (over it, or unreadable: ScanFailed, the caller leaves the
+        answer). text/html gets the value HTML-escaped (T72 Q2). JSON and SSE are UTF-8 (RFC 8259 8.1; WHATWG SSE: the stream is
+        always UTF-8); other text gets mitmproxy's infer_content_encoding, as a
+        request. Nothing put back: the body is not set again, so it stays byte for
+        byte. Set back the way set_body sets a request (our own compress; Content-Length
+        unless Transfer-Encoding). Only the count is logged (card row 8).
+        """
+        raw = response.raw_content
+        if raw is None or len(raw) > MAX_SCAN_BYTES:
+            return  # streamed (never held) or over the cap: left as it is
+        encoding = response.headers.get("content-encoding", "")
+        content = decompress_capped(raw, encoding)
+        values = response.headers.get_all("content-type")
+        content_type = values[0] if values else ""  # the first one (A50 (6))
+        media = content_type.split(";", 1)[0].strip().lower()
+        bom = b""
+        if media == "text/event-stream":
+            text = content.decode("utf-8")
+            restored, count = restore_sse(text, placeholders)
+            charset = "utf-8"
+        elif is_json_type(content_type):
+            # As read_body_and_bom (A121): utf-8-sig drops a BOM; it is put back below.
+            if content.startswith(codecs.BOM_UTF8):
+                bom = codecs.BOM_UTF8
+            text = content.decode("utf-8-sig")
+            restored, count = restore_json(text, placeholders)
+            charset = "utf-8"
+        else:
+            charset = infer_content_encoding(content_type, content)
+            text = content.decode(charset)
+            # T72 Q2 (a): HTML-escaped in an HTML page, as it is in plain text elsewhere.
+            restore = restore_html if media == "text/html" else restore_text
+            restored, count = restore(text, placeholders)
+        if count == 0:
+            return
+        response.raw_content = compress(bom + restored.encode(charset), encoding)
+        if "transfer-encoding" not in response.headers:
+            response.headers["content-length"] = str(len(response.raw_content))
+        logger.info("unredact: %d placeholder(s) put back in the answer", count)
+
+    def _ws_restore(self, flow: http.HTTPFlow, message: Any) -> None:
+        """T72 card row 6: a server text message on a connection whose client messages
+        were redacted gets whole placeholders put back; a placeholder cut across two
+        messages stays as it is (backlog). A message that is JSON gets the value
+        JSON-escaped, so it stays valid JSON; any other text gets it as it is. Runs on
+        the event loop: the search is one regex over the message, and the JSON parse
+        only happens when a placeholder is there. Never raises; an error leaves the
+        message as the AI sent it, logged by class name only (card row 8).
+        """
+        placeholders = flow.metadata.get(PLACEHOLDERS_KEY)
+        if not placeholders:
+            return
+        try:
+            if len(message.content) > MAX_SCAN_BYTES:
+                return
+            text = message.text
+            if PLACEHOLDER.search(text) is None:
+                return
+            try:
+                json.loads(text)
+                restored, count = restore_json(text, placeholders)
+            except ValueError:
+                restored, count = restore_text(text, placeholders)
+            if count:
+                message.text = restored
+                logger.info("unredact: %d placeholder(s) put back in a WS message", count)
+        except Exception as exc:  # noqa: BLE001 - card row 8; only the class is logged
+            logger.warning("unredact: WS message left as sent (%s)", type(exc).__name__)
+
     def _ws_message(self, flow: http.HTTPFlow, message: Any) -> None:
         """One client text message on a WebSocket (T44): scan, decide, act, report.
 
@@ -1615,7 +1762,7 @@ class PanopticonAddon:
         # hook's except makes it scan failed.
         text = message.text
         found_matches = scan_pieces([text], self._tier2, policy.get("keywords"),
-                                    *self._fingerprints())
+                                    *self._fingerprints(), tier3=self._tier3)
         matches = [m for m in found_matches if m.category in policy["dlp_categories"]]
         others = [m for m in found_matches if m.category not in policy["dlp_categories"]]
         action = decide(policy, tool, sorted({m.category for m in matches}))
@@ -1624,7 +1771,7 @@ class PanopticonAddon:
             # A78: _redact_text sets message.text after each pass, so under fail_mode
             # "open" a failed redaction sends the partly redacted text (or the
             # original, if nothing was rewritten yet); "closed" drops the message.
-            redacted = self._redact_text(policy, message, text, matches, others)
+            redacted = self._redact_text(flow, policy, message, text, matches, others)
             if redacted is None:
                 self._ws_scan_failed(flow, message, "redaction failed or match left")
                 return
@@ -1646,13 +1793,14 @@ class PanopticonAddon:
         elif matches:
             self._match_event(flow, policy, tool, domain, action, text, matches, others)
 
-    def _redact_text(self, policy: dict, message: Any, text: str, matches: list[Match],
+    def _redact_text(self, flow: http.HTTPFlow, policy: dict, message: Any, text: str,
+                     matches: list[Match],
                      others: list[Match]) -> tuple[list[Match], list[Match]] | None:
         """_redact for a WebSocket message (T44): the same passes, on a string.
 
         A message has no body encoding or Content-Type, so the text is rewritten
         with redact_body (body and text are the same string) and scanned again: one
-        pass with tier 1 alone, two with tier 2 (A113). As _redact sets the body on
+        pass with tier 1 alone, two with tier 2 or 3 (A113). As _redact sets the body on
         each pass, message.text is set after each successful rewrite (A78, T44 fix
         round): if a later pass fails, the message holds the partly redacted text,
         and fail_mode "open" sends that, not the original. After RedactFailed in the
@@ -1661,14 +1809,19 @@ class PanopticonAddon:
         Returns (every match redacted, other categories first found by a re-scan),
         with offsets in `text`; or None when a value can't be replaced or a policy
         match is left (the caller makes it scan failed, A62).
+
+        T72: the placeholder map is the connection's (flow.metadata[PLACEHOLDERS_KEY],
+        made on the first redacted message), so a later message never gives another
+        value a number already used; the server's messages are restored from it.
         """
-        passes = 2 if self._tier2_on() else 1
+        placeholders = self._placeholders(flow)
+        passes = 2 if self._context_tier_on() else 1
         current, to_redact = text, matches
         redacted = list(matches)
         found_later: list[Match] = []
         for pass_number in range(1, passes + 1):
             try:
-                current = redact_body(current, current, to_redact)
+                current = redact_body(current, current, to_redact, placeholders)
             except RedactFailed:
                 return None
             # Runs on the worker thread, as the old caller's assignment did; the
@@ -1676,7 +1829,7 @@ class PanopticonAddon:
             # (websocket.py:183-191, venv source, mitmproxy 12.3.1, read).
             message.text = current
             rescan = scan_pieces([current], self._tier2, policy.get("keywords"),
-                                 *self._fingerprints())
+                                 *self._fingerprints(), tier3=self._tier3)
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
                 return None
@@ -1689,12 +1842,31 @@ class PanopticonAddon:
                 return redacted, found_later
         return None  # not reached: the last pass returns above
 
-    def _tier2_on(self) -> bool:
-        """True if tier 2 is there and ready. Reading .ready may raise: then False (A93)."""
-        try:
-            return self._tier2 is not None and bool(self._tier2.ready)
-        except Exception:  # noqa: BLE001 - A93: a tier-2 fault means tier 1 alone
-            return False
+    def _placeholders(self, flow: http.HTTPFlow) -> dict[str, str]:
+        """T72: the map placeholder -> value that redact_body fills in for this flow.
+
+        With unredact on it lives in flow.metadata (made here on first use), where the
+        response / WebSocket server side reads it; it is in place before any
+        redacted body or message is set, so a partly redacted body that goes out
+        under fail_mode "open" (A78) still gets its values back. With --no-unredact
+        it is a throwaway dict: numbered all the same, nothing kept (card row 7).
+        flow.metadata is a plain dict on every mitmproxy flow (see EXT_SKIP_KEY).
+        """
+        if not self._unredact:
+            return {}
+        return flow.metadata.setdefault(PLACEHOLDERS_KEY, {})
+
+    def _context_tier_on(self) -> bool:
+        """True if tier 2 or tier 3 is there and ready: both read the words around a
+        value, so replacing one can uncover another and redaction makes a second pass
+        (A113; T73 for tier 3). Reading .ready may raise: that tier then counts as off (A93)."""
+        for tier in (self._tier2, self._tier3):
+            try:
+                if tier is not None and bool(tier.ready):
+                    return True
+            except Exception:  # noqa: BLE001 - A93: a faulty tier counts as off
+                continue
+        return False
 
     def _redact(self, flow: http.HTTPFlow, policy: dict, content_type: str,
                 body: str, text: str, matches: list[Match], others: list[Match],
@@ -1727,7 +1899,9 @@ class PanopticonAddon:
         failing pass nothing is placed and nothing is logged about it.
         """
         req = flow.request
-        passes = 2 if self._tier2_on() else 1
+        # T72: one map for every pass of this request (card row 3: numbers continue).
+        placeholders = self._placeholders(flow)
+        passes = 2 if self._context_tier_on() else 1
         current_body, current_text, to_redact = body, text, matches
         redacted = list(matches)  # every match redacted so far, offsets in `text`
         found_later: list[Match] = []  # other categories first found by a re-scan
@@ -1737,7 +1911,7 @@ class PanopticonAddon:
         # get_content (which would decompress the body again with no cap).
         for pass_number in range(1, passes + 1):
             try:
-                new_body = redact_body(current_body, current_text, to_redact)
+                new_body = redact_body(current_body, current_text, to_redact, placeholders)
             except RedactFailed:
                 # In the first pass nothing has been set yet, so with fail_mode "open"
                 # the body goes as sent.
@@ -1778,7 +1952,7 @@ class PanopticonAddon:
             pieces = fields + text_file_texts(files)
             current_text = "\n".join(pieces)
             rescan = scan_pieces(pieces, self._tier2, policy.get("keywords"),
-                                 *self._fingerprints())
+                                 *self._fingerprints(), tier3=self._tier3)
             left = [m for m in rescan if m.category in policy["dlp_categories"]]
             if left and pass_number == passes:
                 break  # the last pass failed: nothing to place or count (A121)
@@ -1809,7 +1983,7 @@ def in_original_text(text: str, rewritten: str, found: list[Match],
     already in `taken` (that stretch is already redacted and masked).
 
     A value that is not in the original text at all can only cross one of our
-    "[REDACTED:...]" / "[CODENAME]" tokens; it is still redacted, but it can't be placed in the
+    "[REDACTED:..._<n>]" / "[CODENAME_<n>]" placeholders; it is still redacted, but it can't be placed in the
     original text, so it is left out of the event (only a count is logged).
     """
     placed: list[Match] = []

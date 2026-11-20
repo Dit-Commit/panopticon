@@ -19,11 +19,12 @@ The full design lives in `docs/Panopticon_Architecture.html`. What goes over the
 | Module | Job | State |
 |---|---|---|
 | `policy.py` | `decide()`: log / warn / redact / block from the effective policy | working, tested |
-| `dlp/` | Tier 1: regex candidates + checksum validators (card, IBAN, ΑΦΜ, ΑΜΚΑ with context words, api_key, email); codenames from the policy (`keywords.py`, T55); document fingerprints (`fingerprint.py`, T56). Tier 2: Presidio (names, phones, addresses next to a street pattern, T57) | working, tested (T2a, T2b, T18, T28, T29, T32, T55, T57) |
+| `redact.py`, `unredact.py` | Numbered placeholders out (`[REDACTED:email_1]`, `[CODENAME_1]`), real values back into the AI's answer (T72) | working, tested |
+| `dlp/` | Tier 1: regex candidates + checksum validators (card, IBAN, ΑΦΜ, ΑΜΚΑ with context words, api_key, email); codenames from the policy (`keywords.py`, T55); document fingerprints (`fingerprint.py`, T56). Tier 2: Presidio (names, phones, addresses next to a street pattern, T57). Tier 3: GLiNER (project names, codenames, company names, passwords from context, T73) | working, tested (T2a, T2b, T18, T28, T29, T32, T55, T57, T73) |
 | `pac.py` | Builds and serves `proxy.pac` from the policy's AI domains | working, tested |
 | `proxy_addon.py` | mitmproxy hooks: `http_connect`, `request`, `websocket_message` (T44); `allow_hosts` from the policy | logs, warns, redacts and blocks; sends events (T6b, T7b, T22a, T23, T30, T44) |
 | `events.py`, `outbox.py`, `sync.py` | Build contract events, queue them, talk to the server | working, tested |
-| `localscan.py`, `tray.py`, `proc.py`, `local_ai.py`, `mcp_scan.py`, `extract/`, `osconf/`, `dev_addon.py`, `__main__.py` | See each module's docstring | working, tested; `osconf/` not yet run for real |
+| `localscan.py`, `tray.py`, `proc.py`, `local_ai.py`, `mcp_scan.py`, `extract/`, `osconf/`, `dev_addon.py`, `__main__.py` | See each module's docstring | working, tested; `osconf/` run for real on macOS and Ubuntu 24.04 (Thu 19 Nov), not yet on Windows |
 
 ## Who does what
 
@@ -72,11 +73,11 @@ The test writer and the implementer must be different agents, so the tests check
 - Raw content never leaves the machine. No prompt text, request body, file content or matched value goes into an event, a log line, the queue or an error message. Events carry only what the contract allows: the category counts, a `redacted_snippet` (every match masked, at most 40 characters of context each side) and a `content_hash` (`hmac:<hex>`, keyed with the `hash_key` from register).
 - Only AI domains are decrypted. Nothing may widen that: the list comes from `policy["ai_tool_domains"]` and nowhere else.
 - Every listener binds to `127.0.0.1`, never `0.0.0.0`. Ports are fixed: `8897` local scan API, `8898` PAC, `8899` proxy.
-- Test data uses published test values only (e.g. card `4111111111111111`). Never a real card, IBAN, AFM, AMKA or API key, and never anything copied from a real captured request.
+- Test data uses published test values only (e.g. card `4111111111111111`). Never a real card, IBAN, AFM, AMKA or API key, and never anything copied from a real captured request. One exception, A148: the demo's traffic-gen generates random checksum-valid values that never leave the Compose network.
 
 **Code**
-- Python 3.11 or newer (`pyproject.toml`). Don't use syntax or stdlib features newer than 3.11.
-- The only runtime dependency today is `mitmproxy`. Adding any dependency (Presidio, psutil, a tray library, ...) needs Evgenii's approval.
+- Python 3.12 or newer (`pyproject.toml`; Q-4: `mitmproxy>=12` needs 3.12). Don't use syntax or stdlib features newer than 3.12.
+- Runtime dependencies today: `mitmproxy`, `psutil`, `pypdf`, `pypdfium2`, `Pillow`, `pystray`; the optional `tier2` extra adds Presidio and spaCy with two models (A79); the optional `tier3` extra adds GLiNER (with torch and transformers, T73). Adding any dependency needs Evgenii's approval.
 - Events sent to the server must validate against `contract/schemas/agent-event.schema.json` (use `jsonschema` in tests). Enum values (`action_taken`, `dlp_category`, `event_type`) come from `contract/schemas/common.schema.json`; don't invent new ones.
 - Sensor payloads are strict: an unknown field is rejected by the server. Don't add fields the schema doesn't have.
 
@@ -107,7 +108,7 @@ The test writer and the implementer must be different agents, so the tests check
 ## Commands (from `agent/`)
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e . pytest   # once
+python3 -m venv .venv && .venv/bin/pip install -e '.[test]'  # once; add '.[tier2]' for Presidio
 .venv/bin/python -m pytest                                    # all tests
 .venv/bin/python -m pytest tests/test_dlp.py -x               # one file, stop at first failure
 ```

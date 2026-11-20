@@ -386,7 +386,7 @@ function HeroChartBody({
   const periodNoun = range === '24h' ? 'in 24 h' : range === '7' ? 'in 7 days' : 'in 30 days';
 
   return (
-    <section className="s-hero" aria-label="Sensitive-data attempts over time">
+    <section className="s-hero" data-tour="home-activity" aria-label="Sensitive-data attempts over time">
       <header className="s-hero-top">
         <div className="s-hero-headline">
           <div className="s-hero-kicker">

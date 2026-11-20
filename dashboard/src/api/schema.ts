@@ -14,9 +14,12 @@ export type Employee = S['employee'];
 export type EmployeeDetail = S['employee_detail'];
 export type AiTool = S['ai_tool'];
 export type AiToolUpdate = S['ai_tool_update_request'];
+export type RiskRating = S['risk_rating'];
+export type DataRegion = S['data_region'];
 export type RatingReason = S['rating_reason'];
 export type McpServer = S['mcp_server'];
 export type Account = S['account'];
+export type McpInfo = NonNullable<StoredEvent['mcp']>;
 export type PolicyRecord = S['record'];
 export type PolicyCreate = S['create_request'];
 export type PolicyUpdate = S['update_request'];
@@ -33,8 +36,19 @@ export type EventType = S['event_type'];
 export type SensorKind = S['sensor_kind'];
 export type DlpCategory = S['dlp_category'];
 export type AlertStatus = S['alert_status'];
+export type EvidenceItem = S['evidence_item'];
 export type EndpointStatus = Endpoint['status'];
 
 export const SEVERITIES: Severity[] = ['low', 'medium', 'high', 'critical'];
 export const SENSOR_KINDS: SensorKind[] = ['agent', 'extension', 'demo', 'edr'];
+export const ACCOUNTS: Account[] = ['corporate', 'personal', 'anonymous', 'unknown'];
 export const ENDPOINT_STATUSES: EndpointStatus[] = ['online', 'degraded', 'offline'];
+export const EDR_EVENT_TYPES: EventType[] = ['agent_detected', 'taint_flow', 'canary_touch', 'local_model'];
+
+// Dashboard login (D4): off by default; GET /api/session says which.
+export type Session = S['session'];
+export type LoginRequest = S['login_request'];
+export type EmployeeReveal = S['employee_reveal'];
+export type DashboardRole = NonNullable<Session['role']>;
+
+export type DemoMode = { show_demo: boolean };

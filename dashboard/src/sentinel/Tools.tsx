@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { useQueryParams } from '../lib/queryParams';
 import { useAiTools, usePolicies } from '../api/hooks';
 import type { AiTool, StoredEvent } from '../api/schema';
 import { athensStartOfDay, formatDay, formatNumber, toIso } from '../lib/format';
@@ -54,7 +55,7 @@ function DataSummary({ events }: { events: StoredEvent[] }) {
 }
 
 export default function Tools() {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams, latest] = useQueryParams();
   const client = useQueryClient();
   const catalog = useAiTools();
   const policies = usePolicies();
@@ -129,7 +130,7 @@ export default function Tools() {
   const governingPolicy = policies.data?.find((policy) => policy.scope === 'default' && !!selected && policy.blocked_ai_tools?.includes(selected.name));
 
   function update(values: Record<string, string | null>, replace = false) {
-    const next = new URLSearchParams(params);
+    const next = latest();
     for (const [key, value] of Object.entries(values)) if (value) next.set(key, value); else next.delete(key);
     if ('filter' in values || 'q' in values) {
       const prefs = new URLSearchParams();
@@ -147,7 +148,9 @@ export default function Tools() {
   }
 
   return <div className="s-tools-page" data-mobile-detail={mobileDetail}>
-    <PageHeading title="AI tools" description="See who uses each tool and where sensitive data was involved." />
+    <PageHeading title="AI tools" description="See who uses each tool and where sensitive data was involved.">
+      <Link to="/help#ai-tools" className="s-button"><Icon name="info" />How it works</Link>
+    </PageHeading>
     <div className="s-paper s-tools-work">
       <div className="s-inbox-tools">
         <nav className="s-view-tabs" aria-label="AI tool views">{tabs.map(({ value, text }) =>

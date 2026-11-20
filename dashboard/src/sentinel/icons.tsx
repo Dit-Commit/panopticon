@@ -1,7 +1,4 @@
-import { createContext, lazy, Suspense, useContext, type SVGProps } from 'react';
-
-const AlternateIcon = lazy(() => import('./iconSets'));
-export const IconDesign = createContext<'sentinel' | 'lucide' | 'phosphor'>('sentinel');
+import type { SVGProps } from 'react';
 
 const paths = {
   logo: 'M2 12s3.6-6.2 10-6.2S22 12 22 12s-3.6 6.2-10 6.2S2 12 2 12Z M12 9a3 3 0 1 0 .01 6A3 3 0 0 0 12 9Z',
@@ -45,13 +42,14 @@ const paths = {
   info: 'M12 11v6m0-9.5v.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',
   edit: 'M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4',
   trash: 'M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13',
+  external: 'M14 4h6v6m0-6-9 9m7-1v8H4V6h8',
+  extension: 'M5 4h5a2.5 2.5 0 1 0 5 0h4v5a2.5 2.5 0 1 1 0 5v5h-5a2.5 2.5 0 1 0-5 0H5v-5a2.5 2.5 0 1 0 0-5V4Z',
+  signOut: 'M10 4H4v16h6m3-4 4-4-4-4m-4 4h11',
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
 };
 
 export type IconName = keyof typeof paths;
 export function Icon({ name, ...props }: { name: IconName } & SVGProps<SVGSVGElement>) {
-  const design = useContext(IconDesign);
-  const line = <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+  return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
     strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}><path d={paths[name]} /></svg>;
-  return design === 'sentinel' || name === 'logo' ? line : <Suspense fallback={line}><AlternateIcon name={name} design={design} {...props} /></Suspense>;
 }

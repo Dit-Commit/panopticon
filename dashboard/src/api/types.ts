@@ -71,7 +71,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * I'm alive; is there a newer policy?
+         * I'm alive; has the policy changed?
          * @description Every heartbeat_seconds (30). Updates agents.last_seen and status.
          */
         post: {
@@ -140,6 +140,94 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/fingerprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Document fingerprints for this sensor's policy (only when fingerprints_version is set) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    agent_id: components["parameters"]["agentId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The fingerprint set (hashes and labels only) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["set"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description No fingerprints for this policy */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fingerprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload a fingerprint file built on an admin's machine; bumps fingerprints_version */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["upload_request"];
+                };
+            };
+            responses: {
+                /** @description Stored; the new version */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            version: number;
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -1244,7 +1332,7 @@ export interface components {
             detail?: string;
         };
         response: {
-            /** @description If higher than the sensor's cached version, the sensor calls GET /api/agents/{agent_id}/policy. */
+            /** @description If different from the sensor's cached version (higher or lower: a server reset starts again at 1), the sensor calls GET /api/agents/{agent_id}/policy. A sensor may skip the call when it already pulled for this announced version and got another one back. */
             policy_version: number;
             server_time: components["schemas"]["timestamp"];
         };
@@ -1261,9 +1349,18 @@ export interface components {
          * @description OPEN: source_code is a stretch goal. Add a category here first, then in the agent, the extension and the server. person_name and phone come from the agent's tier 2 (Presidio); sensors report them only when the policy lists them.
          * @enum {unknown}
          */
-        dlp_category: "iban" | "credit_card" | "afm" | "amka" | "api_key" | "email" | "source_code" | "person_name" | "phone";
+        dlp_category: "iban" | "credit_card" | "afm" | "amka" | "api_key" | "email" | "source_code" | "person_name" | "phone" | "address" | "codename" | "confidential_doc";
         domain: string;
         mcp_server_list: string[];
+        keyword_list: string[];
+        /** @description Keys are AI tool names (ai_tool_name). */
+        tenant_map: {
+            [key: string]: {
+                /** @description e.g. anthropic-allowed-org-ids, X-GoogApps-Allowed-Domains, Restrict-Access-To-Tenants */
+                header: string;
+                value: string;
+            };
+        };
         effective: {
             policy_version: number;
             mode: components["schemas"]["policy_mode"];
@@ -1282,6 +1379,27 @@ export interface components {
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
             /** @description Optional. The MCP servers employees may use: each entry is a server's name in the client's config file, the host of its URL, or its package name ("@modelcontextprotocol/server-filesystem"). Compared in lower case, exact. Missing or null: the company keeps no list, and sensors leave mcp.allowed out. An empty list allows none. */
             allowed_mcp_servers?: components["schemas"]["mcp_server_list"] | null;
+            /** @description Optional. Codenames (project names, big clients) matched as whole words, case and Greek accents ignored; a hit is dlp_category codename. Missing or null: none. */
+            keywords?: components["schemas"]["keyword_list"] | null;
+            /** @description Optional. Per AI tool, the tenant-restriction header the sensor sets on its requests (architecture doc, "Company accounts"), replacing any the client sent. Missing or null: none, and sensors report account only when they can tell otherwise. */
+            tenants?: components["schemas"]["tenant_map"] | null;
+            /** @description Optional. Version of the document fingerprints for this policy; when it differs from the sensor's, it calls GET /api/agents/{agent_id}/fingerprints. Missing or null: no fingerprints. */
+            fingerprints_version?: number | null;
+        };
+        set: {
+            version: number;
+            documents: {
+                label: string;
+                hashes: string[];
+            }[];
+        };
+        documents: {
+            label: string;
+            hashes: string[];
+        }[];
+        /** @description POST /api/fingerprints from the dashboard: the file the tool wrote, without version (the server assigns it). */
+        upload_request: {
+            documents: components["schemas"]["documents"];
         };
         /**
          * @description ai_access: someone used an AI tool. dlp_match: sensitive data found. upload: a file was sent. local_ai_exposed: a local model server is reachable from the network. mcp_server: an MCP server found in an AI client's config file (desktop agent). EDR only: agent_detected = a process tree behaves like an autonomous AI agent (fused evidence over a threshold); taint_flow = a process that read a sensitive file reached an AI endpoint; canary_touch = a planted fake secret was opened; local_model = a model file was loaded or the GPU used by an unknown process. Server only: sensor_silent = a sensor stopped reporting while its laptop is still online (an extension quiet for 10 min while the same employee's agent heartbeats, or an EDR sensor quiet while its host's agent is up); the server creates it, sensors must never send it (rejected at ingest).
@@ -1303,6 +1421,8 @@ export interface components {
         dlp_match: {
             category: components["schemas"]["dlp_category"];
             count: number;
+            /** @description Only with confidential_doc: the label the admin gave the fingerprinted document ("Q4 strategy"), never its text. Several documents matched = one entry per label. */
+            label?: string;
         };
         /** @description One reason the EDR sensor sent an event. bits = how much this detector moved the evidence total (log2 of a likelihood ratio). detail is human-readable and must never contain file contents, prompt text or full paths of sensitive files (use a label). */
         evidence_item: {
@@ -1490,6 +1610,10 @@ export interface components {
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
             /** @description Optional; null or missing = inherit (for the default policy: no list). */
             allowed_mcp_servers?: components["schemas"]["mcp_server_list"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: none). */
+            keywords?: components["schemas"]["keyword_list"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: none). */
+            tenants?: components["schemas"]["tenant_map"] | null;
         } & unknown;
         /** @description POST /api/policies — add an override for a department or an employee. The default policy always exists and can't be created or deleted. */
         create_request: {
@@ -1505,6 +1629,10 @@ export interface components {
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
             /** @description Optional; null or missing = inherit (for the default policy: no list). */
             allowed_mcp_servers?: components["schemas"]["mcp_server_list"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: none). */
+            keywords?: components["schemas"]["keyword_list"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: none). */
+            tenants?: components["schemas"]["tenant_map"] | null;
         };
         /** @description PUT /api/policies/{id} — send every editable field (allowed_mcp_servers may be left out: the server then keeps its current value, so a page that doesn't edit it can't wipe it). Send expected_version so two people editing at once don't overwrite each other (409 on mismatch). */
         update_request: {
@@ -1518,6 +1646,10 @@ export interface components {
             approved_alternative?: components["schemas"]["ai_tool_name"] | null;
             /** @description Optional; null or missing = inherit (for the default policy: no list). */
             allowed_mcp_servers?: components["schemas"]["mcp_server_list"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: none). */
+            keywords?: components["schemas"]["keyword_list"] | null;
+            /** @description Optional; null or missing = inherit (for the default policy: none). */
+            tenants?: components["schemas"]["tenant_map"] | null;
         };
         /** @description With dashboard login on (DASHBOARD_LOGIN=on, decision D4), name is the employee's pseudonym (emp- + 4 hex of an HMAC of the id), and email and os_username are null; POST /api/employees/{id}/reveal gives a reviewer the real values. */
         employee: {

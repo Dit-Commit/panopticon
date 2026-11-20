@@ -13,6 +13,7 @@ import logging
 import os
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from panopticon_agent.osconf.firefox import OUR_LINE
+from panopticon_agent.osconf.firefox import LINUX_MANUAL_STEP, LINUX_START_FIREFOX_ONCE, OUR_LINE
 from panopticon_agent.osconf import NOT_FOUND, OSCONF_STATE, install, run_command, uninstall
 from panopticon_agent.osconf.linux import CERTUTIL_MISSING, NSS_NICKNAME, read_gnome_proxy
 from panopticon_agent.osconf.macos import cert_sha1, list_services, read_autoproxy
@@ -459,8 +460,8 @@ def test_linux_missing_tools_are_reported(tmp_path: Path) -> None:
 
     r1 = _FakeRunner(missing_certutil)
     p1 = install(data_dir=tmp_path / "d1", ca_cert=ca_cert, pac_url=PAC_URL, home=home, run=r1, system="Linux")
-    assert p1 == ["certutil not found (install libnss3-tools)"]
-    assert ["gsettings", "set", "org.gnome.system.proxy", "mode", "auto"] in r1.calls
+    assert p1 == [CERTUTIL_MISSING]
+    assert not any(c[:2] == ["gsettings", "set"] for c in r1.calls)
 
     def missing_gsettings(argv: list[str]) -> tuple[int, str]:
         if argv[0] == "gsettings":
@@ -591,14 +592,14 @@ def test_nssdb_create_fails_then_retried(tmp_path: Path) -> None:
 
 
 def test_nssdb_certutil_missing(tmp_path: Path) -> None:
-    # T39 / B40: certutil -N returning NOT_FOUND reports CERTUTIL_MISSING and does not run -A.
+    # T39 / T67 fix round: certutil returning NOT_FOUND reports CERTUTIL_MISSING and stops without running -N or -A.
     ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
     home = tmp_path / "home"
 
     def handler(argv: list[str]) -> tuple[int, str]:
         if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
             return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
-        if argv[0] == "certutil" and "-N" in argv:
+        if argv[0] == "certutil":
             return (NOT_FOUND, "")
         return (0, "")
 
@@ -606,7 +607,7 @@ def test_nssdb_certutil_missing(tmp_path: Path) -> None:
     problems = install(data_dir=tmp_path / "data", ca_cert=ca_cert, pac_url=PAC_URL, home=home, run=runner, system="Linux")
 
     assert problems == [CERTUTIL_MISSING]
-    assert any(c[0] == "certutil" and "-N" in c for c in runner.calls)
+    assert not any(c[0] == "certutil" and "-N" in c for c in runner.calls)
     assert not any(c[0] == "certutil" and "-A" in c for c in runner.calls)
 
 
@@ -1533,7 +1534,7 @@ def _make_macos_profiles_with_ini(home: Path, names: list[str]) -> list[Path]:
 
 
 def test_firefox_linux_profiles_from_profiles_ini(tmp_path: Path) -> None:
-    # T51 fix round: Linux profiles listed in ~/.mozilla/firefox/profiles.ini (relative and absolute) get our user.js line.
+    # T51 / T67 fix round: Linux profiles listed in ~/.mozilla/firefox/profiles.ini (relative and absolute) are found and get certutil -A, with no user.js written.
     ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
     home = tmp_path / "home"
     firefox_dir = home / ".mozilla" / "firefox"
@@ -1542,28 +1543,30 @@ def test_firefox_linux_profiles_from_profiles_ini(tmp_path: Path) -> None:
     for p in (p_rel, p_abs):
         p.mkdir(parents=True)
         (p / "prefs.js").write_text("// Mozilla User Preferences\n", encoding="utf-8")
+        (p / "cert9.db").write_bytes(b"")
     _write_profiles_ini(
         firefox_dir,
         [(True, "Profiles/aaa.default-release"), (False, str(p_abs))],
     )
 
-    install(
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
         data_dir=tmp_path / "data",
         ca_cert=ca_cert,
         pac_url=PAC_URL,
         home=home,
-        run=_FakeRunner(_linux_install_handler),
+        run=runner,
         system="Linux",
     )
 
+    assert problems == []
     for profile in (p_rel, p_abs):
-        user_js = profile / "user.js"
-        assert user_js.is_file()
-        assert OUR_LINE in user_js.read_text(encoding="utf-8").splitlines()
+        assert ["certutil", "-d", f"sql:{profile}", "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)] in runner.calls
+        assert not (profile / "user.js").exists()
 
 
 def test_firefox_linux_manual_step_problem(tmp_path: Path) -> None:
-    # T51 fix round (A140): Linux install with Firefox profiles reports one manual-import problem with no path or user name.
+    # T51 / T67 fix round: Linux install with a Firefox profile missing cert9.db reports the "start Firefox once" line with no path or user name.
     ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
     home = tmp_path / "alice_secret"
     firefox_dir = home / ".mozilla" / "firefox"
@@ -1581,12 +1584,11 @@ def test_firefox_linux_manual_step_problem(tmp_path: Path) -> None:
         system="Linux",
     )
 
-    assert len(problems) == 1
+    assert problems == [LINUX_START_FIREFOX_ONCE]
     msg = problems[0].lower()
     assert "firefox" in msg
-    assert "ca" in msg
-    assert "import" in msg
-    assert "hand" in msg or "manual" in msg
+    assert "start" in msg
+    assert "once" in msg
     assert "alice_secret" not in problems[0]
     assert str(tmp_path) not in problems[0]
     assert str(ca_cert) not in problems[0]
@@ -2141,3 +2143,786 @@ def test_windows_service_not_supported(tmp_path: Path) -> None:
     assert set(setx_vars) >= set(_WIN_CLI_ENV_VARS)
     state = json.loads((data_dir / OSCONF_STATE).read_text(encoding="utf-8"))
     assert "service" not in state
+
+
+# --- T67 ---
+
+
+def test_linux_install_without_certutil_changes_nothing(tmp_path: Path) -> None:
+    # T67: when certutil is missing (NOT_FOUND), Linux install returns [CERTUTIL_MISSING] without running gsettings set or writing osconf.json.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv and argv[0] == "certutil":
+            return (NOT_FOUND, "")
+        if argv[:3] == ["gsettings", "get", "org.gnome.system.proxy"]:
+            return (0, "'none'\n" if argv[-1] == "mode" else "''\n")
+        return (0, "")
+
+    runner = _FakeRunner(handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert problems == [CERTUTIL_MISSING]
+    assert not any(c[:2] == ["gsettings", "set"] for c in runner.calls)
+    assert not (data_dir / OSCONF_STATE).exists()
+    assert not (home / ".config" / "environment.d" / "panopticon.conf").exists()
+    assert not (home / ".profile").exists()
+
+
+def test_certutil_missing_message_names_the_package() -> None:
+    # T67: CERTUTIL_MISSING tells Ubuntu/Debian users the exact apt install command and package name.
+    assert "libnss3-tools" in CERTUTIL_MISSING
+    assert "apt install" in CERTUTIL_MISSING
+
+
+def test_linux_firefox_snap_profile_gets_the_ca(tmp_path: Path) -> None:
+    # T67: Linux install adds the CA via certutil -A to a Firefox snap profile under ~/snap/firefox/common/.mozilla/firefox and records it in state.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    snap_fx = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox"
+    profile = snap_fx / "snap.default"
+    profile.mkdir(parents=True)
+    (profile / "cert9.db").write_bytes(b"")
+    _write_profiles_ini(snap_fx, [(True, "snap.default")])
+
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert problems == []
+    expected_cmd = ["certutil", "-d", f"sql:{profile}", "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)]
+    assert runner.calls.count(expected_cmd) == 1
+    state_text = (data_dir / OSCONF_STATE).read_text(encoding="utf-8")
+    assert isinstance(json.loads(state_text), dict)
+    assert str(profile) in state_text
+
+
+def test_linux_firefox_classic_and_flatpak_profiles_get_the_ca(tmp_path: Path) -> None:
+    # T67: Linux install runs certutil -A once each for classic (~/.mozilla/firefox) and Flatpak (~/.var/app/org.mozilla.firefox/.mozilla/firefox) profiles.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    classic_fx = home / ".mozilla" / "firefox"
+    flatpak_fx = home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox"
+    p_classic = classic_fx / "classic.default"
+    p_flatpak = flatpak_fx / "flatpak.default"
+    for fx_dir, prof, name in (
+        (classic_fx, p_classic, "classic.default"),
+        (flatpak_fx, p_flatpak, "flatpak.default"),
+    ):
+        prof.mkdir(parents=True)
+        (prof / "cert9.db").write_bytes(b"")
+        _write_profiles_ini(fx_dir, [(True, name)])
+
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert problems == []
+    for profile in (p_classic, p_flatpak):
+        expected_cmd = ["certutil", "-d", f"sql:{profile}", "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)]
+        assert runner.calls.count(expected_cmd) == 1
+
+
+def test_linux_firefox_profile_without_db_is_skipped(tmp_path: Path) -> None:
+    # T67: a Firefox snap profile with prefs.js but no cert9.db is skipped without calling certutil and reports one problem line asking to start Firefox once.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    profile = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox" / "unstarted.default"
+    profile.mkdir(parents=True)
+    (profile / "prefs.js").write_text("// Mozilla User Preferences\n", encoding="utf-8")
+
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert not any(c[0] == "certutil" and f"sql:{profile}" in c for c in runner.calls)
+    assert len(problems) == 1
+    msg = problems[0].lower()
+    assert "firefox" in msg
+    assert "start" in msg
+    assert "once" in msg
+    assert "unstarted.default" not in problems[0]
+
+
+def test_linux_firefox_all_done_no_manual_step(tmp_path: Path) -> None:
+    # T67: when every Linux Firefox profile receives the CA, the A140 manual-step problem line is not returned.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    classic_fx = home / ".mozilla" / "firefox"
+    snap_fx = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox"
+    for fx_dir, name in ((classic_fx, "classic.default"), (snap_fx, "snap.default")):
+        profile = fx_dir / name
+        profile.mkdir(parents=True)
+        (profile / "cert9.db").write_bytes(b"")
+        _write_profiles_ini(fx_dir, [(True, name)])
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_linux_install_handler),
+        system="Linux",
+    )
+
+    assert LINUX_MANUAL_STEP not in problems
+    assert problems == []
+
+
+def test_linux_firefox_certutil_fails_manual_step(tmp_path: Path) -> None:
+    # T67: when certutil -A fails on a Linux Firefox profile, the manual-step line is returned and that profile is not recorded in state.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    classic_fx = home / ".mozilla" / "firefox"
+    p_ok = classic_fx / "ok.default"
+    p_fail = classic_fx / "fail.default"
+    for p in (p_ok, p_fail):
+        p.mkdir(parents=True)
+        (p / "cert9.db").write_bytes(b"")
+    _write_profiles_ini(classic_fx, [(True, "ok.default"), (True, "fail.default")])
+
+    def handler(argv: list[str]) -> tuple[int, str]:
+        if argv[0] == "certutil" and "-A" in argv and f"sql:{p_fail}" in argv:
+            return (1, "nss error")
+        return _linux_install_handler(argv)
+
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(handler),
+        system="Linux",
+    )
+
+    assert LINUX_MANUAL_STEP in problems
+    state_text = (data_dir / OSCONF_STATE).read_text(encoding="utf-8")
+    assert str(p_fail) not in state_text
+    assert str(p_ok) in state_text
+
+
+def test_linux_no_user_js_written(tmp_path: Path) -> None:
+    # T67: on Linux, install neither creates user.js nor modifies an existing user.js in a classic Firefox profile.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    classic_fx = home / ".mozilla" / "firefox"
+    p_new = classic_fx / "clean.default"
+    p_existing = classic_fx / "custom.default"
+    for p in (p_new, p_existing):
+        p.mkdir(parents=True)
+        (p / "prefs.js").write_text("// Mozilla User Preferences\n", encoding="utf-8")
+        (p / "cert9.db").write_bytes(b"")
+    existing_text = '// keep user prefs\nuser_pref("browser.startup.homepage", "https://example.com");\n'
+    (p_existing / "user.js").write_text(existing_text, encoding="utf-8")
+    _write_profiles_ini(classic_fx, [(True, "clean.default"), (True, "custom.default")])
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_linux_install_handler),
+        system="Linux",
+    )
+
+    assert problems == []
+    assert not (p_new / "user.js").exists()
+    assert (p_existing / "user.js").read_text(encoding="utf-8") == existing_text
+
+
+def test_macos_still_writes_user_js(tmp_path: Path) -> None:
+    # T67: macOS install still writes OUR_LINE to user.js in Firefox profiles (T51 behaviour unchanged).
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    (profile,) = _make_macos_profiles_with_ini(home, ["aaa.default-release"])
+
+    runner = _FakeRunner(_macos_install_handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Darwin",
+    )
+
+    assert problems == []
+    assert OUR_LINE in (profile / "user.js").read_text(encoding="utf-8").splitlines()
+    assert not any(c[0] == "certutil" for c in runner.calls)
+
+
+def test_linux_uninstall_removes_ca_from_recorded_profiles(tmp_path: Path) -> None:
+    # T67: Linux uninstall runs certutil -D -n Panopticon for exactly the Firefox profiles recorded in state and clears them from state.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    (home / ".pki" / "nssdb").mkdir(parents=True)
+    (home / ".pki" / "nssdb" / "cert9.db").write_bytes(b"")
+    snap_fx = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox"
+    classic_fx = home / ".mozilla" / "firefox"
+    p1 = snap_fx / "snap.default"
+    p2 = classic_fx / "classic.default"
+    for fx_dir, prof, name in ((snap_fx, p1, "snap.default"), (classic_fx, p2, "classic.default")):
+        prof.mkdir(parents=True)
+        (prof / "cert9.db").write_bytes(b"")
+        _write_profiles_ini(fx_dir, [(True, name)])
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_linux_install_handler),
+            system="Linux",
+        )
+        == []
+    )
+
+    # A profile created after install must not be touched by uninstall.
+    flatpak_fx = home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox"
+    p3 = flatpak_fx / "later.default"
+    p3.mkdir(parents=True)
+    (p3 / "cert9.db").write_bytes(b"")
+    _write_profiles_ini(flatpak_fx, [(True, "later.default")])
+
+    uninstall_runner = _FakeRunner()
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Linux")
+
+    assert problems == []
+    assert ["certutil", "-d", f"sql:{p1}", "-D", "-n", NSS_NICKNAME] in uninstall_runner.calls
+    assert ["certutil", "-d", f"sql:{p2}", "-D", "-n", NSS_NICKNAME] in uninstall_runner.calls
+    assert not any(f"sql:{p3}" in c for c in uninstall_runner.calls)
+    assert not (data_dir / OSCONF_STATE).exists()
+
+
+def test_linux_uninstall_keeps_entry_when_delete_fails(tmp_path: Path) -> None:
+    # T67: when certutil -D fails for one Firefox profile, uninstall reports a problem and keeps only that profile in state for retry.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    (home / ".pki" / "nssdb").mkdir(parents=True)
+    (home / ".pki" / "nssdb" / "cert9.db").write_bytes(b"")
+    classic_fx = home / ".mozilla" / "firefox"
+    p1 = classic_fx / "aaa.default"
+    p2 = classic_fx / "bbb.default"
+    for p in (p1, p2):
+        p.mkdir(parents=True)
+        (p / "cert9.db").write_bytes(b"")
+    _write_profiles_ini(classic_fx, [(True, "aaa.default"), (True, "bbb.default")])
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_linux_install_handler),
+            system="Linux",
+        )
+        == []
+    )
+
+    def fail_one(argv: list[str]) -> tuple[int, str]:
+        if argv[0] == "certutil" and "-D" in argv and f"sql:{p2}" in argv:
+            return (1, "nss error")
+        return (0, "")
+
+    problems = uninstall(data_dir=data_dir, home=home, run=_FakeRunner(fail_one), system="Linux")
+
+    assert len(problems) == 1
+    state_file = data_dir / OSCONF_STATE
+    assert state_file.is_file()
+    state_text = state_file.read_text(encoding="utf-8")
+    assert str(p2) in state_text
+    assert str(p1) not in state_text
+
+    retry_runner = _FakeRunner()
+    assert uninstall(data_dir=data_dir, home=home, run=retry_runner, system="Linux") == []
+    assert ["certutil", "-d", f"sql:{p2}", "-D", "-n", NSS_NICKNAME] in retry_runner.calls
+    assert not any(f"sql:{p1}" in c for c in retry_runner.calls)
+    assert not state_file.exists()
+
+
+def test_linux_chromium_snap_store_gets_the_ca(tmp_path: Path) -> None:
+    # T67: when ~/snap/chromium exists, Linux install initialises ~/snap/chromium/current/.pki/nssdb with -N and adds the CA with -A.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    (home / "snap" / "chromium" / "current").mkdir(parents=True)
+    snap_db = f"sql:{home / 'snap' / 'chromium' / 'current' / '.pki' / 'nssdb'}"
+
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert problems == []
+    init_cmd = ["certutil", "-d", snap_db, "-N", "--empty-password"]
+    add_cmd = ["certutil", "-d", snap_db, "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)]
+    assert init_cmd in runner.calls
+    assert add_cmd in runner.calls
+    assert runner.calls.index(init_cmd) < runner.calls.index(add_cmd)
+
+    uninstall_runner = _FakeRunner()
+    assert uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Linux") == []
+    assert ["certutil", "-d", snap_db, "-D", "-n", NSS_NICKNAME] in uninstall_runner.calls
+    assert not (data_dir / OSCONF_STATE).exists()
+
+
+def test_linux_no_chromium_snap_no_call(tmp_path: Path) -> None:
+    # T67: when ~/snap/chromium does not exist, Linux install makes no certutil call for the Chromium snap store.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert problems == []
+    snap_db = f"sql:{home / 'snap' / 'chromium' / 'current' / '.pki' / 'nssdb'}"
+    db_args = [c[c.index("-d") + 1] for c in runner.calls if c and c[0] == "certutil" and "-d" in c]
+    assert snap_db not in db_args
+    assert set(db_args) == {f"sql:{home / '.pki' / 'nssdb'}"}
+    assert not (home / "snap" / "chromium").exists()
+
+
+def test_linux_second_install_records_each_profile_once(tmp_path: Path) -> None:
+    # T67: running Linux install twice records each Firefox profile once in osconf.json.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    snap_fx = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox"
+    classic_fx = home / ".mozilla" / "firefox"
+    p_snap = snap_fx / "snap.default"
+    p_classic = classic_fx / "classic.default"
+    for fx_dir, prof, name in ((snap_fx, p_snap, "snap.default"), (classic_fx, p_classic, "classic.default")):
+        prof.mkdir(parents=True)
+        (prof / "cert9.db").write_bytes(b"")
+        _write_profiles_ini(fx_dir, [(True, name)])
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_linux_install_handler),
+            system="Linux",
+        )
+        == []
+    )
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_linux_install_handler),
+            system="Linux",
+        )
+        == []
+    )
+
+    state_text = (data_dir / OSCONF_STATE).read_text(encoding="utf-8")
+    assert isinstance(json.loads(state_text), dict)
+    assert state_text.count(str(p_snap)) == 1
+    assert state_text.count(str(p_classic)) == 1
+
+
+# --- T67 fix round ---
+
+
+def test_linux_uninstall_forgets_deleted_firefox_profile(tmp_path: Path) -> None:
+    # T67 fix round: uninstall makes no certutil -D call, reports no problem, and removes the entry from state when a recorded Firefox profile folder or cert9.db is gone.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    (home / ".pki" / "nssdb").mkdir(parents=True)
+    (home / ".pki" / "nssdb" / "cert9.db").write_bytes(b"")
+    classic_fx = home / ".mozilla" / "firefox"
+    p_deleted_dir = classic_fx / "deleted.default"
+    p_deleted_db = classic_fx / "nodb.default"
+    for p in (p_deleted_dir, p_deleted_db):
+        p.mkdir(parents=True)
+        (p / "cert9.db").write_bytes(b"")
+    _write_profiles_ini(classic_fx, [(True, "deleted.default"), (True, "nodb.default")])
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_linux_install_handler),
+            system="Linux",
+        )
+        == []
+    )
+
+    shutil.rmtree(p_deleted_dir)
+    (p_deleted_db / "cert9.db").unlink()
+
+    def uninstall_handler(argv: list[str]) -> tuple[int, str]:
+        if argv[0] == "certutil" and "-D" in argv and "-d" in argv:
+            db_arg = argv[argv.index("-d") + 1]
+            if db_arg.startswith("sql:") and not (Path(db_arg.removeprefix("sql:")) / "cert9.db").is_file():
+                return (255, "SEC_ERROR_BAD_DATABASE")
+        return (0, "")
+
+    uninstall_runner = _FakeRunner(uninstall_handler)
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Linux")
+
+    assert problems == []
+    assert not any(f"sql:{p_deleted_dir}" in c for c in uninstall_runner.calls)
+    assert not any(f"sql:{p_deleted_db}" in c for c in uninstall_runner.calls)
+    assert not (data_dir / OSCONF_STATE).exists()
+
+
+def test_linux_chromium_snap_needs_current(tmp_path: Path) -> None:
+    # T67 fix round: when ~/snap/chromium exists without ~/snap/chromium/current, install makes no certutil call for Chromium and creates no folder under ~/snap/chromium.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    snap_root = home / "snap" / "chromium"
+    snap_root.mkdir(parents=True)
+
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert problems == []
+    snap_db = f"sql:{snap_root / 'current' / '.pki' / 'nssdb'}"
+    db_args = [c[c.index("-d") + 1] for c in runner.calls if c and c[0] == "certutil" and "-d" in c]
+    assert snap_db not in db_args
+    assert list(snap_root.iterdir()) == []
+
+
+def test_linux_same_certutil_problem_once(tmp_path: Path) -> None:
+    # T67 fix round: when certutil -A fails for both Chrome's and the Chromium snap's store, the "certutil -A failed" line appears once.
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    (home / ".pki" / "nssdb").mkdir(parents=True)
+    (home / ".pki" / "nssdb" / "cert9.db").write_bytes(b"")
+    snap_nss = home / "snap" / "chromium" / "current" / ".pki" / "nssdb"
+    snap_nss.mkdir(parents=True)
+    (snap_nss / "cert9.db").write_bytes(b"")
+
+    def fail_add(argv: list[str]) -> tuple[int, str]:
+        if argv[0] == "certutil" and "-A" in argv:
+            return (1, "nss error")
+        return _linux_install_handler(argv)
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(fail_add),
+        system="Linux",
+    )
+
+    assert len(problems) == 1
+    assert "certutil -A failed" in problems[0]
+
+
+# --- T68 ---
+
+
+def _deny_iterdir(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
+    """Monkeypatch Path.iterdir so listing `target` raises PermissionError."""
+    orig_iterdir = Path.iterdir
+
+    def fake_iterdir(self: Path):
+        if self == target:
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return orig_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", fake_iterdir)
+
+
+def test_scan_profiles_unlistable_root_no_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: scan_profiles returns ([], True) without raising when Darwin Profiles exists but listing it raises PermissionError.
+    from panopticon_agent.osconf.firefox import scan_profiles
+
+    home = tmp_path / "home"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    assert scan_profiles(home, "Darwin") == ([], True)
+
+
+def test_scan_profiles_keeps_readable_ini_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: scan_profiles keeps readable profiles listed in profiles.ini and flags unreadable=True when listing Profiles raises PermissionError.
+    from panopticon_agent.osconf.firefox import scan_profiles
+
+    home = tmp_path / "home"
+    (profile,) = _make_macos_profiles_with_ini(home, ["aaa.default-release"])
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    profiles, unreadable = scan_profiles(home, "Darwin")
+    assert profile in profiles
+    assert unreadable is True
+
+
+def test_scan_profiles_profile_stat_error_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: scan_profiles skips a profile whose prefs.js check raises PermissionError, keeps the readable profile, and returns unreadable=True.
+    from panopticon_agent.osconf.firefox import scan_profiles
+
+    home = tmp_path / "home"
+    good = _make_firefox_profile(home, "aaa.good")
+    bad = _make_firefox_profile(home, "bbb.bad")
+
+    orig_is_file = Path.is_file
+
+    # **kwargs, not follow_symlinks: Path.is_file only takes follow_symlinks since Python 3.13,
+    # and CI also runs 3.12 (passing it there raises TypeError).
+    def fake_is_file(self: Path, **kwargs: bool) -> bool:
+        if self == bad / "prefs.js":
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return orig_is_file(self, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+
+    profiles, unreadable = scan_profiles(home, "Darwin")
+    assert profiles == [good]
+    assert unreadable is True
+
+
+def test_scan_profiles_all_readable_flag_false(tmp_path: Path) -> None:
+    # T68: scan_profiles returns the found profiles and unreadable=False when every folder and profile is readable.
+    from panopticon_agent.osconf.firefox import scan_profiles
+
+    home = tmp_path / "home"
+    expected = _make_macos_profiles_with_ini(home, ["aaa.default-release", "bbb.work"])
+
+    profiles, unreadable = scan_profiles(home, "Darwin")
+    assert profiles == expected
+    assert unreadable is False
+
+
+def test_find_profiles_unchanged_on_permission_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: find_profiles keeps its list[Path] signature and returns [] without raising when listing Profiles raises PermissionError.
+    from panopticon_agent.osconf.firefox import find_profiles
+
+    home = tmp_path / "home"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    assert find_profiles(home, "Darwin") == []
+
+
+def test_install_macos_firefox_unreadable_finishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: Darwin install finishes proxy, CA, and env steps, saves osconf.json, and returns [FIREFOX_UNREADABLE] when Firefox Profiles raises PermissionError.
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, sha1 = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    runner = _FakeRunner(_macos_install_handler)
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Darwin",
+    )
+
+    assert problems == [FIREFOX_UNREADABLE]
+    assert ["networksetup", "-setautoproxyurl", "Wi-Fi", PAC_URL] in runner.calls
+    assert any(c[:2] == ["security", "add-trusted-cert"] and c[-1] == str(ca_cert) for c in runner.calls)
+    assert any(c[:3] == ["launchctl", "setenv", "HTTPS_PROXY"] for c in runner.calls)
+    assert (home / ".zprofile").is_file()
+    state = json.loads((data_dir / OSCONF_STATE).read_text(encoding="utf-8"))
+    assert "services" in state
+    assert sha1 in state.get("ca_sha1", [])
+    assert "env" in state
+
+
+def test_firefox_unreadable_line_no_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: the unreadable-Firefox problem line mentions Full Disk Access and leaks neither the home path nor the user name.
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "alice_secret"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+
+    assert problems == [FIREFOX_UNREADABLE]
+    assert "Full Disk Access" in problems[0]
+    assert "alice_secret" not in problems[0]
+    assert str(home) not in problems[0]
+    assert str(tmp_path) not in problems[0]
+
+
+def test_install_linux_firefox_unreadable_finishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: Linux install does not crash when listing snap Firefox raises PermissionError; FIREFOX_UNREADABLE is returned and Chrome's store still gets the CA.
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, _ = _make_ca_pem(tmp_path / "ca.pem")
+    home = tmp_path / "home"
+    snap_fx = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox"
+    snap_fx.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, snap_fx)
+
+    runner = _FakeRunner(_linux_install_handler)
+    problems = install(
+        data_dir=tmp_path / "data",
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=runner,
+        system="Linux",
+    )
+
+    assert FIREFOX_UNREADABLE in problems
+    chrome_db = f"sql:{home / '.pki' / 'nssdb'}"
+    assert ["certutil", "-d", chrome_db, "-A", "-t", "C,,", "-n", NSS_NICKNAME, "-i", str(ca_cert)] in runner.calls
+
+
+def test_install_firefox_step_unexpected_oserror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: an unexpected OSError escaping enable_enterprise_roots is caught by install, turned into FIREFOX_UNREADABLE, and followed by the final save.
+    import panopticon_agent.osconf as osconf_mod
+    from panopticon_agent.osconf import firefox
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, sha1 = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+
+    orig_save_state = osconf_mod._save_state
+    save_calls_after_firefox: list[dict] = []
+    firefox_raised = False
+
+    def spy_save_state(d: Path, s: dict) -> None:
+        if firefox_raised:
+            save_calls_after_firefox.append(dict(s))
+        orig_save_state(d, s)
+
+    def boom(*args, **kwargs):
+        nonlocal firefox_raised
+        firefox_raised = True
+        raise OSError("unexpected disk error")
+
+    monkeypatch.setattr(osconf_mod, "_save_state", spy_save_state)
+    monkeypatch.setattr(firefox, "enable_enterprise_roots", boom)
+
+    problems = install(
+        data_dir=data_dir,
+        ca_cert=ca_cert,
+        pac_url=PAC_URL,
+        home=home,
+        run=_FakeRunner(_macos_install_handler),
+        system="Darwin",
+    )
+
+    assert FIREFOX_UNREADABLE in problems
+    assert len(save_calls_after_firefox) >= 1
+    state = json.loads((data_dir / OSCONF_STATE).read_text(encoding="utf-8"))
+    assert "services" in state
+    assert sha1 in state.get("ca_sha1", [])
+    assert "env" in state
+
+
+def test_uninstall_after_firefox_unreadable_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # T68: uninstall after an install with unreadable Firefox Profiles undoes everything recorded without any Firefox problem line.
+    from panopticon_agent.osconf.firefox import FIREFOX_UNREADABLE
+
+    ca_cert, sha1 = _make_ca_pem(tmp_path / "ca.pem")
+    data_dir = tmp_path / "data"
+    home = tmp_path / "home"
+    profiles_dir = home / "Library" / "Application Support" / "Firefox" / "Profiles"
+    profiles_dir.mkdir(parents=True)
+    _deny_iterdir(monkeypatch, profiles_dir)
+
+    assert (
+        install(
+            data_dir=data_dir,
+            ca_cert=ca_cert,
+            pac_url=PAC_URL,
+            home=home,
+            run=_FakeRunner(_macos_install_handler),
+            system="Darwin",
+        )
+        == [FIREFOX_UNREADABLE]
+    )
+
+    uninstall_runner = _FakeRunner()
+    problems = uninstall(data_dir=data_dir, home=home, run=uninstall_runner, system="Darwin")
+
+    assert problems == []
+    assert ["networksetup", "-setautoproxystate", "Wi-Fi", "off"] in uninstall_runner.calls
+    assert [
+        "security",
+        "delete-certificate",
+        "-Z",
+        sha1,
+        "-t",
+        str(home / "Library/Keychains/login.keychain-db"),
+    ] in uninstall_runner.calls
+    assert any(c[:2] == ["launchctl", "unsetenv"] for c in uninstall_runner.calls)
+    assert "HTTPS_PROXY" not in (home / ".zprofile").read_text(encoding="utf-8")
+    assert not (data_dir / OSCONF_STATE).exists()

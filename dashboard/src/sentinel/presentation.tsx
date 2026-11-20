@@ -36,7 +36,7 @@ function LiveHumanTime({ time }: { time: string }) {
 }
 
 export function PageHeading({ title, description, children }: { title: string; description?: ReactNode; children?: ReactNode }) {
-  return <header className="s-page-heading">
+  return <header className="s-page-heading" data-tour="page">
     <div><h1>{title}</h1>{description && <p>{description}</p>}</div>
     {children && <div className="s-heading-controls">{children}</div>}
   </header>;
