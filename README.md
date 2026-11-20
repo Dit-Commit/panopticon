@@ -229,8 +229,8 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
 - **Red team, 486 disguised values** (`redteam/run.py`, Fri 20 Nov): **none get through** (61.7%
   on Tue 17 Nov). That includes values split across lines with words between, API keys typed one
   character at a time, digits written as words, keycap emoji, one digit per table cell and hex.
-  Of 759 attacks recorded over all rounds, 27 still get through: reversed values, digits mixed with
-  letters, and values spread across sentences.
+  Of 759 attacks that once got through in earlier rounds, 732 are now blocked and 27 still get
+  through: reversed values, digits mixed with letters, and values spread across sentences.
 - **Recall per category** (red team): 100% for IBAN, card, ΑΦΜ / ΑΜΚΑ and API keys.
 - **False positives:** tier 1 (checksums) flagged 0 of 224 texts (200 everyday English and Greek ones plus 24 deliberately tricky look-alikes)
   (`agent/eval/fp_check.py`); tier 2 (Presidio) flagged 11 of 200, mostly capitalised words read as
@@ -273,7 +273,7 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
 (cd dashboard && npm ci && npx vitest run)
 (cd extension && node --test tests/)
 agent/.venv/bin/python contract/validate.py      # needs jsonschema, which the agent's test install brings
-python3 redteam/run.py --regress                  # exits 1: 27 of 759 recorded attacks still get through (see "How well it works")
+python3 redteam/run.py --regress                  # exits 1: of 759 attacks that once got through, 27 still do (see "How well it works")
 ```
 
 Details per component in its README and in [`docs/TESTING.md`](docs/TESTING.md). The design

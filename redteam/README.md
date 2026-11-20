@@ -37,6 +37,7 @@ standard library only, no network.
 | Fri 20 Nov, after T76 (spaced API keys) | 10.3% | 0 |
 | Fri 20 Nov, after T78 (split lines, spread keys, LLM tricks) | **0%** | 0 |
 
-What still gets through: of 759 attacks recorded over all rounds, 27 still get through: reversed
+What still gets through: of 759 attacks that once got through in earlier rounds, 732 are now
+blocked and 27 still get through: reversed
 values, digits mixed with letters, and values spread across sentences. Details: [`rounds.md`](rounds.md)
 and `report.md` after a run.

@@ -178,7 +178,8 @@ def main() -> None:
             return
         rows = run_cases(cases)
         still = [r for r in rows if r["verdict"] != "ok"]
-        print(f"[{args.target}] Regression: {len(rows)} recorded failures, {len(still)} still get through.")
+        print(f"[{args.target}] Regression: {len(rows)} attacks that once got through: "
+              f"{len(rows) - len(still)} now blocked, {len(still)} still get through.")
         for r in still:
             print(f"  {r['verdict']:14} {r['id']}")
         raise SystemExit(1 if still else 0)
