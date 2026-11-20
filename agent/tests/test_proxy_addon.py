@@ -4820,3 +4820,53 @@ def test_tier3_redact_with_password_not_blocked(tmp_path: Path):
     assert flow.response is None
     upstream = json.loads(flow.request.content.decode("utf-8"))
     assert upstream == {"prompt": "My password is [REDACTED:api_key_1] for the database"}
+
+
+# --- T75 ---
+
+
+def test_proxy_redacts_escaped_greek_name(tmp_path: Path):
+    # T75: in redact mode (fail_mode closed) with fake tier 2, an escaped JSON Greek name goes upstream redacted instead of 403 and is restored in the answer.
+    clock = Clock()
+    outbox = EventQueue(tmp_path / "outbox.db", now=clock)
+    policy = make_policy(
+        mode="redact",
+        fail_mode="closed",
+        dlp_categories=[*BASE_POLICY["dlp_categories"], "person_name"],
+    )
+    name = "Μαρία Παπαδοπούλου"
+    prompt = f"Γράψε ένα email στη {name}"
+    tier2 = FakeTier2(lambda t: _match_for_substring(t, "person_name", name))
+    addon = PanopticonAddon(
+        sync=FakeSync(policy=policy),
+        outbox=outbox,
+        now=clock,
+        tier2=tier2,
+    )
+
+    flow = request_flow(
+        "claude.ai",
+        body=json.dumps({"messages": [{"role": "user", "content": prompt}]}, ensure_ascii=True),
+        content_type="application/json",
+    )
+    run_request(addon, flow)
+
+    assert flow.response is None
+    assert flow.request.content is not None
+    upstream = json.loads(flow.request.content.decode("utf-8"))
+    assert upstream == {
+        "messages": [{"role": "user", "content": "Γράψε ένα email στη [REDACTED:person_name_1]"}]
+    }
+    assert name not in flow.request.content.decode("utf-8")
+
+    flow.response = http.Response.make(
+        200,
+        json.dumps({"reply": "Έτοιμο το email για [REDACTED:person_name_1]"}),
+        {"Content-Type": "application/json"},
+    )
+    run_response(addon, flow)
+
+    assert flow.response.raw_content is not None
+    assert json.loads(flow.response.raw_content.decode("utf-8")) == {
+        "reply": f"Έτοιμο το email για {name}",
+    }

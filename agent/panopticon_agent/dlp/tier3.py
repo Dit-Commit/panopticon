@@ -20,9 +20,11 @@ Why it is built this way (T73 card):
   marked "colleague" and "beginner", and Presidio already finds names.
 - GLiNER reads at most MAX_WORDS words at a time and cuts off the rest, so longer text
   is scanned in chunks and each chunk's positions are moved back into the full text.
-- Speed (T73 fix round): only the last TAIL_CHARS characters of the text given to
-  scan() are read (the proxy's pieces and the local scan API alike), and no chunk is
-  longer than TAIL_CHARS, so one long unbroken word can't stall the model.
+- Speed (T73 fix round, T76): only the first HEAD_CHARS and the last TAIL_CHARS
+  characters of the text given to scan() are read (the proxy's pieces and the local
+  scan API alike; the whole text when it is no longer than the two together), and no
+  chunk is longer than WINDOW_CHARS, so one long unbroken word can't stall the model.
+  The head is read too because a pasted secret often opens a long prompt (T76 card).
 - Our own placeholders ("[REDACTED:api_key_1]", "[CODENAME_2]", T72) are never a
   match: on the re-scan after redaction the model tags them from the words around
   them ("My password is [REDACTED:api_key_1]"), which would fail the redaction.
@@ -74,12 +76,16 @@ MAX_WORDS = 384
 # chunk within MAX_WORDS of GLiNER's own words.
 WORD = re.compile(r"\w+(?:[-_]\w+)*|\S")
 
-# Characters tier 3 reads (T73 fix round, Evgenii's choice (a) of the coder's Q1): the
-# last 2,000 of the text, and no chunk longer. The card's budget is 150 ms for 2,000
+# Characters tier 3 reads (T73 fix round, Evgenii's choice (a) of the coder's Q1; split
+# into head and tail by T76 card row 4): the first 1,000 and the last 1,000 of the text,
+# 2,000 in all, and no chunk longer than 2,000. The T73 budget is 150 ms for 2,000
 # characters; the real model took ~240 ms idle for that (review, Fri 20 Nov), and the
-# 8 KB proxy tail took about 2 s. Trade-off: a secret earlier in a long text is not
-# read by tier 3 (tiers 1 and 2 still read it).
-TAIL_CHARS = 2000
+# 8 KB proxy tail took about 2 s. Same total as before T76, so the same cost.
+# Trade-off: a secret in the middle of a long text is not read by tier 3 (tiers 1 and 2
+# still read it).
+HEAD_CHARS = 1000
+TAIL_CHARS = 1000
+WINDOW_CHARS = HEAD_CHARS + TAIL_CHARS
 
 # Loggers held at WARNING (card row 9). Names checked by listing
 # logging.root.manager.loggerDict after loading the model (gliner 0.2.30,
@@ -100,12 +106,12 @@ def _load_model() -> Any:
 
 def _chunks(text: str) -> list[tuple[int, str]]:
     """Cut text into (offset, piece) pairs of at most MAX_WORDS of GLiNER's words and
-    at most TAIL_CHARS characters.
+    at most WINDOW_CHARS characters.
 
     Each piece runs from the start of its first word to the start of the next piece's
     first word (the first piece from 0, the last to the end), so offset + a position in
-    the piece is the position in text. A piece longer than TAIL_CHARS (one long word
-    with no space: base64, minified code) is then cut every TAIL_CHARS characters, even
+    the piece is the position in text. A piece longer than WINDOW_CHARS (one long word
+    with no space: base64, minified code) is then cut every WINDOW_CHARS characters, even
     inside a word: GLiNER's tokenizer has no length limit of its own (review finding 4).
     A text with no word at all gives no piece.
     Known limit, as tier 2's chunks: a name cut by a chunk boundary is seen as two halves.
@@ -114,9 +120,20 @@ def _chunks(text: str) -> list[tuple[int, str]]:
     if not starts:
         return []
     cuts = [0] + starts[MAX_WORDS::MAX_WORDS] + [len(text)]
-    return [(at, text[at:min(at + TAIL_CHARS, cuts[i + 1])])
+    return [(at, text[at:min(at + WINDOW_CHARS, cuts[i + 1])])
             for i in range(len(cuts) - 1)
-            for at in range(cuts[i], cuts[i + 1], TAIL_CHARS)]
+            for at in range(cuts[i], cuts[i + 1], WINDOW_CHARS)]
+
+
+def _windows(text: str) -> list[tuple[int, str]]:
+    """The parts of text tier 3 reads, as (offset, part) pairs (T76 card row 4): the
+    whole text when it is at most WINDOW_CHARS long, else the first HEAD_CHARS and the
+    last TAIL_CHARS. The two parts are chunked separately, so no chunk joins the end of
+    the head to the start of the tail (words that were never next to each other)."""
+    if len(text) <= WINDOW_CHARS:
+        return [(0, text)]
+    tail = len(text) - TAIL_CHARS
+    return [(0, text[:HEAD_CHARS]), (tail, text[tail:])]
 
 
 def outside(matches: list[Match], others: list[Match]) -> list[Match]:
@@ -171,19 +188,21 @@ class Tier3:
         log.info("tier 3 ready")
 
     def scan(self, text: str) -> list[Match]:
-        """Project names, codenames, company names and passwords in the last TAIL_CHARS
-        characters of text, offsets in the full text, sorted by start. A match that
+        """Project names, codenames, company names and passwords in the first
+        HEAD_CHARS and the last TAIL_CHARS characters of text (_windows), offsets in the
+        full text, sorted by start. A match that
         shares a character with one of our placeholders is dropped. Not ready or any
         error -> []."""
         if not self.ready:
             return []
         try:
-            # Placeholders found in the full text, so one cut by the tail still counts
+            # Placeholders found in the full text, so one cut by a window edge still counts
             placeholders = [(p.start(), p.end()) for p in PLACEHOLDER.finditer(text)]
-            tail = max(0, len(text) - TAIL_CHARS)
             found: list[Match] = []
-            for offset, chunk in _chunks(text[tail:]):
-                offset += tail
+            chunks = [(window_at + at, chunk)
+                      for window_at, window in _windows(text)
+                      for at, chunk in _chunks(window)]
+            for offset, chunk in chunks:
                 for entity in self._model.predict_entities(chunk, list(LABELS),
                                                            threshold=SCORE_MIN):
                     category = LABELS.get(entity.get("label"))

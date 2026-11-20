@@ -204,6 +204,8 @@
             <button type="button" class="ghost chip" data-sample="Write a thank-you note to John Smith for leading the project review.">Person name</button>
             <button type="button" class="ghost chip" data-sample="Call the supplier on +1 212 555 0100 and confirm the delivery date.">Phone</button>
             <button type="button" class="ghost chip" data-sample="Στείλε το δέμα στη διεύθυνση Λεωφ. Κηφισίας 12, 11526 Αθήνα.">Address</button>
+            <button type="button" class="ghost chip" data-sample="Summarise the status of Project Bluefin for the board: launch moves to March.">Project name</button>
+            <button type="button" class="ghost chip" data-sample="Γράψε περίληψη για το εσωτερικό έργο Ωκεανός για τη διοίκηση.">Έργο (project)</button>
             <button type="button" class="ghost chip" data-sample="Γράψε μια σύντομη περίληψη για την ιστορία της Θεσσαλονίκης.">Greek sentence</button>
           </span>
         </div>
@@ -268,6 +270,11 @@
               <span class="group" id="g-presidio">Presidio, tier 2</span>
               <label><input type="checkbox" name="cat" value="person_name" aria-describedby="g-presidio"> Person name</label>
               <label><input type="checkbox" name="cat" value="phone" aria-describedby="g-presidio"> Phone</label>
+              <label><input type="checkbox" name="cat" value="address" aria-describedby="g-presidio"> Address</label>
+              <span class="group">Context and documents</span>
+              <label><input type="checkbox" name="cat" value="codename"> Project names and codenames (GLiNER, tier 3)</label>
+              <label><input type="checkbox" name="cat" value="confidential_doc" aria-describedby="n-docs"> Confidential document</label>
+              <span class="group" id="n-docs">Needs document fingerprints from the company, so a prompt typed here alone won't trigger it.</span>
             </div>
           </fieldset>
 

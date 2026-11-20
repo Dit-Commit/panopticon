@@ -49,6 +49,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 | Mon 16 | P3 part 2 (contract first for each): computed tool ratings, 104-tool catalog, account, shadow AI, silent sensors, dashboard login + pseudonyms + reveal | 104 tests (11 new), all pass with `-race`; mutation checks (shadow domain rule, silent dedupe, event pseudonyms, name search) each fail their test; live container with `DASHBOARD_LOGIN=on`: 401 without cookie, demo reviewer signs in through nginx, employees as `emp-xxxx`, reveal returns the name and logs it |
 | Mon 16 | P3 part 1: `.env.example`, per-agent rate limit, nightly job (retention + risk decay), alert webhook (contract + server) | 93 tests (18 new); deliberate bugs (no token refund on refusal, retention ignoring alerts) fail their tests; live container: 4th batch over a burst of 3 → 429 `Retry-After: 10`, 3 alerts reached a local receiver with valid signatures, nightly job ran at startup |
 | Mon 16 | P2: all 18 dashboard routes (overview, events + live feed + CSV, alerts, endpoints, policies CRUD, employees, departments, AI tools, analytics) | 75 tests (35 new); 3 deliberate bugs (no version bump on delete, CSV formulas not escaped, `to` defaulting to now) each fail their tests; live container against seed data: "which teams" = Finance 3, Engineering 2, HR 2, Sales 1 |
+| Thu 19 | GDPR fixes on `server/gdpr-retention-audit`: open alerts dismissed after 180 days (#10), container log rotation (#10), `audit_log` table for reveals, 2-year retention (#11, migration 012), startup privacy warnings for real deployments (#5), owner-only backups with `--keep-days` (#14); README retention table and deployment checklist | `TEST_DATABASE_URL` suite all pass; reveal test fails with the audit insert removed; `db-backup.sh` run against a live db |
 
 ## P0 · Database works (step 0) · done Sun 15, merged
 
@@ -211,6 +212,7 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       name, transport, target; never args/env), only on `mcp_server`, stored and returned in events and CSV.
       Scored on its own: base 10, no tool points (the AI tool is the MCP client) → `TestParseMCPServerEvent`, `TestScore`
 - [x] `person_name`, `phone`: weight 10 each; +10 once when a name comes with afm, amka, iban or credit_card → `TestScore`
+- [~] `address`, `codename`, `confidential_doc` accepted in events and policies (in the contract since the agent's T55–T57; the agent's tier 3 sends `codename`, T73). Proposed weights, **to confirm**: confidential_doc 40, codename 30, address 10. Dashboard Policies and Logs list them. Branch `server/accept-agent-categories` by the agent team's advisor, for Dimitris to review → `TestParseEvent` (contract_test), `TestScore`
 - [x] `GET /api/mcp-servers` (contract first): deduplicated by client + name + transport + target, employee and
       device counts, first/last seen; `?employee_id=`, `?client=` → `TestMCPServerEventsAndInventory`
 - [x] MCP scoring as in the doc, aligned with the agent team's T24 (A94–A97; migrations 008, 009): base 10 + the

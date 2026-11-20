@@ -90,14 +90,36 @@ Examples: an IBAN pasted into ChatGPT = 30 + 35 = 65 (high); a card number = 75 
 
 ## Privacy and retention
 
-- No raw content reaches the server: only categories, counts, masked snippets (at most 160
-  characters) and keyed hashes. The server never logs request bodies, snippets, tokens or keys.
+- The server never gets a whole prompt: only categories, counts, keyed hashes and a masked snippet
+  (at most 160 characters). The snippet masks every detected value but keeps up to 40 characters
+  of the prompt on each side of the first match **unmasked** (issue #6). The server never logs
+  request bodies, snippets, tokens or keys.
 - Sensor tokens are stored as SHA-256 only; dashboard passwords as bcrypt.
 - With `DASHBOARD_LOGIN=on`, every view shows employees as pseudonyms; only a reviewer can reveal
-  a name, and each reveal is logged with who and when. The alert webhook is always pseudonymized.
-- **Retention** (nightly at 03:00 Athens, and at startup): events are deleted after 90 days and
-  reviewed or dismissed alerts 180 days after review. **Open alerts, and their events, are kept
-  until someone reviews them.**
+  a name. Each reveal is written to the `audit_log` table (who, role, whom by id, when) in the same
+  transaction that reads the name, and to the log. The alert webhook is always pseudonymized.
+
+**How long each kind of data is kept** (nightly at 03:00 Athens, and at startup):
+
+| Data | Kept | By |
+|---|---|---|
+| Events without an alert | 90 days | retention job |
+| Open alerts (and their event) | 180 days, then dismissed by `retention` with a note | retention job |
+| Reviewed / dismissed alerts (and their event) | 180 days after review | retention job |
+| `audit_log` (reveals) | 2 years | retention job |
+| Employees, sensors, `risk_score` | until deleted (no API yet, issue #9) | – |
+| Container logs | 3 × 10 MB per service, rotated | `docker-compose.yaml` |
+| Backups | until deleted; `scripts/db-backup.sh --keep-days 90` prunes | operator |
+
+**Before a real deployment** (anything with real employees, `SEED_DEMO=false`). The server logs a
+`WARNING (privacy)` line at startup for each of the first four that is still open:
+
+- `DASHBOARD_LOGIN=on`, with your own `DASHBOARD_USERS` (the dashboard's login page is still to come, issue #5);
+- `ENROLL_CODE` set, so only enrolled laptops can register;
+- a new `HASH_KEY` (`openssl rand -hex 32`), not the public demo key;
+- `ALERT_WEBHOOK_URL`: only if the recipient is in your DPIA (Slack and Teams are outside the EEA);
+- new Postgres credentials, HTTPS in front of `:3000`, and backups on an encrypted disk, kept with `--keep-days`;
+- access to the Docker host and to Postgres limited and logged: it bypasses every dashboard control.
 
 ## Background jobs
 

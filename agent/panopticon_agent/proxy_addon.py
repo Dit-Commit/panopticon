@@ -56,8 +56,8 @@ Why it is built this way:
 - Tier 3 (GLiNER: project names, codenames, company names, passwords; T73,
   dlp/tier3.py) is optional the same way and runs after tier 2, on the same pieces,
   under the same PROXY_TIER2_TAIL limit and through the same tier2_matches guard;
-  Tier3 itself reads only the last 2,000 characters of each piece (tier3.TAIL_CHARS,
-  for speed). A tier-3 match that shares a character with a tier-1 or tier-2 match
+  Tier3 itself reads at most 2,000 characters of each piece, its first 1,000 and
+  its last 1,000 (tier3.HEAD_CHARS, tier3.TAIL_CHARS, T76; for speed). A tier-3 match that shares a character with a tier-1 or tier-2 match
   is dropped (tier3.outside; a confidential_doc passage doesn't count): tier 3 is
   the least precise. Tier3 never matches our own placeholders, so the re-scan after
   redaction doesn't tag "[REDACTED:api_key_1]" again. Its matches go through the same

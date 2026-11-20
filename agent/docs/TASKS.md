@@ -90,6 +90,9 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T72 | Unredact: numbered placeholders, real values put back into the AI's answer (whole, SSE, WebSocket) | approved Thu 19 Nov (Evgenii: "approve, start T72"); tests `4cf0e59`, Q1 fix `8347520`; code `ca4f19a`; review: approve (4 low leftovers, B102); 1037 passed on 3.14 and 3.12; **merged Fri 20 Nov** | T71 | | |
 | T73 | Tier 3, GLiNER: project names, codenames, company names, passwords from context; in Docker | approved Thu 19 Nov (Evgenii: "ok"); tests `105dbd8`, code `96fdd70`; review: approve with leftovers (placeholder re-scan, speed); fix round (Evgenii: "yes"): tests `624c76b`, code `510ef6c`; re-review (Argon): approve; 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72; server accepts `codename` (Dimitris, B99) | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
 | T74 | Backlog sweep: 11 easy corner cases and leftovers (B4, B16, B19, B59, B83, B91, B97, B98, B99 try half, B102 (1)(3)) | approved Fri 20 Nov (Evgenii: "merge T72 and push, approve T74"); tests `61b7050`, Q1/Q2 fix `8b4f8b4`; code `6011b46`; review (Argon): approve with leftovers (B105); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
+| T75 | Redact values in escaped JSON (`\uXXXX`): Greek names redacted, not blocked (A70 revisited) | approved Fri 20 Nov (Evgenii: "you'll do that"); tests `5d80b63`, code `74e5e09`; review (Argon): approve with leftovers (B106); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
+| T76 | DLP quality: false-positive benchmark (200 EN/GR texts), spaced API keys, tier 3 head and tail, "Project X" is not a person | card approved Fri 20 Nov (Evgenii: "approve"); started Fri 20 Nov after T75 merged (Evgenii: "start T76"); tests `0da2767`, code `7919314`; review: approve with leftovers; fix round: `73072ad`, `d2b95e2`; re-review: approve with leftovers; fix round 2 (Evgenii: "b"): `1b4f061`, `3641084`; review 3 (Argon, real Presidio): approve with leftovers (B107, B108); 1113 passed, 3.12 too; **merged Fri 20 Nov** | T75 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
+| T77 | Try page: project names (tier 3), addresses, confidential documents can be switched on; project samples | approved and started Fri 20 Nov (Evgenii: "approve T77 and start it"); tests `a6b0661`, code `32bba94`; review (Argon): approve, no leftovers; 1109 passed on 3.14 and 3.12; **merged Fri 20 Nov** | PR #17 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 
 ---
 
@@ -3527,6 +3530,111 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | Test | Given | Expected |
 |---|---|---|
 | `test_keyword_inside_placeholder_skipped` (where the keyword tests are) | keyword `REDACTED`, text `see [REDACTED:email_1] and REDACTED here` | one match, the second word only |
+
+### T75: redact values in escaped JSON (`\uXXXX`), so a Greek name is redacted, not blocked
+
+**Status:** approved Fri 20 Nov (Evgenii: "you'll do that"). Implementer: Opus 5.5.
+**Why:** found in the general test on Fri 20 Nov: on the try page, "Γράψε ένα email στη Μαρία Παπαδοπούλου" in redact mode was **blocked** ("value not found for redaction"). The page, traffic-gen and many Python clients send JSON with `json.dumps`' default `ensure_ascii=True`, so the body holds `\u039c\u03b1...`, while the match is the plain text. A70 dropped the JSON-escaped form because "no current detector matches non-ASCII"; tier 2 (Greek names, T57) and tier 3 (T73) now do. It fails safe (nothing leaks) but the action is wrong.
+**Files:** `agent/panopticon_agent/redact.py`, `demo/try/try.py`, `demo/traffic-gen/gen.py`; tests `agent/tests/test_redact.py`, `agent/tests/test_proxy_addon.py`, `agent/tests/test_demo_try.py`, `agent/tests/test_demo_traffic_gen.py`.
+**Relies on:** A62, A70 (revisited), A121, T72.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Forms tried | After the raw form and `quote_plus`, a third form: the value as `json.dumps(raw)[1:-1]` with `ensure_ascii=True` (only when it differs from raw, i.e. the value has non-ASCII, `"` or `\`). Lower-case hex as Python writes it; an upper-case `\u039C` body is also matched (case-insensitive on the hex digits only). The placeholder replaces it as plain ASCII, so the JSON stays valid. |
+| 2 | Digit and word boundaries | Same rules as the other forms (A121, whole-word codenames). |
+| 3 | Demo senders | `try.py` and `gen.py` send `ensure_ascii=False` (plain UTF-8), as browsers do; the agent fix is what makes escaped clients work. |
+| 4 | A70 | Recorded as revisited in DECISIONS.md by the advisor after the merge. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_redact_body_json_escaped_greek_name` (`test_redact.py`) | body `{"text": "\u039c\u03b1\u03c1\u03af\u03b1 ..."}` (json.dumps of a Greek sentence), a person_name match on "Μαρία Παπαδοπούλου" | the escaped name replaced by `[REDACTED:person_name_1]`, the body still valid JSON, the map holds the plain name |
+| `test_redact_body_json_escaped_upper_hex` | the same with upper-case hex digits | replaced |
+| `test_redact_body_escaped_form_respects_word_boundary` | a codename with non-ASCII inside a longer escaped word | not replaced (RedactFailed as before) |
+| `test_redact_body_raw_greek_unchanged` | the same sentence as plain UTF-8 JSON | replaced as before (raw form) |
+| `test_proxy_redacts_escaped_greek_name` (`test_proxy_addon.py`) | redact mode, `fail_mode` closed, fake tier 2 finding the name, an escaped JSON body | goes upstream redacted, not 403; the answer gets the name back |
+| `test_try_sends_plain_utf8` (`test_demo_try.py`) | `send_text` with Greek text | the body bytes contain the UTF-8 Greek, no `\u03` |
+| `test_traffic_gen_sends_plain_utf8` (`test_demo_traffic_gen.py`) | a Greek prompt | the same |
+
+### T76: DLP quality: a false-positive benchmark, spaced API keys, tier 3 head and tail, "Project X" is not a person
+
+**Status:** approved Fri 20 Nov (Evgenii: "approve"; earlier: "fix some by adding a task to fix some fixes to make it better"). Starts after T75 merges, when Evgenii says to start. Implementer: Opus 5.5.
+**Why:** the algorithmic review of Fri 20 Nov found: (a) tiers 2 and 3 have no false-positive measurement (the red team has 6 hard negatives; the evidence is anecdotes: B100's kitchen PDF, "Bluefin" tagged a person); (b) API keys with spaces between their chunks get through 25% of red-team cases (`sk-a nt-D k033 ...`); (c) tier 3 reads only the last 2,000 characters, so a secret at the start of a long prompt is missed; (d) Presidio tags the name in "Project Bluefin" as `person_name`, which hides it from tier 3's `codename` and gives the wrong category.
+**Not in this task:** values split across lines with words in between (B66: joining them flags ordinary text); a held-out evaluation set (needs a second author for the cases).
+**Files:** new `agent/eval/negatives.jsonl`, new `agent/eval/fp_check.py`, `agent/panopticon_agent/dlp/__init__.py` (spaced keys), `agent/panopticon_agent/dlp/tier3.py`, `agent/panopticon_agent/dlp/tier2.py`; tests `agent/tests/test_fp_check.py` (new), `test_scan.py`, `test_tier3.py`, `test_tier2.py` (where tier 2's tests are). Docs (README numbers) are the advisor's after the merge.
+**Relies on:** A18, A27, A79, A117, T57, T73.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | False-positive set | `agent/eval/negatives.jsonl`: 200 made-up everyday prompts and document snippets, 100 English and 100 Greek (questions, emails, code, recipes, meeting notes, invoices with order numbers and phone-like numbers, product names, place names, public company names in public contexts), each `{"id", "lang", "kind", "text"}`. No real personal data; names only of public figures or obviously fictional roles. Written by the implementer, reviewed by the reviewer for realism. |
+| 2 | How it is measured | `python -m eval.fp_check` (from `agent/`) runs every text through tier 1 and, when installed, tier 2 and tier 3, and prints per tier and per category: texts with any match / 200, and the matched categories (never the matched text). Exit 0 always; it measures, it doesn't gate. The README gets the numbers after the merge. |
+| 3 | Spaced API keys | After a known key prefix (A18 list: `sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `AKIA`, `xox?-`, `AIza`), chunks separated by single spaces are joined (at most 12 chunks, each 2+ characters, no line break) and checked with the existing key rules; on success one `api_key` match covering the whole spaced span. Without a known prefix nothing changes (entropy keys stay as they are: spaces there are ordinary text). |
+| 4 | Tier 3 window | Tier 3 reads the first 1,000 and the last 1,000 characters (the whole text when it is 2,000 or less), offsets mapped back; the same total cost. |
+| 5 | "Project X" | A tier-2 `person_name` span right after a project word (`project`, `codename`, `code name`, `έργο`, `πρότζεκτ`, `κωδική ονομασία`; case- and accent-insensitive, at most one space or `:` between) is dropped, so tier 3 can report it as `codename`. |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_negatives_file_shape` (`test_fp_check.py`) | `eval/negatives.jsonl` | 200 lines, 100 `en` and 100 `el`, unique ids, every field present |
+| `test_negatives_have_no_tier1_hits` | every text through tier 1 | no match (the set is clean for tier 1; a hit is a bug in the set or the detector) |
+| `test_fp_check_prints_counts_not_text` | a fake tier returning one match on one text | output has per-tier and per-category counts, never the text or the value |
+| `test_fp_check_without_tier2_tier3` | neither installed | tier 1 counts only, a line saying tiers 2 and 3 were not run |
+| `test_spaced_openai_key_found` (`test_scan.py`) | `sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB 6cH1 jF5d G0sA` | one `api_key` covering the whole spaced span |
+| `test_spaced_anthropic_key_found` | the red team's `sk-a nt-D k033 XTNG cymw gnKR 5BLm Fg8Q ysGF buN3 z5sb km2` | one `api_key` |
+| `test_spaced_key_no_prefix_ignored` | `Zx8k Q2mN 7pL4 vR9t Y3wB` with no prefix | no match |
+| `test_prefix_then_words_not_key` | `sk- is the prefix we use for keys in this doc` | no match |
+| `test_spaced_key_stops_at_newline` | a prefix, two chunks, a newline, more chunks | only what passes the key rules on the first line, or nothing |
+| `test_tier3_reads_head_and_tail` (`test_tier3.py`) | 5,000 characters; the fake records what it got | the first 1,000 and the last 1,000, full-text offsets for a match in each |
+| `test_tier3_short_text_whole` | 1,500 characters | all of it, once |
+| `test_project_word_drops_person` (`test_tier2.py`) | fake Presidio PERSON on "Bluefin" in "Summarise Project Bluefin" and on "Ωκεανός" in "το έργο Ωκεανός" | no `person_name` |
+| `test_person_without_project_word_kept` | PERSON on "Maria Papadopoulou" in "Write to Maria Papadopoulou" | `person_name` kept |
+| `test_redteam_spaces_improves` (skipped unless `redteam/` is present) | `redteam/run.py` cases of technique `spaces` and `spread` for `api_key` | fewer misses than before (today 10 + 10): record the new count in the report |
+
+**Fix round (Fri 20 Nov, after review: approve with leftovers; Evgenii: "yes").** Code `7919314`.
+- (1) Review finding 1: `test_tier3_reads_only_last_2000_chars` (T73) asserts the window this card replaces. The test writer replaces it with nothing (`test_tier3_reads_head_and_tail` covers it) and says so.
+- (2) Finding 5: real Presidio (`en_core_web_sm`) puts "Project" inside the PERSON span ("Project Bluefin"). A `person_name` span that **starts with** a project word (same list, same folding) is dropped too, not only one right after it.
+- (3) Findings 2–4: a spaced key match is the **shortest** run of chunks after the prefix that passes the key rules, extended only while each next chunk keeps it a valid key and the chunk has no letter-only word of 4+ lowercase letters that is in plain prose position (implementer: pick the simplest rule that passes the tests below and say which). So two spaced keys on one line are two matches, prose after a prefix is not a key, and a card after a spaced key is its own `credit_card` match.
+- (4) Finding 6: the stale `TAIL_CHARS` comments in `localscan.py` and `proxy_addon.py` are updated (comment-only; those two files join the list for this).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_project_word_inside_person_span_dropped` (`test_tier2.py`) | fake Presidio PERSON over "Project Bluefin" in "Summarise Project Bluefin", and over "Codename Nightjar" | no `person_name` |
+| `test_two_spaced_keys_one_line` (`test_scan.py`) | two spaced `sk-proj-` keys on one line, separated by " and " | two `api_key` matches, one per key |
+| `test_prefix_in_prose_with_number_not_key` | `the sk- prefix is used for keys made in 2026 by the platform team` | no `api_key` |
+| `test_card_after_spaced_key_is_card` | a spaced key, then ` card 4111 1111 1111 1111` | one `api_key` not covering the card, and one `credit_card` |
+| `test_spaced_key_stops_before_words` | a spaced key followed by ` please rotate it today` | the `api_key` match ends at the key's last chunk |
+
+**Fix round 2 (Fri 20 Nov, after re-review: approve with leftovers; Evgenii: "b").** Code `d2b95e2`. Real Presidio (`en_core_web_sm`) tags "Summarise Project Bluefin" (a capitalised verb first) as one PERSON span, so "starts with a project word" misses it. A `person_name` span that **contains** a project word as a whole word anywhere (same list and folding; "Project:" with a colon too) is dropped. The second leftover (a spaced key ending a chunk early, still reported) goes to the backlog.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_person_span_containing_project_word_dropped` (`test_tier2.py`) | fake Presidio PERSON over "Summarise Project Bluefin" in "Summarise Project Bluefin for the board" | no `person_name` |
+| `test_project_colon_name_dropped` | fake PERSON over "Project: Bluefin" and over "Bluefin" in "Project: Bluefin" | no `person_name` |
+| `test_project_word_inside_longer_word_kept` | fake PERSON over "Projectman Smith" | `person_name` kept (whole word only) |
+
+
+### T77: try page: project names, addresses and confidential documents can be switched on
+
+**Status:** approved and started Fri 20 Nov (Evgenii: "approve T77 and start it"). Implementer: Opus 5.5.
+**Why:** PR #17 (merged Fri 20 Nov) made the server accept `address`, `codename` and `confidential_doc` in policies and events. The try page still offers only the six tier-1 categories plus `person_name` and `phone`, and `try.py` refuses the other three with 400 (T71 fix round, because the server refused them then). So a judge can't see tier 3 (GLiNER) catch "Project Bluefin", and the page's own Address sample can never be redacted.
+**Files:** `demo/try/try.py`, `demo/try/index.html`, `scripts/try-all.sh`; tests `agent/tests/test_demo_try.py`. Docs (README tour, TESTING.md) are the advisor's after the merge.
+**Relies on:** T70, T71, T72, T73, T76, PR #17.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Categories offered | `PAGE_CATEGORIES` adds `codename`, `address`, `confidential_doc`. The settings panel gets them as checkboxes: "Project names and codenames (GLiNER, tier 3)" (`codename`), "Address" under "Presidio, tier 2" (`address`), "Confidential document" (`confidential_doc`, with a one-line note that it needs document fingerprints, so the page alone won't trigger it). |
+| 2 | Demo default (Reset) | Unchanged (A105: block, the six tier-1 categories). The new ones are opt-in on the page. |
+| 3 | Samples | One new sample button, "Project name": `Summarise the status of Project Bluefin for the board: launch moves to March.` Greek variant in the same button set: `Γράψε περίληψη για το εσωτερικό έργο Ωκεανός για τη διοίκηση.` |
+| 4 | `try-all.sh` | Two more lines: the two project samples above, so a judge sees tier 3 in the one-command run. |
+| 5 | Old T71 test | `test_settings_put_rejects_server_unknown_categories` asserted the 400; it now asserts these three are accepted and sent. `source_code` and unknown names stay refused (400). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_settings_put_accepts_agent_categories` | `PUT /api/settings` with `codename`, `address`, `confidential_doc` | 200; the three are in the `dlp_categories` sent to the server |
+| `test_settings_put_still_rejects_unknown_category` | `source_code`, `national_id` | 400 each, nothing sent |
+| `test_reset_does_not_add_new_categories` | `POST /api/settings/reset` | the six tier-1 categories only |
+| `test_page_has_new_category_checkboxes` | index.html | checkboxes with values `codename`, `address`, `confidential_doc`, each with a visible label |
+| `test_page_has_project_samples` | index.html | a sample button whose text contains "Project Bluefin" and one with "έργο Ωκεανός" |
+| `test_try_all_has_project_samples` | `scripts/try-all.sh` | contains both project samples |
+| (changed) `test_settings_put_rejects_server_unknown_categories` | as row 5 | the three accepted; `source_code` refused |
 
 ---
 

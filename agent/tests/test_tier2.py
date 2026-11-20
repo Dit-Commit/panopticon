@@ -443,3 +443,76 @@ def test_ordinary_sentences_no_address(real_tier2: Tier2) -> None:
     ]
     assert address_hits == []
 
+
+# --- T76 ---
+
+
+def test_project_word_drops_person() -> None:
+    # T76: a Presidio PERSON right after a project word ("Project", "έργο") is dropped so tier 3 can classify it as codename.
+    for text, needle in (
+        ("Summarise Project Bluefin", "Bluefin"),
+        ("το έργο Ωκεανός", "Ωκεανός"),
+    ):
+        start = text.index(needle)
+        fake = _FakeAnalyzer([_FakeResult("PERSON", start, start + len(needle), 0.85)])
+        matches = Tier2(analyzer=fake).scan(text)
+        assert [m for m in matches if m.category == "person_name"] == []
+
+
+def test_person_without_project_word_kept() -> None:
+    # T76: a Presidio PERSON not preceded by a project word is still kept as person_name.
+    text = "Write to Maria Papadopoulou"
+    start = text.index("Maria Papadopoulou")
+    fake = _FakeAnalyzer([_FakeResult("PERSON", start, start + len("Maria Papadopoulou"), 0.85)])
+    matches = Tier2(analyzer=fake).scan(text)
+    assert matches == [
+        Match("person_name", "Maria Papadopoulou", start, start + len("Maria Papadopoulou"))
+    ]
+
+
+# --- T76 fix round ---
+
+
+def test_project_word_inside_person_span_dropped() -> None:
+    # T76 fix round: a Presidio PERSON span starting with a project word ("Project Bluefin", "Codename Nightjar") is dropped.
+    for text, span in (
+        ("Summarise Project Bluefin", "Project Bluefin"),
+        ("Codename Nightjar", "Codename Nightjar"),
+    ):
+        start = text.index(span)
+        fake = _FakeAnalyzer([_FakeResult("PERSON", start, start + len(span), 0.85)])
+        matches = Tier2(analyzer=fake).scan(text)
+        assert [m for m in matches if m.category == "person_name"] == []
+
+
+# --- T76 fix round 2 ---
+
+
+def test_person_span_containing_project_word_dropped() -> None:
+    # T76 fix round 2: a Presidio PERSON span containing a project word anywhere as a whole word is dropped.
+    text = "Summarise Project Bluefin for the board"
+    span = "Summarise Project Bluefin"
+    start = text.index(span)
+    fake = _FakeAnalyzer([_FakeResult("PERSON", start, start + len(span), 0.85)])
+    matches = Tier2(analyzer=fake).scan(text)
+    assert [m for m in matches if m.category == "person_name"] == []
+
+
+def test_project_colon_name_dropped() -> None:
+    # T76 fix round 2: "Project: Bluefin" drops PERSON whether Presidio tags the whole phrase or only "Bluefin".
+    text = "Project: Bluefin"
+    for span in ("Project: Bluefin", "Bluefin"):
+        start = text.index(span)
+        fake = _FakeAnalyzer([_FakeResult("PERSON", start, start + len(span), 0.85)])
+        matches = Tier2(analyzer=fake).scan(text)
+        assert [m for m in matches if m.category == "person_name"] == []
+
+
+def test_project_word_inside_longer_word_kept() -> None:
+    # T76 fix round 2: a project word inside a longer word ("Projectman Smith") is kept (whole word only).
+    text = "Projectman Smith"
+    fake = _FakeAnalyzer([_FakeResult("PERSON", 0, len(text), 0.85)])
+    matches = Tier2(analyzer=fake).scan(text)
+    assert matches == [Match("person_name", text, 0, len(text))]
+
+
