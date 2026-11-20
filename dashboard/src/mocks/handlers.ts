@@ -27,6 +27,7 @@ import type {
 } from '../api/schema';
 import { athensStartOfDay, athensStartOfHour, toIso } from '../lib/format';
 import { resolve } from '../lib/policy';
+import { normalize } from '../sentinel/search/filters';
 import { aiToolsView, db, employeesView, generateLiveEvent, live, mcpServersView, overviewView, rateTool } from './db';
 import healthJson from './data/health.json';
 
@@ -185,7 +186,7 @@ function paginate<T>(rows: T[], url: URL, defaultLimit = 50) {
 function filterEvents(p: URLSearchParams): StoredEvent[] {
   const sev = csv(p.get('severity'));
   const sanctioned = p.get('sanctioned');
-  const q = p.get('q')?.toLowerCase();
+  const q = normalize(p.get('q') ?? ''); // like the server's search_fold: case, accents, final sigma
   const from = p.get('from');
   const to = p.get('to');
   return db.events.filter(
@@ -202,7 +203,7 @@ function filterEvents(p: URLSearchParams): StoredEvent[] {
       (!p.get('account') || e.account === p.get('account')) &&
       (!from || e.occurred_at >= from) &&
       (!to || e.occurred_at < to) &&
-      (!q || [e.hostname, e.employee_name, e.redacted_snippet].some((s) => s?.toLowerCase().includes(q))),
+      (!q || [e.hostname, e.employee_name, e.redacted_snippet].some((s) => !!s && normalize(s).includes(q))),
   );
 }
 
@@ -410,14 +411,14 @@ export const handlers = [
     const p = new URL(request.url).searchParams;
     if (mockMode() === 'empty') return HttpResponse.json([]);
     const dept = p.get('department');
-    const q = p.get('q')?.toLowerCase();
+    const q = normalize(p.get('q') ?? '');
     return HttpResponse.json(
       employeesView()
         .map(pseudonym)
         .filter(
           (e) =>
             (!dept || e.department === dept) &&
-            (!q || [e.name, e.email, e.os_username].some((s) => !!s?.toLowerCase().includes(q))),
+            (!q || [e.name, e.email, e.os_username].some((s) => !!s && normalize(s).includes(q))),
         ),
     );
   }),

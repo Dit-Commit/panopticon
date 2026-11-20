@@ -246,6 +246,7 @@ func TestEventsFilters(t *testing.T) {
 		"q=iban":                      1, // snippet, case-insensitive
 		"q=FIN-LAPTOP":                5, // hostname
 		"q=Test+Person":               5, // employee name
+		"q=t%C3%A9st+PERSON":          5, // "tést PERSON": accents and case ignored
 		"q=%25":                       0, // a literal %, not a wildcard
 		"from=2020-01-01T00:00:00Z&to=2020-01-02T00:00:00Z": 0,
 	}
@@ -616,6 +617,15 @@ func TestEmployeesDepartmentsAndDetail(t *testing.T) {
 		e.get("/api/employees?"+q, &emps)
 		if len(emps) != want {
 			t.Errorf("?%s: %d, want %d", q, len(emps), want)
+		}
+	}
+	// Greek names match without accents, in capitals and with σ for a final ς.
+	e.pool.Exec(context.Background(), `INSERT INTO employees (name, email, department, os_username)
+		VALUES ('Γιώργος Νικολάου', 'gnikolaou@example.gr', 'Legal', 'gnikolaou')`)
+	for _, q := range []string{"Γιώργος", "γιωργος", "ΓΙΩΡΓΟΣ", "γιωργοσ", "νικολαου"} {
+		e.get("/api/employees?q="+url.QueryEscape(q), &emps)
+		if len(emps) != 1 || emps[0].Name != "Γιώργος Νικολάου" {
+			t.Errorf("?q=%s: %+v, want Γιώργος Νικολάου", q, emps)
 		}
 	}
 

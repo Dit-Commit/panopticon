@@ -103,7 +103,7 @@ func TestWhereKeepsValuesOutOfTheSQL(t *testing.T) {
 		t.Fatalf("args %#v, want %#v", args.Values, want)
 	}
 	for _, part := range []string{"e.event_type = $1", "e.dlp_matches @> $2::jsonb", "emp.department = $3",
-		"t.sanctioned IS NOT TRUE", "a.hostname ILIKE $4"} {
+		"t.sanctioned IS NOT TRUE", "search_fold(a.hostname) LIKE search_fold($4)"} {
 		if !strings.Contains(sql, part) {
 			t.Errorf("SQL %q lacks %q", sql, part)
 		}

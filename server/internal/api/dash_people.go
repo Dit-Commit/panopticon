@@ -83,7 +83,8 @@ func (a *API) ListEmployees(w http.ResponseWriter, r *http.Request) {
 	pseudo := a.pseudonymous(r.Context())
 	if search != "" && !pseudo {
 		p := args.Add("%" + dashboard.EscapeLike(search) + "%")
-		where += " AND (emp.name ILIKE " + p + " OR emp.email ILIKE " + p + " OR emp.os_username ILIKE " + p + ")"
+		where += " AND (" + dashboard.Contains("emp.name", p) + " OR " + dashboard.Contains("emp.email", p) + " OR " +
+			dashboard.Contains("emp.os_username", p) + ")"
 	}
 	list, err := a.queryEmployees(r.Context(), where, args.Values)
 	if err != nil {
