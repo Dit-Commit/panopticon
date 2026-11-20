@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.webp" alt="Panopticon Sentinel logo: a globe inside a dotted eye" width="420">
+</p>
+
 # Panopticon
 
 <!-- nav -->
