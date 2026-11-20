@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ErrorState } from '../components/States';
 import type { ActionTaken, Severity, StoredEvent } from '../api/schema';
 import { formatBytes, formatDateTime, formatNumber, formatTime, label, timeAgo, useNow } from '../lib/format';
-import { EdrExplanation } from './EdrExplanation';
+import { EdrExplanation } from './EdrExplanationPanel';
 import { explainEdrEvent, safeEdrHost, safeEdrName } from './edrExplanation';
 import { Icon, type IconName } from './icons';
 import { dataCategories, dataName, eventSentence, eventTitle, outcomeNames, outcomes, personName, since, toolName, type Incident } from './model';

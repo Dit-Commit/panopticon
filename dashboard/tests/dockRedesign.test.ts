@@ -85,7 +85,8 @@ describe('dock redesign', () => {
   it('shows the platform shortcut in the search hint', () => {
     expect(searchHint('MacIntel')).toBe('⌘K');
     expect(searchHint('Linux x86_64')).toBe('Ctrl K');
-    expect(dock()).toContain('Ctrl K');
+    // The dock uses the platform it runs on: ⌘K on a Mac, Ctrl K elsewhere.
+    expect(dock()).toContain(typeof navigator === 'undefined' ? 'Ctrl K' : searchHint(navigator.platform));
   });
 
   it('keeps clearance under pages through one token', () => {
