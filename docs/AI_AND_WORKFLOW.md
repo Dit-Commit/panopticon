@@ -1,5 +1,8 @@
 # AI used, and how we worked
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 This page has two parts. First, the AI that runs **inside** Panopticon. Second, the AI we used
 to **build** it, and the workflow around it. It covers the desktop agent (`agent/`, network DLP)
 in detail. The other components were built by their owners with their own tools; see each

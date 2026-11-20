@@ -1,5 +1,8 @@
 # Sentinel contract
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · **Contract** · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 The one place where the desktop agent, the browser extension, the Go server, the database and the dashboard agree on what goes over the wire. Put this folder at the repo root as `contract/`.
 
 ```

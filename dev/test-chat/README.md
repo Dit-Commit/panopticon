@@ -1,5 +1,8 @@
 # Test chat
 
+<!-- nav -->
+[Overview](../../README.md) · [Desktop agent](../../agent/README.md) · [Extension](../../extension/README.md) · [EDR](../../edr/README.md) · [Server](../../server/README.md) · [Dashboard](../../dashboard/README.md) · [Contract](../../contract/README.md) · [Testing](../../docs/TESTING.md) · [All docs](../../README.md#documentation-map)
+
 A stand-in AI site on http://localhost:3100 for testing the browser extension without an AI account.
 It is visibly generic and replies with canned text. Nothing leaves the machine.
 

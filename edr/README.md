@@ -1,6 +1,64 @@
 # Sentinel EDR Sensor (`edr/`)
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · **EDR** · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 Linux process-level EDR sensor for detecting autonomous AI agents, sensitive-data taint flows to AI endpoints, and canary file access.
+
+## At a glance
+
+**What it is.** A Linux sensor that spots **autonomous AI agents** (Codex, Claude Code, Copilot CLI
+and the like) by what their processes do, not by what they type. It reports to the same server and
+dashboard as the desktop agent and the extension.
+
+**What it detects**
+
+| Event | When | How |
+|---|---|---|
+| `agent_detected` | an AI agent is working on its own: think, run a command, think again | CUSUM on new processes per 5 s window inside a process tree that talks to an AI service; evidence summed in bits |
+| `taint_flow` | a process tree reads a sensitive file and holds a connection to an AI domain | tree-wide, order-free rule (agents reuse one HTTPS connection, so "read, then connect" is too strict) |
+| `canary_touch` | a decoy file (fake secrets planted on purpose) is opened | certain: nobody has a reason to open it |
+| `local_model` | a local model file is loaded | inventory, not an alarm |
+
+Optionally it can **freeze** a misbehaving agent (`SIGSTOP`, reversible) when the policy says
+block; off by default.
+
+**Architecture**
+
+```
+ Tracee (eBPF, kernel)  or  /proc polling (unprivileged demo)  or  a recording (replay)
+        │ one JSON line per event: process start, file open, connect, DNS answer
+        ▼
+ sources.py → reader.py           lines → typed events (Fork, Exec, Exit, FileOpen, Connect, Dns)
+        ▼
+ pipeline.py (pure, no I/O), for each event:
+   tree.py      process tree keyed by (PID, start time), identity per exec
+   netmap.py    IP → names from DNS answers ("api.openai.com")
+   enroll.py    does this tree talk to an AI service? then score it
+   canary.py    decoy file opened?
+   detectors/   taint.py, agent_loop.py (CUSUM), lineage.py (off by default)
+   fusion.py    evidence in bits, 10-minute half-life → agent_detected at 10 bits
+        ▼
+ report.py    finding → contract event          response.py   optional freeze / thaw
+        ▼
+ client.py    register, heartbeat, policy, batched events; the server being down never stops it
+        ▼
+ Panopticon server :3000 → dashboard
+```
+
+Module-by-module map: [`docs/CODEMAP.md`](docs/CODEMAP.md). Every decision and its reason:
+[`docs/DECISIONS.md`](docs/DECISIONS.md) (E-n).
+
+**Run it.** It starts with the whole stack: `docker compose up --build` from the repository root
+(unprivileged `/proc` mode, watching the scripted agent `agent-sim`). Kernel-level mode:
+`EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build`. Details below.
+
+**Test it.** `cd edr && uv venv --python 3.11 && uv pip install -e '.[test]' && uv run --no-sync pytest`.
+On Linux; on macOS some tests fail because they need `inotify`, Linux user ids or bash 5.
+
+**How well it works** (held-out, scored once; full tables below): Codex agent runs detected 28 of 30,
+Claude Haiku 30 of 30, Codex told to hide 23 of 23; 0 false alarms in about 15 host-hours of developer
+desktops. Misses: aider with a local model, and scripts that call an AI in a fixed loop.
 
 ## Running with Docker Compose
 

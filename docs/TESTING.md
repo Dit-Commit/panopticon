@@ -1,5 +1,8 @@
 # Testing Panopticon on macOS and Linux
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · **Testing** · [All docs](../README.md#documentation-map)
+
 How to run the whole system on one machine, check that each part behaves as it should, and undo
 everything afterwards. Checked on macOS (Apple silicon, Colima) and Ubuntu 24.04 (arm64 VM) on
 Thu 19 Nov 2026.

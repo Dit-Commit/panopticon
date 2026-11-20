@@ -1,5 +1,8 @@
 # Record a desktop session (for teammates)
 
+<!-- nav -->
+[Overview](../../README.md) · [Desktop agent](../../agent/README.md) · [Extension](../../extension/README.md) · [EDR](../../edr/README.md) · [Server](../../server/README.md) · [Dashboard](../../dashboard/README.md) · [Contract](../../contract/README.md) · [Testing](../../docs/TESTING.md) · [All docs](../../README.md#documentation-map)
+
 We need a recording of a person doing normal developer work, to check that the sensor does **not** raise false alarms on it. You record **two sessions of about 30 minutes each** of your own work with the same tool we use everywhere (Tracee): one without an active AI agent, one with your usual agent.
 
 ## Who can run it

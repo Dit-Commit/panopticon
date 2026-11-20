@@ -1,5 +1,8 @@
 # Panopticon browser extension (Chrome / Edge)
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · **Extension** · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 Reads what an employee is about to send to an AI site, decides in the page before anything
 leaves the browser, and reports a masked event to the Panopticon server. Plain JavaScript,
 Manifest V3, **no build step**: load this folder as it is.

@@ -1,10 +1,40 @@
 # Panopticon server
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · **Server** · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 The Go server (`server/`) is the only place that scores events. Sensors (desktop agent, browser
 extension, EDR sensor, demo agent) send events with a bearer token; the React dashboard reads them.
 Everything goes through one address, `http://<host>:3000`: nginx serves the dashboard and forwards
 `/api/` to the server. Every request and response is defined in [`contract/`](../contract/)
 (`openapi.yaml`, JSON Schemas, examples).
+
+## Architecture
+
+```
+ Sensors (agent, extension, EDR)          Browser (dashboard)
+   Bearer token                              session cookie (login on by default)
+        │                                         │
+        └──────────────► nginx :3000 ◄────────────┘   serves the React app, forwards /api/
+                              │
+                              ▼
+ server :8080 (Go, chi)  internal/api/
+   sensor API     register · heartbeat · policy · POST /api/events (rate-limited per sensor)
+   dashboard API  overview · events + CSV · alerts · policies · endpoints · employees ·
+                  AI tools · MCP servers · analytics · login / session / reveal
+        │
+        ├─ internal/contract    validate every body against the contract (unknown fields refused)
+        ├─ internal/scoring     risk 0–100 per event, severity, employee risk, AI-tool lookup
+        ├─ internal/policy      effective policy = default → department → employee
+        ├─ internal/privacy     pseudonyms (emp-xxxx) when login is on
+        ├─ internal/webhook     signed alert webhook, 3 tries, always pseudonymised
+        ├─ internal/jobs        nightly retention + risk recompute; silent-sensor check every minute
+        ▼
+ PostgreSQL 16 (official image)   migrations applied at start (internal/db), demo seed once
+```
+
+Every handler is thin; scoring, policy resolution and payload validation are pure functions with
+table-driven tests in `server/tests/`. Layout and rules for contributors: [`CLAUDE.md`](CLAUDE.md).
 
 ## Run it
 
