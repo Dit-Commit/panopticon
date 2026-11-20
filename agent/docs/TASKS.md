@@ -94,7 +94,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T76 | DLP quality: false-positive benchmark (200 EN/GR texts), spaced API keys, tier 3 head and tail, "Project X" is not a person | card approved Fri 20 Nov (Evgenii: "approve"); started Fri 20 Nov after T75 merged (Evgenii: "start T76"); tests `0da2767`, code `7919314`; review: approve with leftovers; fix round: `73072ad`, `d2b95e2`; re-review: approve with leftovers; fix round 2 (Evgenii: "b"): `1b4f061`, `3641084`; review 3 (Argon, real Presidio): approve with leftovers (B107, B108); 1113 passed, 3.12 too; **merged Fri 20 Nov** | T75 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T77 | Try page: project names (tier 3), addresses, confidential documents can be switched on; project samples | approved and started Fri 20 Nov (Evgenii: "approve T77 and start it"); tests `a6b0661`, code `32bba94`; review (Argon): approve, no leftovers; 1109 passed on 3.14 and 3.12; **merged Fri 20 Nov** | PR #17 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T78 | Red team: values split across lines, spread keys, the LLM attacker's tricks (number words, keycap emoji, table cells, hex) | approved and started Fri 20 Nov (Evgenii: "approve T78 and start it") | T76 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
-| T79 | Try page: settings apply the moment Save is pressed (agent refreshes its policy on request), Send waits for "applied", honest "nothing switched on" message | card written Fri 20 Nov, waiting for approval | T77 | | |
+| T79 | Try page: settings apply the moment Save is pressed (agent refreshes its policy on request), Send waits for "applied", honest "nothing switched on" message | approved and started Fri 20 Nov (Evgenii: "start T79") | T77 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 
 ---
 
@@ -3690,7 +3690,7 @@ The checksums are what make this safe: a stitched value only counts if its card 
 
 ### T79: try page: settings apply the moment Save is pressed, no sends on the old policy, honest "nothing switched on" message
 
-**Status:** card written Fri 20 Nov, row 1 revised (Evgenii: "settings apply when button pressed"); waiting for approval. Not started until he says so. Runs next to T78: no shared files.
+**Status:** approved and started Fri 20 Nov (Evgenii: "start T79"; row 1 per "settings apply when button pressed"). Implementer: Opus 5.5. Runs next to T78: no shared files.
 **Why:** checked live on Fri 20 Nov. The demo agent picks up a new policy only on its heartbeat, every 30 s (`server/internal/policy/policy.go` `HeartbeatSeconds`, the contract's minimum). After **Save** there is a 0–30 s window (15 s measured) in which the agent still applies the **old** settings, so a send right after unticking everything can still be blocked. With no category ticked, a card comes back "Nothing sensitive found", which is misleading: nothing was checked.
 **Files:** `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/localscan.py`, `agent/panopticon_agent/__main__.py` (wiring only), `demo/try/try.py`, `demo/try/index.html`; tests `agent/tests/test_sync.py`, `agent/tests/test_localscan.py`, `agent/tests/test_demo_try.py`.
 **Relies on:** T5 (sync), T70, T71, T77, A105.
