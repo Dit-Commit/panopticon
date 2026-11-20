@@ -142,6 +142,7 @@ services:
       MITM_CA_FILE: /mitm/mitmproxy-ca-cert.pem
       PANOPTICON_MODE: block
       TARGET_HOSTS: "mock-ai demo-writer demo-translate"   # T77 / E174: one host per prompt, in turn
+      TRAFFIC_GEN_EVERY_S: "40"   # mean seconds between prompts (random 15-90 s); lower it, e.g. 5, for a busier live demo
     volumes:
       - demo-mitm-ca:/mitm:ro
     depends_on:
