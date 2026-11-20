@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 
-const FOCUSABLE = 'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * Side panel from the right (full width on phones). Escape or a click on the backdrop
@@ -58,7 +58,7 @@ export function Drawer({
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
-      <div aria-hidden className="fade-in absolute inset-0 bg-black/40" onClick={onClose} />
+      <div aria-hidden className="fade-in absolute inset-0 bg-[var(--scrim)]" onClick={onClose} />
       <div
         ref={panel}
         role="dialog"

@@ -10,6 +10,7 @@ import { EventTable } from '../components/EventTable';
 import { RiskMeter } from '../components/RiskMeter';
 import { EmptyState, ErrorState, Skeleton, SkeletonRows } from '../components/States';
 import { formatDateTime, label, timeAgo, useNow } from '../lib/format';
+import { Tooltip } from '../sentinel/Tooltip';
 
 export default function EmployeeDetail() {
   const { id } = useParams();
@@ -21,7 +22,7 @@ export default function EmployeeDetail() {
 
   const back = (
     <Link to="/employees" className="mb-3 inline-block text-xs font-medium text-accent hover:underline">
-      ← All employees
+      ← All people
     </Link>
   );
 
@@ -62,7 +63,7 @@ export default function EmployeeDetail() {
           <div className="min-w-0">
             <h1 className="text-xl font-semibold text-ink sm:text-2xl">{e.name}</h1>
             <p className="mt-0.5 text-sm break-all text-ink-2">{e.email ?? <span className="text-ink-3">Email hidden (pseudonymized)</span>}</p>
-            <Reveal employeeId={e.id} pseudonymized={e.email === null} />
+            <Reveal employeeId={e.id} pseudonymized={e.email === null} key={e.id} />
             <p className="mt-1 text-xs text-ink-3">
               {e.department}
               {e.os_username && (
@@ -72,9 +73,9 @@ export default function EmployeeDetail() {
                 </>
               )}{' '}
               · last event{' '}
-              <time dateTime={e.last_event_at ?? undefined} title={formatDateTime(e.last_event_at)}>
-                {timeAgo(e.last_event_at, now)}
-              </time>
+              <Tooltip content={formatDateTime(e.last_event_at)}>
+                <time dateTime={e.last_event_at ?? undefined}>{timeAgo(e.last_event_at, now)}</time>
+              </Tooltip>
             </p>
           </div>
           <div>
@@ -203,13 +204,11 @@ function McpCard({ employeeId }: { employeeId: string }) {
       ) : (
         <ul className="flex flex-wrap gap-1.5 px-4 py-3">
           {rows.map((s) => (
-            <li
-              key={`${s.client}|${s.name}|${s.transport}|${s.target}`}
-              className="rounded-full border border-line bg-surface-2 px-2.5 py-0.5 text-xs text-ink-2"
-              title={`${s.transport}${s.target ? ` · ${s.target}` : ''}`}
-            >
-              <span className="font-mono text-ink">{s.name}</span> in {s.client}
-            </li>
+            <Tooltip key={`${s.client}|${s.name}|${s.transport}|${s.target}`} content={`${s.transport}${s.target ? ` · ${s.target}` : ''}`}>
+              <li className="rounded-full border border-line bg-surface-2 px-2.5 py-0.5 text-xs text-ink-2">
+                <span className="font-mono text-ink">{s.name}</span> in {s.client}
+              </li>
+            </Tooltip>
           ))}
         </ul>
       )}

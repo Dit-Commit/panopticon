@@ -24,7 +24,7 @@ test.describe('first-visit tour', () => {
     await page.goto('/');
     const tour = page.getByTestId('tour');
     await expect(tour.getByText('Step 1 of 12')).toBeVisible();
-    await expect(tour.getByRole('heading', { name: 'Welcome to Panopticon' })).toBeVisible();
+    await expect(tour.getByRole('heading', { name: 'Welcome to Panopticon Sentinel' })).toBeVisible();
     await expect(tour.getByRole('button', { name: '← Back' })).toBeDisabled();
     await expectAccessibleIn(page, '[data-testid="tour"]');
 
@@ -51,7 +51,7 @@ test.describe('first-visit tour', () => {
     await expect(tour).toHaveCount(0);
   });
 
-  test('closing it early says where it went; it opens again from the sidebar or menu', async ({ page }, info) => {
+  test('closing it early says where it went; it opens again from the More menu', async ({ page }) => {
     await asPerson(page);
     await page.goto('/');
     const tour = page.getByTestId('tour');
@@ -60,15 +60,15 @@ test.describe('first-visit tour', () => {
     await expect(tour).toHaveCount(0);
     await expect(page.getByRole('status').filter({ hasText: 'Tour closed' })).toBeVisible();
 
-    if (info.project.name === 'phone') await page.getByRole('button', { name: /Menu/ }).click();
-    await page.getByRole('button', { name: 'Take the tour' }).filter({ visible: true }).click();
+    await page.getByLabel('More Sentinel options').click();
+    await page.getByRole('button', { name: 'Take the tour' }).click();
     await expect(tour.getByText('Step 1 of 12')).toBeVisible();
     await tour.getByRole('button', { name: 'Skip tour' }).click();
     await expect(tour).toHaveCount(0);
   });
 
   test('?tour=1 starts it on demand; automated browsers never get it by themselves', async ({ page }) => {
-    await open(page, '/', 'Overview');
+    await open(page, '/', 'Home');
     await page.waitForTimeout(1200);
     await expect(page.getByTestId('tour')).toHaveCount(0);
     await page.goto('/?tour=1');
@@ -76,93 +76,78 @@ test.describe('first-visit tour', () => {
   });
 });
 
-test.describe('sidebar', () => {
-  test('collapses to icons, keeps every link named, and remembers it', async ({ page }, info) => {
-    test.skip(info.project.name === 'phone', 'desktop sidebar');
-    await open(page, '/', 'Overview');
-    await page.getByRole('button', { name: 'Collapse sidebar' }).click();
-    await expect.poll(() => page.locator('aside').evaluate((e) => e.getBoundingClientRect().width)).toBeLessThan(80);
-    await page.reload();
-    await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+test.describe('dock', () => {
+  test('every page is reachable by name (dock or "More pages"), and it is accessible', async ({ page }) => {
+    await open(page, '/', 'Home');
     const nav = page.getByRole('navigation', { name: 'Main' });
-    for (const p of PAGES) await expect(nav.getByRole('link', { name: p.heading, exact: true })).toBeVisible();
-    await expect(nav.getByRole('link', { name: 'Browser extension' })).toBeVisible();
-    await expectAccessibleIn(page, 'aside');
-    await nav.getByRole('link', { name: 'Alerts', exact: true }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
-    await page.getByRole('button', { name: 'Expand sidebar' }).click();
-    await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible();
-  });
-
-  test('phone menu: slides in, Escape closes it and focus goes back to Menu', async ({ page }, info) => {
-    test.skip(info.project.name !== 'phone', 'phone menu');
-    await open(page, '/', 'Overview');
-    const nav = page.getByRole('navigation', { name: 'Main' });
-    await expect(nav).toBeHidden();
-    await page.getByRole('button', { name: /Menu/ }).click();
     await expect(nav).toBeVisible();
+    // Every page is either a dock link or in the More menu; none is lost.
+    for (const p of PAGES.slice(1)) {
+      await page.goto(p.path);
+      await expect(page.getByRole('heading', { level: 1, name: p.heading })).toBeVisible();
+    }
+    await open(page, '/', 'Home');
+    await page.getByLabel('More Sentinel options').click();
+    const menu = page.locator('.s-dock-menu');
+    await expect(menu.getByRole('link', { name: 'Browser extension' })).toBeVisible();
+    await expect(menu.getByRole('link', { name: 'How it works' })).toBeVisible();
+    await expect(menu.getByRole('button', { name: 'Take the tour' })).toBeVisible();
+    await expectAccessibleIn(page, '.s-dock-wrap');
     await page.keyboard.press('Escape');
-    await expect(nav).toBeHidden();
-    await expect(page.getByRole('button', { name: /Menu/ })).toBeFocused();
+    await expect(menu).toBeHidden();
+    await nav.getByRole('link', { name: /^Inbox/ }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Inbox' })).toBeVisible();
   });
 });
 
 test.describe('demo data', () => {
   test.skip(!usingMocks, 'needs the mock data (which has a demo agent)');
 
-  test('the sidebar says demo data is on; the panel lists what is simulated and how to switch it off', async ({ page }, info) => {
-    await open(page, '/', 'Overview');
-    if (info.project.name === 'phone') await page.getByRole('button', { name: /Menu/ }).click();
-    await page.getByRole('button', { name: /Demo data: on/ }).filter({ visible: true }).click();
+  test('the demo marker opens the panel; the switch hides demo data and shows it again (reversible)', async ({ page }) => {
+    await open(page, '/', 'Home');
+    await page.getByRole('button', { name: 'Demo environment' }).click();
     const panel = page.getByRole('dialog', { name: 'Demo data' });
-    await expect(panel.getByText('Simulated data is on.')).toBeVisible();
-    await expect(panel.getByText(/Demo traffic/)).toBeVisible();
-    // Today's server has no switch (GET /api/demo → 404): the panel says so and gives the steps.
-    await expect(panel.getByText(/doesn’t have the one-click switch yet/)).toBeVisible();
-    await expect(panel.getByRole('button', { name: 'Switch off demo data' })).toHaveCount(0);
-    await expect(panel.getByText('SEED_DEMO=false')).toBeVisible();
-    await expect(panel.getByText('docker compose up --build -d db server dashboard')).toBeVisible();
-    // Full screen width on a phone, even when opened from the (transformed) menu.
-    const width = await panel.evaluate((e) => e.getBoundingClientRect().width);
-    expect(width).toBeGreaterThanOrEqual(Math.min(576, page.viewportSize()!.width) - 1);
+    const toggle = panel.getByRole('switch', { name: 'Show demo data' });
+    await expect(toggle).toBeChecked();
+    await expect(panel.getByText(/without deleting anything/)).toBeVisible();
     await expectAccessibleIn(page, '[role="dialog"]');
+
+    await toggle.click(); // a controlled switch: it flips once the server has answered
+    await expect(toggle).not.toBeChecked();
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
+    // Demo off: the dock offers a way back, in the More menu.
+    await page.getByLabel('More Sentinel options').click();
+    await page.getByRole('button', { name: 'Demo data', exact: true }).click();
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Demo environment' })).toBeVisible();
   });
 
-  test('with the proposed server switch: one click (and a confirmation) turns the demo data off', async ({ page }, info) => {
-    await open(page, '/?mock=demoswitch', 'Overview'); // the mock plays GET /api/demo + POST /api/demo/stop
-    const menu = async () => {
-      if (info.project.name === 'phone') await page.getByRole('button', { name: /Menu/ }).click();
-    };
-    await menu();
-    await page.getByRole('button', { name: /Demo data: on/ }).filter({ visible: true }).click();
+  test('when the server has no demo switch (GET /api/demo-mode fails) the panel gives the manual steps', async ({ page }) => {
+    // The mock server lives in a service worker, which page.route never sees: answer 404 at fetch level.
+    await page.addInitScript(() => {
+      const real = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (new URL(url, location.href).pathname === '/api/demo-mode') {
+          return Promise.resolve(new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } }));
+        }
+        return real(input, init);
+      };
+    });
+    await open(page, '/', 'Home');
+    await page.getByRole('button', { name: 'Demo environment' }).click();
     const panel = page.getByRole('dialog', { name: 'Demo data' });
-    await expect(panel.getByText('SEED_DEMO=false')).toHaveCount(0); // no commands: there's a button
-    await panel.getByRole('button', { name: 'Switch off demo data' }).click();
-
-    // It asks first, and Cancel changes nothing.
-    const confirm = panel.getByRole('group', { name: 'Confirm switching off demo data' });
-    await expect(confirm.getByText(/Real sensors and what they reported stay/)).toBeVisible();
-    await confirm.getByRole('button', { name: 'Cancel' }).click();
-    await expect(panel.getByText('Simulated data is on.')).toBeVisible();
-
-    await panel.getByRole('button', { name: 'Switch off demo data' }).click();
-    await confirm.getByRole('button', { name: 'Yes, switch it off' }).click();
-    await expect(panel.getByText('Only real data.')).toBeVisible();
-    await page.keyboard.press('Escape'); // closes the panel; on a phone the menu under it stays open
+    await expect(panel.getByText(/doesn’t have the one-click switch yet/)).toBeVisible();
+    await expect(panel.getByRole('switch')).toHaveCount(0);
+    await expect(panel.getByText('SEED_DEMO=false')).toBeVisible();
+    await expect(panel.getByText('docker compose up --build -d db server dashboard')).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /Real data only/ }).filter({ visible: true })).toBeVisible();
-    if (info.project.name === 'phone') await page.keyboard.press('Escape'); // and the menu
-
-    // No demo-agent event is left. Moving inside the app: a reload would restart the mock server.
-    await menu();
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Logs', exact: true }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Logs' })).toBeVisible();
-    if (info.project.name === 'phone') await page.getByRole('button', { name: /More filters/ }).click();
-    // By role: getByLabel('Source') also matches "Data category" (its option "Source code").
-    await page.getByRole('combobox', { name: 'Source', exact: true }).selectOption('demo');
-    await expect(page.getByText('No events match these filters')).toBeVisible();
   });
 });
 
@@ -183,17 +168,16 @@ test('"How it works" opens on any page and stays open after a reload', async ({ 
 test('"How it works" panels are accessible, light and dark', async ({ page }) => {
   for (const theme of ['light', 'dark']) {
     await page.addInitScript((t) => localStorage.setItem('theme', t), theme);
-    await open(page, '/', 'Overview');
+    await open(page, '/help', 'How Panopticon Sentinel works');
     await expectAccessibleIn(page, '[data-tour="how"]');
   }
 });
 
-test('Overview explains itself on a first visit, with the way to try it', async ({ page }) => {
-  await open(page, '/', 'Overview');
-  const how = page.getByRole('region', { name: 'How Panopticon works' });
+test('"How it works" explains itself, with the way to the extension and the tour', async ({ page }) => {
+  await open(page, '/help', 'How Panopticon Sentinel works');
+  const how = page.locator('[data-tour="how"]');
   await expect(how.getByRole('listitem')).toHaveCount(5);
   await expect(how.getByText('IBAN 35 + ChatGPT 30 = 65 → High → alert')).toBeVisible();
-  await expect(how).toBeVisible();
   await expect(how.getByRole('link', { name: 'Get the browser extension' })).toHaveAttribute('href', '/extension');
   await how.getByRole('button', { name: 'Take the 1-minute tour' }).click();
   await expect(page.getByTestId('tour').getByText('Step 1 of 12')).toBeVisible();

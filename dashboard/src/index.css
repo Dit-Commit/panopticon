@@ -1,48 +1,13 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 /* JetBrains Mono, bundled (works offline). Covers Latin and Greek. */
 @import "@fontsource-variable/jetbrains-mono";
+@source "./";
 
 /* Dark mode follows a .dark class on <html>; index.html sets it from localStorage or the OS preference. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/*
- * Design tokens. Surfaces and ink switch per theme; status colors are fixed
- * (dataviz status palette) and are shared with the extension banner.
- *   low       #8a8a84  neutral
- *   medium    #fab219  warning
- *   high      #ec835a  serious
- *   critical  #d03b3b  critical
- */
-:root {
-  --bg: #f5f5f3;
-  --surface: #fcfcfb;
-  --surface-2: #f0efeb;
-  --border: rgba(11, 11, 11, 0.1);
-  --ink: #1a1a19;
-  --ink-2: #4a4a46;
-  --ink-3: #5e5d57; /* ≥ 4.5:1 on bg, surface-2 and accent-soft (axe color-contrast) */
-  --accent: #4f46e5;
-  --accent-soft: #e8e7fb;
-  --grid: #e1e0d9;
-}
-.dark {
-  --bg: #121211;
-  --surface: #1a1a19;
-  --surface-2: #232321;
-  --border: rgba(255, 255, 255, 0.1);
-  --ink: #f2f2ef;
-  --ink-2: #c3c2b7;
-  --ink-3: #9a998f;
-  --accent: #8b85f5;
-  --accent-soft: #2a2850;
-  --grid: #2c2c2a;
-}
-
 @theme inline {
-  /* Text in the system's own UI font (read faster than monospace, narrower, so tables fit);
-     data that is code-like (masked snippets, hashes, commands) stays in JetBrains Mono. Both
-     cover Greek. No download: Segoe UI / SF / Roboto ship with the OS. */
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, "Cascadia Code", Consolas, monospace;
   --color-bg: var(--bg);
   --color-surface: var(--surface);
@@ -55,13 +20,14 @@
   --color-accent-soft: var(--accent-soft);
   --color-grid: var(--grid);
 
-  --color-sev-low: #8a8a84;
-  --color-sev-medium: #fab219;
-  --color-sev-high: #ec835a;
-  --color-sev-critical: #d03b3b;
-  --color-ok: #0ca30c;
-  --color-warn: #fab219;
-  --color-off: #8a8a84;
+  --color-sev-low: var(--sev-low);
+  --color-sev-medium: var(--sev-medium);
+  --color-sev-high: var(--sev-high);
+  --color-sev-critical: var(--sev-critical);
+  --color-ok: var(--outcome-blocked);
+  --color-warn: var(--outcome-warned);
+  --color-off: var(--sev-low);
+  --color-on-accent: var(--s-primary-ink);
 }
 
 html {
@@ -118,8 +84,7 @@ summary {
   }
 }
 /* A page, a card, a list that just got its data. `both` keeps it hidden during a stagger delay. */
-.appear,
-main tbody {
+.appear {
   animation: appear 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
@@ -152,7 +117,7 @@ main tbody {
   animation: slide-in-right 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
-/* The sidebar's tour button, after the tour was closed: "it went here". */
+/* Highlight the tour entry briefly after the tour is closed. */
 @keyframes nudge {
   0%,
   100% {
@@ -164,6 +129,10 @@ main tbody {
 }
 .nudge {
   animation: nudge 1.2s ease-in-out 4;
+}
+
+html[data-motion="reduce"] :is(.flash-in, .appear, .grow-x, .fade-in, .slide-in-right, .nudge) {
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

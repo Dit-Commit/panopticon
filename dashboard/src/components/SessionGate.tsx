@@ -2,13 +2,15 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'reac
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, UNAUTHORIZED_EVENT } from '../api/client';
 import { keys, useLogin, useSession } from '../api/hooks';
+import { warmFor } from '../sentinel/data';
+import { Logo } from '../sentinel/logo';
 import { btnPrimary, input } from './Controls';
 
 /**
  * Dashboard login (decision D4). The server runs with or without it (DASHBOARD_LOGIN); GET
  * /api/session tells which, so the same build works both ways:
  *   - off (the demo default): the app shows at once, nothing changes;
- *   - on, signed in: the app, with the user and Sign out in the sidebar;
+ *   - on, signed in: the app, with the user and Sign out in the dock menu;
  *   - on, not signed in (401): the sign-in page.
  * Any 401 later (session expired, signed out in another tab, server restarted) re-asks the
  * server and lands back on the sign-in page.
@@ -19,6 +21,10 @@ import { btnPrimary, input } from './Controls';
 export function SessionGate({ children }: { children: ReactNode }) {
   const session = useSession();
   const qc = useQueryClient();
+
+  // No waterfall: the first data requests start now, beside /api/session. With login off (the
+  // default) they are the page's data; with login on they 401 and are discarded at sign-in.
+  useEffect(() => { warmFor(qc, window.location.pathname); }, [qc]);
 
   useEffect(() => {
     const onUnauthorized = () => qc.invalidateQueries({ queryKey: keys.session });
@@ -36,7 +42,9 @@ export function SessionGate({ children }: { children: ReactNode }) {
     );
   }
   const signedOut = session.error instanceof ApiError && session.error.status === 401;
-  if (signedOut) return <LoginPage expired={session.data !== undefined} />;
+  if (signedOut || (session.data?.login_required && !session.data.username)) {
+    return <LoginPage expired={signedOut && !!session.data?.username} />;
+  }
   return <>{children}</>;
 }
 
@@ -67,8 +75,8 @@ function LoginPage({ expired }: { expired: boolean }) {
     <main className="grid min-h-screen place-items-center bg-bg px-4 py-10">
       <div className="w-full max-w-sm">
         <h1 className="mb-6 flex items-center justify-center gap-2 text-xl font-semibold text-ink">
-          <img src="/favicon.svg" alt="" className="h-7 w-7" />
-          Panopticon
+          <Logo size={28} className="text-accent" />
+          Panopticon Sentinel
         </h1>
         <form onSubmit={submit} className="rounded-xl border border-line bg-surface p-5 shadow-sm" aria-describedby={message ? errId : undefined}>
           <h2 className="text-base font-semibold text-ink">Sign in</h2>

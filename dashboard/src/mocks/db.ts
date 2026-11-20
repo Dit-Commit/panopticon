@@ -25,6 +25,7 @@ import type {
 } from '../api/schema';
 import type { components } from '../api/types';
 import { riskLevel, toIso } from '../lib/format';
+import { DEFAULT_CANARY_BITS, DEFAULT_FUSION_CANARY_BITS, DEFAULT_LOCAL_MODEL_BITS, DEFAULT_TAINT_BITS } from '../sentinel/edrExplanation';
 import agentsJson from './data/agents.json';
 import aiToolsJson from './data/ai-tools.json';
 import alertsJson from './data/alerts.json';
@@ -182,22 +183,19 @@ const EDR_TEMPLATES: EdrTemplate[] = [
     tool: 'Claude',
     domain: 'api.anthropic.com',
     process: 'python3',
-    process_chain: ['bash', 'node:claude', 'python3'],
-    evidence: [
-      { detector: 'taint', bits: 5.2, detail: 'Read label:customer-export, then connected to api.anthropic.com' },
-      { detector: 'lineage', bits: 2.1, detail: 'Descends from node:claude' },
-    ],
+    process_chain: ['systemd', 'bash', 'node:claude', 'python3'],
+    evidence: [{ detector: 'taint', bits: DEFAULT_TAINT_BITS, detail: 'customer export → python3 → api.anthropic.com' }],
   },
   {
     event_type: 'agent_detected',
     base: 25,
-    tool: null,
+    tool: 'Claude',
     domain: null,
-    process: 'node',
-    process_chain: ['zsh', 'node:claude', 'mcp:filesystem'],
+    process: 'node:claude',
+    process_chain: ['systemd', 'bash', 'node:claude'],
     evidence: [
-      { detector: 'agent_loop', bits: 4.0, detail: '38 tool-like exec/read cycles in 60 s' },
-      { detector: 'lineage', bits: 1.5, detail: 'MCP server spawned by node:claude' },
+      { detector: 'taint', bits: 7.75, detail: 'customer export → python3 → api.anthropic.com' },
+      { detector: 'canary', bits: DEFAULT_FUSION_CANARY_BITS, detail: 'canary vpn_passwords opened by python3' },
     ],
   },
   {
@@ -206,8 +204,8 @@ const EDR_TEMPLATES: EdrTemplate[] = [
     tool: null,
     domain: null,
     process: 'python3',
-    process_chain: ['bash', 'python3'],
-    evidence: [{ detector: 'canary', bits: 8, detail: 'Opened canary label:aws-credentials' }],
+    process_chain: ['systemd', 'bash', 'python3'],
+    evidence: [{ detector: 'canary', bits: DEFAULT_CANARY_BITS, detail: 'canary aws_credentials_backup opened by python3' }],
   },
   {
     event_type: 'local_model',
@@ -215,8 +213,8 @@ const EDR_TEMPLATES: EdrTemplate[] = [
     tool: null,
     domain: null,
     process: 'llama-server',
-    process_chain: ['bash', 'llama-server'],
-    evidence: [{ detector: 'model_load', bits: 3.3, detail: 'Loaded a 4.1 GB GGUF model file' }],
+    process_chain: ['systemd', 'bash', 'node:claude', 'llama-server'],
+    evidence: [{ detector: 'model_load', bits: DEFAULT_LOCAL_MODEL_BITS, detail: 'gguf' }],
   },
 ];
 
@@ -506,14 +504,10 @@ export function mcpServersView(employeeId?: string | null, client?: string | nul
 // ---------------------------------------------------------------- live feed
 
 /** Add one event "now" (called from the live-feed poll) and update the counters. */
-/** The mocked demo-data switch (PROPOSAL, ?mock=demoswitch): once off, the demo agent sends nothing. */
-export const demoState = { stopped: false };
-
 export function generateLiveEvent(): StoredEvent {
   const now = Date.now();
   const maxSeq = Math.max(0, ...db.events.map((e) => e.seq));
-  let ev = makeEvent(Math.random, now, maxSeq + 1);
-  for (let i = 0; demoState.stopped && ev.source === 'demo' && i < 50; i++) ev = makeEvent(Math.random, now, maxSeq + 1);
+  const ev = makeEvent(Math.random, now, maxSeq + 1);
   const o = db.overview;
   o.events_today += 1;
   if (ev.action_taken === 'blocked') o.blocked_today += 1;
@@ -528,6 +522,56 @@ export function generateLiveEvent(): StoredEvent {
   ev.event_id = crypto.randomUUID();
   db.events.unshift(ev);
   if (db.events.length > 1500) db.events.length = 1500;
+  return ev;
+}
+
+/** Dev-only live controls (src/mocks/browser.ts exposes them on window). */
+export const live = { quiet: false };
+
+const DEMO_ARRIVALS = {
+  iban: { category: 'iban', snippet: 'IBAN GR16 0110 1250 0000 0001 2300 695 → [IBAN]', score: 65 },
+  afm: { category: 'afm', snippet: 'ΑΦΜ 0****4321', score: 70 },
+  api_key: { category: 'api_key', snippet: 'export OPENAI_KEY=sk-****…a9f2', score: 75 },
+} as const;
+
+/**
+ * One deterministic Try-it arrival: a blocked attempt to Mock AI from the demo workstation,
+ * with an Open alert (the real Try page's scores: IBAN 65, AFM 70, API key 75).
+ */
+export function generateDemoArrival(kind: keyof typeof DEMO_ARRIVALS = 'iban'): StoredEvent {
+  const sample = DEMO_ARRIVALS[kind] ?? DEMO_ARRIVALS.iban;
+  const now = Date.now();
+  const demo = db.agents.find((a) => a.hostname === 'demo-linux-01');
+  const ev: StoredEvent = {
+    ...makeEvent(Math.random, now, Math.max(0, ...db.events.map((e) => e.seq)) + 1),
+    event_id: crypto.randomUUID(),
+    event_type: 'dlp_match',
+    occurred_at: toIso(now - 1_000),
+    received_at: toIso(now),
+    ai_tool: 'Mock AI',
+    domain: 'mock-ai.local',
+    action_taken: 'blocked',
+    dlp_matches: [{ category: sample.category, count: 1 }],
+    redacted_snippet: sample.snippet,
+    severity: 'high',
+    risk_score: sample.score,
+    source: 'agent',
+    agent_id: demo?.id ?? null,
+    employee_id: demo?.employee_id ?? null,
+    employee_name: 'Demo Workstation',
+    department: 'Demo',
+    hostname: 'demo-linux-01',
+    sanctioned: false,
+    alert_id: null,
+  } as StoredEvent;
+  const alert = alertFor(ev, () => 0, 0);
+  alert.id = crypto.randomUUID();
+  ev.alert_id = alert.id;
+  db.alerts.unshift(alert);
+  db.events.unshift(ev);
+  db.overview.events_today += 1;
+  db.overview.blocked_today += 1;
+  db.overview.high_risk_today += 1;
   return ev;
 }
 

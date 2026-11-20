@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, type NavigateOptions } from 'react-router-dom';
 
 type Init = URLSearchParams | Record<string, string>;
 
@@ -22,7 +22,7 @@ export function useQueryParams() {
     latest.current = params;
   }
   const setParams = useCallback(
-    (next: Init, options: { replace?: boolean } = { replace: true }) => {
+    (next: Init, options: NavigateOptions = { replace: true }) => {
       const p = new URLSearchParams(next);
       latest.current = p;
       setSearchParams(p, options);

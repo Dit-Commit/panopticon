@@ -2,8 +2,9 @@
  * Every badge carries a text label and a shape/color cue, never color alone.
  * Text stays in ink tokens; the colored dot/icon carries the cue.
  */
-import type { Account, ActionTaken, EndpointStatus, SensorKind, Severity } from '../api/schema';
+import type { Account, EndpointStatus, Severity } from '../api/schema';
 import { label } from '../lib/format';
+import { Tooltip } from '../sentinel/Tooltip';
 
 const base =
   'inline-flex items-center gap-1.5 rounded-full border border-line px-2 py-0.5 text-xs font-medium whitespace-nowrap text-ink';
@@ -48,7 +49,7 @@ export function SeverityToggle({ severity, pressed, onClick }: { severity: Sever
       type="button"
       aria-pressed={pressed}
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
         pressed
           ? `border-accent text-ink ${SEV_BG[severity]}`
           : 'border-line bg-surface text-ink-2 hover:border-ink-3 hover:bg-surface-2 hover:text-ink'
@@ -62,30 +63,6 @@ export function SeverityToggle({ severity, pressed, onClick }: { severity: Sever
         </span>
       )}
     </button>
-  );
-}
-
-const ACTION_ICON: Record<ActionTaken, string> = {
-  logged: '•',
-  warned: '!',
-  redacted: '✱',
-  blocked: '⊘',
-};
-const ACTION_STYLE: Record<ActionTaken, string> = {
-  logged: 'bg-surface-2 text-ink-2',
-  warned: 'bg-sev-medium/12',
-  redacted: 'bg-accent-soft',
-  blocked: 'bg-sev-critical/15',
-};
-
-export function ActionBadge({ action }: { action: ActionTaken }) {
-  return (
-    <span className={`${base} ${ACTION_STYLE[action]}`}>
-      <span aria-hidden className="font-bold leading-none">
-        {ACTION_ICON[action]}
-      </span>
-      {label(action)}
-    </span>
   );
 }
 
@@ -115,45 +92,22 @@ const ACCOUNT_STYLE: Record<Account, { icon: string; cls: string; text: string; 
 };
 
 export function AccountTag({ account }: { account: Account | null | undefined }) {
-  if (!account) return <span className="text-xs text-ink-3" title="The sensor didn’t check the account">—</span>;
+  if (!account) {
+    return (
+      <Tooltip content="The sensor didn’t check the account">
+        <span className="text-xs text-ink-3">—</span>
+      </Tooltip>
+    );
+  }
   const a = ACCOUNT_STYLE[account];
   return (
-    <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-ink-2" title={a.help}>
-      <span aria-hidden className={`font-bold ${a.cls}`}>
-        {a.icon}
-      </span>
-      {a.text}
-    </span>
-  );
-}
-
-export function SourceBadge({ source }: { source: SensorKind }) {
-  return <span className={`${base} bg-surface-2 text-ink-2`}>{label(source)}</span>;
-}
-
-export function SanctionedTag({ sanctioned }: { sanctioned: boolean | null | undefined }) {
-  if (sanctioned === true)
-    return (
-      <span className="inline-flex items-center gap-1 text-xs text-ink-2">
-        <span aria-hidden className="text-ok">
-          ✓
+    <Tooltip content={a.help}>
+      <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-ink-2">
+        <span aria-hidden className={`font-bold ${a.cls}`}>
+          {a.icon}
         </span>
-        Sanctioned
+        {a.text}
       </span>
-    );
-  if (sanctioned === false)
-    return (
-      <span className="inline-flex items-center gap-1 text-xs text-ink-2">
-        <span aria-hidden className="text-sev-critical">
-          ✕
-        </span>
-        Unsanctioned
-      </span>
-    );
-  return (
-    <span className="inline-flex items-center gap-1 text-xs text-ink-3">
-      <span aria-hidden>?</span>
-      Not in catalog
-    </span>
+    </Tooltip>
   );
 }

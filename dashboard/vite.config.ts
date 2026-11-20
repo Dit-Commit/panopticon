@@ -8,5 +8,11 @@ const apiTarget = process.env.API_TARGET ?? 'http://localhost:3000';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  server: { proxy: { '/api': apiTarget } },
+  server: {
+    proxy: { '/api': apiTarget },
+    watch: { ignored: ['**/e2e/**', '**/scratch/**', '**/playwright-report/**', '**/test-results/**'] },
+  },
+  preview: {
+    proxy: { '/api': apiTarget },
+  },
 });

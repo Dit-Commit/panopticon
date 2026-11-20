@@ -16,7 +16,7 @@ export function PageError({ bare = false }: { bare?: boolean }) {
       </div>
       <h1 className="text-lg font-semibold text-ink">Something went wrong on this page</h1>
       <p className="mt-1 text-sm text-ink-2">
-        The rest of the dashboard still works. If you followed a link, it may be out of date or mistyped.
+        {bare ? 'Reload the dashboard or return to Home.' : 'You can continue using the dashboard from the dock.'}
       </p>
       {detail && <p className="mt-3 rounded-md bg-surface-2 px-3 py-2 font-mono text-xs break-words text-ink-3">{detail}</p>}
       <div className="mt-4 flex flex-wrap justify-center gap-2">
@@ -25,11 +25,11 @@ export function PageError({ bare = false }: { bare?: boolean }) {
         </button>
         {bare ? (
           <a href="/" className={btn}>
-            Go to Overview
+            Go to Home
           </a>
         ) : (
           <Link to="/" className={btn}>
-            Go to Overview
+            Go to Home
           </Link>
         )}
       </div>

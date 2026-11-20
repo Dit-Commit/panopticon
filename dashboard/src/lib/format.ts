@@ -34,6 +34,10 @@ export const formatDateTime = (isoString: string | null | undefined) => formatWi
 /** "11:58" in Athens time. */
 export const formatTime = (isoString: string) => formatWith(timeFmt, isoString);
 
+const weekdayFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short' });
+const athensWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+export const athensWeekday = (isoString: string) => athensWeekdays.indexOf(formatWith(weekdayFmt, isoString));
+
 export const formatNumber = (n: number) => numberFmt.format(n);
 /** 1,284 / 12.9K / 4.2M / 1.5B. Own suffixes: Intl's compact notation gives "k" or "K" depending on the ICU build. */
 export function formatCompact(n: number) {
@@ -48,9 +52,9 @@ export function formatCompact(n: number) {
 }
 
 export function formatBytes(n: number) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 /** "just now", "42 s ago", "2 min ago", "3 h ago", "5 d ago". */
@@ -59,12 +63,12 @@ export function timeAgo(isoString: string | null | undefined, now = Date.now()) 
   if (!dateOf(isoString)) return '—';
   const s = Math.max(0, Math.round((now - Date.parse(isoString)) / 1000));
   if (s < 10) return 'just now';
-  if (s < 60) return `${s} s ago`;
+  if (s < 60) return `${s} s ago`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m} min ago`;
+  if (m < 60) return `${m} min ago`;
   const h = Math.floor(m / 60);
-  if (h < 48) return `${h} h ago`;
-  return `${Math.floor(h / 24)} d ago`;
+  if (h < 48) return `${h} h ago`;
+  return `${Math.floor(h / 24)} d ago`;
 }
 
 /** Re-render every `ms` so relative times stay current. */
@@ -126,7 +130,6 @@ export function athensStartOfWeek(ms = Date.now()) {
   return athensWallToUtc(p.y, p.m, p.d - dow);
 }
 
-/** "2026-11-16" from an <input type="date"> → 00:00 Athens that day (plus `addDays`). */
 /** A <input type="date"> value (YYYY-MM-DD) that is a real calendar date, else null. */
 export function validDateInput(value: string | null | undefined): string | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? '');
@@ -136,6 +139,7 @@ export function validDateInput(value: string | null | undefined): string | null 
   return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? m[0] : null;
 }
 
+/** "2026-11-16" from a date input → 00:00 Athens that day (plus `addDays`). */
 export function athensDateInputToUtc(value: string, addDays = 0) {
   const [y, m, d] = value.split('-').map(Number);
   return athensWallToUtc(y, m, d + addDays);
@@ -154,7 +158,7 @@ export function riskLevel(score: number): 'low' | 'medium' | 'high' | 'critical'
   return score >= 75 ? 'critical' : score >= 50 ? 'high' : score >= 25 ? 'medium' : 'low';
 }
 
-export const employeeLabel =(name: string | null | undefined) => name || 'Unknown employee';
+export const employeeLabel = (name: string | null | undefined) => name || 'Unknown employee';
 
 export const sanctionedLabel = (s: boolean | null | undefined) =>
   s === true ? 'Sanctioned' : s === false ? 'Unsanctioned' : 'Not in catalog';

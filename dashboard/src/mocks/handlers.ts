@@ -27,10 +27,13 @@ import type {
 } from '../api/schema';
 import { athensStartOfDay, athensStartOfHour, toIso } from '../lib/format';
 import { resolve } from '../lib/policy';
-import { aiToolsView, db, demoState, employeesView, generateLiveEvent, mcpServersView, overviewView, rateTool } from './db';
+import { aiToolsView, db, employeesView, generateLiveEvent, live, mcpServersView, overviewView, rateTool } from './db';
 import healthJson from './data/health.json';
 
 // ---------------------------------------------------------------- helpers
+
+let lastLiveEvent = 0;
+const quietMode = () => live.quiet || new URLSearchParams(globalThis.location?.search ?? '').get('mock') === 'quiet';
 
 function mockMode(): 'error' | 'empty' | null {
   // globalThis, not window: the contract tests run these handlers in Node.
@@ -114,37 +117,15 @@ const loginHandlers = [
   }),
 ];
 
-// ---------------------------------------------------------------- demo-data switch (PROPOSAL)
-//
-// GET /api/demo and POST /api/demo/stop are not in the contract yet
-// (docs/proposals/demo-data-switch.md). Today's server answers 404, so the mock does too, unless
-// ?mock=demoswitch (stays on for this tab; ?mock=nodemoswitch turns it off), which plays the
-// proposed server: stop deletes the seeded laptops and every demo-agent event and alert.
-function demoSwitchOn(): boolean {
-  const s = storage();
-  const m = new URLSearchParams(globalThis.location?.search ?? '').get('mock');
-  if (m === 'demoswitch') s?.setItem('panopticon-mock-demoswitch', 'on');
-  if (m === 'nodemoswitch') s?.removeItem('panopticon-mock-demoswitch');
-  return s?.getItem('panopticon-mock-demoswitch') === 'on' || m === 'demoswitch';
-}
-const isSeeded = (a: { detail: string | null }) => (a.detail ?? '').startsWith('demo seed');
-const demoStatus = () => ({
-  active: !demoState.stopped,
-  seeded_sensors: db.agents.filter(isSeeded).length,
-  demo_sensors: db.agents.filter((a) => a.kind === 'demo').length,
-});
+let showDemo = true;
 const demoHandlers = [
-  http.get('/api/demo', () => (demoSwitchOn() ? HttpResponse.json(demoStatus()) : notFound('Route'))),
-  http.post('/api/demo/stop', () => {
-    if (!demoSwitchOn()) return notFound('Route');
-    const seeded = new Set(db.agents.filter(isSeeded).map((a) => a.id));
-    const gone = (e: StoredEvent) => e.source === 'demo' || seeded.has(e.agent_id);
-    const goneEvents = new Set(db.events.filter(gone).map((e) => e.event_id));
-    db.events = db.events.filter((e) => !goneEvents.has(e.event_id));
-    db.alerts = db.alerts.filter((a) => !goneEvents.has(a.event.event_id));
-    db.agents = db.agents.filter((a) => !seeded.has(a.id));
-    demoState.stopped = true;
-    return HttpResponse.json(demoStatus());
+  http.get('/api/demo-mode', () => HttpResponse.json({ show_demo: showDemo })),
+  http.put('/api/demo-mode', async ({ request }) => {
+    const body = await request.json().catch(() => null);
+    const show = body && typeof body === 'object' && 'show_demo' in body ? body.show_demo : undefined;
+    if (typeof show !== 'boolean') return badRequest('show_demo must be a boolean');
+    showDemo = show;
+    return HttpResponse.json({ show_demo: showDemo });
   }),
 ];
 
@@ -293,10 +274,16 @@ export const handlers = [
     if (mockMode() === 'empty') return HttpResponse.json({ items: [], next_cursor: null });
     const after = url.searchParams.get('after_seq');
     if (after !== null) {
-      if (Math.random() < 0.6) generateLiveEvent();
-      const limit = Math.min(200, Number(url.searchParams.get('limit')) || 20);
-      const items = db.events.filter((e) => e.seq > Number(after)).slice(0, limit);
-      return HttpResponse.json({ items, next_cursor: null } satisfies EventPage);
+      // The dashboard polls every 2 s; add a random event about every 10 s so a demo moves
+      // without a toast storm. ?mock=quiet turns random arrivals off (use __sentinelDemoArrival()).
+      if (!quietMode() && Date.now() - lastLiveEvent > 6_000 && Math.random() < 0.4) {
+        lastLiveEvent = Date.now();
+        generateLiveEvent();
+      }
+      // The real server's semantics: the usual filters, newest occurred_at first, cursor pages.
+      const rows = filterEvents(url.searchParams).filter((e) => e.seq > Number(after))
+        .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at) || b.seq - a.seq);
+      return HttpResponse.json(paginate(rows, url, 20) satisfies EventPage);
     }
     return HttpResponse.json(paginate(filterEvents(url.searchParams), url) satisfies EventPage);
   }),

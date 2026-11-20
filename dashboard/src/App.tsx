@@ -1,23 +1,20 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createBrowserRouter, createRoutesFromElements, Route, RouterProvider } from 'react-router-dom';
-import Layout from './components/Layout';
+import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider } from 'react-router-dom';
 import { PageError } from './components/PageError';
 import { SessionGate } from './components/SessionGate';
-import Overview from './pages/Overview';
-import Endpoints from './pages/Endpoints';
-import NotFound from './pages/NotFound';
-import AiTools from './pages/AiTools';
-import McpServers from './pages/McpServers';
-import Policies from './pages/Policies';
-import Alerts from './pages/Alerts';
-import Logs from './pages/Logs';
-import Employees from './pages/Employees';
-import EmployeeDetail from './pages/EmployeeDetail';
-import Extension from './pages/Extension';
+import { TourProvider } from './components/Tour';
+import WorkspaceLayout from './sentinel/workspace';
+import Home from './sentinel/workspaces/Home';
+import { HomeRoute } from './sentinel/workspaces/HomeRoute';
+import { LoadingRows } from './sentinel/presentation';
+import './sentinel/workspace.css';
+import './sentinel/motion.css';
+import './sentinel/glass.css';
 
-// Analytics pulls in the chart library, so it loads only when opened.
-const Analytics = lazy(() => import('./pages/Analytics'));
+const Inbox = lazy(() => import('./sentinel/Inbox'));
+const Tools = lazy(() => import('./sentinel/Tools'));
+const Extension = lazy(() => import('./pages/Extension'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -25,38 +22,49 @@ const queryClient = new QueryClient({
   },
 });
 
-/**
- * A data router (not <BrowserRouter>), for two things the plain one can't do:
- *   - errorElement: a page that throws while rendering shows an error inside the layout, with
- *     the navigation still there, instead of blanking the whole app;
- *   - useBlocker: Policies asks before navigating away from unsaved edits.
- */
+/** Once Home is quiet, fetch the code of the pages people open next (hovering a dock item does it sooner). */
+export function preloadPages() {
+  void import('./sentinel/Inbox').catch(() => {});
+  void import('./sentinel/Tools').catch(() => {});
+}
+
+function secondary(name: keyof typeof import('./pages/SecondaryRoutes')) {
+  const Page = lazy(async () => ({ default: (await import('./pages/SecondaryRoutes'))[name] }));
+  return <Suspense fallback={<LoadingRows label="Loading page" />}><Page /></Suspense>;
+}
+
+// The data router keeps page errors inside the workspace and supports blocking dirty policy edits.
 const router = createBrowserRouter(
   createRoutesFromElements(
-    <Route element={<Layout />} errorElement={<PageError bare />}>
+    <Route element={<TourProvider><WorkspaceLayout /></TourProvider>} errorElement={<PageError bare />}>
       <Route errorElement={<PageError />}>
-        <Route index element={<Overview />} />
-        <Route path="alerts" element={<Alerts />} />
-        <Route path="logs" element={<Logs />} />
-        <Route path="policies" element={<Policies />} />
-        <Route path="endpoints" element={<Endpoints />} />
-        <Route path="analytics" element={<Suspense fallback={<p className="text-sm text-ink-3">Loading…</p>}><Analytics /></Suspense>} />
-        <Route path="ai-tools" element={<AiTools />} />
-        <Route path="mcp-servers" element={<McpServers />} />
-        <Route path="employees" element={<Employees />} />
-        <Route path="employees/:id" element={<EmployeeDetail />} />
-        <Route path="extension" element={<Extension />} />
-        <Route path="*" element={<NotFound />} />
+        <Route index element={<HomeRoute><Home /></HomeRoute>} />
+        <Route path="alerts" element={<Suspense fallback={<LoadingRows label="Loading Inbox" />}><Inbox /></Suspense>} />
+        <Route path="analytics" element={<Navigate to="/?ws=analysis" replace />} />
+        <Route path="ai-tools" element={<Suspense fallback={<LoadingRows label="Loading AI tools" />}><Tools /></Suspense>} />
+        <Route path="extension" element={<Suspense fallback={<LoadingRows label="Loading browser extension" />}><Extension /></Suspense>} />
+        <Route path="help" element={secondary('Help')} />
+        <Route path="logs" element={secondary('Logs')} />
+        <Route path="policies" element={secondary('Policies')} />
+        <Route path="endpoints" element={secondary('Endpoints')} />
+        <Route path="mcp-servers" element={secondary('McpServers')} />
+        <Route path="employees" element={secondary('Employees')} />
+        <Route path="employees/:id" element={secondary('EmployeeDetail')} />
+        <Route path="*" element={secondary('NotFound')} />
       </Route>
     </Route>,
   ),
 );
 
 export default function App() {
+  useEffect(() => {
+    const timer = window.setTimeout(preloadPages, 2_500);
+    return () => window.clearTimeout(timer);
+  }, []);
   return (
     <QueryClientProvider client={queryClient}>
       <SessionGate>
-        <RouterProvider router={router} />
+        <RouterProvider router={router} useTransitions={false} />
       </SessionGate>
     </QueryClientProvider>
   );

@@ -8,6 +8,7 @@ import { Select, TextField } from '../components/Controls';
 import { RiskMeter } from '../components/RiskMeter';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { formatDateTime, timeAgo, useNow } from '../lib/format';
+import { Tooltip } from '../sentinel/Tooltip';
 
 export default function Employees() {
   const [params, setParams, latest] = useQueryParams();
@@ -36,24 +37,24 @@ export default function Employees() {
   return (
     <>
       <PageHeader
-        title="Employees"
+        title="People"
         description="Who sends the most sensitive data to AI tools, highest risk first. Click a person for their devices, events and the policy that applies to them."
         howIntro="One number per person, from what their sensors reported:"
         how={[
           {
-            icon: 'analytics',
+            icon: 'insights',
             title: 'Risk from the last 30 days',
             text: '60% their single worst event, 40% how many high or critical events they had (5 points each, up to 100).',
             example: '0.6 × 75 + 0.4 × (4 × 5) = 53',
           },
           {
-            icon: 'alerts',
+            icon: 'inbox',
             title: 'It fades',
             text: 'Recomputed every night, so an old event counts less, and drops out after 30 days.',
             example: 'recomputed at 03:00 Athens',
           },
           {
-            icon: 'eye',
+            icon: 'info',
             title: 'Names can be hidden',
             text: 'With dashboard login on, analysts see pseudonyms. A reviewer can reveal a name, and the server logs who did.',
             example: 'emp-4f2a → Maria Papadopoulou',
@@ -68,7 +69,7 @@ export default function Employees() {
         title={query.data ? `${query.data.length} ${query.data.length === 1 ? 'employee' : 'employees'}` : 'Employees'}
         action={
           <div className="flex flex-wrap items-end gap-2">
-            <TextField id="q" type="search" label="Search" placeholder="Name, email or username" value={search} onChange={setSearch} />
+            <TextField id="q" type="search" label="Search" placeholder="Name, email or username" value={search} onChange={setSearch} className="min-w-[240px]" />
             <Select
               id="department"
               label="Department"
@@ -108,7 +109,7 @@ export default function Employees() {
               <thead className="bg-surface-2 text-xs text-ink-3">
                 <tr>
                   {['Employee', 'Department', 'Risk', 'Devices', 'Last event'].map((h) => (
-                    <th key={h} scope="col" className="px-4 py-2 font-medium">
+                    <th key={h} scope="col" className={`px-4 py-2 font-medium ${h === 'Devices' ? 'text-right' : ''}`}>
                       {h}
                     </th>
                   ))}
@@ -127,11 +128,13 @@ export default function Employees() {
                     <td className="px-4 py-3">
                       <RiskMeter score={e.risk_score} />
                     </td>
-                    <td className="px-4 py-3 text-ink-2 tabular-nums">{e.device_count}</td>
+                    <td className="px-4 py-3 text-right text-ink-2 tabular-nums">{e.device_count}</td>
                     <td className="px-4 py-3 text-ink-2">
-                      <time dateTime={e.last_event_at ?? undefined} title={formatDateTime(e.last_event_at)}>
-                        {timeAgo(e.last_event_at, now)}
-                      </time>
+                      <Tooltip content={formatDateTime(e.last_event_at)}>
+                        <time dateTime={e.last_event_at ?? undefined}>
+                          {timeAgo(e.last_event_at, now)}
+                        </time>
+                      </Tooltip>
                     </td>
                   </tr>
                 ))}

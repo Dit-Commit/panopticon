@@ -1,3 +1,4 @@
+import type { Ref } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryParams } from '../lib/queryParams';
 import { ScrollBox } from '../components/ScrollBox';
@@ -7,20 +8,30 @@ import { StatusBadge } from '../components/Badges';
 import { Card, PageHeader } from '../components/Card';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { employeeLabel, formatDateTime, label, timeAgo, useNow } from '../lib/format';
+import { Tooltip } from '../sentinel/Tooltip';
+import { useSelectedRow } from '../sentinel/search/selection';
 
 export default function Endpoints() {
   const [params, setParams, latest] = useQueryParams();
   const kind = (params.get('kind') as SensorKind | null) ?? '';
   const status = (params.get('status') as EndpointStatus | null) ?? '';
+  const selectedId = params.get('agent');
   const now = useNow();
 
   // Unfiltered list drives the summary counts and the "current" policy version;
   // the filtered list drives the table.
   const all = useAgents();
-  const filtered = useAgents({ kind, status });
+  const filtered = useAgents(kind || status ? { kind, status } : {});
+  const selected = selectedId
+    ? all.data?.find((sensor) => sensor.id === selectedId) ?? filtered.data?.find((sensor) => sensor.id === selectedId)
+    : undefined;
+  const rows = selected && !filtered.data?.some((sensor) => sensor.id === selected.id)
+    ? [selected, ...filtered.data ?? []] : filtered.data;
+  const rowRef = useSelectedRow(!!selected);
 
   const setFilter = (key: string, value: string) => {
     const next = latest();
+    next.delete('agent');
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });
@@ -35,18 +46,18 @@ export default function Endpoints() {
   return (
     <>
       <PageHeader
-        title="Endpoints"
+        title="Devices"
         description="Every sensor that reports to this server and whether it is alive: desktop agents, browser extensions, Linux EDR sensors."
         howIntro="How the server knows each sensor is there and up to date:"
         how={[
           {
-            icon: 'sensor',
+            icon: 'devices',
             title: 'A sensor enrolls once',
             text: 'With an employee’s work email or user name. It gets its own secret token, and the server links it to that employee.',
             example: 'browser-k3f9a2 → Maria Papadopoulou',
           },
           {
-            icon: 'server',
+            icon: 'stack',
             title: 'Then checks in every 30 s',
             text: 'The heartbeat says it is alive and which policy it applies. Nothing for 90 seconds: offline. Silent for 10 minutes: an alert.',
             example: 'Online · last seen 12 s ago',
@@ -74,14 +85,14 @@ export default function Endpoints() {
             }`}
           >
             <StatusBadge status={s} />
-            <span className="font-semibold text-ink tabular-nums">{all.data ? n : '–'}</span>
+            <span className="font-semibold text-ink tabular-nums">{all.data ? n : '—'}</span>
           </button>
         ))}
       </div>
 
       <Card
         bodyClassName=""
-        title={`Sensors${filtered.data ? ` (${filtered.data.length})` : ''}`}
+        title={`Sensors${rows ? ` (${rows.length})` : ''}`}
         action={
           <div className="flex flex-wrap gap-2">
             <Select
@@ -101,13 +112,13 @@ export default function Endpoints() {
           </div>
         }
       >
-        {filtered.isLoading ? (
+        {selectedId && !selected && all.isSuccess && <p role="status" className="px-4 py-2 text-sm text-ink-2">The linked sensor is unavailable.</p>}
+        {filtered.isError && <ErrorState error={filtered.error} onRetry={() => filtered.refetch()} />}
+        {filtered.isLoading && !selected ? (
           <div className="p-4">
             <SkeletonRows rows={6} />
           </div>
-        ) : filtered.isError ? (
-          <ErrorState error={filtered.error} onRetry={() => filtered.refetch()} />
-        ) : !filtered.data?.length ? (
+        ) : filtered.isError && !selected ? null : !rows?.length ? (
           kind || status ? (
             <EmptyState title="No sensors match these filters">
               <button type="button" onClick={() => setParams({}, { replace: true })} className="text-accent underline">
@@ -136,8 +147,8 @@ export default function Endpoints() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {filtered.data.map((a) => (
-                  <Row key={a.id} a={a} now={now} currentPolicy={currentPolicy} />
+                {rows.map((a) => (
+                  <Row key={a.id} a={a} now={now} currentPolicy={currentPolicy} selectedRef={a.id === selectedId ? rowRef : undefined} />
                 ))}
               </tbody>
             </table>
@@ -148,10 +159,13 @@ export default function Endpoints() {
   );
 }
 
-function Row({ a, now, currentPolicy }: { a: Endpoint; now: number; currentPolicy: number | null }) {
+function Row({ a, now, currentPolicy, selectedRef }: {
+  a: Endpoint; now: number; currentPolicy: number | null; selectedRef?: Ref<HTMLTableRowElement>;
+}) {
   const outdated = a.policy_version !== null && currentPolicy !== null && a.policy_version < currentPolicy;
   return (
-    <tr className="align-top hover:bg-surface-2/60">
+    <tr ref={selectedRef} tabIndex={selectedRef ? -1 : undefined} aria-current={selectedRef ? true : undefined}
+      className={selectedRef ? 'scroll-mb-24 align-top bg-accent-soft' : 'align-top hover:bg-surface-2/60'}>
       <td className="px-4 py-3 font-medium text-ink">{a.hostname}</td>
       <td className="px-4 py-3 text-ink-2">
         {label(a.kind)}
@@ -168,9 +182,11 @@ function Row({ a, now, currentPolicy }: { a: Endpoint; now: number; currentPolic
         {a.detail && <p className="mt-1 max-w-[220px] text-xs text-ink-3">{a.detail}</p>}
       </td>
       <td className="px-4 py-3 text-ink-2">
-        <time dateTime={a.last_seen ?? undefined} title={formatDateTime(a.last_seen)}>
-          {timeAgo(a.last_seen, now)}
-        </time>
+        <Tooltip content={formatDateTime(a.last_seen)}>
+          <time dateTime={a.last_seen ?? undefined}>
+            {timeAgo(a.last_seen, now)}
+          </time>
+        </Tooltip>
       </td>
       <td className="px-4 py-3 tabular-nums">
         {a.policy_version === null ? (

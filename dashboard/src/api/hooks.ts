@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, qs, type Query } from './client';
 import type {
@@ -11,7 +11,7 @@ import type {
   AlertList,
   AlertUpdate,
   Breakdown,
-  DemoStatus,
+  DemoMode,
   DepartmentList,
   Employee,
   EmployeeDetail,
@@ -44,7 +44,7 @@ export const keys = {
   mcpServers: (p: Query) => ['mcp-servers', p] as const,
   policies: ['policies'] as const,
   session: ['session'] as const,
-  demo: ['demo'] as const,
+  demoMode: ['demo-mode'] as const,
 };
 
 // ---------------------------------------------------------------- dashboard login (D4)
@@ -106,10 +106,11 @@ export function useOverview() {
   });
 }
 
-export function useAgents(params: Query = {}) {
+export function useAgents(params: Query = {}, enabled = true) {
   return useQuery({
     queryKey: keys.agents(params),
     queryFn: () => api<Endpoint[]>(`/agents${qs(params)}`),
+    enabled,
     refetchInterval: 15_000,
   });
 }
@@ -174,73 +175,61 @@ export function useEvent(id: string | null, seed?: StoredEvent) {
 }
 
 const FEED_MAX = 50;
-/**
- * Events asked for per poll. The server answers newest first, so a poll that gets a full page
- * may have left older new events out, and the next poll starts after the newest one: they would
- * never show. Asking for as many as the feed keeps means anything left out is past the 50 shown.
- * (contract FRONTEND.md says 20; the API allows up to 200.)
- */
-const FEED_POLL = FEED_MAX;
-/** Only events the server received this recently get the "new" highlight. */
 const FRESH_WINDOW_MS = 2 * 60_000;
+const FLASH_MS = 3_000;
 
-const newestFirst = (a: StoredEvent, b: StoredEvent) =>
-  b.occurred_at.localeCompare(a.occurred_at) || b.seq - a.seq;
+type Feed = {
+  maxSeq: number;
+  items: StoredEvent[];
+  freshUntil: Record<string, number>;
+};
 
-/**
- * Live feed (FRONTEND.md data rules): keep the highest seq, poll ?after_seq=<it>&limit=20
- * every 5 s, merge new items, keep at most 50. `fresh` holds ids that arrived after the
- * first load, for a brief highlight.
- *
- * seq is arrival order, not time order: the server's demo seed inserts 14 days of history in
- * random order, and a sensor may flush an old queue. So the list is kept sorted by occurred_at,
- * and only events received in the last 2 minutes count as "new".
- */
+/** Poll in arrival order, display in occurrence order, and keep highlights across quick refetches. */
 export function useLiveFeed() {
-  const maxSeq = useRef<number | null>(null);
-  const [items, setItems] = useState<StoredEvent[]>([]);
-  const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
-  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
-
+  const client = useQueryClient();
   const query = useQuery({
     queryKey: keys.liveFeed,
-    // First load: the newest 20, as the contract says. After that, as many as the feed keeps.
-    queryFn: () => api<EventPage>(`/events${qs({ after_seq: maxSeq.current ?? undefined, limit: maxSeq.current === null ? 20 : FEED_POLL })}`),
+    queryFn: async ({ signal }): Promise<Feed> => {
+      const previous = client.getQueryData<Feed>(keys.liveFeed);
+      // Ask for a full feed after the first poll so a burst cannot skip rows within the window.
+      const page = await api<EventPage>(`/events${qs({ after_seq: previous?.maxSeq, limit: previous ? FEED_MAX : 20 })}`, { signal });
+      const incoming = page.items.filter((event) => !previous || event.seq > previous.maxSeq);
+      const byId = new Map((previous?.items ?? []).map((event) => [event.event_id, event]));
+      for (const event of incoming) byId.set(event.event_id, event);
+      const now = Date.now();
+      const freshUntil = Object.fromEntries(Object.entries(previous?.freshUntil ?? {}).filter(([, expiry]) => expiry > now));
+      if (previous) {
+        for (const event of incoming) {
+          if (Date.parse(event.received_at) >= now - FRESH_WINDOW_MS) freshUntil[event.event_id] = now + FLASH_MS;
+        }
+      }
+      return {
+        maxSeq: Math.max(previous?.maxSeq ?? 0, ...incoming.map((event) => event.seq)),
+        items: [...byId.values()].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at) || b.seq - a.seq).slice(0, FEED_MAX),
+        freshUntil,
+      };
+    },
     refetchInterval: 5_000,
     staleTime: 0,
   });
-
+  const [now, setNow] = useState(Date.now);
+  const freshUntil = query.data?.freshUntil;
   useEffect(() => {
-    const page = query.data;
-    if (!page) return;
-    const first = maxSeq.current === null;
-    const incoming = page.items.filter((e) => maxSeq.current === null || e.seq > maxSeq.current);
-    if (incoming.length === 0) {
-      if (first) maxSeq.current = 0;
-      return;
-    }
-    maxSeq.current = Math.max(maxSeq.current ?? 0, ...incoming.map((e) => e.seq));
-    setItems((prev) => {
-      const seen = new Set(prev.map((e) => e.event_id));
-      return [...incoming.filter((e) => !seen.has(e.event_id)), ...prev].sort(newestFirst).slice(0, FEED_MAX);
-    });
-    if (first) return;
-    const cutoff = Date.now() - FRESH_WINDOW_MS;
-    const ids = incoming.filter((e) => Date.parse(e.received_at) >= cutoff).map((e) => e.event_id);
-    if (ids.length === 0) return;
-    setFresh((prev) => new Set([...prev, ...ids]));
-    // Not cleared when the next poll lands within the 3 s (that used to leave ids "fresh" for
-    // good); only when the feed itself goes away.
-    timers.current.push(setTimeout(() => setFresh((prev) => new Set([...prev].filter((id) => !ids.includes(id)))), 3_000));
-  }, [query.data]);
-  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+    setNow(Date.now());
+    const timers = Object.values(freshUntil ?? {}).map((expiry) => setTimeout(() => setNow(Date.now()), Math.max(0, expiry - Date.now())));
+    return () => timers.forEach(clearTimeout);
+  }, [freshUntil]);
 
   return {
-    items,
-    fresh,
-    isLoading: query.isLoading,
+    data: query.data,
+    dataUpdatedAt: query.dataUpdatedAt,
+    isPending: query.isPending,
+    isFetching: query.isFetching,
+    items: query.data?.items ?? [],
+    fresh: new Set(Object.entries(freshUntil ?? {}).filter(([, expiry]) => expiry > now).map(([id]) => id)),
     isError: query.isError,
     error: query.error,
+    isLoading: query.isLoading,
     refetch: query.refetch,
   };
 }
@@ -289,11 +278,12 @@ export function useDepartments() {
   });
 }
 
-export function useAiTools() {
+export function useAiTools(enabled = true) {
   return useQuery({
     queryKey: keys.aiTools,
     queryFn: () => api<AiTool[]>('/ai-tools'),
     staleTime: 5 * 60_000,
+    enabled,
   });
 }
 
@@ -376,38 +366,25 @@ export function useDeletePolicy() {
   });
 }
 
-// ---------------------------------------------------------------- demo data switch (PROPOSAL)
-
-/**
- * GET /api/demo, which the server doesn't have yet (docs/proposals/demo-data-switch.md).
- * `null` means "this server has no switch" (404): the panel then shows the manual steps.
- */
-export function useDemoSwitch() {
+export function useDemoMode() {
   return useQuery({
-    queryKey: keys.demo,
-    queryFn: async () => {
-      try {
-        return await api<DemoStatus>('/demo');
-      } catch (e) {
-        if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
-        throw e;
-      }
-    },
+    queryKey: keys.demoMode,
+    queryFn: () => api<DemoMode>('/demo-mode'),
     retry: false,
-    // A server without the switch won't grow one while the page is open: ask once, not every 30 s.
-    refetchInterval: (q) => (q.state.data === null ? false : 30_000),
-    staleTime: 25_000,
+    staleTime: 60_000,
   });
 }
 
-/** POST /api/demo/stop (PROPOSAL). Deletes data on the server, so every view reloads after it. */
-export function useStopDemo() {
+export function useUpdateDemoMode() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api<DemoStatus>('/demo/stop', { method: 'POST' }),
-    onSuccess: (status) => {
-      qc.setQueryData(keys.demo, status);
-      qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'demo' });
+    mutationFn: (show_demo: boolean) => api<DemoMode>('/demo-mode', { method: 'PUT', json: { show_demo } }),
+    onSuccess: async (mode) => {
+      await qc.cancelQueries();
+      qc.setQueryData(keys.demoMode, mode);
+      // The incremental feed must restart from the full, newly filtered result.
+      const resetFeed = qc.resetQueries({ queryKey: keys.liveFeed });
+      await Promise.all([resetFeed, qc.invalidateQueries({}, { cancelRefetch: false })]);
     },
   });
 }

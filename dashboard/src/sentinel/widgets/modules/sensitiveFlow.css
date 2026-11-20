@@ -1,0 +1,42 @@
+.s-sensitive-flow {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.s-flow-scroll {
+  flex: 1;
+  min-height: 0;
+  max-width: 100%;
+  overflow: auto;
+  margin: 0 16px 12px;
+  overscroll-behavior-inline: contain;
+}
+
+.s-flow-scroll svg { display: block; max-width: none; }
+.s-flow-headings { fill: var(--ink-3); font-size: var(--s-text-small); font-weight: 600; }
+.s-flow-nodes { pointer-events: none; fill: var(--ink); font-size: var(--s-text-body); }
+.s-flow-node { fill: var(--chart-mark, var(--chart-neutral)); }
+.s-flow-tool-label { paint-order: stroke fill; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; font-weight: 600; }
+.s-flow-leader { fill: none; stroke: var(--chart-neutral); }
+.s-flow-ribbon { fill: var(--chart-neutral); stroke: var(--surface); stroke-opacity: .6; stroke-width: .55px; }
+.s-flow-scroll [data-flow-path] { cursor: pointer; outline: none; }
+.s-flow-hit { fill: none; stroke: transparent; stroke-width: 6px; }
+.s-flow-active { fill: var(--chart-mark); stroke: var(--surface); stroke-width: 1px; pointer-events: none; }
+.s-flow-scroll [data-flow-path]:focus-visible .s-flow-ribbon { stroke: var(--accent); stroke-width: 2px; stroke-opacity: 1; }
+.s-flow-placeholder { flex: 1; display: grid; align-items: center; min-height: 180px; padding: 16px; }
+.s-flow-placeholder svg { width: 100%; height: 100%; min-height: 160px; }
+.s-flow-placeholder path { fill: none; stroke: var(--surface-2); stroke-width: 28px; stroke-linecap: round; }
+
+.s-flow-scroll-note { display: none; margin: 0 16px 4px; color: var(--ink-3); font-size: var(--s-text-small); }
+@container (max-width: 592px) {
+  .s-flow-scroll-note { display: block; }
+}
+.s-flow-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.s-flow-scroll [data-thin] { stroke-width: 0; }
+.s-flow-scroll [data-flow-path]:nth-of-type(even) .s-flow-ribbon {
+  fill: color-mix(in srgb, var(--chart-neutral) 94%, var(--surface));
+}
+.s-flow-scroll svg:has([data-flow-path]:focus-visible) .s-flow-active { stroke: var(--accent); stroke-width: 2px; }
