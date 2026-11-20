@@ -14,7 +14,7 @@ function download(name: string, data: unknown) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function NewWorkspace({ close, open }: { close: () => void; open: (id: string) => void }) {
+export function NewWorkspace({ close, open }: { close: () => void; open: (id: string) => void }) {
   const [template, setTemplate] = useState<TemplateId | 'blank'>('edr');
   const [name, setName] = useState('');
   const [error, setError] = useState('');
