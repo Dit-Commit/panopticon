@@ -277,6 +277,7 @@ Details, the models we tested and rejected, and the full workflow:
 | [`docs/Panopticon_Architecture.html`](docs/Panopticon_Architecture.html) | The full design document |
 | [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | GDPR and EU AI Act: where Panopticon stands and what a company must do |
 | [`docs/AI_AND_WORKFLOW.md`](docs/AI_AND_WORKFLOW.md) | The AI inside the product, the models we tested, the AI-assisted workflow we built it with |
+| [`docs/proposals/server-side-ml.md`](docs/proposals/server-side-ml.md) | Proposal: run the ML tiers once on a company server so laptops stay light (~55 MB) |
 
 **Components**
 

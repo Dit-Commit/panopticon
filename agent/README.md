@@ -267,6 +267,9 @@ and each tier can be left out.
 2. **An 8-bit ONNX version of GLiNER:** about 0.3 to 0.4 GB instead of 1.4 GB, and usually faster;
    needs an accuracy re-check, especially in Greek.
 3. **A light image without tier 3** for the demo: about 2 GB less to download, a shorter first build.
+4. **Run tiers 2 and 3 on a company server instead of every laptop** (laptops keep tier 1, ~55 MB):
+   [`docs/proposals/server-side-ml.md`](../docs/proposals/server-side-ml.md). It means prompt text
+   leaves the laptop to the company's own service, so it is a proposal with its privacy rules spelled out.
 
 A rewrite in another language (Rust, Go) would help the proxy and tier 1, which are already small
 and fast; the models run in optimised C++ either way, so it would not change the numbers above much.
