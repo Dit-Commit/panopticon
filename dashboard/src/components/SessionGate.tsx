@@ -4,7 +4,7 @@ import { ApiError, UNAUTHORIZED_EVENT } from '../api/client';
 import { keys, useLogin, useSession } from '../api/hooks';
 import { warmFor } from '../sentinel/data';
 import { Logo } from '../sentinel/logo';
-import { btnPrimary, input } from './Controls';
+import { btn, btnPrimary, input } from './Controls';
 import { LifeBackground } from './LifeBackground';
 
 /**
@@ -49,7 +49,36 @@ export function SessionGate({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function LoginPage({ expired }: { expired: boolean }) {
+/** The public demo accounts (documented in .env.example). They go through the normal sign-in. */
+export const DEMO_ACCOUNTS = {
+  analyst: { username: 'analyst', password: 'analyst-demo', label: 'Explore as analyst' },
+  reviewer: { username: 'reviewer', password: 'reviewer-demo', label: 'Explore as reviewer' },
+} as const;
+
+/** Build-time switch: on unless VITE_DEMO_LOGIN=off (read when rendered, so tests can set it). */
+export const demoLoginEnabled = () => import.meta.env.VITE_DEMO_LOGIN !== 'off';
+
+function Spinner() {
+  return (
+    <svg aria-hidden viewBox="0 0 24 24" className="mr-2 inline h-4 w-4 animate-spin" fill="none" stroke="currentColor" strokeWidth="3">
+      <circle cx="12" cy="12" r="9" opacity="0.25" />
+      <path d="M21 12a9 9 0 0 0-9-9" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** What the error area says. A refused demo account means the deployment changed its users. */
+export function loginErrorMessage(err: Error, tried?: { username: string; password: string }): string {
+  const status = err instanceof ApiError ? err.status : 0;
+  const triedDemo = Object.values(DEMO_ACCOUNTS).some((a) => a.username === tried?.username && a.password === tried?.password);
+  if (triedDemo && (status === 401 || status === 404)) return 'Demo account not available on this deployment';
+  if (status === 401) return 'Wrong username or password.';
+  if (status === 429) return 'Too many failed attempts for this user. Wait a minute and try again.';
+  if (status === 404) return 'This server has dashboard login switched off. Reload the page.';
+  return err.message;
+}
+
+export function LoginPage({ expired }: { expired: boolean }) {
   const login = useLogin();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -61,16 +90,12 @@ function LoginPage({ expired }: { expired: boolean }) {
     login.mutate({ username: username.trim(), password });
   };
 
-  const err = login.error;
-  const message = !err
-    ? null
-    : err instanceof ApiError && err.status === 401
-      ? 'Wrong username or password.'
-      : err instanceof ApiError && err.status === 429
-        ? 'Too many failed attempts for this user. Wait a minute and try again.'
-        : err instanceof ApiError && err.status === 404
-          ? 'This server has dashboard login switched off. Reload the page.'
-          : err.message;
+  const demo = demoLoginEnabled();
+  const signInAs = (kind: keyof typeof DEMO_ACCOUNTS) => {
+    const { username, password } = DEMO_ACCOUNTS[kind];
+    login.mutate({ username, password });
+  };
+  const message = login.error ? loginErrorMessage(login.error, login.variables) : null;
 
   return (
     // Always dark (the `dark` class), whatever the app theme: this is the cinematic moment 1.
@@ -122,8 +147,30 @@ function LoginPage({ expired }: { expired: boolean }) {
             {login.isPending ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
-        <p className="mt-4 text-center text-xs text-ink-3">Demo accounts: analyst / analyst-demo · reviewer / reviewer-demo</p>
-        <p className="mt-2 text-center text-xs text-ink-3">Employee names are shown as pseudonyms. Reviewers can reveal one; every reveal is logged.</p>
+        {demo && (
+          <div className="mt-4">
+            <p className="mb-3 flex items-center gap-3 text-xs text-ink-3">
+              <span aria-hidden className="h-px flex-1 bg-line" />
+              or sign in with a demo account
+              <span aria-hidden className="h-px flex-1 bg-line" />
+            </p>
+            <div className="grid gap-2">
+              {(['analyst', 'reviewer'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  disabled={login.isPending}
+                  onClick={() => signInAs(kind)}
+                  className={`${kind === 'analyst' ? btnPrimary : btn} w-full py-2 text-sm`}
+                >
+                  {login.isPending && login.variables?.username === kind && <Spinner />}
+                  {DEMO_ACCOUNTS[kind].label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <p className="mt-3 text-center text-xs text-ink-3">Analysts see pseudonyms; reviewers can reveal a name, and every reveal is logged.</p>
       </div>
     </main>
   );

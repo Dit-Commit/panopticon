@@ -162,6 +162,12 @@ test('login on: sign-in page first; a wrong password says so', async ({ page }) 
   await expectAccessibleHere(page);
 });
 
+test('login on: Explore as analyst signs in with the demo account', async ({ page }) => {
+  await page.goto('/?mock=login');
+  await page.getByRole('button', { name: 'Explore as analyst' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+});
+
 test('login on: an analyst sees pseudonyms and cannot reveal; sign out returns to the sign-in page', async ({ page }, info) => {
   await page.goto('/employees?mock=login');
   await signIn(page, 'analyst', 'analyst-demo');
