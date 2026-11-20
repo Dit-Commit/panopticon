@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-sentinel-theme="graphite">
+<html lang="en" data-sentinel-theme="slate">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -7,9 +7,7 @@
     <title>Sentinel</title>
     <script>
       try {
-        var design = new URLSearchParams(location.search);
-        var colour = design.get('theme') || localStorage.getItem('sentinel.design.theme');
-        if (['graphite', 'indigo', 'paper', 'contrast'].includes(colour)) document.documentElement.dataset.sentinelTheme = colour;
+        localStorage.removeItem('sentinel.design.theme');
         if (localStorage.getItem('sentinel.reduceMotion') === '1') document.documentElement.dataset.motion = 'reduce';
         var t = localStorage.getItem('theme');
         if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark');

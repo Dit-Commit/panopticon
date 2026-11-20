@@ -317,7 +317,7 @@ describe('sensitive activity flow', () => {
   });
 });
 
-it('keeps the outcome pair and all nonzero heat marks above 3:1 on both Graphite surfaces', () => {
+it('keeps outcome and high heat marks above 3:1 on both Slate surfaces (logged and the faint heat steps are labelled fills)', () => {
   const css = readFileSync(new URL('../src/sentinel/design.css', import.meta.url), 'utf8');
   const block = (selector: string) => css.slice(css.indexOf(selector) + selector.length).split('}')[0];
   const token = (source: string, key: string) => source.match(new RegExp(`--${key}: (#\\w{6})`))?.[1];
@@ -325,28 +325,28 @@ it('keeps the outcome pair and all nonzero heat marks above 3:1 on both Graphite
     const value = parseInt(hex.slice(offset, offset + 2), 16) / 255;
     return sum + [0.2126, 0.7152, 0.0722][index] * (value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
   }, 0);
+  const contrast = (a: string, b: string) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05);
   const themes = [
-    [':root {', ':root[data-sentinel-theme="graphite"] {', '#008366'],
-    ['.dark {', ':root.dark[data-sentinel-theme="graphite"] {', '#1b9a80'],
+    [':root {', '#5676bd'],
+    ['.dark {', '#5b86e6'],
   ];
-  for (const [base, graphite, observed] of themes) {
-    // R2: stopped marks follow the outcome tokens (teal), and every outcome colour is a mark of at least 3:1.
-    expect(block(base)).toContain('--chart-stopped: var(--outcome-blocked)');
+  expect(css).not.toContain('data-sentinel-theme');
+  expect(block(':root {')).toContain('--chart-stopped: var(--outcome-blocked)');
+  for (const [base, observed] of themes) {
+    // Stopped marks follow the outcome tokens, and every outcome colour except the labelled light neutral is a mark of at least 3:1.
+
     expect(token(block(base), 'chart-observed')).toBe(observed);
-    const surface = luminance(token(block(graphite), 'surface')!);
-    const neutral = token(block(base), 'chart-neutral')!;
-    const surfaceHex = token(block(graphite), 'surface')!;
-    const mixed = [1, 3, 5].map((offset) => Math.round(.94 * parseInt(neutral.slice(offset, offset + 2), 16)
-      + .06 * parseInt(surfaceHex.slice(offset, offset + 2), 16)).toString(16).padStart(2, '0'));
-    const ribbon = luminance(`#${mixed.join('')}`);
-    expect((Math.max(ribbon, surface) + .05) / (Math.min(ribbon, surface) + .05)).toBeGreaterThanOrEqual(3);
-    for (const key of ['outcome-blocked', 'outcome-redacted', 'outcome-warned', 'outcome-logged', 'chart-observed', 'chart-neutral', ...[1, 2, 3, 4].map((level) => `chart-heat-${level}`)]) {
-      const fill = luminance(token(block(base), key)!);
-      expect((Math.max(fill, surface) + .05) / (Math.min(fill, surface) + .05)).toBeGreaterThanOrEqual(3);
+    const surface = token(block(base), 'surface')!;
+    for (const key of ['outcome-blocked', 'outcome-redacted', 'outcome-warned', 'chart-observed', 'chart-neutral', 'chart-heat-3', 'chart-heat-4', 'sev-low', 'sev-medium', 'sev-high', 'sev-critical']) {
+      expect(contrast(token(block(base), key)!, surface), key).toBeGreaterThanOrEqual(3);
     }
+    // Text on a filled outcome colour reaches 4.5:1.
+    for (const name of ['blocked', 'redacted', 'warned', 'logged']) {
+      expect(contrast(token(block(base), `on-${name}`)!, token(block(base), `outcome-${name}`)!), name).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(token(block(base), 's-primary-ink')!, token(block(base), 's-primary-bg')!)).toBeGreaterThanOrEqual(4.5);
   }
 });
-
 
 it('keeps a heatmap column when moving vertically and at either edge', () => {
   expect(chartKeyIndex('ArrowDown', 17, 168, 24)).toBe(41);

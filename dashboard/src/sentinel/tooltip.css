@@ -2,12 +2,13 @@
    One calm, high-contrast dark translucent surface in both light and dark modes. */
 
 .s-tip {
-  --tip-bg: rgb(19 25 29 / 94%);
+  --tip-bg: rgb(15 19 24 / 94%);
   --tip-border: rgb(255 255 255 / 12%);
-  --tip-ink: #f3f7f8;
-  --tip-ink-2: #c6d4d8;
-  --tip-ink-3: #96aab0;
-  --tip-accent: #8adacb;
+  --tip-ink: #e7ebf0;
+  --tip-ink-2: #c3cad4;
+  --tip-ink-3: #98a2b0;
+  --tip-accent: #7aa2f2;
+  --tip-on-accent: #0f1318;
   --tip-rule: rgb(255 255 255 / 11%);
   --tip-btn-bg: rgb(255 255 255 / 9%);
   --tip-btn-hover: rgb(255 255 255 / 16%);
@@ -46,7 +47,7 @@
 }
 
 .s-tip-arrow {
-  fill: rgb(19 25 29 / 94%);
+  fill: rgb(15 19 24 / 94%);
 }
 
 .s-tip-simple {
@@ -254,7 +255,7 @@
 
 .s-tip-action.is-primary {
   background: var(--tip-accent);
-  color: #102522;
+  color: var(--tip-on-accent);
   font-weight: 600;
 }
 

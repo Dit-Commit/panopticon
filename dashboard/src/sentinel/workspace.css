@@ -39,7 +39,7 @@
 .s-severity[data-severity="critical"] > span { border-radius: 1px; transform: rotate(45deg); }
 .s-severity[data-severity="high"] { color: var(--s-warn); }
 .s-severity[data-severity="high"] > span { border-radius: 2px; }
-.s-severity[data-severity="medium"] { color: var(--s-warn); }
+.s-severity[data-severity="medium"] { color: var(--ink-2); }
 .s-severity[data-severity="medium"] > span { background: transparent; border: 1px solid; }
 [data-outcome="blocked"] { --outcome: var(--outcome-blocked); }
 [data-outcome="redacted"] { --outcome: var(--outcome-redacted); }
@@ -283,7 +283,7 @@
 .s-live-toast[data-outcome="redacted"] > svg { color: var(--outcome-redacted); }
 
 .s-modal { position: fixed; inset: min(18dvh, 150px) 0 auto; width: min(540px, calc(100% - 28px)); max-height: 75dvh; margin: 0 auto; border-radius: var(--s-radius-panel); background: var(--surface); color: var(--ink); border: 1px solid var(--border); box-shadow: 0 2px 4px rgb(0 0 0 / 8%), 0 12px 36px rgb(0 0 0 / 14%); font-size: 14px; }
-.s-modal::backdrop { background: rgb(12 21 23 / 42%); }
+.s-modal::backdrop { background: var(--scrim); }
 .s-modal-inner { min-width: 0; }
 .s-dialog-head, .s-command-input, .s-dialog-footer { display: flex; align-items: center; gap: 8px; padding: 8px 16px; }
 .s-dialog-head { justify-content: space-between; border-bottom: 1px solid var(--border); }
@@ -414,7 +414,7 @@
 /* Demo marker: a dot and one word; opens the demo panel. */
 .s-demo-marker { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: var(--s-radius-control); color: var(--ink-3); font-size: 11.5px; font-weight: 500; white-space: nowrap; transition: color 120ms, background-color 120ms; }
 .s-demo-marker:hover { background: var(--surface-2); color: var(--ink); }
-.s-demo-marker-dot { display: inline-block; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--s-warn); }
+.s-demo-marker-dot { display: inline-block; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--outcome-warned); }
 .s-dock-demo-collapsed { position: fixed; z-index: 20; inset: auto auto 12px 12px; }
 [data-dock="top"] .s-dock-demo-collapsed { inset: 12px auto auto 12px; }
 .s-dock-demo-collapsed .s-demo-marker { height: 32px; background: var(--surface); border: 1px solid var(--border); }

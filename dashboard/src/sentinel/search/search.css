@@ -29,7 +29,7 @@ dialog.s-search.s-modal {
   overflow: auto;
 }
 
-dialog.s-search::backdrop { background: rgb(12 21 23 / 24%); }
+dialog.s-search::backdrop { background: var(--scrim); }
 
 .s-search-sheet { min-inline-size: 0; }
 .s-search-bar {

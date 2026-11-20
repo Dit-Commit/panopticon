@@ -2,20 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { DockCustomizerList } from './DockCustomizer';
 import { Icon } from './icons';
-import { motionPreference, stopMotion, transitionView } from './motion';
+import { motionPreference, stopMotion } from './motion';
 import { useMediaQuery } from './nav';
 import { Tooltip } from './Tooltip';
 import './design.css';
 
 const options = {
-  theme: { indigo: 'Indigo', graphite: 'Graphite & teal', paper: 'Warm paper', contrast: 'High contrast' },
   dock: { bottom: 'Bottom centre', left: 'Left vertical', top: 'Top floating' },
   density: { comfortable: 'Comfortable', compact: 'Compact' },
 } as const;
 
 type Choice = keyof typeof options;
 type Design = { [K in Choice]: keyof typeof options[K] };
-const defaults: Design = { theme: 'graphite', dock: 'bottom', density: 'comfortable' };
+const defaults: Design = { dock: 'bottom', density: 'comfortable' };
 const names = Object.keys(options) as Choice[];
 const key = (name: Choice) => name === 'density' ? 'sentinel.density' : `sentinel.design.${name}`;
 
@@ -30,6 +29,11 @@ function fromUrl(params: URLSearchParams): Partial<Design> {
   }));
 }
 
+/** The four old colour themes are gone: Slate is the only scheme. Drop the stale stored choice so nobody keeps an old value. */
+function forgetOldTheme() {
+  try { localStorage.removeItem('sentinel.design.theme'); } catch { /* Storage may be unavailable. */ }
+}
+
 export function useDesign() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -42,6 +46,7 @@ export function useDesign() {
     if (systemReduced || reduceMotion) stopMotion();
   }, [reduceMotion, systemReduced]);
   const [design, setDesign] = useState<Design>(() => {
+    forgetOldTheme();
     const stored = Object.fromEntries(names.flatMap((name) => {
       try {
         const value = localStorage.getItem(key(name));
@@ -59,7 +64,7 @@ export function useDesign() {
     navigate({ pathname: location.pathname, search: search ? `?${search}` : '', hash: location.hash }, { replace: true });
   }, [location.pathname, location.search, location.hash, navigate]);
   useLayoutEffect(() => {
-    document.documentElement.dataset.sentinelTheme = design.theme;
+    document.documentElement.dataset.sentinelTheme = 'slate';
     document.documentElement.dataset.dock = design.dock;
     for (const name of names) {
       try { localStorage.setItem(key(name), design[name]); } catch { /* Apply session preferences when storage is unavailable. */ }
@@ -69,14 +74,13 @@ export function useDesign() {
     if (!valid(name, value)) return;
     const apply = () => setDesign((current) => ({ ...current, [name]: value }));
     if (design[name] !== value) {
-      if (name === 'theme') transitionView('design', apply);
-      else apply();
+      apply();
     }
   };
   return { design, change, reduceMotion, setReduceMotion, systemReduced };
 }
 
-const labels: Record<Choice, string> = { theme: 'Colour scheme', dock: 'Dock placement', density: 'Card density' };
+const labels: Record<Choice, string> = { dock: 'Dock placement', density: 'Card density' };
 
 export function DesignPanel({ design, change, reduceMotion, setReduceMotion, systemReduced, close }: ReturnType<typeof useDesign> & { close: () => void }) {
   const panel = useRef<HTMLElement>(null);

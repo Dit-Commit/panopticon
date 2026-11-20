@@ -58,7 +58,7 @@ export function Drawer({
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
-      <div aria-hidden className="fade-in absolute inset-0 bg-black/40" onClick={onClose} />
+      <div aria-hidden className="fade-in absolute inset-0 bg-[var(--scrim)]" onClick={onClose} />
       <div
         ref={panel}
         role="dialog"

@@ -20,13 +20,14 @@
   --color-accent-soft: var(--accent-soft);
   --color-grid: var(--grid);
 
-  --color-sev-low: #8a8a84;
-  --color-sev-medium: #fab219;
-  --color-sev-high: #ec835a;
-  --color-sev-critical: #d03b3b;
-  --color-ok: #0ca30c;
-  --color-warn: #fab219;
-  --color-off: #8a8a84;
+  --color-sev-low: var(--sev-low);
+  --color-sev-medium: var(--sev-medium);
+  --color-sev-high: var(--sev-high);
+  --color-sev-critical: var(--sev-critical);
+  --color-ok: var(--outcome-blocked);
+  --color-warn: var(--outcome-warned);
+  --color-off: var(--sev-low);
+  --color-on-accent: var(--s-primary-ink);
 }
 
 html {

@@ -340,23 +340,14 @@
 
 .p-danger-solid {
   background: var(--s-critical);
-  color: #ffffff;
+  color: var(--on-critical);
   border-color: transparent;
-}
-
-.dark .p-danger-solid {
-  background: var(--s-critical);
-  color: #1c1016;
 }
 
 .p-danger-solid:hover {
   opacity: .9;
   background: var(--s-critical);
-  color: #ffffff;
-}
-
-.dark .p-danger-solid:hover {
-  color: #1c1016;
+  color: var(--on-critical);
 }
 
 .p-effective-box {
