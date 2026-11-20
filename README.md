@@ -30,7 +30,11 @@ git clone <this repo> && cd panopticon
 docker compose up --build
 ```
 
-Then open **http://127.0.0.1:3000** (no login by default).
+Then open **http://127.0.0.1:3000** and click **Explore as analyst** on the sign-in screen (or sign in
+as `analyst` / `analyst-demo`; `reviewer` / `reviewer-demo` can also reveal names). These are public demo
+accounts. Analysts see employees as pseudonyms; a reviewer can reveal one, and every reveal is logged.
+For a real deployment set your own `DASHBOARD_USERS` and build the dashboard with `VITE_DEMO_LOGIN=off`;
+`DASHBOARD_LOGIN=off` in `.env` turns the login off.
 
 **Try it yourself:** open **http://127.0.0.1:3200**, type any text (or drop a file) and send it.
 It goes through the real desktop agent in its container, and the page shows whether it was
