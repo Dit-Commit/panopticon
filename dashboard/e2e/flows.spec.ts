@@ -1,10 +1,11 @@
 /** What an analyst actually does, end to end in the browser (mock backend: these write). */
+import type { Page } from '@playwright/test';
 import { expect, open, test, usingMocks } from './helpers';
 
 test.skip(!usingMocks, 'writes data; needs the mock backend');
 
 test('Home opens the weekly activity in Inbox', async ({ page }) => {
-  await open(page, '/', 'Home');
+  await open(page, '/?ws=insights', 'Home');
   await page.getByRole('link', { name: 'All weekly activity' }).click();
   await expect(page).toHaveURL(/view=activity/);
   await expect(page.getByRole('list', { name: 'Incidents' }).getByRole('listitem').first()).toBeVisible();
@@ -62,40 +63,46 @@ test('logs: search narrows results and the URL keeps the filters', async ({ page
   await expect(page.getByLabel('Search')).toHaveValue('ΑΦΜ');
 });
 
+const scope = (page: Page, name: RegExp) =>
+  page.getByRole('navigation', { name: 'Choose policy scope' }).getByRole('button', { name });
+
 test('policies: set Finance to Block, see what applies, save', async ({ page }) => {
   await open(page, '/policies', 'Policies');
-  await page.getByRole('navigation', { name: 'Policies' }).getByRole('button', { name: /^Finance/ }).click();
-  await expect(page.getByRole('heading', { level: 2, name: 'Finance' })).toBeVisible();
+  await scope(page, /^Finance/).click();
+  await expect(page.getByRole('heading', { level: 2, name: /^Finance/ })).toBeVisible();
 
-  await page.getByRole('radio', { name: /^Block Stop the send/ }).check();
-  await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible();
-  const applies = page.getByRole('complementary', { name: 'What actually applies' });
-  await expect(applies.getByText('Block', { exact: true })).toBeVisible();
+  await page.getByRole('radio', { name: /^Block/ }).check();
+  await expect(page.getByText(/unsaved change to/)).toBeVisible();
+  await expect(page.getByLabel('Effective policy summary').getByText('Block', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.getByText(/Saved as version \d+/)).toBeVisible();
-  await expect(page.getByText('Unsaved changes', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Saved Finance policy \(v\d+\)/)).toBeVisible();
+  await expect(page.getByText(/unsaved change to/)).toHaveCount(0);
 });
 
 test('policies: an override field can go back to inheriting', async ({ page }) => {
   await open(page, '/policies', 'Policies');
-  await page.getByRole('navigation', { name: 'Policies' }).getByRole('button', { name: /^Finance/ }).click();
-  const inherit = page.getByLabel(/Use Everyone.s setting/).first(); // mode is overridden in the example
-  await expect(inherit).not.toBeChecked();
-  await inherit.check();
-  await expect(page.getByText(/Inherited from Everyone/).first()).toBeVisible();
+  await scope(page, /^Finance/).click();
+  const reset = page.getByRole('button', { name: 'Reset to inherited' }).first(); // mode is overridden in the example
+  await expect(reset).toBeVisible();
+  await reset.click();
+  await expect(page.getByText(/Inherited from/).first()).toBeVisible();
+  await expect(page.getByText(/unsaved change to/)).toBeVisible();
   await page.getByRole('button', { name: 'Discard' }).click();
-  await expect(inherit).not.toBeChecked();
+  await expect(page.getByText(/unsaved change to/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Reset to inherited' }).first()).toBeVisible();
 });
 
 test('policies: add an override for a department', async ({ page }) => {
   await open(page, '/policies', 'Policies');
-  await page.getByRole('button', { name: '+ Add override' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Add an override' });
-  await dialog.getByRole('combobox', { name: /Department/ }).selectOption('Legal');
-  await dialog.getByRole('button', { name: 'Create override' }).click();
-  await expect(page.getByText('Override for Legal created')).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2, name: 'Legal' })).toBeVisible();
+  // A department without its own policy yet inherits everything; the first change creates the override.
+  await scope(page, /^Legal/).click();
+  await expect(page.getByText(/Inheriting all settings from/)).toBeVisible();
+  await page.locator('#policy-field-mode').getByRole('button', { name: 'Override here' }).click();
+  await page.getByRole('radio', { name: /^Block/ }).check();
+  await page.getByRole('button', { name: 'Create & save override' }).click();
+  await expect(page.getByText(/Created override for Legal/)).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: /^Legal/ })).toBeVisible();
 });
 
 test('AI tools: approve a tool, then undo', async ({ page }) => {
@@ -129,10 +136,12 @@ test('logs: filter by account', async ({ page }, info) => {
   await expect(page).toHaveURL(/account=personal/);
   const rows = page.locator('tbody tr');
   await expect(rows.first()).toBeVisible();
+  const column = (await page.locator('thead th').allInnerTexts()).findIndex((t) => t.trim() === 'Account') + 1;
+  expect(column, 'the Account column exists').toBeGreaterThan(0);
   // Poll, don't read once: under load the old table, or a refresh of the new one, can be on screen.
   await expect
     .poll(async () => {
-      const accounts = await page.locator('tbody tr td:nth-child(6)').allInnerTexts();
+      const accounts = await page.locator(`tbody tr td:nth-child(${column})`).allInnerTexts();
       return accounts.length > 0 && accounts.every((a) => a.includes('Personal'));
     })
     .toBe(true);
@@ -140,13 +149,13 @@ test('logs: filter by account', async ({ page }, info) => {
 
 test('policies: add an MCP server to the allow list and save', async ({ page }) => {
   await open(page, '/policies', 'Policies');
-  await page.getByLabel('Add an MCP server').fill('Linear');
-  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.getByLabel('Add MCP server name, host, or package').fill('Linear');
+  await page.getByRole('button', { name: 'Add server' }).click();
   await expect(page.getByRole('button', { name: 'Remove linear' })).toBeVisible();
-  await page.getByRole('button', { name: 'Save changes' }).click();
-  await page.getByRole('dialog', { name: 'Apply policy changes' }).getByRole('button', { name: 'Apply changes' }).click();
-  await expect(page.getByText(/Saved as version/)).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'What actually applies' }).getByText('linear')).toBeVisible();
+  await page.getByRole('button', { name: 'Save changes' }).click(); // the default policy asks first
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirm & save' }).click();
+  await expect(page.getByText(/Saved .* policy \(v\d+\)/)).toBeVisible();
+  await expect(page.getByLabel('Allowed MCP server entries').getByText('linear')).toBeVisible();
 });
 
 test('employees: open one and see devices and policy', async ({ page }) => {
@@ -190,23 +199,22 @@ test('G then D in the Inbox goes to Devices and never dismisses', async ({ page 
 });
 
 test('design URL choices persist, and workspaces stay independent', async ({ page }, info) => {
-  await open(page, '/?font=plex&theme=graphite&icons=lucide&dock=left&density=compact', 'Home');
-  await expect(page.locator('html')).toHaveAttribute('data-font', 'plex');
+  await open(page, '/?theme=graphite&dock=left&density=compact', 'Home');
   await expect(page.locator('html')).toHaveAttribute('data-sentinel-theme', 'graphite');
   await expect(page.locator('.s-shell')).toHaveAttribute('data-dock', info.project.name === 'phone' ? 'bottom' : 'left');
   await expect(page.locator('.s-shell')).toHaveAttribute('data-density', 'compact');
-  await page.getByRole('tab', { name: 'EDR' }).click();
-  await expect(page).toHaveURL(/\?ws=edr/);
-  await page.reload();
-  await expect(page.getByRole('tab', { name: 'EDR', selected: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Insights' }).click();
+  await expect(page).toHaveURL(/\?ws=insights/);
+  await page.reload();
   await expect(page.getByRole('tab', { name: 'Insights', selected: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  await expect(page.getByRole('tab', { name: 'Overview', selected: true })).toBeVisible();
   await page.getByLabel('More Sentinel options').click();
   await page.getByRole('button', { name: 'Design', exact: true }).click();
   const panel = page.getByRole('complementary', { name: 'Design' });
-  await expect(panel.getByLabel('Font pairing')).toHaveValue('plex');
-  await panel.getByLabel('Font pairing').selectOption('noto');
-  await expect(page.locator('html')).toHaveAttribute('data-font', 'noto');
+  await expect(panel.getByLabel('Card density')).toHaveValue('compact');
+  await panel.getByLabel('Card density').selectOption('comfortable');
+  await expect(page.locator('.s-shell')).toHaveAttribute('data-density', 'comfortable');
 });
 
 test('bottom dock reveals on pointer and never hides while focused', async ({ page }, info) => {
