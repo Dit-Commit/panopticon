@@ -95,6 +95,10 @@ describe('workspaces', () => {
     expect(state.workspaces[0].layouts.lg.find((item) => item.i === 'hero-activity')).toEqual({ i: 'hero-activity', x: 0, y: 0, w: 12, h: 7 });
     for (const id of templateIds) expect(overlaps(fromTemplate(id).layouts.lg)).toBe(false);
   });
+  it('includes a full-width Sensitive activity flow in the Insights preset', () => {
+    const layout = fromTemplate('insights').layouts.lg;
+    expect(layout.find((item) => item.i === 'sensitive-flow')).toMatchObject({ x: 0, w: 12 });
+  });
   it('creates, renames, duplicates, reorders and caps at six', () => {
     const id = workspaceStore.add({ name: 'EDR', template: 'edr', ...fromTemplate('edr') })!;
     expect(workspaceStore.get().active).toBe(id);

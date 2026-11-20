@@ -1,16 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { useQueryParams } from '../lib/queryParams';
 import { useAiTools, usePolicies } from '../api/hooks';
 import type { AiTool, StoredEvent } from '../api/schema';
-import { athensStartOfDay, formatDay, formatNumber, toIso } from '../lib/format';
+import { formatDay, formatNumber, toIso } from '../lib/format';
 import { prefetchEvent, useActivity } from './data';
 import { useDecisions } from './decisions';
 import { Icon } from './icons';
-import { dataCategories, dataName, eventRisk, eventTitle, findTool, isSensitive, personName, resolveEventTool, toolStatus, weekStart } from './model';
+import { dataCategories, dataName, eventRisk, eventTitle, findTool, isSensitive, personName, resolveEventTool, toolName, toolStatus, unknownTool } from './model';
 import { HumanTime, LoadError, LoadingRows, PageHeading } from './presentation';
-import { Tooltip } from './Tooltip';
+import { ChartFloatingTooltip, Tooltip, type ChartTooltipTarget } from './Tooltip';
+import { formatChartTooltip } from './tooltipFormat';
+import { activityLink, chartKeyIndex, chartBounds, chartRange, chartRangeLabel, filterChartEvents, linearShare, type ChartRange } from './weekly';
+import { ChartFreshness } from './widgets/ChartFrame';
+import './widgets/analytics.css';
 import { Modal, remember, stored } from './workspace';
 
 const tabs = [
@@ -24,14 +28,86 @@ const zeroUsage: Usage = { events: [], sensitive: [], people: new Map(), daily: 
 const weeklyCount = (usage: Usage) => usage.daily.reduce((sum, value) => sum + value, 0);
 const eventCount = (count: number) => `${formatNumber(count)} ${count === 1 ? 'event' : 'events'}`;
 
-function Sparkline({ daily, count }: { daily: number[]; count?: number }) {
-  const max = Math.max(...daily, 1);
-  const coordinates = daily.map((value, i) => [5 + i * 14, 24 - value / max * 21]);
-  return <svg className="s-sparkline" viewBox="0 0 94 27" role={count === undefined ? undefined : 'img'} aria-hidden={count === undefined || undefined} aria-label={count === undefined ? undefined : eventCount(count)}>
-    <path className="s-spark-base" d="M5 24h84" />
-    <polyline points={coordinates.map((point) => point.join(',')).join(' ')} />
-    <circle cx={coordinates[6][0]} cy={coordinates[6][1]} r="2.5" />
+function Sparkline({ daily, max, detail = false }: { daily: number[]; max: number; detail?: boolean }) {
+  const width = detail ? 280 : 94;
+  const height = detail ? 64 : 27;
+  const coordinates = daily.map((value, index) => [
+    detail ? (index + .5) * width / 7 : 5 + index * (width - 10) / 6,
+    height - 4 - linearShare(value, max) * (height - 8),
+  ]);
+  const path = `M${coordinates.map((point) => point.join(' ')).join(' L')}`;
+  return <svg className="s-sparkline" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio={detail ? 'none' : undefined} aria-hidden="true">
+    <path className="s-spark-base" d={`M5 ${height - 4}H${width - 5}`} />
+    <path className="s-series-line s-chart-animated-path" d={path} style={{ d: `path("${path}")` } as CSSProperties} />
+    {detail && coordinates.map(([cx, cy], index) => <circle key={index} cx={cx} cy={cy} className="s-chart-point" style={{ cx: `${cx}px`, cy: `${cy}px` } as CSSProperties} r="2" />)}
   </svg>;
+}
+
+function ToolTrend({ tool, daily, bounds }: { tool: string; daily: number[]; bounds: ChartRange }) {
+  const [active, setActive] = useState(0);
+  const [hover, setHover] = useState<ChartTooltipTarget | null>(null);
+  const [pinned, setPinned] = useState<ChartTooltipTarget | null>(null);
+  const total = daily.reduce((sum, value) => sum + value, 0);
+  const max = Math.max(...daily);
+  const peak = daily.findIndex((count) => count === max);
+  const uniquePeak = total > 0 && daily.filter((count) => count === max).length === 1;
+  const label = (index: number) => `${formatDay(toIso(bounds.starts[index]))}${index === 6 && bounds.partial ? ' (partial)' : ''}`;
+  const dayLink = (index: number) => activityLink({ tool, from: toIso(bounds.starts[index]), until: toIso(bounds.ends[index]) });
+
+  function inspect(index: number, anchor: HTMLButtonElement, pin = false) {
+    const value = daily[index];
+    const model = formatChartTooltip({
+      title: `${tool} · ${label(index)} · Athens`,
+      subtitle: chartRangeLabel({ from: toIso(bounds.starts[index]), until: toIso(bounds.ends[index]) }),
+      rows: [{ value, label: '', unit: 'events', marker: 'line' }],
+      hint: value ? 'Enter or click to inspect' : undefined,
+      actions: value ? { inboxHref: dayLink(index) } : undefined,
+    });
+    if (pin) {
+      if (!model.actions) return;
+      setHover(null);
+      setPinned({ anchor, model, returnFocusTo: anchor });
+    } else setHover({ anchor, model });
+  }
+
+  function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.key === 'Escape') { setHover(null); return; }
+    const next = chartKeyIndex(event.key, index, 7);
+    if (next === undefined) return;
+    event.preventDefault();
+    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-tool-day="${next}"]`)?.focus();
+  }
+
+  const countsTable = (hidden: boolean) => <table>
+    <caption className="sr-only">{tool} events by day · {chartRangeLabel(bounds)}</caption>
+    <thead><tr><th scope="col">Athens date</th><th scope="col">Events</th>{!hidden && <th scope="col">Evidence</th>}</tr></thead>
+    <tbody>{daily.map((count, index) => <tr key={bounds.starts[index]}>
+      <th scope="row">{label(index)}</th><td>{formatNumber(count)}</td>
+      {!hidden && <td>{count > 0 && <Link to={dayLink(index)}>Open events</Link>}</td>}
+    </tr>)}</tbody>
+  </table>;
+
+  return <section className="s-tool-trend s-tool-chart">
+    <div><h3>{uniquePeak ? `${label(peak)} peaked at ${eventCount(max)}` : total ? `${eventCount(total)} for ${tool}` : 'Tool activity over time'}</h3>
+      <p>{chartRangeLabel(bounds)} · Sentinel events</p></div>
+    {total ? <>
+      <div className="s-tool-chart-plot" role="group" aria-label="Daily event counts. Use arrow keys to inspect days.">
+        <Sparkline daily={daily} max={max} detail />
+        <div className="s-spark-hits">
+          {daily.map((count, index) => <button key={bounds.starts[index]} type="button" className="s-spark-hit"
+            tabIndex={active === index ? 0 : -1} data-tool-day={index} aria-label={`${label(index)} · ${eventCount(count)}`}
+            onFocus={(event) => { setActive(index); inspect(index, event.currentTarget); }}
+            onBlur={() => setHover(null)} onPointerEnter={(event) => inspect(index, event.currentTarget)}
+            onPointerLeave={(event) => { if (event.currentTarget !== document.activeElement) setHover(null); }}
+            onClick={(event) => inspect(index, event.currentTarget, true)}
+            onKeyDown={(event) => navigate(event, index)} />)}
+        </div>
+      </div>
+      <details><summary>Daily counts</summary>{countsTable(false)}</details>
+      <div className="sr-only">{countsTable(true)}</div>
+    </> : <p>No data in this range</p>}
+    <ChartFloatingTooltip hover={hover} pinned={pinned} onClosePinned={() => setPinned(null)} />
+  </section>;
 }
 
 function DataSummary({ events }: { events: StoredEvent[] }) {
@@ -71,8 +147,9 @@ export default function Tools() {
   const catalogTools = catalog.data ?? emptyCatalog;
   const unapprovedOnly = params.get('approval') === 'unapproved';
   const search = params.get('q') ?? '';
-  const week = weekStart();
-  const days = useMemo(() => Array.from({ length: 7 }, (_, index) => toIso(athensStartOfDay(Date.now(), index - 6))), [week]);
+  const observedAt = activity.dataUpdatedAt;
+  const weekRange = useMemo(() => chartRange(7, observedAt || Date.now()), [observedAt]);
+  const monthRange = useMemo(() => chartRange(30, observedAt || Date.now()), [observedAt]);
 
   useEffect(() => {
     if ([...params.keys()].some((key) => key !== 'mock')) return;
@@ -86,11 +163,11 @@ export default function Tools() {
   const usage = useMemo(() => {
     const byTool = new Map<string, Usage>();
     const resolveTool = resolveEventTool(catalogTools);
-    for (const event of activity.data ?? emptyEvents) {
-      if (!event.ai_tool) continue;
-      const name = resolveTool(event)?.name ?? event.ai_tool;
+    for (const event of filterChartEvents(activity.data ?? emptyEvents, catalogTools, new URLSearchParams(chartBounds(monthRange)))) {
+      const name = resolveTool(event)?.name ?? toolName(event);
+      if (name === unknownTool) continue;
       let item = byTool.get(name);
-      if (!item) { item = { events: [], sensitive: [], people: new Map(), daily: days.map(() => 0) }; byTool.set(name, item); }
+      if (!item) { item = { events: [], sensitive: [], people: new Map(), daily: weekRange.starts.map(() => 0) }; byTool.set(name, item); }
       item.events.push(event);
       if (isSensitive(event)) item.sensitive.push(event);
       if (event.employee_id || event.employee_name) {
@@ -99,13 +176,12 @@ export default function Tools() {
         if (person) person.count += 1;
         else item.people.set(key, { event, count: 1 });
       }
-      if (event.occurred_at >= week) {
-        const index = days.filter((day) => event.occurred_at >= day).length - 1;
-        item.daily[index] += 1;
-      }
+      const instant = Date.parse(event.occurred_at);
+      const day = weekRange.starts.findIndex((start, index) => instant >= start && instant < weekRange.ends[index]);
+      if (day >= 0) item.daily[day]++;
     }
     return byTool;
-  }, [activity.data, catalogTools, days, week]);
+  }, [activity.data, catalogTools, monthRange, weekRange]);
 
   const inventory = catalogTools;
   const requested = requestedTool ? findTool(inventory, requestedTool, requestedDomain) : undefined;
@@ -114,7 +190,7 @@ export default function Tools() {
   const filterTools = {
     review: (tool: AiTool) => !tool.sanctioned && used(tool),
     approved: (tool: AiTool) => tool.sanctioned,
-    new: (tool: AiTool) => !!tool.first_seen && tool.first_seen >= week,
+    new: (tool: AiTool) => !!tool.first_seen && tool.first_seen >= weekRange.from,
     all: (tool: AiTool) => tool.in_catalog,
   };
   const rows = inventory.filter((tool) => filterTools[tab as keyof typeof filterTools](tool) && (!unapprovedOnly || !tool.sanctioned)
@@ -124,7 +200,7 @@ export default function Tools() {
       || b.users_30d - a.users_30d || a.name.localeCompare(b.name));
   const selected = requestedTool ? requested : rows[0];
   const selectedUsage = selected ? usage.get(selected.name) ?? zeroUsage : zeroUsage;
-  const selectedWeeklyCount = weeklyCount(selectedUsage);
+  const listMax = Math.max(1, ...rows.flatMap((tool) => usage.get(tool.name)?.daily ?? []));
   const example = selectedUsage.sensitive.slice().sort(eventRisk)[0] ?? selectedUsage.events[0];
   const people = [...selectedUsage.people.values()].sort((a, b) => b.count - a.count || personName(a.event).localeCompare(personName(b.event)));
   const governingPolicy = policies.data?.find((policy) => policy.scope === 'default' && !!selected && policy.blocked_ai_tools?.includes(selected.name));
@@ -176,7 +252,9 @@ export default function Tools() {
       <div className="s-inbox-split s-tool-split">
         <section className="s-inbox-list" aria-label="AI tool inventory">
           <div className="s-list-caption"><span aria-live="polite">{formatNumber(rows.length)} {rows.length === 1 ? 'tool' : 'tools'}{tab === 'all' && ' in the catalog, used or not'}</span>
-            <span>7-day activity</span></div>
+            <span>{chartRangeLabel(weekRange)} · Sentinel events</span></div>
+          {activity.isError && !activity.data && <LoadError error={activity.error} retry={activity.refetch} />}
+          {activity.isRefetchError && <ChartFreshness updatedAt={observedAt} retry={activity.refetch} />}
           {catalog.isPending ? <LoadingRows count={8} label="Loading AI tools" /> : catalog.isError && !catalog.data
             ? <LoadError error={catalog.error} retry={catalog.refetch} /> : !rows.length
               ? <div className="s-empty"><Icon name="tools" /><h2>{search ? 'No matching tools' : inventory.length ? 'No tools in this view' : 'The catalog is empty'}</h2>
@@ -194,7 +272,12 @@ export default function Tools() {
                       {item.sensitive.length > 0 && <span className="s-sensitive-flag"><Icon name="warning" /> Sensitive data</span>}</span>
                   </span>
                   <span className="s-tool-row-right"><span className="s-tool-status" data-approved={tool.sanctioned}>{!tool.in_catalog && <Icon name="warning" />}{toolStatus(tool)}</span>
-                    {eventsThisWeek >= 5 ? <Sparkline daily={item.daily} count={eventsThisWeek} /> : <span className="s-no-trend">{eventsThisWeek ? eventCount(eventsThisWeek) : 'None this week'}</span>}</span>
+                    {activity.isPending ? <span className="s-tool-spark-loading" aria-label="Loading activity" />
+                      : activity.isError && !activity.data ? <span className="s-no-trend">Activity unavailable</span>
+                      : <span className="s-tool-spark-preview">
+                        {eventsThisWeek > 0 && <Sparkline daily={item.daily} max={listMax} />}
+                        <span className="s-no-trend">{eventCount(eventsThisWeek)}</span>
+                      </span>}</span>
                 </button></li>;
               })}</ul>}
         </section>
@@ -210,7 +293,7 @@ export default function Tools() {
                   {governingPolicy && <span className="s-sensitive-flag">Blocked by default policy</span>}</div>
                   <h2>{selected.name}</h2>
                   <p>{selected.first_seen ? <>First seen <HumanTime time={selected.first_seen} /></>
-                    : selectedUsage.events.length ? 'Activity detected' : 'No use recorded'}
+                    : activity.data ? (selectedUsage.events.length ? 'Activity detected' : 'No use recorded') : 'First observed time unavailable'}
                     {selected.domains[0] && ` · ${selected.domains[0]}`}</p></div>
               </div>
               <div className="s-review-actions s-tool-actions">
@@ -237,17 +320,10 @@ export default function Tools() {
                           {event.department && <small>{event.department}</small>}</span><small>{formatNumber(count)} events</small></li>)}
                     </ul></details>}
                   </section>
-                  <section className="s-tool-trend">
-                    <div><h3>Use over time</h3><p>{eventCount(selectedWeeklyCount)} · Last 7 Athens days</p></div>
-                    {selectedWeeklyCount >= 5 && <Sparkline daily={selectedUsage.daily} />}
-                    <details><summary>Daily counts</summary><table>
-                      <caption className="sr-only">{selected.name} events by day</caption>
-                      <thead><tr><th>Date</th><th>Events</th></tr></thead>
-                      <tbody>{days.map((day, i) => <tr key={day}><th scope="row">{formatDay(day)}</th><td>{formatNumber(selectedUsage.daily[i])}</td></tr>)}</tbody>
-                    </table></details>
-                  </section>
+                  {activity.isRefetchError && <ChartFreshness updatedAt={observedAt} retry={activity.refetch} />}
+                  <ToolTrend key={selected.name} tool={selected.name} daily={selectedUsage.daily} bounds={weekRange} />
                   {example && <Tooltip content={eventTitle(example)}>
-                    <Link className="s-inline-link" to={`/alerts?view=activity&range=30d&tool=${encodeURIComponent(example.ai_tool ?? selected.name)}&event=${example.event_id}`}
+                    <Link className="s-inline-link" to={activityLink({ ...chartBounds(monthRange), range: '30d', tool: selected.name, event: example.event_id, exact: '1' })}
                       onMouseEnter={() => prefetchEvent(client, example.event_id)} onFocus={() => prefetchEvent(client, example.event_id)}>
                       Inspect example in Inbox <Icon name="arrow" /></Link>
                   </Tooltip>}

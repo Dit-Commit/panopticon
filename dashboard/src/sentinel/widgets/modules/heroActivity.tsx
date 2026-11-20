@@ -1,23 +1,21 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { VirtualElement } from '@floating-ui/react';
 import type { ActionTaken, Severity } from '../../../api/schema';
-import { formatCompact, formatNumber, formatTime, label, useNow } from '../../../lib/format';
+import { formatCompact, formatDateTime, formatDay, formatNumber, formatTime, label, toIso, useNow } from '../../../lib/format';
 import { useActivity } from '../../data';
 import { Icon } from '../../icons';
-import { Metric } from '../../Metric';
 import { outcomeNames, personName } from '../../model';
 import { LoadError } from '../../presentation';
 import { ChartFloatingTooltip, Tooltip, type ChartTooltipTarget } from '../../Tooltip';
 import { formatChartTooltip, pluralizeUnit, type ChartTooltipModel } from '../../tooltipFormat';
-import { activityLink } from '../../weekly';
-import { WidgetSettingsButton } from '../chrome';
+import { activityLink, chartKeyIndex, chartRangeLabel } from '../../weekly';
+import { ChartFreshness, ChartHeader, ChartSkeleton } from '../ChartFrame';
 import { defineWidget, type SettingField } from '../types';
-import { buildHeroData, outcomeStackOrder, smoothLinePath, stackedBandPath, type HeroBucket, type HeroDot, type HeroMode, type HeroRange } from './heroData';
+import { buildHeroData, heroArrivals, outcomeStackOrder, type HeroBucket, type HeroDot, type HeroMode, type HeroRange } from './heroData';
 import './heroActivity.css';
 
 const rangeOptions: { value: HeroRange; label: string; short: string }[] = [
-  { value: '24h', label: 'Last 24 hours', short: '24 h' },
+  { value: '24h', label: 'Latest 24 hourly buckets', short: '24 h' },
   { value: '7', label: 'Last 7 days', short: '7 d' },
   { value: '30', label: 'Last 30 days', short: '30 d' },
 ];
@@ -29,32 +27,16 @@ const modeOptions: { value: HeroMode; label: string; short: string }[] = [
 
 const heroSettings: SettingField[] = [
   { key: 'range', label: 'Time range', default: '24h', options: rangeOptions.map(({ value, label }) => ({ value, label })) },
-  { key: 'mode', label: 'Series scale', default: 'attempts', options: modeOptions.map(({ value, label }) => ({ value, label })) },
+  { key: 'mode', label: 'Count by', default: 'attempts', options: modeOptions.map(({ value, label }) => ({ value, label })) },
 ];
 
 const severityRadius: Record<Severity, number> = { critical: 6.5, high: 5.5, medium: 4.5, low: 3.5 };
 const outcomeVar: Record<ActionTaken, string> = {
-  blocked: 'var(--outcome-blocked)',
-  redacted: 'var(--outcome-redacted)',
-  warned: 'var(--outcome-warned)',
-  logged: 'var(--outcome-logged)',
+  blocked: 'var(--chart-stopped)',
+  redacted: 'var(--chart-stopped)',
+  warned: 'var(--chart-observed)',
+  logged: 'var(--chart-observed)',
 };
-
-function virtualPoint(x: number, y: number): VirtualElement {
-  return {
-    getBoundingClientRect: () => ({
-      width: 0,
-      height: 0,
-      x,
-      y,
-      top: y,
-      left: x,
-      right: x,
-      bottom: y,
-      toJSON: () => ({}),
-    }),
-  };
-}
 
 function HeroChartBody({
   events,
@@ -66,6 +48,9 @@ function HeroChartBody({
   setSetting,
   preview,
   cardWidth,
+  cardHeight,
+  updatedAt,
+  stale,
 }: {
   events: ReturnType<typeof useActivity>['data'];
   pending: boolean;
@@ -76,106 +61,74 @@ function HeroChartBody({
   setSetting: (key: string, value: string) => void;
   preview: boolean;
   cardWidth: number;
+  cardHeight: number;
+  updatedAt: number;
+  stale: boolean;
 }) {
   const gradPrefix = useId().replace(/:/g, '');
   const now = useNow(30_000);
   const [table, setTable] = useState(false);
   const plotWrap = useRef<HTMLDivElement>(null);
-  const [plotBox, setPlotBox] = useState({ width: Math.max(480, cardWidth - 36), height: 184 });
+  const plotBox = { width: Math.max(250, cardWidth - 32), height: Math.max(148, cardHeight - 156) };
   const [hoverBucket, setHoverBucket] = useState<number | null>(null);
   const [hoverDotKey, setHoverDotKey] = useState<string | null>(null);
   const [hoverTip, setHoverTip] = useState<ChartTooltipTarget | null>(null);
   const [pinnedTip, setPinnedTip] = useState<ChartTooltipTarget | null>(null);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [brush, setBrush] = useState<{ start: number; end: number; dragging: boolean } | null>(null);
-  const seenKeys = useRef<Set<string>>(new Set());
+  const sequence = useRef<number | null>(null);
+  const [activeBucket, setActiveBucket] = useState(0);
+  const [activeDot, setActiveDot] = useState('');
+  const brushOrigin = useRef<number | null>(null);
   const [freshKeys, setFreshKeys] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
-    const node = plotWrap.current;
-    if (!node) return;
-    const measure = () => {
-      const w = Math.max(280, Math.round(node.clientWidth));
-      const h = Math.max(136, Math.round(node.clientHeight));
-      setPlotBox((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [table, pending, error]);
-
   const data = useMemo(
-    () => buildHeroData(events ?? [], range, mode, now),
-    [events, range, mode, now],
+    () => buildHeroData(events ?? [], range, mode, stale ? updatedAt : Math.max(now, updatedAt), freshKeys),
+    [events, range, mode, now, updatedAt, stale, freshKeys],
   );
 
-  // Highlight newly arriving incidents on live polls.
   useEffect(() => {
-    if (!data.dots.length) return;
-    if (seenKeys.current.size === 0) {
-      for (const dot of data.dots) seenKeys.current.add(dot.key);
-      return;
-    }
-    const arrived: string[] = [];
-    for (const dot of data.dots) {
-      if (!seenKeys.current.has(dot.key)) {
-        seenKeys.current.add(dot.key);
-        arrived.push(dot.key);
-      }
-    }
-    if (arrived.length) {
-      setFreshKeys(new Set(arrived));
-      const timer = window.setTimeout(() => setFreshKeys(new Set()), 800);
-      return () => window.clearTimeout(timer);
-    }
-  }, [data.dots]);
+    if (!events) return;
+    const arrivals = heroArrivals(events, sequence.current, updatedAt);
+    sequence.current = arrivals.maxSeq;
+    setFreshKeys(arrivals.ids);
+    if (!arrivals.ids.size) return;
+    const timer = window.setTimeout(() => setFreshKeys(new Set()), 1200);
+    return () => window.clearTimeout(timer);
+  }, [events, updatedAt]);
 
-  // Clear brush when range changes.
   useEffect(() => {
     setBrush(null);
+    brushOrigin.current = null;
+    setActiveBucket(0);
+    setHoverTip(null);
+    setHoverBucket(null);
     setPinnedTip(null);
     setPinnedId(null);
-  }, [range, mode]);
+  }, [range, mode, table]);
 
   const margin = { top: 14, right: 16, bottom: 24, left: 42 };
   const innerW = Math.max(120, plotBox.width - margin.left - margin.right);
   const innerH = Math.max(80, plotBox.height - margin.top - margin.bottom);
 
   const bucketCount = data.buckets.length;
-  const xForBucket = (index: number) =>
-    bucketCount <= 1 ? margin.left + innerW / 2 : margin.left + (index / (bucketCount - 1)) * innerW;
   const xForFrac = (frac: number) => margin.left + frac * innerW;
+  const xForTime = (time: number) => xForFrac((time - data.windowStart) / Math.max(1, data.windowEnd - data.windowStart));
+  const xForBucket = (index: number) => xForTime((data.buckets[index].start + data.buckets[index].end) / 2);
   const yForFrac = (frac: number) => margin.top + (1 - frac) * innerH;
-
-  // Build stacked area band geometry (smooth spline on total height; internal bands proportional to share).
-  const bands = useMemo(() => {
-    const cumulative: [number, number][][] = Array.from({ length: outcomeStackOrder.length + 1 }, () => []);
-    for (let i = 0; i < data.buckets.length; i++) {
-      const bucket = data.buckets[i];
-      const x = xForBucket(i);
-      const totalFrac = data.scale.toFrac(bucket.total);
-      cumulative[0].push([x, yForFrac(0)]);
-      let acc = 0;
-      for (let s = 0; s < outcomeStackOrder.length; s++) {
-        const val = bucket.counts[outcomeStackOrder[s]];
-        acc += val;
-        const share = bucket.total > 0 ? acc / bucket.total : 0;
-        cumulative[s + 1].push([x, yForFrac(totalFrac * share)]);
-      }
-    }
-    return outcomeStackOrder.map((outcome, s) => ({
-      outcome,
-      area: stackedBandPath(cumulative[s + 1], cumulative[s]),
-      topLine: smoothLinePath(cumulative[s + 1]),
-      hasData: data.buckets.some((bucket) => bucket.counts[outcome] > 0),
-    }));
-  }, [data, innerW, innerH]);
-
-  const topContourPoints = useMemo<[number, number][]>(
-    () => data.buckets.map((bucket, i) => [xForBucket(i), yForFrac(data.scale.toFrac(bucket.total))]),
-    [data, innerW, innerH],
-  );
+  const bands = useMemo(() => outcomeStackOrder.map((outcome, index) => {
+    const edges = data.buckets.flatMap((bucket) => {
+      const lower = outcomeStackOrder.slice(0, index).reduce((total, key) => total + bucket.counts[key], 0);
+      const upper = lower + bucket.counts[outcome];
+      return [bucket.start, bucket.end].map((time) => ({
+        x: xForTime(time), top: yForFrac(data.scale.toFrac(upper)), bottom: yForFrac(data.scale.toFrac(lower)),
+      }));
+    });
+    const upper = edges.map(({ x, top }) => `${x} ${top}`).join(' L');
+    const lower = edges.reverse().map(({ x, bottom }) => `${x} ${bottom}`).join(' L');
+    return { outcome, area: `M${upper} L${lower} Z` };
+  }), [data, innerW, innerH]);
+  const bucketAnchor = (index: number) => plotWrap.current?.querySelector<SVGRectElement>(`[data-hero-bucket="${index}"]`);
 
   // Position incident dots along the stream (clamped cleanly inside plot area with slight vertical stagger for same-bucket dots).
   const placedDots = useMemo(() => {
@@ -194,12 +147,21 @@ function HeroChartBody({
     });
   }, [data, innerW, innerH]);
 
+  const dotTabKey = placedDots.find(({ key }) => key === activeDot)?.key ?? placedDots[0]?.key;
   const biggestPlaced = placedDots.find((dot) => dot.isBiggestStop) ?? null;
 
+  const bounds = { from: toIso(data.windowStart), until: toIso(data.windowEnd) };
+  const unit = mode === 'incidents' ? 'grouped incidents' : 'sensitive attempts';
   const inboxBase = (extra: Record<string, string> = {}) => activityLink({
+    ...bounds,
     scope: 'sensitive',
     ...(range === '30' && { range: '30d' }),
     ...extra,
+  });
+
+  const bucketFilters = (from: HeroBucket, until = from) => ({
+    from: from.startIso, until: until.endIso,
+    ...(mode === 'incidents' && { groupFrom: bounds.from, groupUntil: bounds.until }),
   });
 
   function bucketModel(bucket: HeroBucket): ChartTooltipModel {
@@ -207,17 +169,17 @@ function HeroChartBody({
     const stoppedShare = bucket.total > 0 ? Math.round((stopped / bucket.total) * 100) : 0;
     const periodWord = range === '24h' ? 'in 24 h' : range === '7' ? 'this week' : 'in 30 days';
     const isPeak = bucket.index === data.peakBucketIndex && bucket.total > 0;
-    const unit = mode === 'incidents' ? 'incidents' : 'attempts';
     const totalAll = mode === 'incidents' ? data.totalIncidents : data.totalAttempts;
     const context = bucket.total === 0
       ? `No sensitive ${unit} in this ${range === '24h' ? 'hour' : 'day'}`
       : isPeak
-        ? `Busiest ${range === '24h' ? 'hour' : 'day'} ${periodWord} · ${stoppedShare}% stopped`
-        : `${formatNumber(bucket.total)} of ${formatNumber(totalAll)} ${unit} ${periodWord} · ${stoppedShare}% stopped`;
+        ? `Busiest ${range === '24h' ? 'hour' : 'day'} ${periodWord} · ${stoppedShare}% ${mode === 'incidents' ? 'with a stopped lead' : 'stopped'}`
+        : `${formatNumber(bucket.total)} of ${formatNumber(totalAll)} ${unit} ${periodWord} · ${stoppedShare}% ${mode === 'incidents' ? 'with a stopped lead' : 'stopped'}`;
 
-    const filters = { from: bucket.startIso, until: bucket.endIso };
+    const filters = bucketFilters(bucket);
     return formatChartTooltip({
       title: bucket.title,
+      subtitle: chartRangeLabel(bucketFilters(bucket)),
       stacked: true,
       unit,
       rows: outcomeStackOrder.map((outcome) => ({
@@ -231,8 +193,7 @@ function HeroChartBody({
       actions: bucket.total > 0 ? {
         inboxHref: inboxBase(filters),
         inboxLabel: 'Open in Inbox',
-        filterHref: inboxBase({ ...filters, outcome: 'stopped' }),
-        filterLabel: 'Filter stopped',
+        ...(mode === 'attempts' && { filterHref: inboxBase({ ...filters, outcome: 'stopped' }), filterLabel: 'Filter stopped' }),
       } : undefined,
     });
   }
@@ -240,11 +201,11 @@ function HeroChartBody({
   function dotModel(dot: HeroDot): ChartTooltipModel {
     const lead = dot.incident.lead.event;
     const who = personName(lead);
-    const eventHref = inboxBase({ event: lead.event_id });
-    const toolHref = inboxBase({ tool: dot.tool });
+    const eventHref = inboxBase({ event: lead.event_id, exact: '1' });
+    const toolHref = inboxBase({ tool: dot.tool, reportedTool: '1' });
     return formatChartTooltip({
       title: dot.title,
-      subtitle: `${label(dot.severity)} risk · ${outcomeNames[dot.outcome]} · ${formatTime(dot.occurredAt)} Athens`,
+      subtitle: `${label(dot.severity)} risk · ${outcomeNames[dot.outcome]} · ${formatDateTime(dot.occurredAt)} Athens`,
       rows: [
         {
           label: dot.tool,
@@ -269,61 +230,78 @@ function HeroChartBody({
 
   function bucketAtClientX(clientX: number): number {
     const rect = plotWrap.current?.getBoundingClientRect();
-    if (!rect) return 0;
-    const rel = (clientX - rect.left - margin.left) / Math.max(1, innerW);
-    const clamped = Math.max(0, Math.min(1, rel));
-    return Math.round(clamped * (bucketCount - 1));
+    if (!rect?.width) return 0;
+    const x = (clientX - rect.left) * plotBox.width / rect.width;
+    const elapsed = Math.max(0, Math.min(1, (x - margin.left) / innerW));
+    const time = data.windowStart + elapsed * (data.windowEnd - data.windowStart);
+    const index = data.buckets.findIndex((bucket) => time < bucket.end);
+    return index < 0 ? bucketCount - 1 : index;
+  }
+
+  function inspectBucket(index: number, pin = false) {
+    const anchor = bucketAnchor(index);
+    if (!anchor) return;
+    const model = bucketModel(data.buckets[index]);
+    if (pin) {
+      if (!model.actions) return;
+      setHoverTip(null);
+      setPinnedId(`bucket-${index}`);
+      setPinnedTip({ anchor, model, placement: 'top', returnFocusTo: anchor });
+    } else {
+      setHoverBucket(index);
+      setHoverTip({ anchor, model, placement: 'top' });
+    }
   }
 
   function onPlotPointerMove(event: PointerEvent<SVGSVGElement>) {
-    if (preview) return;
-    const idx = bucketAtClientX(event.clientX);
+    if (preview || hoverDotKey) return;
+    const index = bucketAtClientX(event.clientX);
     if (brush?.dragging) {
-      setBrush((prev) => (prev ? { ...prev, end: idx } : null));
+      if (index !== brush.end) setBrush({ ...brush, end: index });
       setHoverTip(null);
-      return;
-    }
-    if (hoverDotKey) return;
-    setHoverBucket(idx);
-    const rect = plotWrap.current?.getBoundingClientRect();
-    if (!rect) return;
-    const [px, py] = topContourPoints[idx] ?? [xForBucket(idx), margin.top + innerH];
-    setHoverTip({
-      anchor: virtualPoint(rect.left + px, rect.top + Math.max(margin.top, py - 4)),
-      model: bucketModel(data.buckets[idx]),
-      placement: 'top',
-    });
+    } else if (index !== hoverBucket) inspectBucket(index);
   }
 
   function onPlotPointerDown(event: PointerEvent<SVGSVGElement>) {
-    if (preview || event.button !== 0) return;
-    if ((event.target as Element).closest('[data-hero-dot]')) return;
-    const idx = bucketAtClientX(event.clientX);
-    setBrush({ start: idx, end: idx, dragging: true });
+    if (preview || event.button !== 0 || (event.target as Element).closest('[data-hero-dot]')) return;
+    const index = bucketAtClientX(event.clientX);
+    setBrush({ start: index, end: index, dragging: true });
   }
 
   function onPlotPointerUp(event: PointerEvent<SVGSVGElement>) {
     if (!brush?.dragging) return;
-    const idx = bucketAtClientX(event.clientX);
-    if (Math.abs(idx - brush.start) === 0) {
-      // Single click on a bucket pins its inspector!
+    const index = bucketAtClientX(event.clientX);
+    if (index === brush.start) {
       setBrush(null);
-      const bucket = data.buckets[idx];
-      const model = bucketModel(bucket);
-      if (!model.zero && model.actions && plotWrap.current) {
-        const rect = plotWrap.current.getBoundingClientRect();
-        const [px, py] = topContourPoints[idx] ?? [xForBucket(idx), margin.top + innerH];
-        setHoverTip(null);
-        setPinnedId(`bucket-${idx}`);
-        setPinnedTip({
-          anchor: virtualPoint(rect.left + px, rect.top + Math.max(margin.top, py - 4)),
-          model,
-          placement: 'top',
-        });
-      }
+      inspectBucket(index, true);
+    } else {
+      setBrush({ start: Math.min(brush.start, index), end: Math.max(brush.start, index), dragging: false });
+    }
+  }
+
+  function onBucketKeys(event: KeyboardEvent<SVGRectElement>, index: number) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      inspectBucket(index, true);
       return;
     }
-    setBrush({ start: Math.min(brush.start, idx), end: Math.max(brush.start, idx), dragging: false });
+    if (event.key === 'Escape') {
+      setBrush(null);
+      brushOrigin.current = null;
+      setHoverTip(null);
+      return;
+    }
+    const next = chartKeyIndex(event.key, index, bucketCount);
+    if (next === undefined) return;
+    event.preventDefault();
+    if (event.shiftKey) {
+      const origin = brushOrigin.current ?? index;
+      brushOrigin.current = origin;
+      setBrush({ start: Math.min(origin, next), end: Math.max(origin, next), dragging: false });
+    } else {
+      brushOrigin.current = null;
+    }
+    bucketAnchor(next)?.focus({ preventScroll: true });
   }
 
   function pinDot(dot: typeof placedDots[number], element: HTMLElement | SVGElement) {
@@ -335,7 +313,7 @@ function HeroChartBody({
       anchor: element,
       model,
       placement: 'top',
-      returnFocusTo: element instanceof HTMLElement ? element : null,
+      returnFocusTo: element,
     });
   }
 
@@ -352,25 +330,24 @@ function HeroChartBody({
       setPinnedId(null);
       return;
     }
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
+    const nodes = Array.from(plotWrap.current?.querySelectorAll<SVGGElement>('[data-hero-dot]') ?? []);
+    const next = chartKeyIndex(event.key, index, nodes.length);
+    if (next !== undefined) {
       event.preventDefault();
-      const nodes = Array.from(plotWrap.current?.querySelectorAll<SVGGElement>('[data-hero-dot]') ?? []);
-      const next = event.key === 'Home' ? 0
-        : event.key === 'End' ? nodes.length - 1
-          : Math.max(0, Math.min(nodes.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)));
       nodes[next]?.focus({ preventScroll: true });
     }
+
   }
 
   // Axis tick indices: clean, non-colliding x labels.
   const xTickStep = range === '24h' ? (innerW < 520 ? 6 : 4) : range === '30' ? (innerW < 520 ? 7 : 5) : 1;
-  const xTicks = data.buckets.filter((_, i) => i === 0 || i === bucketCount - 1 || i % xTickStep === 0);
+  const xTicks = data.buckets.filter((_, i) => i === 0 || i === bucketCount - 1 || (i % xTickStep === 0 && i <= bucketCount - xTickStep + 1));
 
   // Active brush summary
   const brushRange = brush && !brush.dragging ? {
     from: data.buckets[brush.start],
     until: data.buckets[brush.end],
-    total: data.buckets.slice(brush.start, brush.end + 1).reduce((acc, b) => acc + b.rawAttempts, 0),
+    total: data.buckets.slice(brush.start, brush.end + 1).reduce((acc, b) => acc + b.total, 0),
   } : null;
 
   // Compute callout position for the biggest stopped incident so it never clips off the edge.
@@ -383,38 +360,28 @@ function HeroChartBody({
     return { placeLeft, anchorX, anchorY, dot: biggestPlaced };
   })() : null;
 
-  const periodNoun = range === '24h' ? 'in 24 h' : range === '7' ? 'in 7 days' : 'in 30 days';
+  const tableContent = <table>
+    <caption className="sr-only">{unit} by outcome · {chartRangeLabel(bounds)}</caption>
+    <thead><tr><th scope="col">Time (Athens)</th>
+      {outcomeStackOrder.map((outcome) => <th scope="col" key={outcome}>{outcomeNames[outcome]}</th>)}
+      <th scope="col">Total {unit}</th>
+    </tr></thead>
+    <tbody>{data.buckets.map((bucket) => <tr key={bucket.startIso}>
+      <th scope="row">{bucket.title}</th>
+      {outcomeStackOrder.map((outcome) => <td key={outcome}>{formatNumber(bucket.counts[outcome])}</td>)}
+      <td>{formatNumber(bucket.total)}</td>
+    </tr>)}</tbody>
+  </table>;
+  const title = data.totalAttempts
+    ? `Sentinel stopped ${formatNumber(data.stoppedAttempts)} of ${formatNumber(data.totalAttempts)} sensitive ${pluralizeUnit(data.totalAttempts, 'attempts')}`
+    : 'Sensitive activity over time';
 
   return (
-    <section className="s-hero" data-tour="home-activity" aria-label="Sensitive-data attempts over time">
-      <header className="s-hero-top">
-        <div className="s-hero-headline">
-          <div className="s-hero-kicker">
-            <span className="s-hero-live"><i aria-hidden="true" />Live</span>
-            <h2>Sensitive-data attempts over time</h2>
-          </div>
-          <div className="s-hero-figure-row">
-            <span className="s-hero-figure">
-              <Metric name={`hero-${range}`} value={data.totalAttempts} />
-            </span>
-            <span className="s-hero-figure-unit">
-              {pluralizeUnit(data.totalAttempts, 'attempts')} {periodNoun}
-            </span>
-            {data.totalAttempts > 0 && (
-              <span className="s-hero-stopped-pill">
-                <i aria-hidden="true" />
-                {data.stoppedPct}% stopped ({formatNumber(data.stoppedAttempts)})
-              </span>
-            )}
-            <span className="s-hero-delta" data-dir={data.delta.direction}>
-              {data.delta.label}
-            </span>
-            <span className="s-hero-subcount">
-              · {formatNumber(data.totalIncidents)} {pluralizeUnit(data.totalIncidents, 'incidents')}
-            </span>
-          </div>
-        </div>
-
+    <section className="s-hero" data-tour="home-activity" aria-label={title}>
+      <ChartHeader title={title}
+        description={`${chartRangeLabel(bounds)} · Sentinel events · ${unit}${data.buckets.at(-1)?.partial ? ' · latest bucket partial' : ''}`}
+        inbox={inboxBase()} table={table} toggle={events ? () => setTable((current) => !current) : undefined}
+        controls={(
         <div className="s-hero-controls">
           <div className="s-hero-seg" role="group" aria-label="Hero time range">
             {rangeOptions.map((opt) => (
@@ -422,6 +389,7 @@ function HeroChartBody({
                 key={opt.value}
                 type="button"
                 aria-pressed={range === opt.value}
+                aria-label={opt.label}
                 onClick={() => setSetting('range', opt.value)}
               >
                 {opt.short}
@@ -429,7 +397,7 @@ function HeroChartBody({
             ))}
           </div>
 
-          <div className="s-hero-seg" role="group" aria-label="Hero scale mode">
+          <div className="s-hero-seg" role="group" aria-label="Hero counting unit">
             {modeOptions.map((opt) => (
               <Tooltip key={opt.value} content={opt.value === 'incidents' ? 'Count grouped incidents so floods do not flatten baseline days' : 'Count every raw sensitive-data attempt'}>
                 <button
@@ -443,78 +411,29 @@ function HeroChartBody({
             ))}
           </div>
 
-          <div className="s-chart-actions">
-            <Tooltip content={table ? 'View chart' : 'View as table'}>
-              <button
-                className="s-icon-button"
-                type="button"
-                aria-pressed={table}
-                aria-label={table ? 'View chart' : 'View as table'}
-                onClick={() => setTable((current) => !current)}
-              >
-                <Icon name={table ? 'insights' : 'table'} />
-              </button>
-            </Tooltip>
-            <WidgetSettingsButton />
-            <details
-              className="s-chart-more"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector('summary')?.focus();
-                }
-              }}
-              onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-              }}
-            >
-              <Tooltip content="More chart actions">
-                <summary className="s-icon-button" aria-label="More chart actions"><Icon name="more" /></summary>
-              </Tooltip>
-              <Link to={inboxBase()}>View in Inbox <Icon name="arrow" /></Link>
-            </details>
-          </div>
         </div>
-      </header>
-
+        )} />
+      {stale && <ChartFreshness updatedAt={updatedAt} retry={retry} />}
       {pending ? (
-        <div className="s-analysis-empty s-chart-placeholder" role="status" aria-label="Loading activity stream">
-          <div aria-hidden="true"><i /><i /><i /></div>
-        </div>
+        <ChartSkeleton label="Loading activity stream" />
       ) : error ? (
         <LoadError error={error} retry={retry} />
+      ) : !data.totalAttempts ? (
+        <p className="s-analysis-empty">No data in this range</p>
       ) : table ? (
-        <div className="s-analysis-table" tabIndex={0} role="region" aria-label="Sensitive-data attempts data table">
-          <table>
-            <caption className="sr-only">Sensitive-data attempts by outcome over {periodNoun}</caption>
-            <thead>
-              <tr>
-                <th scope="col">Time (Athens)</th>
-                {outcomeStackOrder.map((o) => <th scope="col" key={o}>{outcomeNames[o]}</th>)}
-                <th scope="col">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.buckets.map((bucket) => (
-                <tr key={bucket.startIso}>
-                  <th scope="row">{bucket.title}</th>
-                  {outcomeStackOrder.map((o) => <td key={o}>{formatNumber(bucket.counts[o])}</td>)}
-                  <td>{formatNumber(bucket.total)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <div className="s-analysis-table" tabIndex={0} role="region" aria-label={`${unit} data table`}>{tableContent}</div>
       ) : (
         <div className="s-hero-plot-wrap" ref={plotWrap}>
           <svg
             className="s-hero-svg"
             viewBox={`0 0 ${plotBox.width} ${plotBox.height}`}
-            role="img"
-            aria-label={`Stacked outcome stream of ${formatNumber(data.totalAttempts)} sensitive-data attempts ${periodNoun}, ${data.stoppedPct}% stopped`}
+            role="group"
+            aria-label="Outcome plot. Use arrow keys to inspect buckets and Shift with arrows to select a range."
+            preserveAspectRatio="none"
             onPointerMove={onPlotPointerMove}
             onPointerDown={onPlotPointerDown}
             onPointerUp={onPlotPointerUp}
+            onPointerCancel={() => { if (brush?.dragging) setBrush(null); }}
             onPointerLeave={() => {
               setHoverBucket(null);
               if (!hoverDotKey) setHoverTip(null);
@@ -522,11 +441,11 @@ function HeroChartBody({
             }}
           >
             <defs>
-              {outcomeStackOrder.map((outcome) => (
-                <linearGradient key={outcome} id={`${gradPrefix}-${outcome}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={outcomeVar[outcome]} stopOpacity="0.28" />
-                  <stop offset="100%" stopColor={outcomeVar[outcome]} stopOpacity="0.04" />
-                </linearGradient>
+              {(['redacted', 'logged'] as const).map((outcome) => (
+                <pattern key={outcome} id={`${gradPrefix}-${outcome}`} width="6" height="6" patternUnits="userSpaceOnUse">
+                  <rect width="6" height="6" fill={outcomeVar[outcome]} />
+                  <path d="M-1 1L1 -1M0 6L6 0M5 7L7 5" stroke="var(--surface)" strokeWidth="1.5" />
+                </pattern>
               ))}
             </defs>
 
@@ -543,24 +462,31 @@ function HeroChartBody({
               );
             })}
 
-            {/* Stacked smooth outcome area stream */}
-            {bands.map((band) => band.hasData && (
-              <g key={band.outcome}>
-                <path d={band.area} fill={`url(#${gradPrefix}-${band.outcome})`} />
-                <path className="s-hero-stream-top" d={band.topLine} stroke={outcomeVar[band.outcome]} />
-              </g>
+            {bands.map(({ outcome, area }) => (
+              <path key={outcome} className="s-hero-band" d={area} style={{ d: `path("${area}")` } as CSSProperties}
+                fill={outcome === 'redacted' || outcome === 'logged' ? `url(#${gradPrefix}-${outcome})` : outcomeVar[outcome]} />
+            ))}
+            {data.buckets.map((bucket) => (
+              <rect key={bucket.startIso} className="s-hero-bucket-hit" data-hero-bucket={bucket.index}
+                x={xForTime(bucket.start)} y={margin.top} width={Math.max(1, xForTime(bucket.end) - xForTime(bucket.start))} height={innerH}
+                role="button" tabIndex={preview ? -1 : activeBucket === bucket.index ? 0 : -1}
+                aria-label={`${bucket.title} · ${formatNumber(bucket.total)} ${pluralizeUnit(bucket.total, unit)}`}
+                onFocus={() => { setActiveBucket(bucket.index); inspectBucket(bucket.index); }}
+                onBlur={() => { setHoverBucket(null); setHoverTip(null); }}
+                onClick={(event) => { if (event.detail === 0 && !preview) inspectBucket(bucket.index, true); }}
+                onKeyDown={(event) => onBucketKeys(event, bucket.index)} />
             ))}
 
             {/* Brush selection overlay */}
             {brush && (() => {
-              const x1 = xForBucket(Math.min(brush.start, brush.end));
-              const x2 = xForBucket(Math.max(brush.start, brush.end));
+              const x1 = xForTime(data.buckets[Math.min(brush.start, brush.end)].start);
+              const x2 = xForTime(data.buckets[Math.max(brush.start, brush.end)].end);
               return (
                 <rect
                   className="s-hero-brush-rect"
                   x={Math.min(x1, x2)}
                   y={margin.top}
-                  width={Math.max(4, Math.abs(x2 - x1))}
+                  width={Math.abs(x2 - x1)}
                   height={innerH}
                   rx="4"
                 />
@@ -589,7 +515,7 @@ function HeroChartBody({
             {/* Overlaid incident dots (size = severity + flood halo, colour = outcome) */}
             {placedDots.map((dot, index) => {
               const isActive = hoverDotKey === dot.key || pinnedId === dot.key;
-              const isFresh = freshKeys.has(dot.key);
+              const isFresh = freshKeys.has(dot.incident.lead.event.event_id);
               return (
                 <g
                   key={dot.key}
@@ -599,7 +525,7 @@ function HeroChartBody({
                   data-outcome={dot.outcome}
                   data-active={isActive || undefined}
                   role="button"
-                  tabIndex={preview ? -1 : index === 0 ? 0 : -1}
+                  tabIndex={!preview && dot.key === dotTabKey ? 0 : -1}
                   aria-label={`${dot.isBiggestStop ? 'Biggest stopped incident: ' : ''}${dot.title} · ${formatNumber(dot.attempts)} ${pluralizeUnit(dot.attempts, 'attempts')} · ${outcomeNames[dot.outcome]} · ${label(dot.severity)} risk`}
                   onPointerEnter={(event) => {
                     if (preview || brush?.dragging) return;
@@ -614,6 +540,7 @@ function HeroChartBody({
                   }}
                   onFocus={(event) => {
                     if (preview) return;
+                    setActiveDot(dot.key);
                     setHoverBucket(dot.bucketIndex);
                     setHoverDotKey(dot.key);
                     setHoverTip({ anchor: event.currentTarget, model: dotModel(dot), placement: 'top' });
@@ -644,11 +571,11 @@ function HeroChartBody({
               <text
                 key={bucket.startIso}
                 className="s-hero-axis-text"
-                x={xForBucket(bucket.index)}
+                x={bucket.index === 0 ? xForTime(bucket.start) : bucket.index === bucketCount - 1 ? xForTime(bucket.end) : xForBucket(bucket.index)}
                 y={plotBox.height - 5}
                 textAnchor={bucket.index === 0 ? 'start' : bucket.index === bucketCount - 1 ? 'end' : 'middle'}
               >
-                {bucket.axisLabel}
+                {bucket.axisLabel}{bucket.partial ? '*' : ''}
               </text>
             ))}
           </svg>
@@ -668,7 +595,7 @@ function HeroChartBody({
               onClick={(event) => pinDot(callout.dot, event.currentTarget)}
             >
               <span className="s-hero-callout-dot" aria-hidden="true" />
-              <strong>Biggest stop:</strong>
+              <strong>Biggest stop</strong>
               <span>
                 {formatNumber(callout.dot.attempts)} {outcomeNames[callout.dot.outcome].toLowerCase()} → {callout.dot.tool}
               </span>
@@ -677,7 +604,8 @@ function HeroChartBody({
         </div>
       )}
 
-      <footer className="s-hero-foot">
+      {!pending && !error && !table && <div className="sr-only">{tableContent}</div>}
+      {!!data.totalAttempts && <footer className="s-hero-foot">
         <div className="s-outcome-key" aria-label="Outcomes">
           <div>
             <strong>Stopped</strong>
@@ -687,22 +615,22 @@ function HeroChartBody({
             </ul>
           </div>
           <div>
-            <strong>Continued</strong>
+            <strong>Delivery unconfirmed</strong>
             <ul className="s-outcome-legend">
               <li data-outcome="warned"><span />Warned</li>
               <li data-outcome="logged"><span />Logged</li>
             </ul>
           </div>
-          <span className="s-hero-dot-key"><i aria-hidden="true" />Dot = incident (size = severity, halo = flood)</span>
+          <span className="s-hero-dot-key"><i aria-hidden="true" />Dots show selected incidents</span>
         </div>
 
         <div className="s-hero-legend-meta">
           {brushRange ? (
             <div className="s-hero-brush-bar" role="status">
               <span>
-                {brushRange.from.axisLabel}–{brushRange.until.axisLabel} · {formatNumber(brushRange.total)} {pluralizeUnit(brushRange.total, 'attempts')}
+                {formatDay(brushRange.from.startIso)} {formatTime(brushRange.from.startIso)}–{formatDay(brushRange.until.endIso)} {formatTime(brushRange.until.endIso)} · {formatNumber(brushRange.total)} {pluralizeUnit(brushRange.total, unit)}
               </span>
-              <Link to={inboxBase({ from: brushRange.from.startIso, until: brushRange.until.endIso })}>
+              <Link to={inboxBase(bucketFilters(brushRange.from, brushRange.until))}>
                 Filter Inbox <Icon name="arrow" />
               </Link>
               <button type="button" aria-label="Clear time selection" onClick={() => setBrush(null)}>
@@ -711,12 +639,11 @@ function HeroChartBody({
             </div>
           ) : (
             <>
-              {data.scale.broken && <span className="s-broken-pill">Log scale</span>}
-              <span>Drag to brush time range · Click any dot to inspect</span>
+              <span>Drag or use Shift + arrows to select a range</span>
             </>
           )}
         </div>
-      </footer>
+      </footer>}
 
       {!preview && (
         <ChartFloatingTooltip
@@ -739,12 +666,12 @@ export default defineWidget({
   category: 'Sensitive data',
   icon: 'insights',
   multiple: false,
-  description: 'Live stacked outcome stream with incident dots, headline delta, biggest-stop callout, and brush-to-filter.',
+  description: 'Live stacked outcome stream with incident dots, biggest-stop callout, and brush-to-filter.',
   sizes: { min: { w: 8, h: 6 }, default: { w: 12, h: 7 }, max: { w: 12, h: 10 } },
   presets: { S: { w: 8, h: 6 }, M: { w: 8, h: 7 }, L: { w: 12, h: 7 }, XL: { w: 12, h: 9 } },
   settings: heroSettings,
   useData: () => useActivity(),
-  render: (activity, { settings, setSetting, preview, width }) => {
+  render: (activity, { settings, setSetting, preview, width, height }) => {
     const range: HeroRange = settings.range === '7' || settings.range === '30' ? settings.range : '24h';
     const mode: HeroMode = settings.mode === 'incidents' ? 'incidents' : 'attempts';
     return (
@@ -758,6 +685,9 @@ export default defineWidget({
         setSetting={setSetting}
         preview={preview}
         cardWidth={width}
+        cardHeight={height}
+        stale={activity.isRefetchError}
+        updatedAt={activity.dataUpdatedAt}
       />
     );
   },

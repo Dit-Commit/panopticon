@@ -1,12 +1,15 @@
 import type { ActionTaken, Severity, StoredEvent } from '../../../api/schema';
-import { athensStartOfDay, athensStartOfHour, formatDay, formatDayLong, formatNumber, formatTime, toIso } from '../../../lib/format';
+import { formatDay, formatDayLong, formatTime, toIso } from '../../../lib/format';
 import { emptyOutcomes, incidents, incidentTitle, isSensitive, outcomes, toolName, wasStopped, type Incident } from '../../model';
+
+import { chartRange, filterChartEvents, linearShare } from '../../weekly';
 
 export type HeroRange = '24h' | '7' | '30';
 export type HeroMode = 'attempts' | 'incidents';
 
 export type HeroBucket = {
   index: number;
+  partial: boolean;
   start: number;
   end: number;
   startIso: string;
@@ -15,7 +18,7 @@ export type HeroBucket = {
   title: string;
   counts: Record<ActionTaken, number>;
   total: number;
-  rawAttempts: number;
+  eventIds: string[];
 };
 
 export type HeroDot = {
@@ -58,13 +61,7 @@ export type HeroDataset = {
   stoppedAttempts: number;
   stoppedPct: number;
   peakBucketIndex: number;
-  delta: {
-    previousTotal: number;
-    diff: number;
-    pct: number | null;
-    label: string;
-    direction: 'up' | 'down' | 'flat';
-  };
+
 };
 
 const severityRank: Record<Severity, number> = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -91,7 +88,7 @@ export function buildHeroScale(totals: number[], allowBroken: boolean): HeroScal
     const ticks = ceiling >= 4
       ? [
         { value: ceiling, frac: 1 },
-        { value: Math.round(ceiling / 2), frac: 0.5 },
+        { value: Math.round(ceiling / 2), frac: linearShare(Math.round(ceiling / 2), ceiling) },
         { value: 0, frac: 0 },
       ]
       : [{ value: ceiling, frac: 1 }, { value: 0, frac: 0 }];
@@ -100,7 +97,7 @@ export function buildHeroScale(totals: number[], allowBroken: boolean): HeroScal
       ceiling,
       regularCeiling: ceiling,
       ticks,
-      toFrac: (value) => (value <= 0 ? 0 : Math.min(1, value / ceiling)),
+      toFrac: (value) => linearShare(value, ceiling),
       breakBand: null,
     };
   }
@@ -143,76 +140,27 @@ export function buildHeroData(
   range: HeroRange,
   mode: HeroMode,
   now = Date.now(),
+  freshIds?: ReadonlySet<string>,
 ): HeroDataset {
-  const todayStart = athensStartOfDay(now, 0);
-  const buckets: HeroBucket[] = [];
-  let windowStart: number;
-  let windowEnd: number;
-
-  if (range === '24h') {
-    const currentHour = athensStartOfHour(now);
-    windowStart = currentHour - 23 * 3_600_000;
-    windowEnd = currentHour + 3_600_000;
-    for (let i = 0; i < 24; i++) {
-      const start = windowStart + i * 3_600_000;
-      const end = start + 3_600_000;
-      const startIso = toIso(start);
-      const endIso = toIso(end);
-      const dayPrefix = start >= todayStart ? 'Today' : 'Yesterday';
-      const hh = formatTime(startIso);
-      const nextHh = formatTime(endIso);
-      buckets.push({
-        index: i,
-        start,
-        end,
-        startIso,
-        endIso,
-        axisLabel: hh,
-        title: `${dayPrefix} ${hh}–${nextHh}, Athens`,
-        counts: emptyOutcomes(),
-        total: 0,
-        rawAttempts: 0,
-      });
-    }
-  } else {
-    const dayCount = range === '30' ? 30 : 7;
-    windowStart = athensStartOfDay(now, -(dayCount - 1));
-    windowEnd = athensStartOfDay(now, 1);
-    for (let i = 0; i < dayCount; i++) {
-      const start = athensStartOfDay(now, i - dayCount + 1);
-      const end = athensStartOfDay(now, i - dayCount + 2);
-      const startIso = toIso(start);
-      const endIso = toIso(end);
-      buckets.push({
-        index: i,
-        start,
-        end,
-        startIso,
-        endIso,
-        axisLabel: i === dayCount - 1 ? 'Today' : formatDay(startIso),
-        title: `${formatDayLong(startIso)}, Athens`,
-        counts: emptyOutcomes(),
-        total: 0,
-        rawAttempts: 0,
-      });
-    }
-  }
-
+  const bounds = chartRange(range === '24h' ? range : Number(range), now);
+  const windowStart = bounds.starts[0];
+  const windowEnd = Date.parse(bounds.until);
+  const buckets: HeroBucket[] = bounds.starts.map((start, index) => {
+    const end = bounds.ends[index];
+    const startIso = toIso(start);
+    const endIso = toIso(end);
+    const partial = bounds.partial && index === bounds.starts.length - 1;
+    const day = formatDayLong(startIso);
+    const title = range === '24h' ? `${day} · ${formatTime(startIso)}–${formatTime(endIso)}` : day;
+    return {
+      index, start, end, startIso, endIso, partial,
+      axisLabel: range === '24h' ? formatTime(startIso) : formatDay(startIso),
+      title: `${title} · Athens${partial ? ' · partial' : ''}`,
+      counts: emptyOutcomes(), total: 0, eventIds: [],
+    };
+  });
   const windowMs = windowEnd - windowStart;
-  const prevStart = windowStart - windowMs;
-  const sensitiveEvents = events.filter(isSensitive);
-
-  const inWindow: StoredEvent[] = [];
-  let previousTotal = 0;
-
-  for (const event of sensitiveEvents) {
-    const ts = Date.parse(event.occurred_at);
-    if (ts >= windowStart && ts < windowEnd) {
-      inWindow.push(event);
-    } else if (ts >= prevStart && ts < windowStart) {
-      previousTotal++;
-    }
-  }
+  const inWindow = filterChartEvents(events, [], new URLSearchParams({ scope: 'sensitive', from: bounds.from, until: bounds.until }));
 
   const bucketIndexFor = (ts: number) => {
     for (let i = buckets.length - 1; i >= 0; i--) {
@@ -226,7 +174,7 @@ export function buildHeroData(
 
   for (const event of inWindow) {
     const idx = bucketIndexFor(Date.parse(event.occurred_at));
-    buckets[idx].rawAttempts++;
+    if (mode === 'attempts') buckets[idx].eventIds.push(event.event_id);
     if (wasStopped(event)) stoppedAttempts++;
     if (mode === 'attempts') {
       buckets[idx].counts[event.action_taken]++;
@@ -238,20 +186,21 @@ export function buildHeroData(
     for (const incident of grouped) {
       const idx = bucketIndexFor(Date.parse(incident.last));
       const outcome = incident.lead.event.action_taken;
+      buckets[idx].eventIds.push(...incident.entries.map(({ event }) => event.event_id));
       buckets[idx].counts[outcome]++;
       buckets[idx].total++;
     }
   }
 
   // Build overlaid incident dots, always keeping the biggest stopped incident and highest-severity incidents.
-  const allDots: HeroDot[] = grouped.map((incident) => {
-    const ts = Date.parse(incident.last);
+  const makeDot = (incident: Incident): HeroDot => {
+    const lead = incident.lead.event;
+    const ts = Date.parse(lead.occurred_at);
     const bucketIndex = bucketIndexFor(ts);
     const rawFrac = (ts - windowStart) / Math.max(1, windowMs);
-    const xFrac = Math.max(0.025, Math.min(0.975, rawFrac));
-    const lead = incident.lead.event;
+    const xFrac = rawFrac;
     return {
-      key: incident.key,
+      key: lead.event_id,
       incident,
       title: incidentTitle(incident),
       tool: toolName(lead),
@@ -263,9 +212,10 @@ export function buildHeroData(
       isStopped: wasStopped(lead),
       isFlood: incident.entries.length >= 10,
       isBiggestStop: false,
-      occurredAt: incident.last,
+      occurredAt: lead.occurred_at,
     };
-  });
+  };
+  const allDots = grouped.map(makeDot);
 
   const stoppedDots = allDots.filter((dot) => dot.isStopped);
   const biggestStop = stoppedDots.sort((a, b) =>
@@ -276,18 +226,28 @@ export function buildHeroData(
 
   if (biggestStop) biggestStop.isBiggestStop = true;
 
-  // Keep at most 1 prominent dot per time bucket (always including biggestStop) so dots never pile up.
+  let freshDot: HeroDot | undefined;
+  let newestSequence = -1;
+  if (freshIds?.size) {
+    for (const incident of grouped) {
+      for (const entry of incident.entries) {
+        if (!freshIds.has(entry.event.event_id) || entry.event.seq <= newestSequence) continue;
+        newestSequence = entry.event.seq;
+        freshDot = makeDot({ ...incident, lead: entry });
+      }
+    }
+  }
+  // Reserve a visible dot for the latest eligible arrival and retain the biggest stop.
   const prioritized = [...allDots].sort((a, b) =>
-    Number(b.isBiggestStop) - Number(a.isBiggestStop)
-    || Number(b.isFlood) - Number(a.isFlood)
+    Number(b.isFlood) - Number(a.isFlood)
     || severityRank[b.severity] - severityRank[a.severity]
     || b.attempts - a.attempts
     || b.occurredAt.localeCompare(a.occurredAt),
   );
-  const seenBuckets = new Set<number>();
-  const dots: HeroDot[] = [];
+  const dots = [biggestStop, freshDot?.key !== biggestStop?.key ? freshDot : undefined].filter((dot): dot is HeroDot => !!dot);
+  const seenBuckets = new Set(dots.map(({ bucketIndex }) => bucketIndex));
   for (const dot of prioritized) {
-    if (seenBuckets.has(dot.bucketIndex) && !dot.isBiggestStop) continue;
+    if (seenBuckets.has(dot.bucketIndex) || dots.some(({ incident }) => incident.key === dot.incident.key)) continue;
     seenBuckets.add(dot.bucketIndex);
     dots.push(dot);
     if (dots.length >= 16) break;
@@ -296,20 +256,10 @@ export function buildHeroData(
 
   const totals = buckets.map((bucket) => bucket.total);
   const peakBucketIndex = totals.reduce((best, value, idx) => (value > totals[best] ? idx : best), 0);
-  const scale = buildHeroScale(totals, mode === 'attempts');
+  const scale = buildHeroScale(totals, false);
 
   const totalAttempts = inWindow.length;
   const stoppedPct = totalAttempts > 0 ? Math.round((stoppedAttempts / totalAttempts) * 100) : 0;
-  const diff = totalAttempts - previousTotal;
-  const pct = previousTotal > 0 ? Math.round((diff / previousTotal) * 100) : null;
-  const periodName = range === '24h' ? 'prior 24 h' : range === '7' ? 'prior 7 d' : 'prior 30 d';
-  const sign = diff > 0 ? '+' : diff < 0 ? '−' : '';
-  const deltaLabel = previousTotal === 0
-    ? totalAttempts > 0 ? `+${formatNumber(totalAttempts)} vs 0 in ${periodName}` : `0 vs ${periodName}`
-    : pct !== null && Math.abs(pct) <= 400
-      ? `${sign}${Math.abs(pct)}% vs ${periodName}`
-      : `${sign}${formatNumber(Math.abs(diff))} vs ${periodName} (was ${formatNumber(previousTotal)})`;
-
   return {
     range,
     mode,
@@ -324,66 +274,23 @@ export function buildHeroData(
     stoppedAttempts,
     stoppedPct,
     peakBucketIndex,
-    delta: {
-      previousTotal,
-      diff,
-      pct,
-      label: deltaLabel,
-      direction: diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat',
-    },
+
   };
 }
 
-/** Monotone cubic Catmull-Rom / Fritsch-Carlson spline path for smooth, non-overshooting area streams. */
-export function smoothLinePath(points: [number, number][]): string {
-  if (!points.length) return '';
-  if (points.length === 1) return `M${points[0][0].toFixed(1)} ${points[0][1].toFixed(1)}`;
-  const n = points.length;
-  const dxs: number[] = [];
-  const dys: number[] = [];
-  const ms: number[] = [];
-  for (let i = 0; i < n - 1; i++) {
-    const dx = points[i + 1][0] - points[i][0];
-    const dy = points[i + 1][1] - points[i][1];
-    dxs.push(dx);
-    dys.push(dy);
-    ms.push(dx === 0 ? 0 : dy / dx);
-  }
-  const c1s: number[] = [ms[0]];
-  for (let i = 0; i < dxs.length - 1; i++) {
-    const m = ms[i];
-    const mNext = ms[i + 1];
-    if (m * mNext <= 0) {
-      c1s.push(0);
-    } else {
-      const dx = dxs[i];
-      const dxNext = dxs[i + 1];
-      const common = dx + dxNext;
-      c1s.push((3 * common) / ((common + dxNext) / m + (common + dx) / mNext));
-    }
-  }
-  c1s.push(ms[ms.length - 1]);
-
-  let d = `M${points[0][0].toFixed(1)} ${points[0][1].toFixed(1)}`;
-  for (let i = 0; i < n - 1; i++) {
-    const [x0, y0] = points[i];
-    const [x1, y1] = points[i + 1];
-    const dx = (x1 - x0) / 3;
-    const cp1x = x0 + dx;
-    const cp1y = y0 + c1s[i] * dx;
-    const cp2x = x1 - dx;
-    const cp2y = y1 - c1s[i + 1] * dx;
-    d += ` C${cp1x.toFixed(1)} ${cp1y.toFixed(1)} ${cp2x.toFixed(1)} ${cp2y.toFixed(1)} ${x1.toFixed(1)} ${y1.toFixed(1)}`;
-  }
-  return d;
-}
-
-export function stackedBandPath(top: [number, number][], bottom: [number, number][]): string {
-  if (!top.length || top.length !== bottom.length) return '';
-  const topLine = smoothLinePath(top);
-  const revBottom = [...bottom].reverse();
-  const bottomLine = smoothLinePath(revBottom);
-  return `${topLine} L${revBottom[0][0].toFixed(1)} ${revBottom[0][1].toFixed(1)} ${bottomLine.slice(1)} Z`;
-}
-
 export const outcomeStackOrder: ActionTaken[] = [...outcomes];
+
+
+/** Poll arrivals use a sequence watermark and retain only a bounded set for the live highlight. */
+export function heroArrivals(events: StoredEvent[], previousSeq: number | null, updatedAt: number) {
+  let maxSeq = previousSeq ?? 0;
+  const recent: StoredEvent[] = [];
+  for (const event of events) {
+    maxSeq = Math.max(maxSeq, event.seq);
+    if (previousSeq === null || event.seq <= previousSeq || !isSensitive(event)) continue;
+    const received = Date.parse(event.received_at);
+    if (received >= updatedAt - 60_000 && received <= updatedAt) recent.push(event);
+  }
+  recent.sort((a, b) => b.seq - a.seq);
+  return { maxSeq, ids: new Set(recent.slice(0, 16).map(({ event_id }) => event_id)) };
+}
