@@ -443,3 +443,30 @@ def test_ordinary_sentences_no_address(real_tier2: Tier2) -> None:
     ]
     assert address_hits == []
 
+
+# --- T76 ---
+
+
+def test_project_word_drops_person() -> None:
+    # T76: a Presidio PERSON right after a project word ("Project", "έργο") is dropped so tier 3 can classify it as codename.
+    for text, needle in (
+        ("Summarise Project Bluefin", "Bluefin"),
+        ("το έργο Ωκεανός", "Ωκεανός"),
+    ):
+        start = text.index(needle)
+        fake = _FakeAnalyzer([_FakeResult("PERSON", start, start + len(needle), 0.85)])
+        matches = Tier2(analyzer=fake).scan(text)
+        assert [m for m in matches if m.category == "person_name"] == []
+
+
+def test_person_without_project_word_kept() -> None:
+    # T76: a Presidio PERSON not preceded by a project word is still kept as person_name.
+    text = "Write to Maria Papadopoulou"
+    start = text.index("Maria Papadopoulou")
+    fake = _FakeAnalyzer([_FakeResult("PERSON", start, start + len("Maria Papadopoulou"), 0.85)])
+    matches = Tier2(analyzer=fake).scan(text)
+    assert matches == [
+        Match("person_name", "Maria Papadopoulou", start, start + len("Maria Papadopoulou"))
+    ]
+
+

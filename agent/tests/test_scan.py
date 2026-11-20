@@ -1709,4 +1709,71 @@ def test_keyword_inside_placeholder_skipped():
     assert matches == [Match("codename", "REDACTED", second_start, second_start + len("REDACTED"))]
 
 
+# --- T76 ---
+
+
+def test_spaced_openai_key_found():
+    # T76: an OpenAI key split by single spaces into 4-char chunks produces one api_key covering the whole spaced span
+    text = "sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB 6cH1 jF5d G0sA"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "api_key"
+    assert matches[0].start == 0
+    assert matches[0].end == len(text)
+
+
+def test_spaced_anthropic_key_found():
+    # T76: the red-team spaced Anthropic key (12 chunks) produces one api_key match
+    text = "sk-a nt-D k033 XTNG cymw gnKR 5BLm Fg8Q ysGF buN3 z5sb km2"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "api_key"
+    assert matches[0].start == 0
+    assert matches[0].end == len(text)
+
+
+def test_spaced_key_no_prefix_ignored():
+    # T76: space-separated chunks without a known key prefix are not matched
+    assert scan("Zx8k Q2mN 7pL4 vR9t Y3wB") == []
+
+
+def test_prefix_then_words_not_key():
+    # T76: a known prefix followed by ordinary prose words is not matched as a spaced key
+    assert scan("sk- is the prefix we use for keys in this doc") == []
+
+
+def test_spaced_key_stops_at_newline():
+    # T76: spaced key joining stops at a newline, matching only what passes on the first line or nothing
+    assert scan("sk-proj-Zx8k Q2mN\n7pL4 vR9t Y3wB 6cH1 jF5d G0sA") == []
+
+    line1 = "sk-proj-Zx8k Q2mN7pL4vR9t Y3wB"
+    text = f"{line1}\n6cH1 jF5d G0sA"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "api_key"
+    assert matches[0].start == 0
+    assert matches[0].end == len(line1)
+
+
+def test_redteam_spaces_improves(monkeypatch: pytest.MonkeyPatch):
+    # T76: redteam/run.py spaces + spread cases for api_key have fewer misses than before (today 10 + 10)
+    import importlib
+
+    redteam_dir = Path(__file__).resolve().parents[2] / "redteam"
+    if not (redteam_dir / "run.py").exists():
+        pytest.skip("redteam/ is missing")
+
+    monkeypatch.syspath_prepend(str(redteam_dir))
+    rt = importlib.import_module("run")
+    cases = [
+        c
+        for c in rt.build_cases(1, 5)
+        if c["category"] == "api_key" and c["technique"] in ("spaces", "spread")
+    ]
+    assert len(cases) == 20
+    misses = sum(1 for c in cases if rt.judge(c, rt.scan(c["text"])) != "ok")
+    assert misses < 20
+
+
+
 

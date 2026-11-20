@@ -404,3 +404,90 @@ def test_tier3_loggers_quiet_after_load(monkeypatch: pytest.MonkeyPatch) -> None
     finally:
         gliner_log.setLevel(old_gliner)
         transformers_log.setLevel(old_transformers)
+
+
+# --- T76 ---
+
+
+def test_tier3_reads_head_and_tail() -> None:
+    # T76: on a 5,000-character text, Tier3 scans the first 1,000 and last 1,000 chars and maps match offsets to the full text.
+    from panopticon_agent.dlp.tier3 import Tier3
+
+    head_needle = "Project Alpha"
+    tail_needle = "Project Bluefin"
+    head = ("head " * 20) + head_needle + " " + ("word " * 177) + " "
+    middle = "midl " * 600
+    tail = ("tail " * 180) + tail_needle + " " + ("endd " * 16) + "done"
+    text = head + middle + tail
+    assert len(head) == 1000
+    assert len(middle) == 3000
+    assert len(tail) == 1000
+    assert len(text) == 5000
+
+    class _RecordingModel:
+        def __init__(self) -> None:
+            self.chunks: list[str] = []
+
+        def predict_entities(
+            self,
+            chunk: str,
+            labels: list[str],
+            threshold: float = 0.5,
+            **kwargs: object,
+        ) -> list[dict[str, Any]]:
+            self.chunks.append(chunk)
+            entities: list[dict[str, Any]] = []
+            for needle in (head_needle, tail_needle):
+                pos = chunk.find(needle)
+                if pos != -1:
+                    entities.append(
+                        {
+                            "start": pos,
+                            "end": pos + len(needle),
+                            "text": needle,
+                            "label": "project name",
+                            "score": 0.9,
+                        }
+                    )
+            return entities
+
+    fake = _RecordingModel()
+    matches = Tier3(fake).scan(text)
+
+    assert "".join(fake.chunks) == text[:1000] + text[-1000:]
+    head_start = text.index(head_needle)
+    tail_start = text.index(tail_needle)
+    assert matches == [
+        Match("codename", head_needle, head_start, head_start + len(head_needle)),
+        Match("codename", tail_needle, tail_start, tail_start + len(tail_needle)),
+    ]
+    for m in matches:
+        assert text[m.start:m.end] == m.value
+
+
+def test_tier3_short_text_whole() -> None:
+    # T76: on a 1,500-character text (<= 2,000), Tier3 passes all of it to the model once.
+    from panopticon_agent.dlp.tier3 import Tier3
+
+    text = "word " * 300
+    assert len(text) == 1500
+
+    class _RecordingModel:
+        def __init__(self) -> None:
+            self.chunks: list[str] = []
+
+        def predict_entities(
+            self,
+            chunk: str,
+            labels: list[str],
+            threshold: float = 0.5,
+            **kwargs: object,
+        ) -> list[dict[str, Any]]:
+            self.chunks.append(chunk)
+            return []
+
+    fake = _RecordingModel()
+    Tier3(fake).scan(text)
+
+    assert fake.chunks == [text]
+
