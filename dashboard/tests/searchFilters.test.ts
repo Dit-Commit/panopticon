@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { addFilters, compileFilters, filterLabel, makeFilter, parseFilters } from '../src/sentinel/search/filters';
-import { imeKey, insertPastedText, searchInputLimit, searchText } from '../src/sentinel/search/input';
+import { imeKey, insertPastedText, searchInputLimit, searchText, shortcutKey } from '../src/sentinel/search/input';
+import { highlight } from '../src/sentinel/search/highlight';
 
 describe('search filter parsing', () => {
   it('extracts colon filters while preserving the free text between them', () => {
@@ -96,5 +97,20 @@ describe('search input', () => {
   it('recognizes the legacy IME confirmation key', () => {
     expect(imeKey({ isComposing: false, keyCode: 229 })).toBe(true);
     expect(imeKey({ isComposing: false, keyCode: 13 })).toBe(false);
+  });
+});
+
+describe('Greek search', () => {
+  it('opens the palette with Ctrl+K while the Greek layout is active', () => {
+    expect(shortcutKey({ key: 'κ', code: 'KeyK' })).toBe('k');
+    expect(shortcutKey({ key: 'K', code: 'KeyK' })).toBe('k');
+    // A Latin layout keeps its own letter (Dvorak's K sits on the physical V key).
+    expect(shortcutKey({ key: 'k', code: 'KeyV' })).toBe('k');
+  });
+
+  it('marks a match typed without accents, in capitals or with a final sigma', () => {
+    expect(highlight('Μαρία Παπαδοπούλου', 'μαρια')).toEqual([{ text: 'Μαρία', hit: true }, { text: ' Παπαδοπούλου', hit: false }]);
+    expect(highlight('Μαρία Παπαδοπούλου', 'ΠΑΠΑΔΟΠΟΥΛΟΥ')).toEqual([{ text: 'Μαρία ', hit: false }, { text: 'Παπαδοπούλου', hit: true }]);
+    expect(highlight('Γιώργος Νικολάου', 'γιωργοσ')).toEqual([{ text: 'Γιώργος', hit: true }, { text: ' Νικολάου', hit: false }]);
   });
 });

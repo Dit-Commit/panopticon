@@ -13,6 +13,7 @@ import WeekTimeline from './WeekTimeline';
 import { Icon } from './icons';
 import { dataCategories, dataGroup, dataName, eventTitle, incidents, incidentTitle, isAgentEvent, isSensitive, outcomeNames, personName, resolveEventTool, sortIncidents, statusNames, toolName, wasStopped, weekStart, type Entry, type Incident } from './model';
 import { EventBadges, EvidenceContent, GroupWindow, HumanTime, LoadError, LoadingRows, Outcome, PageHeading, SeverityMark } from './presentation';
+import { normalize } from './search/filters';
 import { useInboxMotion } from './useInboxMotion';
 import { sensitiveDestinations } from './weekly';
 import { editing, remember, stored, useWorkspace } from './workspace';
@@ -165,7 +166,7 @@ export default function Inbox() {
   const teamFilter = params.get('team');
   const dataFilter = params.get('data');
   const rows = useMemo(() => {
-    const search = query.trim().toLocaleLowerCase();
+    const search = normalize(query);
     return source.filter((incident) => {
       const { event } = incident.lead;
       if (sensitive && !eventView && !incident.entries.some(({ event }) => isSensitive(event))) return false;
@@ -177,7 +178,7 @@ export default function Inbox() {
       if (dataFilter && !incident.categories.includes(dataFilter) && dataGroup(incident) !== dataFilter) return false;
       if (!search) return true;
       return [incidentTitle(incident), eventTitle(event), event.employee_name, event.hostname, event.department, toolName(event),
-        ...incident.categories.map(dataName), dataGroup(incident)].join(' ').toLocaleLowerCase().includes(search);
+        ...incident.categories.map(dataName), dataGroup(incident)].map((value) => normalize(value ?? '')).join(' ').includes(search);
     }).sort((a, b) => sortIncidents(a, b, recent));
   }, [source, query, sensitive, eventView, severityFilter, teamFilter, outcomeFilter, toolFilter, dataFilter, legacyTeams, legacyTools, resolveTool, recent]);
   const rowMotion = useInboxMotion(list, rows, view, dataQuery.data);

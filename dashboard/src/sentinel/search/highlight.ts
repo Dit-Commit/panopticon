@@ -1,10 +1,13 @@
-/** Split a title into plain and matched parts for medium-weight emphasis. Case-insensitive, whole-string offsets only. */
+import { normalize } from './filters';
+
+/** Split a title into plain and matched parts for medium-weight emphasis. Case- and accent-insensitive (as the search is), whole-string offsets only. */
 export type Piece = { text: string; hit: boolean };
 
 export function highlight(title: string, query: string): Piece[] {
-  const terms = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const terms = [...new Set(normalize(query).split(' ').filter(Boolean))].sort((a, b) => b.length - a.length);
   if (!terms.length) return [{ text: title, hit: false }];
-  const lower = title.toLowerCase();
+  // Fold one character at a time (μαρια marks Μαρία) so offsets still line up with the title.
+  const lower = [...title].map((char) => char.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ς', 'σ')).join('');
   if (lower.length !== title.length) return [{ text: title, hit: false }]; // special-casing changed offsets: skip rather than mis-mark
   const marked = new Array<boolean>(title.length).fill(false);
   for (const term of terms) {

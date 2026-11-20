@@ -17,7 +17,7 @@ import { TooltipProvider } from './Tooltip';
 import { maxWorkspaces, workspaceStore } from './workspaces/store';
 import { NewWorkspace } from './workspaces/Tabs';
 import { Palette, type SearchOpening } from './search/Palette';
-import { imeKey } from './search/input';
+import { imeKey, shortcutKey } from './search/input';
 import { warmSearch } from './search/sources';
 import type { SearchItem } from './search/index';
 
@@ -125,7 +125,7 @@ export default function WorkspaceLayout() {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (imeKey(event) || event.defaultPrevented) return;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !search && !document.querySelector('dialog[open]')) {
+      if ((event.ctrlKey || event.metaKey) && shortcutKey(event) === 'k' && !search && !document.querySelector('dialog[open]')) {
         event.preventDefault();
         if (!event.repeat) setSearch({ trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null });
       } else if (!editing(event.target) && !event.altKey && !event.ctrlKey && !event.metaKey && !document.querySelector('dialog[open]')) {
