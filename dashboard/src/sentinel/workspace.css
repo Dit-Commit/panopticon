@@ -402,9 +402,11 @@
 .s-shell:is([data-dock="top"], [data-dock="left"]) { --dock-clearance: 0px; }
 :root { scroll-padding-block-end: 84px; }
 .s-dock-wrap { position: fixed; z-index: 20; inset: auto 0 12px; display: flex; justify-content: center; pointer-events: none; }
-.s-dock { pointer-events: auto; display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--s-edge); border-radius: var(--s-radius-panel); background: color-mix(in srgb, var(--surface) 96%, transparent); box-shadow: var(--s-shadow-float); }
+/* Items inside the dock round concentrically with it: dock radius minus the inset (36px items sit 4px in, the
+   32px search field 6px, the 28px Demo/Try it 8px), so their corners follow the dock's instead of looking squarer. */
+.s-dock { --s-dock-radius: calc(var(--s-radius-panel) - 4px); pointer-events: auto; display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--s-edge); border-radius: var(--s-radius-panel); background: color-mix(in srgb, var(--surface) 96%, transparent); box-shadow: var(--s-shadow-float); }
 .s-dock-items { display: flex; align-items: center; gap: 2px; }
-.s-dock-link { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border-radius: var(--s-radius-control); color: var(--ink-3); font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: color 120ms, background-color 120ms; }
+.s-dock-link { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border-radius: var(--s-dock-radius, var(--s-radius-control)); color: var(--ink-3); font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: color 120ms, background-color 120ms; }
 .s-dock-link svg { width: 18px; height: 18px; flex: none; }
 .s-dock-link:hover { background: var(--surface-2); color: var(--ink); }
 .s-dock-link.active, .s-dock-link.active:hover { color: var(--accent); }
@@ -414,12 +416,12 @@
 .s-nav-badge { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--surface-2); color: var(--ink-2); font-size: 10.5px; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .s-dock .s-nav-badge { margin-left: 2px; }
 /* Search: a compact field that is part of the bar, with the shortcut as a plain hint. */
-.s-dock-wrap .s-dock .s-dock-find { display: flex; align-items: center; gap: 6px; height: 32px; min-height: 0; padding: 0 8px; border: 0; border-radius: var(--s-radius-control); background: var(--surface-2); color: var(--ink-3); font-size: 12.5px; white-space: nowrap; transition: color 120ms, background-color 120ms; }
+.s-dock-wrap .s-dock .s-dock-find { display: flex; align-items: center; gap: 6px; height: 32px; min-height: 0; padding: 0 8px; border: 0; border-radius: calc(var(--s-dock-radius) - 2px); background: var(--surface-2); color: var(--ink-3); font-size: 12.5px; white-space: nowrap; transition: color 120ms, background-color 120ms; }
 .s-dock-wrap .s-dock .s-dock-find:hover { color: var(--ink); }
 .s-dock-wrap .s-dock .s-dock-find svg { width: 15px; height: 15px; flex: none; }
 .s-dock-wrap .s-dock .s-dock-find kbd { margin-left: auto; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink-3); font: 500 11px/1.35 var(--font-mono); }
 .s-dock-wrap .s-dock .s-search-dock-field:focus-within { outline-offset: -2px; }
-.s-dock .s-icon-button { color: var(--ink-2); width: 36px; height: 36px; min-height: 36px; border-radius: var(--s-radius-control); transition: color 120ms, background-color 120ms; }
+.s-dock .s-icon-button { color: var(--ink-2); width: 36px; height: 36px; min-height: 36px; border-radius: var(--s-dock-radius); transition: color 120ms, background-color 120ms; }
 /* Demo marker: a dot and one word; opens the demo panel. */
 .s-demo-marker { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: var(--s-radius-control); color: var(--ink-3); font-size: 11.5px; font-weight: 500; white-space: nowrap; transition: color 120ms, background-color 120ms; }
 .s-demo-marker:hover { background: var(--surface-2); color: var(--ink); }
@@ -447,7 +449,7 @@
 .s-dock-menu button kbd { margin-left: auto; }
 .s-dock-menu :is(button, a):hover, .s-icon-button:hover { background: var(--surface-2); color: var(--ink); }
 /* Narrow: labels collapse to icons (the text stays for screen readers; a tooltip shows it). */
-@media (max-width: 1050px) { .s-dock-wrap .s-dock .s-dock-find { width: 36px; height: 36px; padding: 0; justify-content: center; } .s-dock-find span, .s-dock-find kbd { display: none; } }
+@media (max-width: 1050px) { .s-dock-wrap .s-dock .s-dock-find { width: 36px; height: 36px; padding: 0; justify-content: center; border-radius: var(--s-dock-radius); } .s-dock-find span, .s-dock-find kbd { display: none; } }
 @media (min-width: 731px) and (max-width: 900px) {
   .s-dock-link { width: 36px; padding: 0; justify-content: center; }
   .s-dock .s-nav-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -474,11 +476,11 @@
 [data-dock="left"] .s-dock .s-nav-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [data-dock="left"] .s-dock .s-nav-badge { position: absolute; top: 1px; right: 0; min-width: 15px; padding: 0 3px; font-size: 9.5px; line-height: 15px; box-shadow: 0 0 0 2px var(--surface); }
 [data-dock="left"] .s-dock nav { overflow-y: auto; scrollbar-width: thin; }
-[data-dock="left"] .s-dock-wrap .s-dock .s-dock-find { width: 36px; height: 36px; padding: 0; justify-content: center; }
+[data-dock="left"] .s-dock-wrap .s-dock .s-dock-find { width: 36px; height: 36px; padding: 0; justify-content: center; border-radius: var(--s-dock-radius); }
 [data-dock="left"] .s-dock-find span, [data-dock="left"] .s-dock-find kbd { display: none; }
 [data-dock="left"] .s-demo-marker { padding: 0; width: 36px; justify-content: center; }
 [data-dock="left"] .s-demo-marker-text { display: none; }
-[data-dock="left"] .s-try-it { width: 36px; height: 36px; padding: 0; justify-content: center; }
+[data-dock="left"] .s-try-it { width: 36px; height: 36px; padding: 0; justify-content: center; border-radius: var(--s-dock-radius); }
 [data-dock="left"] .s-try-it-text { display: none; }
 [data-dock="left"] .s-try-it-icon { display: block; }
 @media (max-width: 900px) {
@@ -492,7 +494,7 @@
   :root[data-dock] { scroll-padding-block: 10px 74px; }
   .s-shell { --dock-clearance: 64px; }
   .s-dock-wrap { inset: auto 0 0; }
-  .s-dock { width: 100%; gap: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border-radius: 0; border-width: 1px 0 0; justify-content: space-between; }
+  .s-dock { --s-dock-radius: var(--s-radius-control); width: 100%; gap: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border-radius: 0; border-width: 1px 0 0; justify-content: space-between; }
   .s-dock nav { flex: 1; min-width: 0; }
   .s-dock-items { gap: 0; justify-content: space-between; }
   .s-dock-item { flex: 1 1 0; min-width: 0; }
