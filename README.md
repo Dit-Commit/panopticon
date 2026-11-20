@@ -2,6 +2,8 @@
   <img src="docs/assets/logo.webp" alt="Panopticon Sentinel logo: a globe inside a dotted eye" width="420">
 </p>
 
+<p align="center"><strong><a href="https://dit-commit.github.io/sentinel/">Website: dit-commit.github.io/sentinel</a></strong></p>
+
 # Panopticon
 
 <!-- nav -->
