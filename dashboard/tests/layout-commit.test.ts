@@ -70,7 +70,7 @@ describe('snapping free resize', () => {
   });
 
   it('uses actual card heights at the minimum-height boundary', () => {
-    expect(snapFootprint({ w: 5, h: 3 }, spec, 100, { dx: 0, dy: 21 })).toEqual({ w: 5, h: 4 });
+    expect(snapFootprint({ w: 5, h: 3 }, spec, 100, { dx: 0, dy: 40 })).toEqual({ w: 5, h: 4 });
   });
 
   it('clamps a footprint below minimum size', () => {

@@ -6,8 +6,8 @@ import { allowsMotion } from '../motion';
 import { Tooltip } from '../Tooltip';
 import { useWorkspace } from '../workspace';
 import { Gallery } from '../widgets/Gallery';
-import { Grid, type GridChange } from '../widgets/Grid';
-import { columns, compact, place, specFor, tidy, type Breakpoint, type Layouts } from '../widgets/layout';
+import { Grid, type GridChange, type TidyState } from '../widgets/Grid';
+import { columns, compact, place, specFor, type Breakpoint, type Layouts } from '../widgets/layout';
 import { getWidget } from '../widgets/registry';
 import { maxWidgets, newId, useWorkspaceState, workspaceStore, type Workspace } from './store';
 import { WorkspaceTabs } from './Tabs';
@@ -37,6 +37,7 @@ export default function Home() {
   const [editing, setEditing] = useState(false);
   const [gallery, setGallery] = useState(false);
   const [status, setStatus] = useState('');
+  const [tidyState, setTidyState] = useState<TidyState | null>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const focusEdit = useRef(false);
@@ -70,15 +71,6 @@ export default function Home() {
 
   function step(direction: 'undo' | 'redo') {
     if (workspaceStore.step(workspace.id, direction)) setStatus(direction === 'undo' ? 'Layout change undone.' : 'Layout change redone.');
-  }
-  function tidyUp() {
-    workspaceStore.update(workspace.id, (current) => {
-      const layouts: Layouts = { lg: tidy(current.layouts.lg, 12) };
-      if (current.layouts.md) layouts.md = tidy(current.layouts.md, columns.md);
-      if (current.layouts.sm) layouts.sm = tidy(current.layouts.sm, columns.sm);
-      return { ...current, layouts };
-    });
-    setStatus('Layout tidied: gaps filled in reading order.');
   }
   function reset() {
     workspaceStore.resetToTemplate(workspace.id);
@@ -144,8 +136,11 @@ export default function Home() {
       {editing && <div className="s-grid-toolbar" ref={toolbar}>
         <div role="group" aria-label="Layout editing" className="s-grid-toolbar-actions">
           <button type="button" className="s-button" data-grid-add onClick={() => setGallery(true)}><Icon name="add" />Add widget</button>
-          <Tooltip content="Fill gaps in reading order">
-            <button type="button" className="s-button" onClick={tidyUp}><Icon name="stack" />Tidy</button>
+          <Tooltip content={tidyState?.canTidy === false ? 'Already tidy' : 'Fill gaps and even out rows'}>
+            <button type="button" className="s-button" aria-disabled={tidyState?.canTidy === false ? 'true' : undefined}
+              onClick={() => { if (tidyState?.canTidy) { tidyState.tidy(); setStatus('Layout tidied: gaps filled and rows evened.'); } }}>
+              <Icon name="stack" />Tidy
+            </button>
           </Tooltip>
           <span className="s-toolbar-split" aria-hidden="true" />
           <button type="button" className="s-button" onClick={() => step('undo')} disabled={!history.undo} aria-keyshortcuts="Control+Z Meta+Z"><Icon name="undo" />Undo</button>
@@ -162,7 +157,7 @@ export default function Home() {
         <h2>{workspace.name} is empty</h2>
         <p>Add widgets from the gallery: charts, the review queue, coverage and more.</p>
         <button type="button" className="s-button s-primary" data-grid-add onClick={() => setGallery(true)}><Icon name="add" />Open widget gallery</button>
-      </div> : <Grid key={workspace.id} workspace={workspace} editing={editing} onChange={change} />}
+      </div> : <Grid key={workspace.id} workspace={workspace} editing={editing} onChange={change} onTidyState={setTidyState} />}
     </section>
     {gallery && <Gallery present={new Set(workspace.widgets.map((widget) => widget.type))} count={workspace.widgets.length} onAdd={add} onClose={() => setGallery(false)} />}
   </div>;
