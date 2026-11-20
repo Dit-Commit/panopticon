@@ -10,7 +10,7 @@ import { pillGeometry } from './dockPill';
 import { Icon } from './icons';
 import { allowsMotion, play, transitionView } from './motion';
 import { Tooltip } from './Tooltip';
-import { imeKey, searchInputLimit } from './search/input';
+import { imeKey, searchInputLimit, shortcutKey } from './search/input';
 import type { SearchOpening } from './search/Palette';
 
 export type NavRoute = DockItemMeta;
@@ -356,7 +356,7 @@ export function useGoShortcuts(enabled: boolean, onGo: () => void) {
       if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || document.querySelector('dialog[open]')) return;
       const target = event.target;
       if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable="true"]')) return;
-      const key = event.key.toLowerCase();
+      const key = shortcutKey(event);
       if (pending.current && Date.now() - pending.current < 1500) {
         pending.current = 0;
         const route = dockCatalog.find((item) => item.key === key) ?? shortcutOnly.find((item) => item.key === key);
