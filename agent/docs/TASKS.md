@@ -3685,6 +3685,8 @@ The checksums are what make this safe: a stitched value only counts if its card 
 | `test_negatives_still_clean` (`test_fp_check.py`) | `negatives.jsonl` with the new hard negatives | tier 1: no match on any |
 | `test_redteam_t78_improves` (skipped unless `redteam/` is present) | `redteam/run.py` on the default seed | `split_lines` and `spread` misses lower than today (40 and 10); hard negatives still 0 |
 
+**Implementer's question (Fri 20 Nov; Evgenii chose the simplest option).** `test_negatives_file_shape` (T76) pins `negatives.jsonl` at exactly 200 lines, but row 8 adds 20+ hard negatives. One growing file: the shape test checks **at least 200 lines**, 100+ `en` and 100+ `el`, unique ids; the hard negatives go into the same file. The README numbers are updated after the merge if they change.
+
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
