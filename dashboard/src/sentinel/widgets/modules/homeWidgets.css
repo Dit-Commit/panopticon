@@ -17,7 +17,7 @@
 .s-incident-main small, .s-incident-meta small { color: var(--ink-3); font-size: var(--s-text-small); }
 .s-incident-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
 .s-times { margin-left: 8px; color: var(--ink-3); font-variant-numeric: tabular-nums; font-weight: 400; }
-.s-crit-dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--s-critical); vertical-align: 1px; }
+.s-crit-dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--sev-critical); vertical-align: 1px; }
 
 /* Cinematic moment 2: a live arrival slides in and its ring fades. At most 1.2 s. */
 .s-incident-fresh { animation: s-incident-in 320ms var(--motion-out) both, s-incident-ring 1200ms ease-out both; border-radius: var(--s-radius-control); }
