@@ -54,6 +54,9 @@ const CATEGORY_HELP: Partial<Record<string, string>> = {
   email: 'Email addresses (low weight in scoring)',
   person_name: 'Names of people (desktop agent only, via Presidio)',
   phone: 'Greek and international phone numbers (desktop agent only, via Presidio)',
+  address: 'Street addresses (desktop agent only, via Presidio)',
+  codename: 'Company codenames and project names: the policy keyword list, and found from context by the desktop agent (GLiNER)',
+  confidential_doc: 'Passages copied from fingerprinted confidential documents (desktop agent only)',
   source_code: 'Not detected by the sensors yet (stretch goal)',
 };
 const FIELD_TITLE: Record<PolicyField, string> = {

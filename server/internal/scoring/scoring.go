@@ -37,6 +37,12 @@ var dataWeight = map[string]int{
 	"email":       10,
 	"person_name": 10, // agent tier 2 (Presidio); +10 more with a national ID, IBAN or card (NameBonus)
 	"phone":       10,
+	// Agent categories accepted since Fri 20 Nov (contract common.schema.json). Weights proposed
+	// for Dimitris to confirm: a copied confidential document is about as bad as an ID number, a
+	// company codename like source code, an address like a phone number.
+	"confidential_doc": 40,
+	"codename":         30,
+	"address":          10,
 }
 
 // NameBonus: a name next to a national ID, IBAN or card in the same request identifies whose it

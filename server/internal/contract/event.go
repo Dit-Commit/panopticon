@@ -86,7 +86,9 @@ var (
 	edrTypes      = set("agent_detected", "taint_flow", "canary_touch", "local_model")
 	toolTypes     = set("ai_access", "dlp_match", "upload", "taint_flow") // need ai_tool + domain keys
 	actions       = set("logged", "warned", "redacted", "blocked")
-	dlpCategories = set("iban", "credit_card", "afm", "amka", "api_key", "email", "source_code", "person_name", "phone")
+	// address, codename, confidential_doc: in contract/schemas/common.schema.json since the agent's
+	// T55-T57; the desktop agent sends them (codename also from tier 3, T73).
+	dlpCategories = set("iban", "credit_card", "afm", "amka", "api_key", "email", "source_code", "person_name", "phone", "address", "codename", "confidential_doc")
 	detectors     = set("agent_loop", "lineage", "taint", "canary", "model_load")
 	accounts      = set("corporate", "personal", "anonymous", "unknown")
 	transports    = set("stdio", "http", "sse")
