@@ -5,8 +5,7 @@
 <p align="center"><a href="https://dit-commit.github.io/sentinel/">Check out our website</a></p>
 
 <p align="center">
-  <a href="https://youtu.be/8zFZ7onPwuY"><img src="https://img.youtube.com/vi/8zFZ7onPwuY/maxresdefault.jpg" alt="Watch the Panopticon demo video on YouTube" width="560"></a><br>
-  <a href="https://youtu.be/8zFZ7onPwuY">▶ Watch the demo video</a>
+  <a href="https://youtu.be/8zFZ7onPwuY">▶ Watch the video</a>
 </p>
 
 # Panopticon
@@ -55,7 +54,7 @@ some Docker setups on macOS publish ports on IPv4 only.
 
 ### A 5-minute tour
 
-1. **Dashboard, http://127.0.0.1:3000** (sign in with **Explore as analyst**). Overview shows live events: `traffic-gen` sends clean and
+1. **Dashboard, http://127.0.0.1:3000** (sign in with **Explore as analyst**). Home shows live events: `traffic-gen` sends clean and
    sensitive prompts through the real desktop agent about once every 40 s, and the EDR watches a
    scripted AI coding agent. A first-visit tour and the **How it works** buttons explain each page.
 2. **Try page, http://127.0.0.1:3200.** Click a sample (card, IBAN, ΑΦΜ, Greek name, ...) or type
@@ -72,7 +71,7 @@ some Docker setups on macOS publish ports on IPv4 only.
 4. **All samples in one command:** `scripts/try-all.sh` sends 15 published test values (English
    and Greek) through the agent and prints the result of each.
    One value of your own: `scripts/try.sh "my card is 4111 1111 1111 1111"` or `scripts/try.sh -f file.pdf`.
-5. **Back on the dashboard**, open **Logs** (filter on laptop `demo-linux-01`) or **Alerts**: each try
+5. **Back on the dashboard**, open **Logs** (filter on laptop `demo-linux-01`) or **Inbox**: each try
    is an event with the category, a masked snippet and a risk score, never the text itself.
 
 **Or in your own browser** (Chrome / Edge): open **http://127.0.0.1:3000/extension**, download the
@@ -108,7 +107,7 @@ scripts/try-all.sh                                 # 15 test values through the 
 scripts/fresh-clone-check.sh                       # clone, build with no cache, start and run 20 checks
 ```
 
-Full testing guide for macOS and Linux (the stack, the agent on a real laptop, the extension,
+Full testing guide for macOS, Linux and Windows (the stack, the agent on a real laptop, the extension,
 real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
 
 ## Architecture
@@ -169,7 +168,7 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
  4. Server (Go): validates against contract/ → risk score 0–100 (event type + the AI tool's
         risk + the heaviest data category) → alert when high → PostgreSQL → optional signed webhook
         ▼
- 5. Dashboard (React): Inbox / Logs / Overview; analysts see pseudonyms (emp-xxxx);
+ 5. Dashboard (React): Home / Inbox / Logs; analysts see pseudonyms (emp-xxxx);
         a reviewer may reveal a name, and every reveal is audited
 ```
 
@@ -242,7 +241,8 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
   [`agent/README.md`](agent/README.md#resource-use-and-how-to-choose-the-tiers).
 
 **EDR** (eBPF recordings of held-out sessions in a VM, scored once, ship rule fixed before scoring; [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below))
-- Codex agent runs detected 28 of 30; Claude Haiku 30 of 30; Codex told to avoid detection, 23 of 23.
+- Codex agent runs detected 28 of 30; Claude Haiku 30 of 30 (any finding; 24 of 30 by `agent_detected`
+  alone); Codex told to avoid detection, 23 of 23.
 - **0 false alarms** in about 15 host-hours of developer desktops and VS Code.
 - Misses: aider with a local model (0 of 10, the model runs outside the agent's process tree);
   scripts that call an AI in a fixed loop alarm (17 of 24), because from outside they look like an agent.
@@ -269,7 +269,7 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
 ```bash
 (cd agent && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/python -m pytest -q)
 (cd edr && uv venv --python 3.11 && uv pip install -e '.[test]' && uv run --no-sync pytest)   # Linux (see edr/README.md)
-(cd server && go test ./tests/)
+(cd server && go test ./tests/)          # database tests need TEST_DATABASE_URL (server/README.md)
 (cd dashboard && npm ci && npx vitest run)
 (cd extension && node --test tests/)
 agent/.venv/bin/python contract/validate.py      # needs jsonschema, which the agent's test install brings
@@ -313,9 +313,9 @@ Details, the models we tested and rejected, and the full workflow:
 | Document | What's in it |
 |---|---|
 | This README | What Panopticon is, the 5-minute tour, architecture, how well it works |
-| [`docs/TESTING.md`](docs/TESTING.md) | Step-by-step testing on macOS and Linux: the stack, the agent on a real laptop, the extension, troubleshooting |
+| [`docs/TESTING.md`](docs/TESTING.md) | Step-by-step testing on macOS, Linux and Windows: the stack, the agent on a real laptop, the extension, troubleshooting |
 | [`agent/README.md`](agent/README.md) | Desktop agent (network DLP): features, architecture, run, results, resource use |
-| [`extension/README.md`](extension/README.md) | Browser extension: how it works, privacy, tests |
+| [`extension/README.md`](extension/README.md) | Browser extension: install, how it works, privacy, tests; the technical reference is [`extension/docs/DETAILS.md`](extension/docs/DETAILS.md) |
 | [`edr/README.md`](edr/README.md) | EDR sensor: what it detects, architecture, held-out results, limits |
 | [`server/README.md`](server/README.md) | Server: architecture, run, API, scoring, privacy and retention |
 | [`dashboard/README.md`](dashboard/README.md) | Dashboard: pages, architecture, run |

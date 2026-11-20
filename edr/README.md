@@ -63,7 +63,7 @@ Module-by-module map: [`docs/CODEMAP.md`](docs/CODEMAP.md). Every decision and i
 On Linux; on macOS some tests fail because they need `inotify`, Linux user ids or bash 5.
 
 **How well it works** (held-out, scored once; full tables below): Codex agent runs detected 28 of 30,
-Claude Haiku 30 of 30, Codex told to hide 23 of 23; 0 false alarms in about 15 host-hours of developer
+Claude Haiku 30 of 30 (any finding; 24 of 30 by `agent_detected` alone), Codex told to hide 23 of 23; 0 false alarms in about 15 host-hours of developer
 desktops. Misses: aider with a local model, and scripts that call an AI in a fixed loop.
 
 ## Running with Docker Compose

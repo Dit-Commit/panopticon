@@ -64,8 +64,8 @@ For anything beyond a local demo: `cp .env.example .env`, then set your own `HAS
 |---|---|---|
 | `HASH_KEY` | public demo key | 64 hex characters. HMAC key for content hashes (`hmac:…`) and employee pseudonyms. Sensors receive it at register; it is never stored in PostgreSQL. |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `sentinel` | Database login; the server's `DATABASE_URL` is built from them. |
-| `SEED_DEMO` | `true` | **Demo only.** Load 50 fake employees, their laptops and 14 days of events, once, and keep 45 of those laptops looking online (the other 5 are offline on purpose). Nothing real talks for them: the server refreshes their status every 30 s, and the Endpoints page labels each one "demo seed: status simulated". Real sensors are never touched. Also seeds "Demo Workstation" (OS user `demo`, a block policy) for the demo services. Also loads about 60 more days of older synthetic history for the same 50 employees (`seed/demo_history.sql`, 10 of them risky) so the charts have data. Set `false` for anything real. |
-| `DASHBOARD_LOGIN` | `off` | `on`: every dashboard route needs a sign-in, employees are shown as pseudonyms (`emp-3f2a`), reviewers can reveal a name (logged). |
+| `SEED_DEMO` | `true` | **Demo only.** Load 50 fake employees, their laptops and 14 days of events, once, and keep 45 of those laptops looking online (the other 5 are offline on purpose). Nothing real talks for them: the server refreshes their status every 30 s, and the dashboard's Devices page labels each one "demo seed: status simulated". Real sensors are never touched. Also seeds "Demo Workstation" (OS user `demo`, a block policy) for the demo services. Also loads about 60 more days of older synthetic history for the same 50 employees (`seed/demo_history.sql`, 10 of them risky) so the charts have data. Set `false` for anything real. |
+| `DASHBOARD_LOGIN` | `on` | `on`: every dashboard route needs a sign-in, employees are shown as pseudonyms (`emp-3f2a`), reviewers can reveal a name (logged). |
 | `DASHBOARD_USERS` | two demo accounts | `'user:role:bcrypt-hash,…'` (role `analyst` or `reviewer`; keep the single quotes). Make a hash with `cd server && go run ./cmd/hashpw`. Demo: `analyst`/`analyst-demo`, `reviewer`/`reviewer-demo`. |
 | `ENROLL_CODE` | empty (off) | 8–128 characters. When set, sensors must send it to register (`enroll_code`); 401 otherwise, and wrong codes are limited per client IP. |
 | `ALERT_WEBHOOK_URL` | empty (off) | New high and critical alerts are POSTed here as JSON (Slack and Teams show the `text` field). Pseudonymized. |
@@ -85,7 +85,9 @@ Full shapes: [`contract/openapi.yaml`](../contract/openapi.yaml).
 | Dashboard | `GET /api/overview`, `GET /api/events` (filters, paging, live feed `?after_seq=`), `GET /api/events/{id}`, `GET /api/export/events.csv`, `GET /api/alerts`, `PATCH /api/alerts/{id}`, `GET /api/agents`, `GET/POST /api/policies`, `PUT/DELETE /api/policies/{id}`, `GET /api/employees`, `GET /api/employees/{id}`, `GET /api/departments`, `GET /api/ai-tools`, `PATCH /api/ai-tools/{name}`, `GET /api/mcp-servers`, `GET /api/analytics/timeseries`, `GET /api/analytics/breakdown` |
 | Dashboard login | `POST /api/login`, `POST /api/logout`, `GET /api/session`, `POST /api/employees/{id}/reveal` (reviewers) |
 | Outbound | Alert webhook (`webhooks.alertCreated` in the contract) |
+| Demo only | `GET/PUT /api/demo-mode`: the dashboard's reversible **Show demo data** switch (not in the contract yet) |
 | Ops | `GET /api/health` |
+| Not built yet | The contract's fingerprint endpoints (`POST /api/fingerprints`, `GET /api/agents/{id}/fingerprints`): until they exist, agents get no fingerprint set from the server, so copied confidential documents are not detected through it |
 
 ## How events are scored
 
@@ -96,15 +98,18 @@ risk = min(100, base(event_type) + tool points + heaviest data weight + 5 × eac
 | Event type | Base | | Data category | Weight |
 |---|---|---|---|---|
 | `ai_access` | 10 | | `api_key`, `credit_card` | 45 |
-| `upload` | 15 | | `afm`, `amka` (Greek tax and social security numbers) | 40 |
+| `upload` | 15 | | `afm`, `amka` (Greek tax and social security numbers), `confidential_doc`* | 40 |
 | `dlp_match` | 0 | | `iban` | 35 |
-| `local_ai_exposed` | 30 | | `source_code` | 30 |
-| `mcp_server` | 10 (+ rules below) | | `email`, `person_name`, `phone` | 10 |
+| `local_ai_exposed` | 30 | | `source_code`, `codename`* | 30 |
+| `mcp_server` | 10 (+ rules below) | | `email`, `person_name`, `phone`, `address`* | 10 |
 | `agent_detected` | 25 | | | |
 | `taint_flow` | 40 | | | |
 | `canary_touch` | 60 | | | |
 | `local_model` | 10 | | | |
 | `sensor_silent` (server-made) | 50 | | | |
+
+\* Accepted since Fri 20 Nov; these three weights are a proposal still to be confirmed
+(`internal/scoring/scoring.go`).
 
 - **Tool points:** sanctioned 0, low 10, medium 20, high 30; a tool not in the catalog counts as
   high (shadow AI). A tool's rating comes from its data facts: trains on your data +15, stored
@@ -150,7 +155,8 @@ Examples: an IBAN pasted into ChatGPT = 30 + 35 = 65 (high); a card number = 75 
 **Before a real deployment** (anything with real employees, `SEED_DEMO=false`). The server logs a
 `WARNING (privacy)` line at startup for each of the first four that is still open:
 
-- `DASHBOARD_LOGIN=on`, with your own `DASHBOARD_USERS` (the dashboard's login page is still to come, issue #5);
+- `DASHBOARD_LOGIN=on` (the default), with your own `DASHBOARD_USERS`, and the dashboard built with
+  `VITE_DEMO_LOGIN=off` so the one-click demo sign-in is gone;
 - `ENROLL_CODE` set, so only enrolled laptops can register;
 - a new `HASH_KEY` (`openssl rand -hex 32`), not the public demo key;
 - `ALERT_WEBHOOK_URL`: only if the recipient is in your DPIA (Slack and Teams are outside the EEA);

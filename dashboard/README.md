@@ -29,7 +29,7 @@ the rest of the stack.
 
 **Around the pages:** **Ctrl K** search across people, events, tools and pages (Greek and Latin
 spellings find each other: "maria" finds "Μαρία"), a first-visit tour (`?tour=1`), **How it works**
-guides on every page, and light and dark themes. Every page works at phone width and with the
+guides on every main page, and light and dark themes. Every page works at phone width and with the
 keyboard alone, and passes axe (WCAG 2.1 AA) checks in both themes. Times are shown in Europe/Athens.
 
 ## Sign-in

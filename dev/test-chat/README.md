@@ -15,4 +15,5 @@ node dev/test-chat/serve.mjs          # Node 18+, no npm install needed
 - Sending posts to `/api/chat` with `fetch`, like a real AI site, so request-level checks can be tested.
 - The server logs only the size of each message, and whether `X-Panopticon-Ext` was present. Never the text.
 
-The architecture puts the team's `mock-ai` service on this port. When that exists, delete this folder.
+It stays the quickest way to try the extension: the stack's `mock-ai` is a fake AI *API* for the
+desktop agent, not a chat page an extension can act on.

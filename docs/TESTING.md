@@ -1,11 +1,12 @@
-# Testing Panopticon on macOS and Linux
+# Testing Panopticon on macOS, Linux and Windows
 
 <!-- nav -->
 [Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · **Testing** · [All docs](../README.md#documentation-map)
 
 How to run the whole system on one machine, check that each part behaves as it should, and undo
 everything afterwards. Checked on macOS (Apple silicon, Colima) and Ubuntu 24.04 (arm64 VM) on
-Thu 19 Nov 2026.
+Thu 19 Nov 2026; the Docker stack and the browser extension also on Windows 11 with Docker Desktop
+on Fri 20 Nov.
 
 What runs where:
 
@@ -50,6 +51,22 @@ sudo usermod -aG docker $USER      # then log out and back in, or Docker says "p
 - Docker Compose 2.24 or newer (`docker compose version`). Ubuntu 24.04 ships 2.40.
 - The agent's `install` supports GNOME only. On KDE or another desktop, set the proxy by hand.
 
+### Windows (Docker Desktop)
+
+The Docker stack (sections 2, 4 and 5) works on Windows 11 with Docker Desktop. The desktop agent's
+`install` is written for Windows but not yet tested on a real Windows machine (see the agent
+README's limits), so sections 3 and 6 are for macOS and Linux.
+
+- Install Docker Desktop (WSL 2 backend) and start it before `docker compose up`.
+- Run the shell scripts (`scripts/try.sh`, `scripts/try-all.sh`, `scripts/fresh-clone-check.sh`)
+  from WSL. They need `curl` and a real `python3`; without Python installed, `python3` on Windows is
+  only a Microsoft Store shortcut.
+- Keep the clock right (Settings → Time & language → Date & time → **Set time automatically**). The
+  browser uses the Windows clock, so a wrong one makes the extension's event times and the
+  dashboard's "x min ago" wrong.
+- Line endings are handled: `.gitattributes` keeps every file LF, so a fresh clone works even with
+  `core.autocrlf=true`.
+
 ---
 
 ## 2. Start the stack
@@ -68,10 +85,10 @@ No `.env` is needed; `.env.example` holds the demo defaults. The dashboard is at
 
 What you should see within a minute:
 
-- **Endpoints:** about 50 seeded laptops (simulated), `demo-linux-01` (the real agent in a
+- **Devices:** about 50 seeded laptops (simulated), `demo-linux-01` (the real agent in a
   container) and the EDR sensors, both as Demo Workstation (E171): the live `edr` (watching the
   scripted `agent-sim`, also on `demo-linux-01`) and `edr-replay` (recorded data, `edr-replay-demo`).
-- **Overview / Alerts:** events from `traffic-gen`, whose sensitive prompts the real agent blocks.
+- **Home / Inbox:** events from `traffic-gen`, whose sensitive prompts the real agent blocks.
 
 ### Try your own text (no install)
 
@@ -146,8 +163,9 @@ policy version <n> in use
 proxy on 127.0.0.1:8899
 ```
 
-`--extension-id` lets the extension use the agent's deep scan on `:8897`. The ID is fixed by the key
-in `extension/manifest.json`. On a machine with no display (a server or VM), you also get
+`--extension-id` allows that extension to call the agent's local scan API on `:8897`. The ID is fixed
+by the key in `extension/manifest.json`. (The current extension scans in the page itself and does not
+call this API yet; `clipctl` does, with `--local-clients`.) On a machine with no display (a server or VM), you also get
 `no tray icon: running headless`, which is expected.
 
 ### Check it without changing any system setting
@@ -164,7 +182,7 @@ curl -x http://127.0.0.1:8899 --cacert ~/.mitmproxy/mitmproxy-ca-cert.pem \
 |---|---|
 | Agent terminal | `[OpenAI API] POST api.openai.com -> warned {'credit_card': 1}`. With the demo policy (`mode: warn`) it is `warned`; after you set **Block** (section 5) it is `blocked`. |
 | curl | the provider's own answer (`401`, there is no API key) when warned; an error shaped like the provider's when blocked (T47). |
-| Dashboard | your machine's hostname under **Endpoints**; a `dlp_match` event with snippet `**** **** **** 1111` (never the full number) and a new alert. |
+| Dashboard | your machine's hostname under **Devices**; a `dlp_match` event with snippet `**** **** **** 1111` (never the full number) and a new alert. |
 
 Prompts without sensitive data are logged as `ai_access` with `{}`. Non-AI hosts are never decrypted.
 
@@ -174,12 +192,14 @@ Prompts without sensitive data are logged as `ai_access` with `{}`. Non-AI hosts
 
 The easy way, as a judge would, without the repo:
 
-1. Open **http://127.0.0.1:3000/extension** (sidebar: **Browser extension**) and download
+1. Open **http://127.0.0.1:3000/extension** (dock menu **⋯** → **Browser extension**) and download
    `panopticon-extension.zip`; unzip it.
 2. `chrome://extensions` → turn on **Developer mode** → **Load unpacked** → pick the unzipped folder.
-3. Reload the dashboard tab. It shows **Installed**; keep the suggested employee and click
-   **Connect this browser**. No address to type: the extension uses the page's own.
-4. **Connected as …** appears, and **Enrolled browsers** (same page) and **Endpoints** show a
+3. Reload the dashboard tab. It shows **Installed**. Enter `netemployee7@example.com` (a seeded
+   employee) and click **Connect this browser**. No address to type: the extension uses the page's
+   own. (With login on, the default, people are pseudonyms, so the page can't suggest an email; a
+   reviewer can reveal one on **People**.)
+4. **Connected as …** appears, and **Enrolled browsers** (same page) and **Devices** show a
    `browser-…` sensor.
 
 By hand, from the repo: **Load unpacked** → pick `extension/`; on the options page that opens:
@@ -198,8 +218,8 @@ node dev/test-chat/serve.mjs        # http://127.0.0.1:3100
 
 1. **Detect:** on http://127.0.0.1:3100, press **IBAN**, then Enter. A banner shows the policy's
    decision.
-2. **Alert:** within about 5 s the event is on **Overview**, and in **Alerts** if it is high or
-   critical.
+2. **Alert:** within about 5 s the event is on **Home** and **Logs**, and in **Inbox** if it is high
+   or critical.
 3. **Tighten:** on **Policies**, set that employee's department to **Block** and save.
 4. **Enforce:** within about 30 s (the badge title shows the new policy version), the same paste is
    blocked. The agent picks up the new version at its next heartbeat as well.
@@ -247,10 +267,11 @@ not have them, and its traffic skips the proxy.
 
 ### Linux: Firefox
 
-Ubuntu installs Firefox as a **snap**, which keeps its own certificate store. Until T67 is merged,
-`install` does not add the CA there. Firefox then refuses the proxy's certificate: the agent logs
-`Client TLS handshake failed ... unknown ca`, the prompt never reaches the scanner, and **nothing is
-logged**. Fix by hand, then restart Firefox:
+Ubuntu installs Firefox as a **snap**, which keeps its own certificate store. `install` adds the CA
+there too (snap, Flatpak and classic profiles; T67), so restart Firefox after `install`. If Firefox
+still refuses the proxy's certificate, the agent logs `Client TLS handshake failed ... unknown ca`,
+the prompt never reaches the scanner, and **nothing is logged**. Then add it by hand and restart
+Firefox:
 
 ```bash
 certutil -d sql:$(ls -d ~/snap/firefox/common/.mozilla/firefox/*.default* | head -1) \
@@ -284,11 +305,11 @@ cd extension && node --test "tests/*.test.mjs"
 
 # red team: ~490 obfuscated variants against the agent's DLP
 python3 redteam/run.py
-python3 redteam/run.py --regress     # exit 0 = no old hole reopened
+python3 redteam/run.py --regress     # re-runs all 759 recorded attacks; exits 1 while any still gets through (27 today)
 ```
 
-The two PAC tests in `agent/tests/test_pac.py` run the PAC file in Node; without Node they fail until
-T67 makes them skip.
+The two PAC tests in `agent/tests/test_pac.py` run the PAC file in Node; without Node they are
+skipped.
 
 ---
 
