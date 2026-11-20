@@ -438,8 +438,8 @@ function HeroChartBody({
               );
             })}
 
-            {trace.area && <path className="s-hero-area" d={trace.area} />}
-            {trace.stopped && <path className="s-hero-stopped-line s-draw" d={trace.stopped} pathLength={1} />}
+            {trace.area && <path key={`area-${range}`} className="s-hero-area" d={trace.area} />}
+            {trace.stopped && <path key={`line-${range}-${mode}`} className="s-hero-stopped-line s-draw" d={trace.stopped} pathLength={1} />}
             {data.buckets.map((bucket) => (
               <rect key={bucket.startIso} className="s-hero-bucket-hit" data-hero-bucket={bucket.index}
                 x={xForTime(bucket.start)} y={margin.top} width={Math.max(1, xForTime(bucket.end) - xForTime(bucket.start))} height={innerH}
