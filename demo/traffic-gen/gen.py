@@ -402,7 +402,9 @@ def make_opener(ca_file: Path) -> urllib.request.OpenerDirector:
 def send_through_proxy(opener: urllib.request.OpenerDirector, text: str,
                        url: str = TARGET_URL) -> int | None:
     """POST one prompt as a JSON chat body to `url`. Returns the status, or None on no answer."""
-    body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode("utf-8")
+    # T75: plain UTF-8 (ensure_ascii=False), as a browser sends it.
+    body = json.dumps({"messages": [{"role": "user", "content": text}]},
+                      ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
     try:
