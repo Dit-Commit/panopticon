@@ -6,7 +6,7 @@ import { Tooltip } from '../../Tooltip';
 import { WidgetState } from '../states';
 import { WidgetSettingsButton } from '../chrome';
 import { defineWidget } from '../types';
-import { calendarCells, dayLink, floodDay, heatKey, heatLevel } from './homeData';
+import { calendarCells, dayLink, floodDay, heatKey, quartileLevels } from './homeData';
 import './homeWidgets.css';
 
 const rows = ['Mon', '', 'Wed', '', 'Fri', '', ''];
@@ -21,9 +21,9 @@ export default defineWidget({
     // eslint-disable-next-line react-hooks/rules-of-hooks -- render runs as a component body
     const model = useMemo(() => {
       const cells = calendarCells(activity.data ?? []);
-      return { cells, max: Math.max(0, ...cells.map((cell) => cell.count)), key: heatKey(cells), flood: floodDay(cells) };
+      return { cells, max: Math.max(0, ...cells.map((cell) => cell.count)), level: quartileLevels(cells), key: heatKey(cells), flood: floodDay(cells) };
     }, [activity.data]);
-    const { cells, max, key, flood } = model;
+    const { cells, max, level, key, flood } = model;
     return <section className="s-xwidget s-calendar">
       <header className="s-xwidget-head">
         <div className="s-xwidget-title"><div><h2>Sensitive attempts per day</h2><p>Last 5 weeks · Athens days · all sensors</p></div></div>
@@ -37,7 +37,7 @@ export default defineWidget({
               if (cell.state !== 'data') return <span key={cell.start} className="s-cal-cell" data-state={cell.state} role="presentation" />;
               const text = `${cell.label}: ${formatNumber(cell.count)} sensitive ${cell.count === 1 ? 'attempt' : 'attempts'}`;
               return <Tooltip key={cell.start} content={text}>
-                <Link className="s-cal-cell" role="listitem" data-level={heatLevel(cell.count, max)} data-flood={flood === cell || undefined}
+                <Link className="s-cal-cell" role="listitem" data-level={level(cell.count)} data-flood={flood === cell || undefined}
                   to={dayLink(cell)} aria-label={`${text}. Open in Inbox`} />
               </Tooltip>;
             })}
@@ -46,7 +46,7 @@ export default defineWidget({
         <div className="s-cal-key" aria-label="Colour key">
           <span><i data-level="0" />0</span>
           {key.map(({ level, text }) => <span key={level}><i data-level={level} />{text}</span>)}
-          <small>Steps are logarithmic</small>
+          <small>Stronger colour = busier day (quartiles)</small>
         </div>
         {flood && <p className="s-cal-flood">Busiest day: <strong>{flood.label}</strong>, {formatNumber(flood.count)} attempts</p>}
       </WidgetState>

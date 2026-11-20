@@ -107,23 +107,32 @@ export function calendarCells(events: StoredEvent[], now = Date.now(), weeks = 5
 }
 
 /** Level 0 is zero; 1-4 are logarithmic steps up to the busiest day, so one flood day does not flatten the rest. */
-export function heatLevel(count: number, max: number) {
-  if (count <= 0 || max <= 0) return 0;
-  if (max === 1) return 4;
-  return Math.min(4, 1 + Math.floor((3 * Math.log(count)) / Math.log(max)));
+/**
+ * Calendar shades by quartile (R4, Marios: log steps put every weekday in one shade).
+ * The days with at least one attempt are split into four equal groups by their count:
+ * level 1 = the quietest quarter ... level 4 = the busiest quarter; 0 = no attempts.
+ * Ranks, not sizes, so one flood day (live demo traffic) cannot flatten the others.
+ * Cut points are nearest-rank 25th/50th/75th percentiles; level = 1 + cut points below the count.
+ */
+export function quartileLevels(cells: Pick<Cell, 'count'>[]): (count: number) => number {
+  const counts = cells.map((cell) => cell.count).filter((count) => count > 0).sort((a, b) => a - b);
+  if (!counts.length) return () => 0;
+  const at = (q: number) => counts[Math.min(counts.length - 1, Math.max(0, Math.ceil(q * counts.length) - 1))];
+  const cuts = [at(0.25), at(0.5), at(0.75)];
+  return (count) => count <= 0 ? 0 : 1 + cuts.filter((cut) => count > cut).length;
 }
 
 /** The numeric key: the range of counts that actually fall in each level (empty levels are left out). */
 export function heatKey(cells: Cell[]) {
-  const max = Math.max(0, ...cells.map((cell) => cell.count));
+  const level = quartileLevels(cells);
   const ranges = new Map<number, [number, number]>();
   for (const { count } of cells) {
     if (count <= 0) continue;
-    const level = heatLevel(count, max);
-    const range = ranges.get(level);
-    ranges.set(level, range ? [Math.min(range[0], count), Math.max(range[1], count)] : [count, count]);
+    const at = level(count);
+    const range = ranges.get(at);
+    ranges.set(at, range ? [Math.min(range[0], count), Math.max(range[1], count)] : [count, count]);
   }
-  return [...ranges].sort((a, b) => a[0] - b[0]).map(([level, [low, high]]) => ({ level, text: low === high ? `${low}` : `${low}–${high}` }));
+  return [...ranges].sort((a, b) => a[0] - b[0]).map(([at, [low, high]]) => ({ level: at, text: low === high ? `${low}` : `${low}–${high}` }));
 }
 
 /** The flood day: the busiest day, when it is clearly above the rest (at least 5 and 3x the mean of the other days with data). */

@@ -9,7 +9,7 @@ vi.hoisted(() => {
   });
 });
 import type { StoredEvent } from '../src/api/schema';
-import { calendarCells, floodDay, heatKey, heatLevel, incidentStory, kpiStrip, rankIncidents, topIncidents } from '../src/sentinel/widgets/modules/homeData';
+import { calendarCells, floodDay, heatKey, quartileLevels, incidentStory, kpiStrip, rankIncidents, topIncidents } from '../src/sentinel/widgets/modules/homeData';
 import { incidents } from '../src/sentinel/model';
 import { initialState, readState, retiredWorkspaceTarget, templates, workspaceStore } from '../src/sentinel/workspaces/store';
 
@@ -85,15 +85,21 @@ describe('calendar', () => {
     const cells = calendarCells([event({ occurred_at: '2026-11-17T22:30:00Z' }), event({ occurred_at: '2026-11-18T08:00:00Z' })], NOW);
     expect(cells.find((c) => c.count === 2)?.label).toMatch(/18/);
   });
-  it('uses logarithmic levels so a flood day does not flatten the others', () => {
-    expect(heatLevel(0, 100)).toBe(0);
-    expect(heatLevel(1, 100)).toBe(1);
-    expect(heatLevel(100, 100)).toBe(4);
-    expect(heatLevel(5, 100)).toBeLessThan(heatLevel(50, 100));
+  it('shades days by quartile: no attempts 0, quietest quarter 1, busiest quarter 4', () => {
+    const level = quartileLevels([1, 2, 3, 4, 5, 6, 7, 8].map((count) => ({ count })));
+    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].map(level)).toEqual([0, 1, 1, 2, 2, 3, 3, 4, 4]);
+  });
+  it('gives busy weekdays different shades instead of one (the log-step problem)', () => {
+    const level = quartileLevels([1, 2, 3, 14, 18, 22, 26, 30, 35, 41].map((count) => ({ count })));
+    expect(new Set([14, 22, 30, 41].map(level)).size).toBeGreaterThanOrEqual(3);
+  });
+  it('does not let one flood day flatten the other days', () => {
+    const level = quartileLevels([12, 16, 20, 24, 28, 500].map((count) => ({ count })));
+    expect(level(12)).toBeLessThan(level(28));
   });
   it('prints the counts that fall in each level as the key', () => {
     const cells = [1, 2, 100].map((count) => ({ start: 0, end: 1, count, label: '', state: 'data' as const }));
-    expect(heatKey(cells).map((k) => k.text)).toEqual(['1–2', '100']);
+    expect(heatKey(cells).map((k) => k.text)).toEqual(['1', '2', '100']);
   });
   it('labels a flood day only when it is clearly above the rest', () => {
     const day = (count: number) => ({ start: 0, end: 1, count, label: 'x', state: 'data' as const });
