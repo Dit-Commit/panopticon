@@ -80,6 +80,10 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
 
 ## Architecture
 
+<p align="center"><img src="../docs/assets/diagrams/agent-pipeline.svg" alt="Desktop agent: one process with a PAC server, a mitmproxy proxy for AI hosts and a local scan API for the extension; requests are extracted, scanned by three DLP tiers and decided by policy (pass, warn, redact or block); masked events go through a SQLite outbox and sync to the server, which sends policy and the hash key back" width="100%"></p>
+
+<details><summary>Text version</summary>
+
 ```
    Browser / curl / Python / Node                       Browser extension
         │  (system PAC: AI hosts only)                         │ paste, file
@@ -101,6 +105,8 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
  └──────────────────────────────────────────────────────────────────────────────────┘         ▼
                                                                                           Dashboard
 ```
+
+</details>
 
 | Part | File | Job |
 |---|---|---|

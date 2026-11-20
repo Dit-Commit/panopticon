@@ -11,6 +11,10 @@ Everything goes through one address, `http://<host>:3000`: nginx serves the dash
 
 ## Architecture
 
+<p align="center"><img src="../docs/assets/diagrams/server-layout.svg" alt="Go server: sensors with a bearer token and the dashboard with a session cookie reach nginx on port 3000, which forwards /api/ to the Go server on 8080; the sensor and dashboard APIs use internal packages for contract validation, scoring, policy, privacy, webhook and jobs, and store everything in PostgreSQL 16" width="100%"></p>
+
+<details><summary>Text version</summary>
+
 ```
  Sensors (agent, extension, EDR)          Browser (dashboard)
    Bearer token                              session cookie (login on by default)
@@ -32,6 +36,8 @@ Everything goes through one address, `http://<host>:3000`: nginx serves the dash
         ▼
  PostgreSQL 16 (official image)   migrations applied at start (internal/db), demo seed once
 ```
+
+</details>
 
 Every handler is thin; scoring, policy resolution and payload validation are pure functions with
 table-driven tests in `server/tests/`. Layout and rules for contributors: [`CLAUDE.md`](CLAUDE.md).
