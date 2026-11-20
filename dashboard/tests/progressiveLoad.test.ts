@@ -2,7 +2,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   activityKey, activityOptions, alertOptions, fillActivity, fillAlerts, getProgress, partialNote, reviewKey, warmFor,
-  type Progress,
+  type Progress, waitingForHistory,
 } from '../src/sentinel/data';
 import type { StoredEvent } from '../src/api/schema';
 
@@ -147,4 +147,15 @@ it('says "Partial: N of M days" only while less than the shown range has loaded'
   expect(partialNote(at(10), 7, now)).toBeNull();
   expect(partialNote({ ...at(10), complete: true }, 30, now)).toBeNull();
   expect(partialNote(undefined, 30, now)).toBeNull();
+});
+
+it('keeps a chart waiting until history covers its range, unless paging finished or failed', () => {
+  const now = Date.now();
+  const at = (days: number): Progress => ({ complete: false, cursor: 'c', oldest: iso(now - days * DAY) });
+  expect(waitingForHistory(at(3), 7, now)).toBe(true); // first page reached back 3 days: a 7-day chart waits
+  expect(waitingForHistory(at(10), 7, now)).toBe(false); // 7 days covered while more is still coming
+  expect(waitingForHistory(at(10), 30, now)).toBe(true);
+  expect(waitingForHistory({ ...at(3), failed: true }, 7, now)).toBe(false); // show what loaded, with the note
+  expect(waitingForHistory({ ...at(3), complete: true, cursor: null }, 30, now)).toBe(false);
+  expect(waitingForHistory(undefined, 7, now)).toBe(false); // no first page yet: the query's own pending covers it
 });

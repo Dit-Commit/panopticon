@@ -197,6 +197,34 @@ export function partialNote(progress: Progress | undefined, days: number, now = 
 }
 
 /**
+ * True while the history for the last `days` is still being paged in: not complete, not failed, and
+ * the oldest loaded event is newer than the range start. (partialNote's question, minus failures.)
+ */
+export function waitingForHistory(progress: Progress | undefined, days: number, now = Date.now()) {
+  if (!progress || progress.complete || progress.failed || !progress.cursor) return false;
+  return !progress.oldest || progress.oldest > toIso(athensStartOfDay(now, -(days - 1)));
+}
+
+/**
+ * The history for a chart: `waiting` stays true until events covering its `days` have arrived, so
+ * the chart draws once, with its whole range, instead of drawing the first page and then jumping
+ * (titles, bars, row order, the hero's shape) when the rest lands a couple of seconds later. While a
+ * chart waits on screen the rest is read now, not after the first-screen pause (FILL_DELAY_MS). A
+ * failed page ends the wait: the chart then shows what loaded.
+ */
+export function useCoveredActivity(days: number, enabled = true) {
+  const client = useQueryClient();
+  const activity = useActivity(enabled, days);
+  const progress = useProgress('activity');
+  const waiting = enabled && waitingForHistory(progress, days);
+  const fetching = activity.isFetching;
+  useEffect(() => {
+    if (waiting && !fetching) void fillActivity(client);
+  }, [client, waiting, fetching]);
+  return useMemo(() => ({ ...activity, waiting }), [activity, waiting]);
+}
+
+/**
  * The 30-day history. `days` is how much of it this consumer shows: until that much has arrived
  * the result carries a `partial` note (WidgetState prints it) next to the real numbers.
  */

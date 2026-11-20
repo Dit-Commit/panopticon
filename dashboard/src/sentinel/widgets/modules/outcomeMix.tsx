@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import type { ActionTaken } from '../../../api/schema';
 import { athensStartOfDay, formatNumber, toIso, useNow } from '../../../lib/format';
-import { useActivity } from '../../data';
+import { useCoveredActivity } from '../../data';
 import { Icon } from '../../icons';
 import { emptyOutcomes, isSensitive, outcomeNames, outcomes, wasStopped } from '../../model';
 import { activityLink } from '../../weekly';
@@ -40,11 +40,11 @@ export default defineWidget({
       ],
     },
   ],
-  useData: (settings) => useActivity(true, Number(settings.range) === 30 ? 30 : 7),
+  useData: (settings) => useCoveredActivity(Number(settings.range) === 30 ? 30 : 7),
   render: (activity, { settings }) => <OutcomeMix activity={activity} days={Number(settings.range) || 7} />,
 });
 
-function OutcomeMix({ activity, days }: { activity: ReturnType<typeof useActivity>; days: number }) {
+function OutcomeMix({ activity, days }: { activity: ReturnType<typeof useCoveredActivity>; days: number }) {
   const today = athensStartOfDay(useNow());
   const from = toIso(athensStartOfDay(today, 1 - days));
   const until = toIso(athensStartOfDay(today, 1));
@@ -77,7 +77,7 @@ function OutcomeMix({ activity, days }: { activity: ReturnType<typeof useActivit
         <WidgetSettingsButton />
       </header>
 
-      <WidgetState sources={[activity]} empty={!total && 'No attempts'} error="Outcome split unavailable">
+      <WidgetState sources={[activity.waiting ? { ...activity, isPending: true, data: undefined } : activity]} empty={!total && 'No attempts'} error="Outcome split unavailable">
         <div className="s-mix">
           <div className="s-mix-bar" role="img" aria-label={`${formatNumber(stoppedCount)} of ${formatNumber(total)} attempts stopped`}>
             {outcomes.map((outcome) => counts[outcome] > 0 && <Link key={outcome} to={inbox({ outcome })} tabIndex={-1}
