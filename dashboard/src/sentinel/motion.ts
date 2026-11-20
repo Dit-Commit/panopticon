@@ -27,7 +27,10 @@ export function play(element: Element | null | undefined, frames: Keyframe[], pa
 }
 
 export function transitionView(kind: 'route' | 'design', update: () => void) {
-  if (!allowsMotion() || !document.startViewTransition) {
+  // R4f (Marios: header animations "glitchy" on page changes): routes no longer use a View Transition.
+  // The title morph ran at the same time as the page fade (.s-route), so headers were pulled two ways.
+  // A page change is now one quiet opacity fade (motion.css); the dock pill slides on its own.
+  if (kind === 'route' || !allowsMotion() || !document.startViewTransition) {
     update();
     return;
   }

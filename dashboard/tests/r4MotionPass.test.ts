@@ -13,9 +13,13 @@ describe('R4 motion pass', () => {
     expect(rules.length).toBeGreaterThanOrEqual(6);
     for (const line of rules) expect(line).toContain(':root:not([data-motion="reduce"])');
   });
-  it('rises 6 px over 180 ms on route change, enter only', () => {
-    expect(block).toMatch(/\.s-route \{ animation: s-route-in 180ms/);
-    expect(css).toMatch(/@keyframes s-route-in \{ from \{ opacity: 0; transform: translateY\(6px\)/);
+  it('fades the page in over 140 ms on route change without moving it (headers stay put, R4f)', () => {
+    expect(block).toMatch(/\.s-route \{ animation: s-route-in 140ms/);
+    expect(css).toMatch(/@keyframes s-route-in \{ from \{ opacity: 0; \} \}/);
+    expect(css).not.toMatch(/@keyframes s-route-in \{[^}]*translate/);
+  });
+  it('does not morph the page title with a View Transition on route changes (R4f)', () => {
+    expect(read('motion.ts')).toMatch(/if \(kind === 'route' \|\| !allowsMotion\(\)/);
   });
   it('restarts the route animation by keying the outlet wrapper on the pathname', () => {
     expect(read('workspace.tsx')).toMatch(/className="s-route" key=\{location\.pathname\}/);

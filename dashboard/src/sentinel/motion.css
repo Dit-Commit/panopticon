@@ -83,7 +83,7 @@
 /* ---- R4 motion pass: every rule below is inside no-preference and off when the app reduces motion ---- */
 @media (prefers-reduced-motion: no-preference) {
   /* 1. Page crossfade + 6 px rise on every route change (enter only; keyed by pathname in workspace.tsx). */
-  :root:not([data-motion="reduce"]) .s-route { animation: s-route-in 180ms var(--motion-out) backwards; }
+  :root:not([data-motion="reduce"]) .s-route { animation: s-route-in 140ms var(--motion-out) backwards; }
 
   /* 2. Bars and proportion segments tween when their values change. */
   :root:not([data-motion="reduce"]) .s-analysis-bar-stack i, :root:not([data-motion="reduce"]) .s-column-stack i { transition: flex-grow 240ms var(--motion-out); }
@@ -103,4 +103,5 @@
 .s-dock-pill { position: absolute; z-index: 0; left: 0; top: 50%; height: 36px; margin-top: -18px; width: var(--pill-w, 0); transform: translateX(var(--pill-x, 0)); border-radius: var(--s-radius-control); background: var(--accent-soft); pointer-events: none; }
 .s-dock-nav .s-dock-items { position: relative; z-index: 1; }
 .s-dock-link.active, .s-dock-link.active:hover { background: transparent; }
-@keyframes s-route-in { from { opacity: 0; transform: translateY(6px); } }
+/* Opacity only: a rise moved the page headers on every page change (R4f). */
+@keyframes s-route-in { from { opacity: 0; } }
