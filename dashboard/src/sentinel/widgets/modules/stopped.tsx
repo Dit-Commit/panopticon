@@ -23,7 +23,7 @@ function StoppedOutcome({ action, arrival }: { action: 'blocked' | 'redacted'; a
 }
 
 function useStopped() {
-  const activity = useActivity();
+  const activity = useActivity(true, 7);
   const start = toIso(athensStartOfDay());
   const summary = useMemo(() => {
     const today = (activity.data ?? []).filter((event) => event.occurred_at >= start && wasStopped(event));

@@ -47,11 +47,13 @@ function ReviewedRow({ alert }: { alert: Reviewed }) {
 }
 
 function useAttention() {
-  const alerts = useReviewQueue('new');
-  const resolved = useReviewQueue('reviewed', !!alerts.data);
-  const dismissed = useReviewQueue('dismissed', !!alerts.data);
+  const alerts = useReviewQueue('new', true, 'head');
   const start = toIso(athensStartOfDay());
   const review = useMemo(() => incidents((alerts.data ?? []).map((alert) => ({ alert, event: alert.event }))).sort((a, b) => sortIncidents(a, b)), [alerts.data]);
+  // Review history only matters when few incidents are open (it fills the card); skip it under a flood.
+  const fewForHistory = !!alerts.data && review.length <= fewOpen;
+  const resolved = useReviewQueue('reviewed', fewForHistory, 'head');
+  const dismissed = useReviewQueue('dismissed', fewForHistory, 'head');
   const reviewedToday = useMemo(() => [...(resolved.data ?? []), ...(dismissed.data ?? [])]
     .filter((alert) => alert.reviewed_at && alert.reviewed_at >= start)
     .sort((a, b) => (b.reviewed_at ?? '').localeCompare(a.reviewed_at ?? '')), [dismissed.data, resolved.data, start]);

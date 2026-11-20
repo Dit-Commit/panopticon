@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../src/api/client';
-import { activityOptions, alertOptions, shouldShowDemoMarker } from '../src/sentinel/data';
+import { activityOptions, alertOptions, fillActivity, getProgress, shouldShowDemoMarker } from '../src/sentinel/data';
 
 const validEvent = {
   event_id: 'event-1', seq: 1, event_type: 'taint_flow', action_taken: 'blocked',
@@ -67,7 +67,10 @@ it('rejects a bad timestamp in a directly opened event', async () => {
 
 it('stops paging if the next cursor repeats', async () => {
   reply(page([], 'same-cursor'));
-  await expect(client().fetchQuery(activityOptions())).rejects.toThrow('repeated page cursor');
+  const cache = client();
+  await cache.fetchQuery(activityOptions());
+  await fillActivity(cache);
+  expect(getProgress(cache, 'activity')).toMatchObject({ complete: false, failed: true });
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 

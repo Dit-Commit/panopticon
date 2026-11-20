@@ -105,9 +105,14 @@ export default function WorkspaceLayout() {
   const [announcement, setAnnouncement] = useState('');
   const client = useQueryClient();
   const notice = notices.at(-1);
-  const openAlerts = useReviewQueue('new');
+  const openAlerts = useReviewQueue('new', true, 'head');
   useLiveActivity();
-  const openCount = useMemo(() => openAlerts.data ? incidents(openAlerts.data.map((alert) => ({ alert, event: alert.event }))).length : null, [openAlerts.data]);
+  const openCount = useMemo(() => {
+    if (!openAlerts.data) return null;
+    const loaded = incidents(openAlerts.data.map((alert) => ({ alert, event: alert.event }))).length;
+    // Only the first page is read on load: with more behind it the badge says "99+", never a low guess.
+    return openAlerts.hasMore ? Math.max(loaded, 100) : loaded;
+  }, [openAlerts.data, openAlerts.hasMore]);
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     remember('theme', dark ? 'dark' : 'light');

@@ -8,6 +8,8 @@ export type WidgetSource = {
   isPending: boolean;
   isError: boolean;
   isFetching?: boolean;
+  /** Set while less history has loaded than this widget shows: real numbers plus a quiet note. */
+  partial?: string | null;
   error?: unknown;
   refetch: () => unknown;
 };
@@ -47,7 +49,9 @@ export function WidgetState({ sources, empty, error, children }: {
     Couldn’t load this{error && <> · {error}</>}
   </WidgetUnavailable>;
   if (sources.some((source) => source.isPending && source.data === undefined)) return <WidgetLoading />;
+  const partial = sources.find((source) => source.partial)?.partial;
   return <>
+    {partial && <p className="s-widget-state s-widget-state-partial" role="status">{partial}</p>}
     {failures.length > 0 && <Stale updatedAt={Math.min(...failures.map((source) => source.dataUpdatedAt))} />}
     {empty ? <p className="s-widget-state s-widget-state-empty" role="status">
       {typeof empty === 'string' ? empty : 'No data in this range'}

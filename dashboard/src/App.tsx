@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider } from 'react-router-dom';
 import { PageError } from './components/PageError';
@@ -20,6 +20,12 @@ const queryClient = new QueryClient({
     queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 },
   },
 });
+
+/** Once Home is quiet, fetch the code of the pages people open next (hovering a dock item does it sooner). */
+export function preloadPages() {
+  void import('./sentinel/Inbox').catch(() => {});
+  void import('./sentinel/Tools').catch(() => {});
+}
 
 function secondary(name: keyof typeof import('./pages/SecondaryRoutes')) {
   const Page = lazy(async () => ({ default: (await import('./pages/SecondaryRoutes'))[name] }));
@@ -50,6 +56,10 @@ const router = createBrowserRouter(
 );
 
 export default function App() {
+  useEffect(() => {
+    const timer = window.setTimeout(preloadPages, 2_500);
+    return () => window.clearTimeout(timer);
+  }, []);
   return (
     <QueryClientProvider client={queryClient}>
       <SessionGate>

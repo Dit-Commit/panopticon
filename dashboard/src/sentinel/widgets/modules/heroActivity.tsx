@@ -654,7 +654,7 @@ export default defineWidget({
   sizes: { min: { w: 8, h: 6 }, default: { w: 12, h: 7 }, max: { w: 12, h: 10 } },
   presets: { S: { w: 8, h: 6 }, M: { w: 8, h: 7 }, L: { w: 12, h: 7 }, XL: { w: 12, h: 9 } },
   settings: heroSettings,
-  useData: () => ({ activity: useActivity(), live: useLiveState() }),
+  useData: (settings) => ({ activity: useActivity(true, settings.range === '30' ? 30 : 7), live: useLiveState() }),
   render: ({ activity, live }, { settings, setSetting, preview, width, height }) => {
     const range: HeroRange = settings.range === '7' || settings.range === '30' ? settings.range : '24h';
     const mode: HeroMode = settings.mode === 'incidents' ? 'incidents' : 'attempts';

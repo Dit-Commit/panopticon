@@ -13,7 +13,7 @@ import { defineWidget } from '../types';
 const newUnapprovedView = '/ai-tools?filter=new&approval=unapproved';
 
 function useStory() {
-  const activity = useActivity();
+  const activity = useActivity(true, 7);
   const tools = useAiTools();
   const week = weekStart();
   const story = useMemo(() => {

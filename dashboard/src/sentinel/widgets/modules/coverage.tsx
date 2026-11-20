@@ -34,7 +34,7 @@ export function coverageSummary(endpoints: Endpoint[], events: StoredEvent[]) {
 
 function useCoverage() {
   const agents = useAgents();
-  const activity = useActivity();
+  const activity = useActivity(true, 7);
   const week = weekStart();
   const summary = useMemo(() => agents.data && coverageSummary(agents.data, (activity.data ?? []).filter((event) => event.occurred_at >= week)),
     [agents.data, activity.data, week]);

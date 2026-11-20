@@ -22,7 +22,7 @@ type Input = { source: Source; pending: boolean; error: unknown; stale: boolean;
 
 /** Shared data hook for every chart: the 30-day activity feed (one cached query) and, for tool charts, the catalog. */
 export function useChartSource(range: Range, needsTools: boolean): Input {
-  const activity = useActivity();
+  const activity = useActivity(true, range);
   const tools = useAiTools(needsTools);
   const updatedAt = activity.dataUpdatedAt;
   const source = useMemo(() => ({

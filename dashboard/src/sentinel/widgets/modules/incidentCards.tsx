@@ -20,7 +20,7 @@ export default defineWidget({
     { key: 'range', label: 'Time range', default: '7', options: [{ value: '7', label: 'Last 7 days' }, { value: '30', label: 'Last 30 days' }] },
     { key: 'rows', label: 'Cards shown', default: '4', options: ['3', '4', '5'].map((value) => ({ value, label: `${value} cards` })) },
   ],
-  useData: () => ({ activity: useActivity(), fresh: useLiveState().freshIds }),
+  useData: (settings) => ({ activity: useActivity(true, Number(settings.range) === 30 ? 30 : 7), fresh: useLiveState().freshIds }),
   render: ({ activity, fresh }, { settings }) => {
     const days = Number(settings.range) || 7;
     const limit = Number(settings.rows) || 4;

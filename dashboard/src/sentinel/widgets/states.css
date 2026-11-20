@@ -39,3 +39,9 @@
 :is(.s-attention, .s-week-story) > :is(.s-widget-state, .s-widget-state-skeleton) {
   padding-inline: 16px;
 }
+
+.s-widget-state-partial {
+  padding-block: 0;
+  color: var(--ink-3);
+  font-size: var(--s-text-small);
+}

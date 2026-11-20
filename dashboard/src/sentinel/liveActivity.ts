@@ -19,7 +19,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { api, ApiError, qs } from '../api/client';
 import { keys } from '../api/hooks';
 import type { EventPage, StoredEvent } from '../api/schema';
-import { activityKey, activityOptions, activityFrom, reviewKey } from './data';
+import { activityKey, activityOptions, activityFrom, fillActivity, FILL_DELAY_MS, reviewKey, useProgress } from './data';
 import { dataCategories, dataName, outcomeNames, personName, wasStopped } from './model';
 
 export const LIVE_INTERVAL_MS = 2_000;
@@ -358,6 +358,14 @@ export function useLiveActivity() {
   const client = useQueryClient();
   const history = useQuery(activityOptions());
   const ready = history.isSuccess;
+  const progress = useProgress('activity');
+  const incomplete = ready && !!progress && !progress.complete && !progress.failed;
+  // The rest of the 30 days is read once the first screen is quiet (never in parallel with it).
+  useEffect(() => {
+    if (!incomplete) return;
+    const timer = setTimeout(() => void fillActivity(client), FILL_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [client, incomplete]);
   useEffect(() => {
     if (!ready) return;
     const source = new LiveSource({
