@@ -53,9 +53,7 @@
 @keyframes s-title-in { from { opacity: .45; transform: translateY(4px); } }
 @keyframes s-toast-in { from { opacity: 0; transform: translateY(10px); } }
 @keyframes s-toast-out { to { opacity: 0; } }
-@keyframes s-rise { from { opacity: .58; transform: translateY(7px); } }
 @keyframes s-heat-in { from { opacity: .35; } }
-@keyframes s-draw { to { transform: translateX(100%); } }
 @keyframes s-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 
 @media (prefers-reduced-motion: reduce) {

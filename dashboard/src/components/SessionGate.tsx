@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryState } from '@tanstack/react-query';
 import { ApiError, UNAUTHORIZED_EVENT } from '../api/client';
 import { keys, useLogin, useSession } from '../api/hooks';
 import { warmFor } from '../sentinel/data';
@@ -28,7 +28,9 @@ export function SessionGate({ children }: { children: ReactNode }) {
   useEffect(() => { warmFor(qc, window.location.pathname); }, [qc]);
 
   useEffect(() => {
-    const onUnauthorized = () => qc.invalidateQueries({ queryKey: keys.session });
+    const onUnauthorized = () => {
+      if (recheckSessionOn401(qc.getQueryState(keys.session))) void qc.invalidateQueries({ queryKey: keys.session });
+    };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
   }, [qc]);
@@ -47,6 +49,18 @@ export function SessionGate({ children }: { children: ReactNode }) {
     return <LoginPage expired={signedOut && !!session.data?.username} />;
   }
   return <>{children}</>;
+}
+
+/**
+ * Whether a 401 from some request should make the gate ask /api/session again. Not while the gate
+ * already shows the sign-in page (the page's own background requests 401 by design) or is still
+ * asking: with no session data, a refetch puts the query back to pending, the gate shows
+ * "Loading…" for a moment and the sign-in page mounts again (its entrance played twice, and what
+ * was typed was lost). A signed-in session that ends (expiry, sign-out elsewhere) is still caught.
+ */
+export function recheckSessionOn401(state: Pick<QueryState, 'error' | 'fetchStatus'> | undefined) {
+  if (!state || state.fetchStatus === 'fetching') return false;
+  return !(state.error instanceof ApiError && state.error.status === 401);
 }
 
 /** The public demo accounts (documented in .env.example). They go through the normal sign-in. */

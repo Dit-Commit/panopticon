@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useMemo } from 'react';
 import { useAiTools } from '../../api/hooks';
-import { useActivity } from '../data';
+import { useCoveredActivity } from '../data';
 import { ChartSkeleton } from './ChartFrame';
 import type { IconName } from '../icons';
 import type { AnalyticId, ChartOptions, Range, Source } from './analyticsData';
@@ -22,7 +22,7 @@ type Input = { source: Source; pending: boolean; error: unknown; stale: boolean;
 
 /** Shared data hook for every chart: the 30-day activity feed (one cached query) and, for tool charts, the catalog. */
 export function useChartSource(range: Range, needsTools: boolean): Input {
-  const activity = useActivity(true, range);
+  const activity = useCoveredActivity(range);
   const tools = useAiTools(needsTools);
   const updatedAt = activity.dataUpdatedAt;
   const source = useMemo(() => ({
@@ -34,8 +34,9 @@ export function useChartSource(range: Range, needsTools: boolean): Input {
   const activityError = activity.isError && !activity.data ? activity.error : null;
   const toolsError = needsTools && tools.isError && !tools.data ? tools.error : null;
   const error = activityError ?? toolsError;
-  // Wait for each query's data, so a pending or disabled query never renders as zeros.
-  const ready = activity.data !== undefined && (!needsTools || tools.data !== undefined);
+  // Wait for each query's data, so a pending or disabled query never renders as zeros, and for
+  // history covering the range, so the chart doesn't draw the first page and then jump.
+  const ready = activity.data !== undefined && !activity.waiting && (!needsTools || tools.data !== undefined);
   const pending = !error && !ready;
   const stale = activity.isRefetchError || (needsTools && tools.isRefetchError);
   const retry = useCallback(() => Promise.all([

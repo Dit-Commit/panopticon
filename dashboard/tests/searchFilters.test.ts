@@ -108,6 +108,16 @@ describe('Greek search', () => {
     expect(shortcutKey({ key: 'k', code: 'KeyV' })).toBe('k');
   });
 
+  it('reads the single-letter shortcuts on the Greek layout too (Inbox j/k/e/d, g then a page, u, Ctrl+Z)', () => {
+    const greek: [string, string, string][] = [['ξ', 'KeyJ', 'j'], ['κ', 'KeyK', 'k'], ['ε', 'KeyE', 'e'], ['δ', 'KeyD', 'd'],
+      ['γ', 'KeyG', 'g'], ['θ', 'KeyU', 'u'], ['ζ', 'KeyZ', 'z'], ['Ξ', 'KeyJ', 'j']];
+    for (const [key, code, letter] of greek) expect(shortcutKey({ key, code })).toBe(letter);
+    // Symbols and named keys pass through unchanged.
+    expect(shortcutKey({ key: '/', code: 'Slash' })).toBe('/');
+    expect(shortcutKey({ key: '?', code: 'Slash' })).toBe('?');
+    expect(shortcutKey({ key: 'Enter', code: 'Enter' })).toBe('enter');
+  });
+
   it('marks a match typed without accents, in capitals or with a final sigma', () => {
     expect(highlight('Μαρία Παπαδοπούλου', 'μαρια')).toEqual([{ text: 'Μαρία', hit: true }, { text: ' Παπαδοπούλου', hit: false }]);
     expect(highlight('Μαρία Παπαδοπούλου', 'ΠΑΠΑΔΟΠΟΥΛΟΥ')).toEqual([{ text: 'Μαρία ', hit: false }, { text: 'Παπαδοπούλου', hit: true }]);
