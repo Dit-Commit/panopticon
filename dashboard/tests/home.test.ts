@@ -22,6 +22,20 @@ const event = (over: Partial<StoredEvent> = {}): StoredEvent => ({
 } as unknown as StoredEvent);
 
 describe('KPI strip', () => {
+  it('counts each AI agent once per machine and program, not once per detection', () => {
+    const ev = (id: string, host: string, tool: string | null, chain: string[]) => ({ event_id: id, seq: 1, occurred_at: new Date(NOW - 3600e3).toISOString(), received_at: new Date(NOW - 3600e3).toISOString(), source: 'edr', agent_id: 'a-' + host, hostname: host, event_type: 'agent_detected', action_taken: 'logged', ai_tool: tool, process_chain: chain, dlp_matches: [] }) as unknown as Parameters<typeof kpiStrip>[0][number];
+    const events = [
+      ev('1', 'demo-linux-01', 'Claude', ['bash', 'node:claude']),
+      ev('2', 'demo-linux-01', 'Claude', ['bash', 'node:claude']),
+      ev('3', 'demo-linux-01', 'Claude', ['bash', 'node:claude']),
+      ev('4', 'demo-linux-01', null, ['bash', 'node:codex']),
+      ev('5', 'edr-replay-demo', 'Claude', ['bash', 'node:claude']),
+    ];
+    const agents = kpiStrip(events, [], 7, NOW).find((k) => k.key === 'agents')!;
+    expect(agents.value).toBe(3);
+    expect(agents.hint).toContain('5 detections');
+  });
+
   it('counts stopped attempts, people, unapproved tools and agents for the range only', () => {
     const events = [
       event(), event({ action_taken: 'redacted', employee_id: 'p2' }), event({ action_taken: 'logged', event_type: 'ai_access', dlp_matches: [] }),

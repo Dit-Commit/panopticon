@@ -19,10 +19,19 @@ export function kpiStrip(events: StoredEvent[], catalog: AiTool[], days: number,
   const people = new Set<string>();
   const unapproved = new Set<string>();
   let stopped = 0;
-  let agents = 0;
+  // Distinct agents, not detections: the EDR re-reports the same agent as its evidence builds up,
+  // so one agent = one (machine, agent program) pair. Program = reported AI tool, else the last
+  // identity in the process chain (e.g. node:claude).
+  const agents = new Set<string>();
+  let detections = 0;
   for (const event of scoped) {
     if (wasStopped(event)) stopped++;
-    if (event.event_type === 'agent_detected') agents++;
+    if (event.event_type === 'agent_detected') {
+      detections++;
+      const machine = event.hostname ?? event.agent_id;
+      const program = event.ai_tool ?? event.process_chain?.[event.process_chain.length - 1] ?? event.process ?? 'unknown';
+      agents.add(`${machine}|${program}`);
+    }
     if (isSensitive(event)) people.add(event.employee_id ?? event.hostname ?? event.agent_id);
     const name = toolName(event);
     if (name !== unknownTool && event.event_type !== 'agent_detected' && toolStatus(resolve(event)) !== 'Approved') unapproved.add(resolve(event)?.name ?? name);
@@ -31,7 +40,7 @@ export function kpiStrip(events: StoredEvent[], catalog: AiTool[], days: number,
     { key: 'stopped', label: 'Stopped attempts', value: stopped, to: activityLink({ outcome: 'stopped', from }), hint: 'Blocked or redacted before reaching an AI tool' },
     { key: 'people', label: 'People involved', value: people.size, to: activityLink({ scope: 'sensitive', from }), hint: 'People with a sensitive attempt' },
     { key: 'tools', label: 'Unapproved AI tools in use', value: unapproved.size, to: '/ai-tools', hint: 'Tools seen that are not on the approved list' },
-    { key: 'agents', label: 'AI agents detected', value: agents, to: activityLink({ eventType: 'agent_detected', from }), hint: 'Terminal AI agents seen by the Linux sensor' },
+    { key: 'agents', label: 'AI agents detected', value: agents.size, to: activityLink({ eventType: 'agent_detected', from }), hint: `Distinct AI agents (machine × agent program) seen by the Linux sensor · ${detections} detection${detections === 1 ? '' : 's'}` },
   ];
 }
 
