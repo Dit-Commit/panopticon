@@ -1465,7 +1465,7 @@
 
 .p-save-bar-dirty {
   position: sticky;
-  bottom: 84px;
+  bottom: calc(var(--dock-clearance, 72px) + 12px);
   z-index: 6;
   border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
   background: var(--surface);

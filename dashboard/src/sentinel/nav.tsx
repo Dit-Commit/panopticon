@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import type { Placement } from '@floating-ui/react';
 import { useAgents, useDemoMode, useLogout, useSession } from '../api/hooks';
 import { useTour } from '../components/Tour';
@@ -21,6 +21,10 @@ export const shortcutOnly: { label: string; to: string; key: string }[] = [
 ];
 export const moreRoutes = dockCatalog.filter((item) => !item.defaultVisible);
 export const shortcutFor = (route: { key: string }) => `G ${route.key.toUpperCase()}`;
+
+/** The shortcut hint shown beside the search field: the platform's own modifier key. */
+export function searchHint(platform: string) { return /mac|iphone|ipad/i.test(platform) ? '⌘K' : 'Ctrl K'; }
+const hint = typeof navigator === 'undefined' ? 'Ctrl K' : searchHint(navigator.platform);
 
 export function pageTitle(pathname: string) {
   return dockCatalog.find((item) => item.to === pathname)?.label
@@ -71,9 +75,8 @@ function RouteLink({ route, chrome, placement, iconOnly }: { route: NavRoute; ch
         transitionView('route', () => navigate(route.to));
       }}
     >
-      {({ isActive }) => (
+      {() => (
         <>
-          {isActive && <span className="s-dock-current" aria-hidden="true" />}
           <Icon name={route.icon} />
           <span className="s-nav-text">{route.label}</span>
           <Badge count={badge} label={badge ? `${formatNumber(badge)} open incidents` : undefined} />
@@ -97,7 +100,7 @@ function SearchTrigger({ compact, placement, open, warm }: {
     <button type="button" className="s-dock-find" aria-label="Open command palette" aria-haspopup="dialog"
       aria-keyshortcuts="Control+k Meta+k" onMouseEnter={warm} onFocus={warm}
       onClick={(event) => open({ trigger: event.currentTarget })}>
-      <Icon name="search" /><span>Search</span><kbd>Ctrl K</kbd>
+      <Icon name="search" /><span>Search</span><kbd>{hint}</kbd>
     </button>
   </Tooltip>;
 
@@ -131,7 +134,7 @@ function SearchTrigger({ compact, placement, open, warm }: {
         event.preventDefault();
         launch(event.currentTarget.value);
       }} />
-    <kbd aria-hidden="true" onClick={() => launch()}>Ctrl K</kbd>
+    <kbd aria-hidden="true" onClick={() => launch()}>{hint}</kbd>
   </div>;
 }
 
@@ -153,6 +156,7 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
   const prevRects = useRef<Map<string, DOMRect>>(new Map());
   const phone = useMediaQuery('(max-width: 730px)');
   const compactFind = useMediaQuery('(max-width: 1050px)');
+  const narrow = useMediaQuery('(max-width: 900px)');
   const position = phone ? 'bottom' : placement;
   const tipPlacement: Placement = position === 'top' ? 'bottom' : position === 'left' ? 'right' : 'top';
   const [hidden, setHidden] = useState(false);
@@ -235,48 +239,26 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
   const demoMarker = showDemoMarker && <Tooltip content="Demo environment" placement={tipPlacement}>
     <button type="button" className="s-demo-marker" aria-label="Demo environment" data-tour="demo-data" onClick={chrome.onDemo}>
       <span className="s-demo-marker-dot" aria-hidden="true" />
-      <span className="s-demo-marker-text"><strong>Demo environment</strong></span>
-      <span className="s-demo-marker-badge" aria-hidden="true">Demo</span>
+      <span className="s-demo-marker-text" aria-hidden="true">Demo</span>
     </button>
   </Tooltip>;
 
   return <>
     <div className="s-dock-wrap" ref={wrap} data-hidden={dockHidden || undefined} onFocusCapture={() => setHidden(false)}>
       <div className="s-dock">
-        <Tooltip content="Sentinel home" placement={tipPlacement}>
-          <Link className="s-brand" to="/" aria-label="Sentinel home">
-            <span className="s-brand-icon"><Icon name="logo" /></span>
-          </Link>
-        </Tooltip>
-        {!dockHidden && demoMarker}
         <nav aria-label="Main" data-tour="nav">
           <ul ref={navList} className="s-dock-items">
-            {visible.map((route, index) => {
-              const split = index > 0 && visible[index - 1].group !== route.group;
+            {visible.map((route) => {
               return (
-                <li key={route.id} data-dock-id={route.id} className="s-dock-item" data-split={split || undefined}>
-                  <RouteLink route={route} chrome={chrome} placement={tipPlacement} iconOnly={position === 'left' || phone} />
+                <li key={route.id} data-dock-id={route.id} className="s-dock-item">
+                  <RouteLink route={route} chrome={chrome} placement={tipPlacement} iconOnly={position === 'left' || phone || narrow} />
                 </li>
               );
             })}
-            <li className="s-dock-item" data-split>
-              <Tooltip content="Try it (opens a new tab)" placement={tipPlacement}>
-                <a className="s-dock-link" href={`${location.protocol}//${location.hostname}:3200/`}
-                  target="_blank" rel="noopener noreferrer" data-tour="nav-try">
-                  <Icon name="external" />
-                  <span className="s-nav-text">Try it ↗</span>
-                </a>
-              </Tooltip>
-            </li>
           </ul>
         </nav>
-        <span className="s-dock-split" aria-hidden="true" />
         <SearchTrigger compact={compactFind || position === 'left'} placement={tipPlacement} open={chrome.onFind} warm={chrome.onWarmFind} />
-        <Tooltip content={modeLabel} placement={tipPlacement}>
-          <button className="s-icon-button s-dock-mode" aria-label={modeLabel} onClick={chrome.onTheme}>
-            <Icon name={chrome.dark ? 'sun' : 'moon'} />
-          </button>
-        </Tooltip>
+        {!dockHidden && demoMarker}
         <details
           className="s-dock-overflow"
           ref={overflow}
@@ -307,6 +289,9 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
                 ))}
               </div>
             )}
+            <a href={`${location.protocol}//${location.hostname}:3200/`} target="_blank" rel="noopener noreferrer" data-tour="nav-try" onClick={() => fromOverflow(() => {})}>
+              <Icon name="external" />Try it ↗
+            </a>
             <NavLink to="/extension" data-tour="nav-extension" onClick={() => fromOverflow(() => {})}><Icon name="extension" />Browser extension</NavLink>
             <NavLink to="/help" onClick={() => fromOverflow(() => {})}><Icon name="info" />How it works</NavLink>
             <button type="button" data-tour="tour-button" onClick={() => fromOverflow(tour.start)}><Icon name="help" />Take the tour</button>
@@ -314,7 +299,7 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
             <button type="button" onClick={() => fromOverflow(chrome.onCustomizeDock)}><Icon name="sliders" />Customize dock</button>
             <button type="button" onClick={() => fromOverflow(chrome.onDesign)}><Icon name="design" />Design</button>
             <button type="button" onClick={() => fromOverflow(chrome.onHelp)}><Icon name="help" />Help and shortcuts</button>
-            <button type="button" className="s-dock-mobile-mode" onClick={() => fromOverflow(chrome.onTheme)}>
+            <button type="button" onClick={() => fromOverflow(chrome.onTheme)}>
               <Icon name={chrome.dark ? 'sun' : 'moon'} />{modeLabel}
             </button>
             {session?.login_required && session.username && (
