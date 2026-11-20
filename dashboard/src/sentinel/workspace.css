@@ -589,3 +589,22 @@ html, .s-shell *, .s-modal { scrollbar-width: thin; scrollbar-color: color-mix(i
 .s-dock-customizer.is-compact .s-dock-custom-list li { padding: 4px 6px; gap: 6px; }
 .s-dock-customizer.is-compact .s-dock-item-name strong { font-size: 12px; }
 .s-dock-customizer.is-compact .s-dock-item-name small { font-size: 10px; }
+
+/* R4: the arrival toast as two lines with an outcome badge and a countdown bar (class names unchanged so glass.css still applies) */
+.s-live-toast { position: relative; overflow: hidden; width: min(380px, 100%); padding: 10px 6px 12px 12px; gap: 10px; }
+.s-live-toast > .s-toast-badge { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); }
+.s-live-toast > .s-toast-badge svg { width: 16px; height: 16px; color: inherit; }
+.s-live-toast > .s-toast-badge[data-tone="warned"] { background: color-mix(in srgb, var(--outcome-warned) 18%, transparent); color: var(--outcome-warned); }
+.s-live-toast > .s-toast-badge[data-tone="logged"] { background: var(--surface-2); color: var(--ink-3); }
+.s-live-toast > .s-toast-text { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow-wrap: normal; }
+.s-live-toast > .s-toast-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.s-live-toast .s-toast-text strong { font-size: 13px; font-weight: 500; color: var(--ink); }
+.s-live-toast .s-toast-text small { font-size: 12px; color: var(--ink-3); }
+.s-live-toast .s-toast-outcome { font-weight: 650; color: var(--accent); }
+.s-live-toast[data-outcome="warned"] .s-toast-outcome { color: var(--outcome-warned); }
+.s-live-toast[data-outcome="logged"] .s-toast-outcome { color: var(--ink-3); }
+.s-live-toast .s-toast-undo { flex: none; padding: 3px 8px; }
+.s-toast-timer { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); opacity: .55; transform-origin: left center; animation: s-toast-countdown var(--toast-ms, 6s) linear forwards; pointer-events: none; }
+.s-live-toast:is(:hover, :focus-within) .s-toast-timer { animation-play-state: paused; }
+@keyframes s-toast-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (max-width: 640px) { .s-live-toast { width: 100%; } }
