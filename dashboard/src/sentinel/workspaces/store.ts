@@ -30,9 +30,9 @@ export const templates = {
     build: () => board([
       ['kpi-strip', 0, 0, 12, 2],
       ['incident-cards', 0, 2, 7, 6], ['calendar-heat', 7, 2, 5, 6],
-      ['shadow-ai', 0, 8, 6, 5], ['people-risk', 6, 8, 6, 5],
-      ['outcome-mix', 0, 13, 8, 4], ['agents', 8, 13, 4, 4],
-      ['live-feed', 0, 17, 12, 6],
+      ['shadow-ai', 0, 8, 6, 6], ['people-risk', 6, 8, 6, 6],
+      ['outcome-mix', 0, 14, 8, 4], ['agents', 8, 14, 4, 4],
+      ['live-feed', 0, 18, 12, 6],
     ]),
   },
   analysis: {
