@@ -46,6 +46,11 @@ number). So in "4111111111111111 and 41111111111111112" only the first, the card
 detector found, is replaced; the longer number is not cut into "[REDACTED:...]2". A
 value found only glued to digits raises RedactFailed (fail_mode decides, A62).
 
+Values stitched across lines (T78): a card, IBAN, AFM, AMKA or api_key cut in two
+with words between is one Match whose span covers the words too. dlp.match_parts()
+gives its two fragments; each is replaced by the same placeholder, which stands for
+the two joined, and the words between are left as they are.
+
 Whole words for codenames (T55 fix round): a codename is replaced only where it is a
 whole word in the body, the boundary dlp.keywords uses, so with the keyword "Atlas"
 neither "Atlassian" nor a JSON key "atlas_id" is touched. An escape right next to it
@@ -65,7 +70,7 @@ import json
 import re
 import urllib.parse
 
-from .dlp import ZERO_WIDTH, Match
+from .dlp import ZERO_WIDTH, Match, match_parts
 from .unredact import PLACEHOLDER
 
 # The replacement for a matched value: A62, numbered by T72 (card row 1). T7b and T9
@@ -136,26 +141,38 @@ def _check_positions(text: str, match: Match) -> None:
         )
 
 
-def _merged_spans(text: str, matches: list[Match]) -> list[tuple[int, int, str]]:
-    """The matches as (start, end, category) spans, sorted, with overlaps merged.
+def _merged_spans(text: str, matches: list[Match]) -> list[tuple[int, int, str, str | None]]:
+    """The matches as (start, end, category, value) spans, sorted, with overlaps merged.
 
     Two matches can partly overlap (A27 keeps both). Masking them one by one would
     leave a piece of one behind, so overlapping spans become one span with the
     category of the match that starts first. Same start: the longer one counts as
     first (the order drop_overlaps uses, A27). Spans that only touch are kept apart.
+
+    A value stitched across lines (T78) gives one span per fragment (dlp.match_parts),
+    so the words between its fragments are not masked. Its fragments share one
+    placeholder: `value` is then the fragments joined, the value the placeholder
+    stands for. For any other span `value` is None: the placeholder stands for
+    text[start:end].
     """
     for match in matches:
         _check_positions(text, match)
 
-    ordered = sorted(matches, key=lambda m: (m.start, -m.end))
-    spans: list[tuple[int, int, str]] = []
-    for match in ordered:
-        if spans and match.start < spans[-1][1]:
+    pieces: list[tuple[int, int, str, str | None]] = []
+    for match in matches:
+        parts = match_parts(text, match)
+        joined = "".join(text[s:e] for s, e in parts) if len(parts) > 1 else None
+        pieces += [(s, e, match.category, joined) for s, e in parts]
+
+    ordered = sorted(pieces, key=lambda p: (p[0], -p[1]))
+    spans: list[tuple[int, int, str, str | None]] = []
+    for start, end, category, joined in ordered:
+        if spans and start < spans[-1][1]:
             # Overlaps the previous span: stretch it, keep its category.
-            start, end, category = spans[-1]
-            spans[-1] = (start, max(end, match.end), category)
+            s, e, c, j = spans[-1]
+            spans[-1] = (s, max(e, end), c, j)
         else:
-            spans.append((match.start, match.end, match.category))
+            spans.append((start, end, category, joined))
     return spans
 
 
@@ -169,10 +186,11 @@ def mask_text(text: str, matches: list[Match]) -> str:
     """
     spans = _merged_spans(text, matches)
     numbering: dict[str, str] = {}
-    tokens = [_placeholder(text[start:end], category, numbering)
-              for start, end, category in spans]
+    tokens = [_placeholder(joined if joined is not None else text[start:end], category,
+                           numbering)
+              for start, end, category, joined in spans]
     result = text
-    for (start, end, _category), placeholder in zip(reversed(spans), reversed(tokens)):
+    for (start, end, _category, _joined), placeholder in zip(reversed(spans), reversed(tokens)):
         result = result[:start] + placeholder + result[end:]
     return result
 
@@ -330,10 +348,13 @@ def redact_body(body: str, text: str, matches: list[Match],
     # The spans come in text order, so placeholders are numbered by first appearance.
     found = dict(placeholders) if placeholders is not None else {}
     values: dict[str, tuple[str, str]] = {}  # value -> (category, placeholder)
-    for start, end, category in _merged_spans(text, matches):
+    for start, end, category, joined in _merged_spans(text, matches):
         raw = text[start:end]
         if raw not in values:
-            values[raw] = (category, _placeholder(raw, category, found))
+            # A fragment of a stitched value (T78) is replaced by the placeholder of
+            # the whole value
+            value = joined if joined is not None else raw
+            values[raw] = (category, _placeholder(value, category, found))
 
     # Longest value first: if a short value also appears inside a longer one
     # elsewhere (an AFM that is part of an IBAN), replacing the short one first
