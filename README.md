@@ -167,6 +167,9 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
   capabilities); the eBPF mode is opt-in (`EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build`).
 - **All data is synthetic:** published test values (card `4111 1111 1111 1111`), `example.com`
   emails, generated demo employees, and a fake AI site. No real personal data.
+- **GDPR and EU AI Act:** where Panopticon stands (data minimisation, retention, rights, the
+  AI Act's high-risk employment category) and what a company must do before using it on real
+  employees: [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
 
 ## Tests
 
