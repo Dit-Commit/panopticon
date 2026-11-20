@@ -79,3 +79,28 @@
 :root[data-motion="reduce"] .s-toast { animation: s-toast-fade 150ms linear both !important; }
 :root[data-motion="reduce"] .s-toast[data-leaving] { animation: s-toast-out 150ms linear forwards !important; }
 @keyframes s-toast-fade { from { opacity: 0; } }
+
+/* ---- R4 motion pass: every rule below is inside no-preference and off when the app reduces motion ---- */
+@media (prefers-reduced-motion: no-preference) {
+  /* 1. Page crossfade + 6 px rise on every route change (enter only; keyed by pathname in workspace.tsx). */
+  :root:not([data-motion="reduce"]) .s-route { animation: s-route-in 180ms var(--motion-out) backwards; }
+
+  /* 2. Bars and proportion segments tween when their values change. */
+  :root:not([data-motion="reduce"]) .s-analysis-bar-stack i, :root:not([data-motion="reduce"]) .s-column-stack i { transition: flex-grow 240ms var(--motion-out); }
+  :root:not([data-motion="reduce"]) .s-mix-bar a { transition: width 240ms var(--motion-out); }
+
+  /* 4. Sliding active pill in the dock. */
+  :root:not([data-motion="reduce"]) .s-dock-pill { transition: transform 200ms var(--motion-out), width 200ms var(--motion-out), opacity 120ms linear; }
+
+  /* 5. Lift on clickable cards only, and press feedback. */
+  :root:not([data-motion="reduce"]) :is(.s-incident, .s-xlist-row) { transition: background-color 120ms linear, transform 120ms var(--motion-out), box-shadow 120ms var(--motion-out); }
+  :root:not([data-motion="reduce"]) :is(.s-incident, .s-xlist-row):hover { transform: translateY(-1px); box-shadow: 0 2px 6px color-mix(in srgb, var(--ink) 10%, transparent); }
+  :root:not([data-motion="reduce"]) :is(.s-button, .s-icon-button, .s-inline-link, .s-dock-link):active { transform: scale(.98); }
+  :root:not([data-motion="reduce"]) :is(.s-button, .s-icon-button, .s-inline-link) { transition: transform 120ms var(--motion-out), background-color 120ms linear, color 120ms linear; }
+
+}
+.s-dock-nav { position: relative; }
+.s-dock-pill { position: absolute; z-index: 0; left: 0; top: 50%; height: 36px; margin-top: -18px; width: var(--pill-w, 0); transform: translateX(var(--pill-x, 0)); border-radius: var(--s-radius-control); background: var(--accent-soft); pointer-events: none; }
+.s-dock-nav .s-dock-items { position: relative; z-index: 1; }
+.s-dock-link.active, .s-dock-link.active:hover { background: transparent; }
+@keyframes s-route-in { from { opacity: 0; transform: translateY(6px); } }

@@ -36,7 +36,7 @@ export function Metric({ name, value }: { name: string; value: number }) {
     }
     const final = node.firstElementChild;
     node.append(ticks);
-    const pace = from === undefined ? 'slow' : 'quick';
+    const pace = from === undefined ? 'slow' : 'standard';
     const roll = play(ticks, [
       { transform: 'translateY(0)' },
       { transform: `translateY(-${(ticks.childElementCount - 1) * 100}%)` },

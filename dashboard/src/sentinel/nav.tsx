@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import type { Placement } from '@floating-ui/react';
 import { useAgents, useDemoMode, useLogout, useSession } from '../api/hooks';
@@ -6,6 +6,7 @@ import { useTour } from '../components/Tour';
 import { formatNumber } from '../lib/format';
 import { shouldShowDemoMarker } from './data';
 import { dockCatalog, hiddenDockItems, useDockState, visibleDockItems, type DockItemMeta } from './dockStore';
+import { pillGeometry } from './dockPill';
 import { Icon } from './icons';
 import { allowsMotion, play, transitionView } from './motion';
 import { Tooltip } from './Tooltip';
@@ -153,6 +154,25 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
   const wrap = useRef<HTMLDivElement>(null);
   const overflow = useRef<HTMLDetailsElement>(null);
   const navList = useRef<HTMLUListElement>(null);
+  const navBox = useRef<HTMLElement>(null);
+  const [pillBox, setPillBox] = useState<{ x: number; w: number } | null>(null);
+  const dockPath = useLocation().pathname;
+  // The active pill follows the current page's link; the CSS slides it (transform + width) when the box changes.
+  useLayoutEffect(() => {
+    const box = navBox.current;
+    if (!box) return;
+    const measure = () => {
+      const active = box.querySelector<HTMLElement>('.s-dock-link.active');
+      const next = pillGeometry(active?.getBoundingClientRect(), box.getBoundingClientRect());
+      setPillBox((previous) => previous?.x === next?.x && previous?.w === next?.w ? previous : next);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [dockPath, visible.length]);
+  const pill = pillBox ? { '--pill-x': `${pillBox.x}px`, '--pill-w': `${pillBox.w}px`, opacity: 1 } as CSSProperties : { opacity: 0 } as CSSProperties;
   const prevRects = useRef<Map<string, DOMRect>>(new Map());
   const phone = useMediaQuery('(max-width: 730px)');
   const compactFind = useMediaQuery('(max-width: 1050px)');
@@ -253,7 +273,8 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
   return <>
     <div className="s-dock-wrap" ref={wrap} data-hidden={dockHidden || undefined} onFocusCapture={() => setHidden(false)}>
       <div className="s-dock">
-        <nav aria-label="Main" data-tour="nav">
+        <nav aria-label="Main" data-tour="nav" className="s-dock-nav" ref={navBox}>
+          <span className="s-dock-pill" aria-hidden="true" style={pill} />
           <ul ref={navList} className="s-dock-items">
             {visible.map((route) => {
               return (
