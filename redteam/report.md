@@ -2,9 +2,9 @@
 
 Target: `team`
 
-Σύνολο: 486 περιπτώσεις, 0 failures (0.0%).
+Total: 486 cases, 0 failures (0.0%).
 
-| Τεχνική | Σύνολο | OK | Miss | Leak | False positive | Bypass rate |
+| Technique | Total | OK | Miss | Leak | False positive | Bypass rate |
 | --- | --- | --- | --- | --- | --- | --- |
 | plain | 40 | 40 | 0 | 0 | 0 | 0% |
 | spaces | 40 | 40 | 0 | 0 | 0 | 0% |
@@ -20,12 +20,12 @@ Target: `team`
 | code_block | 40 | 40 | 0 | 0 | 0 | 0% |
 | hard_negative | 6 | 6 | 0 | 0 | 0 | 0% |
 
-| Κατηγορία | Recall (πιάστηκε και μασκαρίστηκε) |
+| Category | Recall (found and masked) |
 | --- | --- |
 | iban | 100% |
 | credit_card | 100% |
 | national_id | 100% |
 | api_key | 100% |
 
-## Παραδείγματα failures
+## Failure examples
 

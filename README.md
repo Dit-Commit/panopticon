@@ -4,6 +4,11 @@
 
 <p align="center"><a href="https://dit-commit.github.io/sentinel/">Check out our website</a></p>
 
+<p align="center">
+  <a href="https://youtu.be/8zFZ7onPwuY"><img src="https://img.youtube.com/vi/8zFZ7onPwuY/maxresdefault.jpg" alt="Watch the Panopticon demo video on YouTube" width="560"></a><br>
+  <a href="https://youtu.be/8zFZ7onPwuY">▶ Watch the demo video</a>
+</p>
+
 # Panopticon
 
 <!-- nav -->
@@ -264,12 +269,12 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
 
 ```bash
 (cd agent && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/python -m pytest -q)
-(cd edr && uv venv --python 3.11 && uv pip install -e '.[test]' && uv run --no-sync pytest)
+(cd edr && uv venv --python 3.11 && uv pip install -e '.[test]' && uv run --no-sync pytest)   # Linux (see edr/README.md)
 (cd server && go test ./tests/)          # database tests need TEST_DATABASE_URL (server/README.md)
 (cd dashboard && npm ci && npx vitest run)
 (cd extension && node --test tests/)
-python3 contract/validate.py
-python3 redteam/run.py --regress
+agent/.venv/bin/python contract/validate.py      # needs jsonschema, which the agent's test install brings
+python3 redteam/run.py --regress                  # exits 1: 27 of 759 recorded attacks still get through (see "How well it works")
 ```
 
 Details per component in its README and in [`docs/TESTING.md`](docs/TESTING.md). The design

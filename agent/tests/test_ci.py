@@ -105,7 +105,8 @@ def test_workflow_runs_pytest_and_contract() -> None:
 
 
 def test_timing_budget_uses_slowdown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # T43 / B74: PANOPTICON_TEST_SLOWDOWN=3 scales T38 budgets from 2 s / 250 ms to 6 s / 750 ms; unset keeps 2 s / 250 ms.
+    # T43 / B74: PANOPTICON_TEST_SLOWDOWN=3 scales the budgets from 10 s / 1 s to 30 s / 3 s; unset keeps 10 s / 1 s
+    # (raised Fri 20 Nov from 2 s / 250 ms for realistic headroom on a busy laptop).
     def _set_clock_step(step: float) -> None:
         now = 0.0
 
@@ -131,38 +132,38 @@ def test_timing_budget_uses_slowdown(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
     monkeypatch.setenv("PANOPTICON_TEST_SLOWDOWN", "3")
 
-    _set_clock_step(5.9)
+    _set_clock_step(29.9)
     test_scan.test_long_zero_width_digit_run_is_fast()
     test_scan.test_long_digit_run_is_fast()
 
-    _set_clock_step(6.0)
+    _set_clock_step(30.0)
     with pytest.raises(AssertionError):
         test_scan.test_long_zero_width_digit_run_is_fast()
     with pytest.raises(AssertionError):
         test_scan.test_long_digit_run_is_fast()
 
-    _set_clock_step(0.74)
+    _set_clock_step(2.99)
     test_proxy_addon.test_event_loop_keeps_ticking_during_scan(_next_dir())
 
-    _set_clock_step(0.75)
+    _set_clock_step(3.0)
     with pytest.raises(AssertionError):
         test_proxy_addon.test_event_loop_keeps_ticking_during_scan(_next_dir())
 
     monkeypatch.delenv("PANOPTICON_TEST_SLOWDOWN", raising=False)
 
-    _set_clock_step(1.99)
+    _set_clock_step(9.99)
     test_scan.test_long_zero_width_digit_run_is_fast()
     test_scan.test_long_digit_run_is_fast()
 
-    _set_clock_step(2.0)
+    _set_clock_step(10.0)
     with pytest.raises(AssertionError):
         test_scan.test_long_zero_width_digit_run_is_fast()
     with pytest.raises(AssertionError):
         test_scan.test_long_digit_run_is_fast()
 
-    _set_clock_step(0.24)
+    _set_clock_step(0.99)
     test_proxy_addon.test_event_loop_keeps_ticking_during_scan(_next_dir())
 
-    _set_clock_step(0.25)
+    _set_clock_step(1.0)
     with pytest.raises(AssertionError):
         test_proxy_addon.test_event_loop_keeps_ticking_during_scan(_next_dir())

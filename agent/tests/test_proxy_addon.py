@@ -2660,7 +2660,7 @@ def test_no_ext_header_from_browser_is_scanned(tmp_path: Path):
 
 
 def test_event_loop_keeps_ticking_during_scan(tmp_path: Path):
-    # T38 / B63 / A127: scanning a 9.6 MB "4\u200b" JSON body must not stall the asyncio event loop for >= 250 ms
+    # T38 / B63 / A127: scanning a 9.6 MB "4\u200b" JSON body must not stall the asyncio event loop for >= 1 s
     clock = Clock()
     outbox = EventQueue(tmp_path / "outbox.db", now=clock)
     addon = PanopticonAddon(
@@ -2695,9 +2695,11 @@ def test_event_loop_keeps_ticking_during_scan(tmp_path: Path):
     assert flow.response is None
     assert outbox.pending_count() == 0
     assert gaps
-    # B74: scale the 250 ms event-loop budget by PANOPTICON_TEST_SLOWDOWN (default 1).
+    # B74: scale the event-loop budget by PANOPTICON_TEST_SLOWDOWN (default 1). 1 s since Fri 20 Nov
+    # (was 250 ms): gaps of 270 ms to over 500 ms were measured on a busy laptop running the demo stack.
+    # A scan that really ran on the loop would stall it for the whole 2-6 s scan, so 1 s still catches that.
     slowdown = float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
-    assert max(gaps) < 0.25 * slowdown
+    assert max(gaps) < 1.0 * slowdown
 
 
 # --- T45 ---
@@ -3487,7 +3489,9 @@ def test_many_tiny_parts_fast(tmp_path: Path, monkeypatch):
     assert flow.response is None
     assert parse_calls == 1
     slowdown = float(os.environ.get("PANOPTICON_TEST_SLOWDOWN") or 1)
-    assert elapsed < 2.0 * slowdown
+    # 5 s since Fri 20 Nov (was 2 s): realistic headroom on a busy laptop (2.1 s measured there);
+    # the parse of a part flood it guards against took minutes.
+    assert elapsed < 5.0 * slowdown
 
 
 # --- T44 ---
@@ -4273,7 +4277,8 @@ def test_refusal_body_capped(tmp_path: Path):
     started = time.perf_counter()
     run_response(addon, flow_time)
     elapsed = time.perf_counter() - started
-    assert elapsed < 0.25 * slowdown
+    # 500 ms since Fri 20 Nov (was 250 ms): realistic headroom on a busy laptop.
+    assert elapsed < 0.5 * slowdown
 
     flow_mem = request_flow(
         "claude.ai",
