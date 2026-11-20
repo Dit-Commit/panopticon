@@ -68,30 +68,39 @@ H="$(curl -s localhost:3000/api/health || true)"
 echo "== dashboard"
 [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)" = 200 ] && ok "dashboard / is served" || bad "dashboard /"
 [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/alerts)" = 200 ] && ok "client route /alerts is served (SPA fallback)" || bad "/alerts"
-S="$(curl -s localhost:3000/api/session)"
-echo "$S" | grep -q '"login_required":false' && ok "dashboard login off by default" || bad "session: $S"
+# Login is on by default (team decision Fri 20 Nov, .env.example): sign in once as the public demo
+# reviewer (password in .env.example) and use that session cookie for every dashboard call below.
+JAR="$WORK/cookies"
+curl -s -c "$JAR" -X POST localhost:3000/api/login -H 'Content-Type: application/json' \
+  -d '{"username":"reviewer","password":"reviewer-demo"}' >/dev/null
+S="$(curl -s -b "$JAR" localhost:3000/api/session)"
+echo "$S" | grep -q '"username":"reviewer"' && ok "dashboard login on by default; the public demo reviewer signs in" || bad "session: $S"
 
 echo "== demo seed"
-N="$(curl -s localhost:3000/api/employees | json 'len(d)')"
+N="$(curl -s -b "$JAR" localhost:3000/api/employees | json 'len(d)')"
 [ "$N" = 51 ] && ok "51 seeded employees (50 + Demo Workstation)" || bad "employees: $N"
-ON="$(curl -s localhost:3000/api/agents | json 'sum(1 for a in d if a["status"] == "online" and a["detail"] == "demo seed: status simulated")')"
+ON="$(curl -s -b "$JAR" localhost:3000/api/agents | json 'sum(1 for a in d if a["status"] == "online" and a["detail"] == "demo seed: status simulated")')"
 [ "$ON" = 45 ] && ok "demo keepalive: 45 seeded laptops online, labelled as simulated" || bad "simulated online: $ON"
-T="$(curl -s localhost:3000/api/ai-tools | json 'sum(1 for t in d if t["in_catalog"])')"
+T="$(curl -s -b "$JAR" localhost:3000/api/ai-tools | json 'sum(1 for t in d if t["in_catalog"])')"
 [ "$T" -ge 100 ] && ok "AI tool catalog: $T tools" || bad "catalog: $T"
-[ "$(curl -s localhost:3000/api/overview | json 'd["open_alerts"] > 0')" = True ] && ok "seeded alerts are open" || bad "no open alerts"
+[ "$(curl -s -b "$JAR" localhost:3000/api/overview | json 'd["open_alerts"] > 0')" = True ] && ok "seeded alerts are open" || bad "no open alerts"
 
 echo "== demo services (agent T25): demo-linux-01 behind mock-ai, traffic-gen"
 DEMO=""
 for _ in $(seq 1 60); do
   # kind "agent" only: since E171 the live edr also registers as demo-linux-01 / Demo Workstation
-  DEMO="$(curl -s localhost:3000/api/agents | json '",".join(a["status"] + "/" + str(a["employee_name"]) for a in d if a["hostname"] == "demo-linux-01" and a["kind"] == "agent")')"
-  [ "$DEMO" = "online/Demo Workstation" ] && break
+  # With login on, employee names are pseudonyms (emp-xxxx), so check that it is online and
+  # matched to an employee rather than the name itself.
+  DEMO="$(curl -s -b "$JAR" localhost:3000/api/agents | json '",".join(a["status"] + "/" + ("employee" if a["employee_name"] else "none") for a in d if a["hostname"] == "demo-linux-01" and a["kind"] == "agent")')"
+  [ "$DEMO" = "online/employee" ] && break
   sleep 2
 done
-[ "$DEMO" = "online/Demo Workstation" ] && ok "demo-linux-01 online as Demo Workstation" || bad "demo-linux-01: '$DEMO'"
+[ "$DEMO" = "online/employee" ] && ok "demo-linux-01 online, matched to its employee (Demo Workstation, shown as a pseudonym)" || bad "demo-linux-01: '$DEMO'"
 BLOCKED=0
-for _ in $(seq 1 60); do
-  BLOCKED="$(curl -s 'localhost:3000/api/events?q=demo-linux-01&action_taken=blocked&limit=50' | json 'len(d["items"])')"
+# Up to 5 minutes: traffic-gen sends one prompt every ~40 s on average (TRAFFIC_GEN_EVERY_S) and
+# about half of them are clean, so the first blocked one can take a few minutes.
+for _ in $(seq 1 150); do
+  BLOCKED="$(curl -s -b "$JAR" 'localhost:3000/api/events?q=demo-linux-01&action_taken=blocked&limit=50' | json 'len(d["items"])')"
   [ "$BLOCKED" -gt 0 ] && break
   sleep 2
 done
@@ -122,10 +131,10 @@ EOF
 )"
 R="$(curl -s -X POST localhost:3000/api/events -H "Authorization: Bearer $TOK" -d "$BATCH")"
 [ "$(echo "$R" | json 'd["accepted"]')" = 5 ] && ok "contract batch: 5 accepted" || bad "events: $R"
-SEV="$(curl -s "localhost:3000/api/events?q=FIN-LAPTOP-07&limit=10" | json '",".join(sorted(e["severity"] for e in d["items"]))')"
+SEV="$(curl -s -b "$JAR" "localhost:3000/api/events?q=FIN-LAPTOP-07&limit=10" | json '",".join(sorted(e["severity"] for e in d["items"]))')"
 [ "$SEV" = "high,high,high,high,medium" ] && ok "scored as the contract expects ($SEV)" || bad "severities: $SEV"
 # download first: with pipefail, "curl | head" fails when head closes the pipe early
-curl -s localhost:3000/api/export/events.csv -o "$WORK/events.csv"
+curl -s -b "$JAR" localhost:3000/api/export/events.csv -o "$WORK/events.csv"
 [ "$(od -An -tx1 -N3 "$WORK/events.csv" | tr -d ' ')" = efbbbf ] && [ "$(wc -l < "$WORK/events.csv")" -gt 100 ] \
   && ok "CSV export ($(wc -l < "$WORK/events.csv") lines, UTF-8 BOM)" || bad "CSV"
 
