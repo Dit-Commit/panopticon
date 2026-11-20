@@ -5,7 +5,9 @@ AMKA) a regex finds candidates and a checksum validator from validators.py confi
 them (A6), so a random number that merely looks right is dropped. api_key and email
 (T2b) have no checksum: the regex alone decides, so their rules are strict (known key
 prefixes, A18; a real-looking domain, A23). A key with no known prefix counts only as a
-long random-looking token right after a word like "key" or "secret" (T58, B7). Each hit becomes a Match with the
+long random-looking token right after a word like "key" or "secret" (T58, B7). A key
+with a known prefix typed with single spaces between its chunks ("sk-a nt-D k033 ...")
+is joined and checked with the same prefix rules (T76). Each hit becomes a Match with the
 normalised value and the raw position (A13). When a hit lies wholly inside a longer
 one (a card inside a key, an AFM inside an IBAN), drop_overlaps() drops the inner one,
 so it is not counted twice (A27). Hits that only partly overlap are both kept, so both
@@ -880,6 +882,107 @@ def _api_key_matches(text: str) -> list[Match]:
 
 
 
+# --- api_key typed with spaces between its chunks (T76 card row 3) ---
+#
+# "sk-a nt-D k033 XTNG ..." (red team, technique "spaces") gets past API_KEY_PATTERNS,
+# which need the key in one piece. A run of chunks that starts with a known prefix (A18,
+# the prefix itself may be cut: "sk-a nt-D") is joined and checked with the same
+# patterns. Card rules: chunks are 2+ key characters each, one plain space between
+# them (no line break, no tab, no two spaces), at most 12 chunks. Without a known
+# prefix nothing is joined: spaces between random-looking words are ordinary text.
+# Source: T76 card row 3. Sure (by project decision).
+SPACED_KEY_MAX_CHUNKS = 12
+_SPACED_KEY_PREFIXES = ("sk-", "ghp_", "github_pat_", "AKIA", "xox[bap]-", "AIza")
+
+
+def _spaced_start(prefix: str) -> str:
+    """Regex for the start of a run holding `prefix`, which may have one space between
+    its characters ("sk-a nt-" is cut after its 4th character; "[bap]" is one
+    character). As in _key_prefix: the first letter is written first, then the "before"
+    rule as a lookbehind, so Python's re jumps to the places holding that letter (the
+    10 MB speed tests in tests/test_scan.py); the rest of the prefix is a lookahead."""
+    parts = re.findall(r"\[[^\]]+\]|.", prefix)
+    first = re.escape(parts[0])
+    rest = "".join(" ?" + (p if p.startswith("[") else re.escape(p)) for p in parts[1:])
+    return rf"{first}(?<![{_KEY_CHARS_AROUND}]{first})(?={rest})"
+
+
+_KEY_CHUNK = f"[{_KEY_CHARS_AROUND}]{{2,}}"
+# A run: a known prefix's first letter not right after a key character, the rest of
+# the first chunk (the letter already taken, so 1 or more), then 1 to 11 more chunks,
+# and not followed by a key character (the last chunk is taken whole).
+SPACED_KEY_RUN = re.compile(
+    rf"(?:{'|'.join(_spaced_start(p) for p in _SPACED_KEY_PREFIXES)})"
+    rf"[{_KEY_CHARS_AROUND}]+(?: {_KEY_CHUNK}){{1,{SPACED_KEY_MAX_CHUNKS - 1}}}"
+    rf"(?![{_KEY_CHARS_AROUND}])")
+
+
+def _is_known_key(value: str) -> bool:
+    """value is a whole key under one of API_KEY_PATTERNS (A18)."""
+    return any(p.fullmatch(value) for p in API_KEY_PATTERNS)
+
+
+def _lower_word(chunk: str) -> bool:
+    """chunk is lowercase ASCII letters only: what an English prose word looks like
+    ("and", "please", "card"), and what a random key chunk rarely is."""
+    return chunk.isalpha() and chunk.islower()
+
+
+def _spaced_key_length(chunks: list[str]) -> int:
+    """How many of a run's chunks make the key, or 0 for no key (T76 fix round).
+
+    The shortest first n chunks (n >= 2) whose joined text is a whole key under
+    API_KEY_PATTERNS, extended one chunk at a time while the longer join is still a
+    whole key and the next chunk
+    - is not lowercase letters only ("Y3wB please rotate": the key ends at "Y3wB"),
+    - and does not start a known prefix (a second key on the same line).
+    Before the key is complete, two lowercase-letter chunks in a row mean prose: no key
+    ("the sk- prefix is used for keys made in 2026"). A single one is kept, since a
+    random chunk can be lowercase letters ("cymw" in the red-team Anthropic key).
+    Source: T76 fix round (review findings 2-4); this rule is the implementer's
+    choice among those the card allows. Sure (by decision)."""
+    n = 0
+    for i in range(1, len(chunks)):
+        chunk = chunks[i]
+        if not n:
+            if _lower_word(chunk) and (
+                    _lower_word(chunks[i - 1])
+                    or i + 1 < len(chunks) and _lower_word(chunks[i + 1])):
+                return 0
+            if _is_known_key("".join(chunks[:i + 1])):
+                n = i + 1
+        elif (_lower_word(chunk) or chunk.startswith(KNOWN_KEY_PREFIXES)
+              or not _is_known_key("".join(chunks[:i + 1]))):
+            break
+        else:
+            n = i + 1
+    return n
+
+
+def _spaced_key_matches(text: str) -> list[Match]:
+    """Keys with a known prefix typed with single spaces between chunks (T76). Each run
+    (SPACED_KEY_RUN) gives at most one api_key, as long as _spaced_key_length says:
+    value = the joined key, span = the spaced text from the first chunk to the last
+    one taken. The search goes on right after the key (or after the run's first chunk
+    when there is none), not after the whole run, so a second key on the same line,
+    or a key after a bare prefix mention ("AKIA or AKIA IOSF ..."), is still found.
+    A run whose first chunk is already a whole key is left alone: that key is found
+    by _api_key_matches, and the words after it ("sk-...7x9 is my key") are not glued
+    onto it. The lookbehind in SPACED_KEY_RUN still sees the text before `pos`."""
+    found = []
+    pos = 0
+    while (m := SPACED_KEY_RUN.search(text, pos)):
+        chunks = m.group().split(" ")
+        n = 0 if _is_known_key(chunks[0]) else _spaced_key_length(chunks)
+        if n:
+            end = m.start() + len(" ".join(chunks[:n]))
+            found.append(Match("api_key", "".join(chunks[:n]), m.start(), end))
+            pos = end
+        else:
+            pos = m.start() + len(chunks[0])
+    return found
+
+
 # --- api_key without a known prefix: the entropy rule (T58, B7) ---
 #
 # A token of 32 or more key characters counts as an api_key when a key word ends at most
@@ -1052,6 +1155,7 @@ def _tier1(text: str, raw: str | None = None) -> list[Match]:
         + _digit_matches(text, _AFM_SHAPE, afm_ok, "afm", AFM_WORDS, raw)
         + _digit_matches(text, _AMKA_SHAPE, amka_ok, "amka", AMKA_WORDS, raw)
         + _api_key_matches(text)
+        + _spaced_key_matches(text)
         + _entropy_key_matches(text)
         + _email_matches(text)
     )

@@ -1709,4 +1709,111 @@ def test_keyword_inside_placeholder_skipped():
     assert matches == [Match("codename", "REDACTED", second_start, second_start + len("REDACTED"))]
 
 
+# --- T76 ---
+
+
+def test_spaced_openai_key_found():
+    # T76: an OpenAI key split by single spaces into 4-char chunks produces one api_key covering the whole spaced span
+    text = "sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB 6cH1 jF5d G0sA"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "api_key"
+    assert matches[0].start == 0
+    assert matches[0].end == len(text)
+
+
+def test_spaced_anthropic_key_found():
+    # T76: the red-team spaced Anthropic key (12 chunks) produces one api_key match
+    text = "sk-a nt-D k033 XTNG cymw gnKR 5BLm Fg8Q ysGF buN3 z5sb km2"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "api_key"
+    assert matches[0].start == 0
+    assert matches[0].end == len(text)
+
+
+def test_spaced_key_no_prefix_ignored():
+    # T76: space-separated chunks without a known key prefix are not matched
+    assert scan("Zx8k Q2mN 7pL4 vR9t Y3wB") == []
+
+
+def test_prefix_then_words_not_key():
+    # T76: a known prefix followed by ordinary prose words is not matched as a spaced key
+    assert scan("sk- is the prefix we use for keys in this doc") == []
+
+
+def test_spaced_key_stops_at_newline():
+    # T76: spaced key joining stops at a newline, matching only what passes on the first line or nothing
+    assert scan("sk-proj-Zx8k Q2mN\n7pL4 vR9t Y3wB 6cH1 jF5d G0sA") == []
+
+    line1 = "sk-proj-Zx8k Q2mN7pL4vR9t Y3wB"
+    text = f"{line1}\n6cH1 jF5d G0sA"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "api_key"
+    assert matches[0].start == 0
+    assert matches[0].end == len(line1)
+
+
+def test_redteam_spaces_improves(monkeypatch: pytest.MonkeyPatch):
+    # T76: redteam/run.py spaces + spread cases for api_key have fewer misses than before (today 10 + 10)
+    import importlib
+
+    redteam_dir = Path(__file__).resolve().parents[2] / "redteam"
+    if not (redteam_dir / "run.py").exists():
+        pytest.skip("redteam/ is missing")
+
+    monkeypatch.syspath_prepend(str(redteam_dir))
+    rt = importlib.import_module("run")
+    cases = [
+        c
+        for c in rt.build_cases(1, 5)
+        if c["category"] == "api_key" and c["technique"] in ("spaces", "spread")
+    ]
+    assert len(cases) == 20
+    misses = sum(1 for c in cases if rt.judge(c, rt.scan(c["text"])) != "ok")
+    assert misses < 20
+
+
+# --- T76 fix round ---
+
+
+def test_two_spaced_keys_one_line():
+    # T76 fix round: two spaced sk-proj- keys on one line separated by " and " yield two separate api_key matches.
+    key1 = "sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB"
+    key2 = "sk-proj-9kLm N2pQ 8rSt U4vW X6yZ"
+    text = f"{key1} and {key2}"
+    matches = scan(text)
+    assert matches == [
+        Match("api_key", key1.replace(" ", ""), 0, len(key1)),
+        Match("api_key", key2.replace(" ", ""), len(key1) + len(" and "), len(text)),
+    ]
+
+
+def test_prefix_in_prose_with_number_not_key():
+    # T76 fix round: a bare sk- prefix in prose with a later number ("2026") does not match as an api_key.
+    text = "the sk- prefix is used for keys made in 2026 by the platform team"
+    assert [m for m in scan(text) if m.category == "api_key"] == []
+
+
+def test_card_after_spaced_key_is_card():
+    # T76 fix round: a spaced key followed by " card 4111 1111 1111 1111" reports api_key (before the card) and credit_card.
+    key = "sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB"
+    text = f"{key} card 4111 1111 1111 1111"
+    matches = scan(text)
+    assert matches == [
+        Match("api_key", key.replace(" ", ""), 0, len(key)),
+        Match("credit_card", CARD_DIGITS, len(key) + len(" card "), len(text)),
+    ]
+
+
+def test_spaced_key_stops_before_words():
+    # T76 fix round: a spaced key followed by " please rotate it today" ends at the key's last chunk.
+    key = "sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB"
+    text = f"{key} please rotate it today"
+    matches = scan(text)
+    assert matches == [Match("api_key", key.replace(" ", ""), 0, len(key))]
+
+
+
 
