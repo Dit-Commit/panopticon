@@ -92,6 +92,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T74 | Backlog sweep: 11 easy corner cases and leftovers (B4, B16, B19, B59, B83, B91, B97, B98, B99 try half, B102 (1)(3)) | approved Fri 20 Nov (Evgenii: "merge T72 and push, approve T74"); tests `61b7050`, Q1/Q2 fix `8b4f8b4`; code `6011b46`; review (Argon): approve with leftovers (B105); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Antigravity (Claude Opus 5.5) |
 | T75 | Redact values in escaped JSON (`\uXXXX`): Greek names redacted, not blocked (A70 revisited) | approved Fri 20 Nov (Evgenii: "you'll do that"); tests `5d80b63`, code `74e5e09`; review (Argon): approve with leftovers (B106); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T76 | DLP quality: false-positive benchmark (200 EN/GR texts), spaced API keys, tier 3 head and tail, "Project X" is not a person | card approved Fri 20 Nov (Evgenii: "approve"); started Fri 20 Nov after T75 merged (Evgenii: "start T76"); tests `0da2767`, code `7919314`; review: approve with leftovers; fix round: `73072ad`, `d2b95e2`; re-review: approve with leftovers; fix round 2 (Evgenii: "b"): `1b4f061`, `3641084`; review 3 (Argon, real Presidio): approve with leftovers (B107, B108); 1113 passed, 3.12 too; **merged Fri 20 Nov** | T75 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
+| T77 | Try page: project names (tier 3), addresses, confidential documents can be switched on; project samples | card written Fri 20 Nov, waiting for approval | PR #17 | | |
 
 ---
 
@@ -3609,6 +3610,31 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_project_colon_name_dropped` | fake PERSON over "Project: Bluefin" and over "Bluefin" in "Project: Bluefin" | no `person_name` |
 | `test_project_word_inside_longer_word_kept` | fake PERSON over "Projectman Smith" | `person_name` kept (whole word only) |
 
+
+### T77: try page: project names, addresses and confidential documents can be switched on
+
+**Status:** card written Fri 20 Nov; waiting for Evgenii's approval. Not started until he says so.
+**Why:** PR #17 (merged Fri 20 Nov) made the server accept `address`, `codename` and `confidential_doc` in policies and events. The try page still offers only the six tier-1 categories plus `person_name` and `phone`, and `try.py` refuses the other three with 400 (T71 fix round, because the server refused them then). So a judge can't see tier 3 (GLiNER) catch "Project Bluefin", and the page's own Address sample can never be redacted.
+**Files:** `demo/try/try.py`, `demo/try/index.html`, `scripts/try-all.sh`; tests `agent/tests/test_demo_try.py`. Docs (README tour, TESTING.md) are the advisor's after the merge.
+**Relies on:** T70, T71, T72, T73, T76, PR #17.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Categories offered | `PAGE_CATEGORIES` adds `codename`, `address`, `confidential_doc`. The settings panel gets them as checkboxes: "Project names and codenames (GLiNER, tier 3)" (`codename`), "Address" under "Presidio, tier 2" (`address`), "Confidential document" (`confidential_doc`, with a one-line note that it needs document fingerprints, so the page alone won't trigger it). |
+| 2 | Demo default (Reset) | Unchanged (A105: block, the six tier-1 categories). The new ones are opt-in on the page. |
+| 3 | Samples | One new sample button, "Project name": `Summarise the status of Project Bluefin for the board: launch moves to March.` Greek variant in the same button set: `Γράψε περίληψη για το εσωτερικό έργο Ωκεανός για τη διοίκηση.` |
+| 4 | `try-all.sh` | Two more lines: the two project samples above, so a judge sees tier 3 in the one-command run. |
+| 5 | Old T71 test | `test_settings_put_rejects_server_unknown_categories` asserted the 400; it now asserts these three are accepted and sent. `source_code` and unknown names stay refused (400). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_settings_put_accepts_agent_categories` | `PUT /api/settings` with `codename`, `address`, `confidential_doc` | 200; the three are in the `dlp_categories` sent to the server |
+| `test_settings_put_still_rejects_unknown_category` | `source_code`, `national_id` | 400 each, nothing sent |
+| `test_reset_does_not_add_new_categories` | `POST /api/settings/reset` | the six tier-1 categories only |
+| `test_page_has_new_category_checkboxes` | index.html | checkboxes with values `codename`, `address`, `confidential_doc`, each with a visible label |
+| `test_page_has_project_samples` | index.html | a sample button whose text contains "Project Bluefin" and one with "έργο Ωκεανός" |
+| `test_try_all_has_project_samples` | `scripts/try-all.sh` | contains both project samples |
+| (changed) `test_settings_put_rejects_server_unknown_categories` | as row 5 | the three accepted; `source_code` refused |
 
 ---
 
