@@ -13,6 +13,15 @@ type Filters = Record<string, string>;
 
 const totalOf = (row: ChartRow) => sum(row.values);
 
+/** Two tones only: stopped (blocked + redacted) in the accent, everything else grey. The tooltip keeps the four outcomes. */
+function tones(values: number[], byOutcome: boolean): ReactNode {
+  if (!byOutcome) return <i style={{ flexGrow: values[0] ?? 0 }} />;
+  return <>
+    <i data-tone="stopped" style={{ flexGrow: (values[0] ?? 0) + (values[1] ?? 0) }} />
+    <i data-tone="rest" style={{ flexGrow: (values[2] ?? 0) + (values[3] ?? 0) }} />
+  </>;
+}
+
 function niceCeiling(value: number): number {
   if (value <= 1) return 1;
   if (value <= 5) return Math.ceil(value);
@@ -38,11 +47,8 @@ function Trend({ values, max = Math.max(1, ...values), endpoint = false, activeI
   const width = 600;
   const x = (index: number) => 6 + index * (width - 12) / Math.max(values.length - 1, 1);
   const y = (value: number) => height - 5 - (value / Math.max(1, max)) * (height - 10);
-  const path = values.map((value, index) => {
-    if (!index) return `M${x(0)} ${y(value)}`;
-    const mid = (x(index) + x(index - 1)) / 2;
-    return `C${mid} ${y(values[index - 1])} ${mid} ${y(value)} ${x(index)} ${y(value)}`;
-  }).join(' ');
+  // Straight segments: on a handful of daily counts a spline would invent curvature the data does not have.
+  const path = values.map((value, index) => `${index ? 'L' : 'M'}${x(index)} ${y(value)}`).join(' ');
   const end = x(values.length - 1);
   return <svg aria-hidden="true" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
     <path className="s-series-line s-chart-animated-path" d={path} style={{ d: `path("${path}")` } as CSSProperties} />
@@ -83,14 +89,14 @@ function Domain({ data }: { data: ChartData }) {
     </div>;
   }
   if (data.series[0]?.outcome) return <div className="s-outcome-key s-analysis-legend" aria-label="Outcomes">
-    {['Stopped', 'Delivery unconfirmed'].map((name, group) => <div key={name}><strong>{name}</strong>
-      <ul className="s-outcome-legend" aria-label={name}>{data.series.slice(group * 2, group * 2 + 2).map(({ label, outcome }) =>
-        <li key={label} data-outcome={outcome}><span />{label}</li>)}</ul>
-    </div>)}
+    <ul className="s-outcome-legend s-tone-legend" aria-label="Stopped or not">
+      <li data-swatch="stopped"><span />Stopped (blocked or redacted)</li>
+      <li data-swatch="rest"><span />Not stopped (warned or logged)</li>
+    </ul>
   </div>;
   if (data.form === 'multiples' || data.form === 'timeline') return <div className="s-analysis-legend is-dates">
     <span>{data.dates[0]}</span>
-    <span>{data.form === 'multiples' ? `Shared daily scale · Total ${data.unit} at right` : 'First seen · Athens'}</span>
+    <span>{data.form === 'multiples' ? `Same scale in every row · total ${data.unit} at right` : 'First seen · Athens'}</span>
     <span>{data.dates.at(-1)}{data.partial ? '*' : ''}</span>
   </div>;
   return null;
@@ -306,7 +312,7 @@ function Plot({ data, size, id, inbox }: { data: ChartData; size: Size; id: Anal
         });
         return mark(index, model, 's-analysis-column', <>
           <BarStack axis="Y" share={height} className="s-column-stack">
-            {row.values.map((value, slot) => <i key={slot} data-outcome={data.series[slot].outcome} style={{ flexGrow: value }} />)}
+            {tones(row.values, true)}
           </BarStack>
           {(uniquePeak && total === max || (data.rows.length <= 7 && total > 0)) && (
             <span className="s-plot-peak" aria-hidden="true" style={{ bottom: `calc(${height * 100}% + 5px)` }}>{formatNumber(total)}</span>
@@ -396,7 +402,7 @@ function Plot({ data, size, id, inbox }: { data: ChartData; size: Size; id: Anal
           </span>
         </Tooltip>
         <span className="s-analysis-bar-track"><BarStack axis="X" share={linearShare(total, max)} className="s-analysis-bar-stack">
-          {row.values.map((value, slot) => <i key={slot} data-outcome={data.series[slot].outcome} style={{ flexGrow: value }} />)}
+          {tones(row.values, data.series[0]?.outcome !== undefined)}
         </BarStack><strong data-peak={uniquePeak && total === max || undefined}>{formatNumber(total)}</strong></span>
       </>);
     })}</div>;
@@ -459,7 +465,7 @@ function AnalyticsWidget({ id, title, size, source, pending, error, retry, stale
 
   return <section className="s-analysis" data-form={data?.form} data-card-size={size} data-chart={id}>
     <ChartHeader title={data?.total ? data.finding : title}
-      description={`${chartRangeLabel(bounds)} · ${dataSource}${data ? ` · ${data.metric}${data.partial ? ' · latest day partial' : ''}` : ''}`}
+      description={<span title={`${chartRangeLabel(bounds)} · ${dataSource} · ${data?.metric ?? ''}`}>{source.range === 30 ? 'Last 30 days' : 'Last 7 days'} · {id === 'edr' ? 'EDR sensors' : id === 'discovery' ? 'AI tool catalog' : 'all sensors'}{data?.partial ? ' · today so far' : ''}</span>}
       inbox={inbox()} table={table} toggle={data?.total ? () => setTable(!table) : undefined} />
     {stale && <ChartFreshness updatedAt={updatedAt} retry={retry} />}
     {pending ? <ChartSkeleton form={id === 'heatmap' ? 'heat' : id === 'daily' ? 'columns' : id === 'edr' || id === 'departments' ? 'line' : 'bars'} />

@@ -98,7 +98,7 @@ function Story({ data }: { data: ReturnType<typeof useStory> }) {
 }
 
 export default defineWidget({
-  type: 'story', title: 'Week story', order: 24, category: 'Sensitive data', icon: 'clock',
+  type: 'story', hidden: true, title: 'Week story', order: 24, category: 'Sensitive data', icon: 'clock',
   description: 'What happened to sensitive data this week, in three takeaways.',
   sizes: { min: { w: 3, h: 4 }, default: { w: 4, h: 5 }, max: { w: 8, h: 7 } },
   presets: { S: { w: 3, h: 4 }, M: { w: 4, h: 5 }, L: { w: 6, h: 5 }, XL: { w: 8, h: 6 } },

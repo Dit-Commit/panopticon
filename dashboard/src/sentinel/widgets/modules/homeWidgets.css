@@ -45,3 +45,16 @@ a.s-cal-cell:hover, a.s-cal-cell:focus-visible { outline: 2px solid var(--accent
 .s-cal-key i { width: 10px; height: 10px; border-radius: 2px; background: var(--chart-heat-0); box-shadow: inset 0 0 0 1px var(--grid); }
 .s-cal-key small { color: var(--ink-3); }
 .s-cal-flood { margin: 0; font-size: var(--s-text-small); color: var(--ink-2); }
+
+/* R4: weekly trend, thin line, soft area, dashed current week */
+.s-trend-plot { position: relative; margin: 4px 16px 0; }
+.s-trend-grid { stroke: var(--grid, rgba(128,128,128,.25)); stroke-width: 1; }
+.s-trend-area { fill: color-mix(in srgb, var(--accent) 12%, transparent); }
+.s-trend-line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.s-trend-dash { stroke-dasharray: 4 4; }
+.s-trend-dot { fill: var(--accent); }
+.s-trend-dot.is-current { fill: var(--surface, #fff); stroke: var(--accent); stroke-width: 1.5; }
+.s-trend-label { font-size: 11px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+.s-trend-axis { font-size: 11px; fill: var(--ink-3, var(--ink-2)); }
+.s-trend-hit { position: absolute; width: 28px; height: 28px; border-radius: 50%; }
+.s-trend-hit:focus-visible { outline: 2px solid var(--accent); }

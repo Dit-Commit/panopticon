@@ -194,3 +194,18 @@
 }
 .s-tip:is(.s-tip-chart, .s-tip-popover) .s-tip-arrow { fill: var(--surface); }
 .s-tip-popover .s-tip-action.is-primary { background: var(--s-primary-bg); color: var(--s-primary-ink); }
+
+/* R4: two tones, one accent for stopped and grey for the rest */
+.s-analysis [data-tone="stopped"] { --chart-mark: var(--accent); background: var(--accent); }
+.s-analysis [data-tone="rest"] { --chart-mark: var(--outcome-logged); background: color-mix(in srgb, var(--ink-3, #8a94a6) 35%, var(--surface, #fff)); }
+.s-analysis-bar-stack { height: 10px; }
+.s-analysis-bar-stack i:first-child { border-radius: 4px 0 0 4px; }
+.s-analysis-bar-stack i:last-child { border-radius: 0 4px 4px 0; }
+.s-column-stack i:first-child { border-radius: 0; }
+.s-tone-legend { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; margin: 0; padding: 0; }
+.s-tone-legend li { display: flex; align-items: center; gap: 6px; }
+.s-tone-legend li > span { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.s-analysis .s-tone-legend [data-swatch="stopped"] > span { background: var(--accent); }
+.s-analysis .s-tone-legend [data-swatch="rest"] > span { background: color-mix(in srgb, var(--ink-3, #8a94a6) 35%, var(--surface, #fff)); }
+.s-analysis-bars { min-height: 0; }
+.s-analysis-bar, .s-multiple-row { flex: 0 0 auto; min-height: 32px; }

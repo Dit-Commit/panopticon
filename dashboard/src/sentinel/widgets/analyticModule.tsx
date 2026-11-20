@@ -63,7 +63,7 @@ const AnalyticCard = memo(function AnalyticCard({ chart, title, size, input, set
 
 /** A chart widget module: shared range setting, shared data hook, the shared chart renderer. */
 export function chartWidget({ chart, needsTools = false, multiple = true, settings = [], sizes, ...meta }: {
-  chart: AnalyticId; type?: string; title: string; description: string; category: Category; icon: IconName; order: number;
+  chart: AnalyticId; type?: string; hidden?: boolean; title: string; description: string; category: Category; icon: IconName; order: number;
   needsTools?: boolean; multiple?: boolean; settings?: SettingField[]; sizes?: Partial<SizeSpec>;
 }) {
   return defineWidget<Input>({

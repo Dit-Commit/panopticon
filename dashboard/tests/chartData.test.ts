@@ -109,9 +109,9 @@ describe('analytics geometry and counts', () => {
     }
   });
 
-  it('uses tie copy for equally busy heat cells', () => {
+  it('falls back to a plain title for equally busy heat cells', () => {
     expect(chart('heatmap', [event('first'), event('second', { occurred_at: '2026-11-20T08:00:00Z' })]).finding)
-      .toBe('2 hours with one attempt each');
+      .toBe('Attempts by weekday and hour');
   });
 
   it('calls all-mode sensor records events', () => {
@@ -402,5 +402,36 @@ describe('chart rendering', () => {
       .map(([, key]) => key);
     expect(marks('S')).toHaveLength(7);
     expect(marks('S')).toEqual(marks('XL'));
+  });
+});
+
+describe('plain titles on ties', () => {
+  it('uses a plain title when two days are equally busy', () => {
+    const events = [event('a'), event('b', { occurred_at: '2026-11-19T10:10:00Z' })];
+    expect(chart('daily', events).finding).toBe('Attempts per day');
+  });
+  it('uses a plain title when two data categories are equally common', () => {
+    const events = [event('a'), event('b', { dlp_matches: [{ category: 'afm', count: 1 }] })];
+    expect(chart('categories', events).finding).toBe('Attempts by data type');
+  });
+  it('still names a single leader', () => {
+    expect(chart('categories', [event('a'), event('b')]).finding).toContain('appeared most often');
+  });
+});
+
+describe('two-tone ranked bars and short subtitles', () => {
+  const events = [event('a'), event('b', { action_taken: 'redacted' }), event('c', { action_taken: 'warned' }), event('d', { action_taken: 'logged' })];
+  const html = renderDaily({ id: 'destinations', title: 'Destinations', source: { events, tools: [tool], range: 7, now } });
+  it('draws stopped (blocked + redacted) and not stopped (warned + logged) as two segments, not four', () => {
+    expect(html.match(/data-tone="stopped"[^>]*flex-grow:2/g)).toHaveLength(1);
+    expect(html.match(/data-tone="rest"[^>]*flex-grow:2/g)).toHaveLength(1);
+    expect(html).not.toMatch(/data-outcome="(blocked|redacted|warned|logged)" style="flex-grow/);
+  });
+  it('keeps the four outcomes in the sr-only table', () => {
+    for (const name of ['Blocked', 'Redacted', 'Warned', 'Logged']) expect(html).toContain(`>${name}<`);
+  });
+  it('shortens the subtitle to the range and source, with the exact range in a title attribute', () => {
+    expect(html).toContain('Last 7 days · all sensors');
+    expect(html).toMatch(/<span title="[^"]*2026[^"]*">Last 7 days/);
   });
 });

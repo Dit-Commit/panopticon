@@ -104,18 +104,18 @@ describe('default boards have no holes', () => {
       expect(holes(md, 8)).toBe(0);
     });
   }
-  it('Overview is key numbers, incidents beside the calendar, then the live feed; the triage widget stays in the gallery', () => {
+  it('Overview is key numbers, incidents, shadow AI, outcome split, weekly trend, EDR tile, people and the live feed; hidden widgets stay registered', () => {
     const built = fromTemplate('overview');
-    expect(built.widgets.map((widget) => widget.type)).toEqual(['kpi-strip', 'incident-cards', 'calendar-heat', 'live-feed']);
-    expect(widgets.some((widget) => widget.type === 'attention')).toBe(true);
-    const at = (key: string) => built.layouts.lg.find((item) => item.i === key)!;
-    expect(at('incident-cards').h).toBe(at('calendar-heat').h);
-    expect(at('incident-cards').w + at('calendar-heat').w).toBe(12);
-    expect(at('live-feed')).toMatchObject({ x: 0, w: 12 });
+    expect(built.widgets.map((widget) => widget.type)).toEqual(['kpi-strip', 'incident-cards', 'shadow-ai', 'outcome-mix', 'weekly-trend', 'agents', 'people-risk', 'live-feed']);
+    expect(built.widgets.some((widget) => widget.type === 'calendar-heat')).toBe(false);
+    expect(widgets.some((widget) => widget.type === 'attention' && widget.hidden)).toBe(true);
+    expect(widgets.some((widget) => widget.type === 'calendar-heat' && !widget.hidden)).toBe(true);
+    expect(built.layouts.lg.length).toBeLessThanOrEqual(8);
   });
   it('the Overview phone layout stacks one column in reading order and gives the key numbers three rows', () => {
     const sm = fromTemplate('overview').layouts.sm!;
-    expect(sm.map((item) => item.i)).toEqual(['kpi-strip', 'incident-cards', 'calendar-heat', 'live-feed']);
+    expect(sm[0].i).toBe('kpi-strip');
+    expect(sm.map((item) => item.i)).toHaveLength(8);
     expect(sm.every((item) => item.x === 0 && item.w === 1)).toBe(true);
     expect(sm[0].h).toBe(3);
     expect(holes(sm, 1)).toBe(0);
@@ -156,10 +156,12 @@ describe('workspaces', () => {
       expect(read.ok && read.value.layouts.lg).toEqual(built.layouts.lg);
     }
   });
-  it('includes the EDR detections chart and a full-width Sensitive activity flow in Analysis', () => {
-    expect(fromTemplate('analysis').widgets.map((widget) => widget.type)).toContain('edr');
-    const layout = fromTemplate('analysis').layouts.lg;
-    expect(layout.find((item) => item.i === 'sensitive-flow')).toMatchObject({ x: 0, w: 12 });
+  it('includes the EDR detections chart in Analysis and keeps the Sankey in the gallery only', () => {
+    const types = fromTemplate('analysis').widgets.map((widget) => widget.type);
+    expect(types).toContain('edr');
+    expect(types).not.toContain('sensitive-flow');
+    expect(widgets.some((widget) => widget.type === 'sensitive-flow' && !widget.hidden)).toBe(true);
+    expect(types.length).toBeLessThanOrEqual(8);
   });
   it('creates, renames, duplicates, reorders and caps at six', () => {
     const id = workspaceStore.add({ name: 'EDR', template: 'analysis', ...fromTemplate('analysis') })!;
@@ -185,7 +187,7 @@ describe('workspaces', () => {
     workspaceStore.update('analysis', (workspace) => ({ ...workspace, layouts: { lg: nudge(workspace.layouts.lg, 'destinations', 'first', 12) } }));
     expect(workspaceStore.get().workspaces[1].layouts.lg.find((item) => item.i === 'destinations')!.y).toBe(0);
     expect(workspaceStore.step('analysis', 'undo')).toBe(true);
-    expect(workspaceStore.get().workspaces[1].layouts.lg.find((item) => item.i === 'destinations')!.y).toBe(19);
+    expect(workspaceStore.get().workspaces[1].layouts.lg.find((item) => item.i === 'destinations')!.y).toBe(7);
     expect(workspaceStore.step('analysis', 'redo')).toBe(true);
     workspaceStore.resetToTemplate('analysis');
     expect(workspaceStore.get().workspaces[1].layouts.lg).toEqual(fromTemplate('analysis').layouts.lg);

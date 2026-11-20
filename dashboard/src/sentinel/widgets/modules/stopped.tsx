@@ -81,7 +81,7 @@ function Stopped({ data }: { data: ReturnType<typeof useStopped> }) {
 }
 
 export default defineWidget({
-  type: 'stopped', title: 'What Sentinel stopped', order: 2, category: 'Triage', icon: 'stop',
+  type: 'stopped', hidden: true, title: 'What Sentinel stopped', order: 2, category: 'Triage', icon: 'stop',
   description: 'Blocks and redactions today, with the leading stopped incident.',
   sizes: { min: { w: 3, h: 4 }, default: { w: 3, h: 5 }, max: { w: 6, h: 7 } },
   presets: { S: { w: 3, h: 4 }, M: { w: 3, h: 5 }, L: { w: 4, h: 5 }, XL: { w: 6, h: 6 } },
