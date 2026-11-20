@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/logo.webp" alt="Panopticon Sentinel logo: a globe inside a dotted eye" width="420">
+  <img src="docs/assets/banner.png" alt="Panopticon Sentinel banner: a dotted map of Europe inside a dotted eye, with the words PANOPTICON and SENTINEL" width="100%">
 </p>
 
 <p align="center"><a href="https://dit-commit.github.io/sentinel/">Check out our website</a></p>
