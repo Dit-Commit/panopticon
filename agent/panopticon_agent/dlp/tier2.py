@@ -33,9 +33,11 @@ is dropped. Keeping the English model off mostly-Greek text (A87 (3)) did not st
 the small Greek model can call such a word a person too.
 
 T76: a PERSON result right after a project word ("Project Bluefin", "το έργο Ωκεανός",
-_after_project_word), or one that starts with a project word (real Presidio tags
-"Project Bluefin" as one PERSON; _starts_with_project_word, T76 fix round), is dropped. It is a codename, not a person: dropping it here lets
-tier 3 report it as `codename` (tier 3 skips characters tier 2 already matched).
+"Project: Bluefin", _after_project_word), or one that contains a project word as a whole
+word anywhere (real Presidio tags "Project Bluefin" and even "Summarise Project Bluefin"
+as one PERSON; _contains_project_word, T76 fix rounds 1 and 2), is dropped. It is a
+codename, not a person: dropping it here lets tier 3 report it as `codename` (tier 3
+skips characters tier 2 already matched).
 
 T57: `address`. A street with a house number (STREET_BEFORE_NUMBER, NUMBER_BEFORE_STREET)
 is an address on its own. A LOCATION result counts only when a street or a 5-digit
@@ -115,10 +117,10 @@ def _fold_word(word: str) -> str:
 # tags each of them is unverified ("Project Bluefin" seen as a PERSON, Fri 20 Nov review).
 PROJECT_WORDS = ("project", "codename", "code name", "εργο", "προτζεκτ", "κωδικη ονομασια")
 
-# Between the project word and the name: nothing, one space or one ":" (T76 card row 5:
-# "at most one space or :"), e.g. "Project Bluefin", "Codename:Nightjar".
-# "Project: Bluefin" (a colon and a space) is two characters, so not covered.
-PROJECT_GAPS = ("", " ", ":")
+# Between the project word and the name: nothing, one space, one ":" (T76 card row 5:
+# "at most one space or :"), or ": " (T76 fix round 2: "Project:" too), e.g.
+# "Project Bluefin", "Codename:Nightjar", "Project: Bluefin".
+PROJECT_GAPS = ("", " ", ":", ": ")
 
 
 def _after_project_word(text: str, start: int) -> bool:
@@ -145,17 +147,22 @@ def _after_project_word(text: str, start: int) -> bool:
     return False
 
 
-def _starts_with_project_word(span: str) -> bool:
-    """True when the PERSON span itself starts with one of PROJECT_WORDS, followed by
-    the end of the span or a non-letter: "Project Bluefin", "Codename Nightjar" (real
-    Presidio with en_core_web_sm puts the project word inside the span, T76 review
-    finding 5), but not "Projection Smith". Compared with _fold_word, as in
-    _after_project_word."""
+def _contains_project_word(span: str) -> bool:
+    """True when one of PROJECT_WORDS is in the PERSON span as a whole word (the start
+    or a non-letter on each side): "Project Bluefin", "Summarise Project Bluefin",
+    "Project: Bluefin" (real Presidio with en_core_web_sm puts the project word inside
+    the span, T76 review finding 5 and fix round 2), but not "Projectman Smith".
+    Compared with _fold_word, as in _after_project_word."""
     for word in PROJECT_WORDS:
-        if _fold_word(span[:len(word)]) != word or span[:len(word)] != span[:len(word)].strip():
-            continue
-        if len(span) == len(word) or not LETTER.match(span[len(word)]):
-            return True
+        for at in range(len(span) - len(word) + 1):
+            piece = span[at:at + len(word)]
+            if _fold_word(piece) != word or piece != piece.strip():
+                continue
+            end = at + len(word)
+            if (at == 0 or not LETTER.match(span[at - 1])) and (
+                end == len(span) or not LETTER.match(span[end])
+            ):
+                return True
     return False
 
 
@@ -439,7 +446,7 @@ class Tier2:
                         # A project's name, left for tier 3's codename (T76)
                         if r.entity_type == "PERSON" and (
                             _after_project_word(text, start)
-                            or _starts_with_project_word(text[start:end])
+                            or _contains_project_word(text[start:end])
                         ):
                             continue
                         # Checked on the full text, so a phone word just before the
