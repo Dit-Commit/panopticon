@@ -234,8 +234,10 @@ and each tier can be left out.
 - **Image:** the demo's agent image is 4.4 GB, most of it PyTorch and the GLiNER model. The whole
   Compose stack uses about 2.1 GB of RAM, of which the agent is about 1.85 GB; every other service
   uses 10 to 80 MB.
-- **First start:** loading tier 2 takes a few seconds, tier 3 about 10 to 40 seconds. Tier 1 works
-  from the first request; tiers 2 and 3 join when ready, and the agent never waits for them.
+- **Start-up:** the agent loads the installed tiers before it opens its proxy: tier 2 takes a few
+  seconds, tier 3 about 10 to 40 seconds (measured in Docker). Until then AI sites can't be reached
+  through it, so on a laptop the proxy is ready shortly after login. A tier that fails to load is
+  skipped and the agent starts with the others.
 
 ### Which tiers to use
 
