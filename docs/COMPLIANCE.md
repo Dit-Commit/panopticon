@@ -22,7 +22,7 @@ Panopticon watches what employees send to AI tools. That makes it two things at 
 |---|---|---|
 | Data minimisation (GDPR Art. 5(1)(c), 25) | **Strong.** Prompts, files and values never leave the laptop; the server gets categories, counts, a masked snippet and a keyed hash | The snippet keeps up to 40 characters of unmasked text on each side of a match (issue #6) |
 | Storage limitation (Art. 5(1)(e)) | **Good.** Events 90 days, alerts 180 days, audit log 2 years, log rotation, backup pruning (PR #15) | Employees, sensors and risk scores are kept until deleted, with no delete API (issue #9) |
-| Security (Art. 32) | **Good in code**, open by default in the demo | Login page missing, so login can't be turned on in practice; open sensor registration by default (issue #5) |
+| Security (Art. 32) | **Good.** Dashboard login on by default with a sign-in page (Fri 20 Nov); pseudonyms for analysts; reveals audited | Public demo accounts and one-click demo login must be turned off for a real deployment; sensor registration is open unless an enrollment code is set (issue #5) |
 | Transparency to employees (Art. 12–14) | **Partial.** Blocks and warnings name the tool and the data category on screen | No standing notice on the device of what is monitored (issue #8) |
 | Data-subject rights (Art. 15, 17) | **Gap.** No per-employee export or erasure (issue #9); a contract proposal exists (PR #16, reverted until the server implements it) | |
 | Accountability (Art. 5(2), 30, 35) | **Partial.** Reveals of real names are audited in the database (PR #15) | No reason recorded with a reveal; DPIA template not written yet |
@@ -97,7 +97,7 @@ to say whether personal AI use on work devices is allowed, and that it is monito
 
 | Issue | Status | What remains |
 |---|---|---|
-| [#5](https://github.com/Dit-Commit/panopticon/issues/5) Defaults expose employee data; login can't be enabled | Partly fixed (PR #15: startup warnings) | A login page in the dashboard; login and an enrollment code on by default outside demo mode |
+| [#5](https://github.com/Dit-Commit/panopticon/issues/5) Defaults expose employee data; login can't be enabled | Mostly fixed: startup warnings (PR #15); login on by default with a sign-in page (Fri 20 Nov) | Demo accounts and the one-click demo login off for real deployments (`VITE_DEMO_LOGIN=off`, own `DASHBOARD_USERS`); an enrollment code on by default |
 | [#6](https://github.com/Dit-Commit/panopticon/issues/6) Snippet keeps 40 unmasked characters each side | Open | Shorter or no context by default; a policy setting for how much |
 | [#7](https://github.com/Dit-Commit/panopticon/issues/7) Content hashes reversible for small value spaces (the key is shared with sensors) | Open | A server-only key for hashes, separate from the pseudonym key |
 | [#8](https://github.com/Dit-Commit/panopticon/issues/8) No standing notice on the device | Open | Tray and extension text that says what is checked and what is sent |
@@ -173,7 +173,7 @@ The company that installs it is the **deployer**.
 
 ## 4. Roadmap, in order
 
-1. **Before any real deployment (GDPR):** login page and login on by default (#5); device notice
+1. **Before any real deployment (GDPR):** demo accounts off and an enrollment code set (#5); device notice
    (#8); export and erasure (#9, re-apply PR #16 with its server code); per-device enrollment (#12);
    8-character pseudonyms and pseudonymised hostnames (#13); separate hash key (#7); shorter
    snippets (#6). A DPIA template and an acceptable-use policy template for customers.
