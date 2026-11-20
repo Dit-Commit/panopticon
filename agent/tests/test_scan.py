@@ -1775,5 +1775,45 @@ def test_redteam_spaces_improves(monkeypatch: pytest.MonkeyPatch):
     assert misses < 20
 
 
+# --- T76 fix round ---
+
+
+def test_two_spaced_keys_one_line():
+    # T76 fix round: two spaced sk-proj- keys on one line separated by " and " yield two separate api_key matches.
+    key1 = "sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB"
+    key2 = "sk-proj-9kLm N2pQ 8rSt U4vW X6yZ"
+    text = f"{key1} and {key2}"
+    matches = scan(text)
+    assert matches == [
+        Match("api_key", key1.replace(" ", ""), 0, len(key1)),
+        Match("api_key", key2.replace(" ", ""), len(key1) + len(" and "), len(text)),
+    ]
+
+
+def test_prefix_in_prose_with_number_not_key():
+    # T76 fix round: a bare sk- prefix in prose with a later number ("2026") does not match as an api_key.
+    text = "the sk- prefix is used for keys made in 2026 by the platform team"
+    assert [m for m in scan(text) if m.category == "api_key"] == []
+
+
+def test_card_after_spaced_key_is_card():
+    # T76 fix round: a spaced key followed by " card 4111 1111 1111 1111" reports api_key (before the card) and credit_card.
+    key = "sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB"
+    text = f"{key} card 4111 1111 1111 1111"
+    matches = scan(text)
+    assert matches == [
+        Match("api_key", key.replace(" ", ""), 0, len(key)),
+        Match("credit_card", CARD_DIGITS, len(key) + len(" card "), len(text)),
+    ]
+
+
+def test_spaced_key_stops_before_words():
+    # T76 fix round: a spaced key followed by " please rotate it today" ends at the key's last chunk.
+    key = "sk-proj-Zx8k Q2mN 7pL4 vR9t Y3wB"
+    text = f"{key} please rotate it today"
+    matches = scan(text)
+    assert matches == [Match("api_key", key.replace(" ", ""), 0, len(key))]
+
+
 
 

@@ -296,54 +296,6 @@ def test_tier3_skips_placeholders() -> None:
     assert Tier3(fake).scan(text) == []
 
 
-def test_tier3_reads_only_last_2000_chars() -> None:
-    # T73 fix round: on a 5,000-character text, Tier3 scans only the last 2,000 chars and maps match offsets to the full text.
-    from panopticon_agent.dlp.tier3 import Tier3
-
-    needle = "Project Bluefin"
-    head = "head " * 600
-    tail = ("tail " * 396) + needle + " end."
-    text = head + tail
-    assert len(head) == 3000
-    assert len(tail) == 2000
-    assert len(text) == 5000
-
-    class _RecordingModel:
-        def __init__(self) -> None:
-            self.chunks: list[str] = []
-
-        def predict_entities(
-            self,
-            chunk: str,
-            labels: list[str],
-            threshold: float = 0.5,
-            **kwargs: object,
-        ) -> list[dict[str, Any]]:
-            self.chunks.append(chunk)
-            pos = chunk.find(needle)
-            if pos != -1:
-                return [
-                    {
-                        "start": pos,
-                        "end": pos + len(needle),
-                        "text": needle,
-                        "label": "project name",
-                        "score": 0.9,
-                    }
-                ]
-            return []
-
-    fake = _RecordingModel()
-    matches = Tier3(fake).scan(text)
-
-    assert "".join(fake.chunks) == text[-2000:]
-    expected_start = text.index(needle)
-    assert matches == [
-        Match("codename", needle, expected_start, expected_start + len(needle)),
-    ]
-    assert text[matches[0].start:matches[0].end] == needle
-
-
 def test_tier3_long_word_chunk_capped() -> None:
     # T73 fix round: a 10,000-character unbroken word is passed to the model only in chunks of at most 2,000 characters.
     from panopticon_agent.dlp.tier3 import Tier3

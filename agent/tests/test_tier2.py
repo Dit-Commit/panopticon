@@ -470,3 +470,18 @@ def test_person_without_project_word_kept() -> None:
     ]
 
 
+# --- T76 fix round ---
+
+
+def test_project_word_inside_person_span_dropped() -> None:
+    # T76 fix round: a Presidio PERSON span starting with a project word ("Project Bluefin", "Codename Nightjar") is dropped.
+    for text, span in (
+        ("Summarise Project Bluefin", "Project Bluefin"),
+        ("Codename Nightjar", "Codename Nightjar"),
+    ):
+        start = text.index(span)
+        fake = _FakeAnalyzer([_FakeResult("PERSON", start, start + len(span), 0.85)])
+        matches = Tier2(analyzer=fake).scan(text)
+        assert [m for m in matches if m.category == "person_name"] == []
+
+
