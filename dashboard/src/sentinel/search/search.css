@@ -2,7 +2,7 @@
   inline-size: clamp(116px, 11vw, 160px);
   gap: 8px;
   padding-inline: 8px;
-  border-radius: var(--s-radius-control);
+  border-radius: calc(var(--s-dock-radius, 10px) - 2px); /* 6px inside the dock: see .s-dock in workspace.css */
 }
 
 .s-search-dock-field input {

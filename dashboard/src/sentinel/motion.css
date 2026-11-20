@@ -100,7 +100,7 @@
 
 }
 .s-dock-nav { position: relative; }
-.s-dock-pill { position: absolute; z-index: 0; left: 0; top: 50%; height: 36px; margin-top: -18px; width: var(--pill-w, 0); transform: translateX(var(--pill-x, 0)); border-radius: var(--s-radius-control); background: var(--accent-soft); pointer-events: none; }
+.s-dock-pill { position: absolute; z-index: 0; left: 0; top: 50%; height: 36px; margin-top: -18px; width: var(--pill-w, 0); transform: translateX(var(--pill-x, 0)); border-radius: var(--s-dock-radius, var(--s-radius-control)); background: var(--accent-soft); pointer-events: none; }
 .s-dock-nav .s-dock-items { position: relative; z-index: 1; }
 .s-dock-link.active, .s-dock-link.active:hover { background: transparent; }
 /* Opacity only: a rise moved the page headers on every page change (R4f). */
