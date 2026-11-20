@@ -295,3 +295,85 @@ export function heroArrivals(events: StoredEvent[], previousSeq: number | null, 
   recent.sort((a, b) => b.seq - a.seq);
   return { maxSeq, ids: new Set(recent.slice(0, 16).map(({ event_id }) => event_id)) };
 }
+
+// ---- R4: stacked daily areas -------------------------------------------------------------------------------------
+
+export type Pt = { x: number; y: number };
+
+/**
+ * Monotone cubic interpolation (Fritsch-Carlson, the same curve as d3's curveMonotoneX), one cubic per interval,
+ * so a curve never overshoots the data between two points. Returns the start point and one `C` command per interval.
+ */
+export function monotoneSegments(points: Pt[]): { start: string; segments: string[] } {
+  const n = points.length;
+  const f = (value: number) => value.toFixed(1);
+  if (!n) return { start: '', segments: [] };
+  const start = `M${f(points[0].x)} ${f(points[0].y)}`;
+  if (n === 1) return { start, segments: [] };
+  const dx = points.slice(1).map((p, i) => p.x - points[i].x);
+  const slope = points.slice(1).map((p, i) => dx[i] === 0 ? 0 : (p.y - points[i].y) / dx[i]);
+  const tangent = points.map((_, i) => {
+    if (i === 0) return slope[0];
+    if (i === n - 1) return slope[n - 2];
+    if (slope[i - 1] * slope[i] <= 0) return 0; // a local extremum stays flat: no overshoot
+    const w1 = 2 * dx[i] + dx[i - 1];
+    const w2 = dx[i] + 2 * dx[i - 1];
+    return (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i]);
+  });
+  const segments = dx.map((width, i) => {
+    const a = points[i];
+    const b = points[i + 1];
+    return `C${f(a.x + width / 3)} ${f(a.y + tangent[i] * width / 3)} ${f(b.x - width / 3)} ${f(b.y - tangent[i + 1] * width / 3)} ${f(b.x)} ${f(b.y)}`;
+  });
+  return { start, segments };
+}
+
+export type CapScale = {
+  ceiling: number;
+  capped: boolean;
+  /** Real value of the capped (today) bucket, when the axis was capped. */
+  capValue: number | null;
+  ticks: { value: number; frac: number }[];
+  toFrac: (value: number) => number;
+};
+
+const median = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+/**
+ * Linear y scale for daily buckets. When the newest (partial) day is more than 2.5x the median of the other days,
+ * the axis is capped at about 1.4x the largest other day and that day is drawn as a capped marker. No broken axis.
+ */
+export function capScale(totals: number[], lastIsPartial: boolean): CapScale {
+  const others = lastIsPartial ? totals.slice(0, -1) : totals;
+  const last = totals.at(-1) ?? 0;
+  const mid = others.length >= 3 ? median(others) : 0;
+  const capped = lastIsPartial && mid > 0 && last > 2.5 * mid;
+  const ceiling = niceCeiling(capped ? Math.max(1, Math.max(...others) * 1.4) : Math.max(1, ...totals));
+  const half = Math.round(ceiling / 2);
+  const ticks = ceiling >= 4 ? [{ value: ceiling, frac: 1 }, { value: half, frac: half / ceiling }, { value: 0, frac: 0 }]
+    : [{ value: ceiling, frac: 1 }, { value: 0, frac: 0 }];
+  return { ceiling, capped, capValue: capped ? last : null, ticks, toFrac: (value) => Math.max(0, Math.min(1, value / ceiling)) };
+}
+
+/** Stopped attempts in the window against the window of the same length just before it; null when that earlier window is not covered by loaded events. */
+export function stoppedDelta(events: StoredEvent[], range: HeroRange, now: number, loadedFrom: number | null) {
+  if (range === '24h') return null;
+  const days = Number(range);
+  const current = chartRange(days, now);
+  const from = Date.parse(current.from);
+  const previousFrom = from - days * 86_400_000;
+  if (loadedFrom === null || loadedFrom > previousFrom + 3_600_000) return null;
+  let now_ = 0;
+  let before = 0;
+  for (const event of events) {
+    if (!isSensitive(event) || !wasStopped(event)) continue;
+    const time = Date.parse(event.occurred_at);
+    if (time >= from) now_++;
+    else if (time >= previousFrom) before++;
+  }
+  return { diff: now_ - before, before };
+}

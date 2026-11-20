@@ -25,7 +25,7 @@ describe('R4 motion pass', () => {
     expect(block).not.toMatch(/\.s-xwidget[^{]*:hover/);
   });
   it('restarts chart draw-ins when the range or the values change (keyed paths)', () => {
-    expect(read('widgets/modules/heroActivity.tsx')).toMatch(/key=\{`line-\$\{range\}-\$\{mode\}`\}/);
+    expect(read('widgets/modules/heroActivity.tsx')).toMatch(/key=\{`\$\{layer\.key\}-\$\{range\}-\$\{mode\}`\}/);
     expect(read('widgets/modules/weeklyTrend.tsx')).toMatch(/key=\{`s\$\{redraw\}`\}/);
   });
   it('places the dock pill from the active link relative to the nav', () => {
