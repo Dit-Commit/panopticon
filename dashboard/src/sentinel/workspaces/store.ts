@@ -25,13 +25,14 @@ const board = (rows: Row[]) => ({
 /** Starting templates (R2). Two default boards: Overview (what to look at now) and Analysis (every chart). */
 export const templates = {
   overview: {
-    name: 'Overview', description: 'Four key numbers, the most important incidents, shadow AI tools, the outcome split, the weekly trend, risky people, terminal agents and the live feed.',
+    name: 'Overview', description: 'Four key numbers, the most important incidents, sensitive attempts per day, shadow AI tools, risky people, the outcome split, terminal agents and the live feed.',
+    // Round 4 layout chosen by Marios (Fri 20): the calendar is back (dense history), the weekly trend stays in the gallery.
     build: () => board([
       ['kpi-strip', 0, 0, 12, 2],
-      ['incident-cards', 0, 2, 6, 6], ['shadow-ai', 6, 2, 6, 6],
-      ['outcome-mix', 0, 8, 12, 3],
-      ['weekly-trend', 0, 11, 6, 6], ['agents', 6, 11, 6, 6],
-      ['people-risk', 0, 17, 6, 6], ['live-feed', 6, 17, 6, 6],
+      ['incident-cards', 0, 2, 7, 6], ['calendar-heat', 7, 2, 5, 6],
+      ['shadow-ai', 0, 8, 6, 5], ['people-risk', 6, 8, 6, 5],
+      ['outcome-mix', 0, 13, 8, 4], ['agents', 8, 13, 4, 4],
+      ['live-feed', 0, 17, 12, 6],
     ]),
   },
   analysis: {
@@ -54,6 +55,15 @@ const previousOverview = () => board([
   ['kpi-strip', 0, 0, 12, 3],
   ['incident-cards', 0, 3, 8, 7], ['calendar-heat', 8, 3, 4, 7],
   ['attention', 0, 10, 6, 7], ['live-feed', 6, 10, 6, 7],
+]);
+
+/** The first round-4 Overview (weekly trend, no calendar); an untouched saved copy gets the new one. */
+const r4aOverview = () => board([
+  ['kpi-strip', 0, 0, 12, 2],
+  ['incident-cards', 0, 2, 6, 6], ['shadow-ai', 6, 2, 6, 6],
+  ['outcome-mix', 0, 8, 12, 3],
+  ['weekly-trend', 0, 11, 6, 6], ['agents', 6, 11, 6, 6],
+  ['people-risk', 0, 17, 6, 6], ['live-feed', 6, 17, 6, 6],
 ]);
 
 /** The default boards of round 3 (before the widget redesign); an untouched saved copy gets the new ones. */
@@ -280,7 +290,7 @@ function parseState(text: string): { value: WorkspaceState | null; rejected: boo
       // An untouched copy of the previous default Overview becomes the new default; a customised one is kept.
       for (const entry of entries) {
         if (entry.workspace.id === 'overview' && entry.workspace.template === 'overview'
-          && (sameWidgets(entry.workspace, previousOverview()) || sameWidgets(entry.workspace, r3Defaults.overview()))) {
+          && (sameWidgets(entry.workspace, previousOverview()) || sameWidgets(entry.workspace, r3Defaults.overview()) || sameWidgets(entry.workspace, r4aOverview()))) {
           entry.workspace = { ...entry.workspace, ...fromTemplate('overview') };
         }
         if (entry.workspace.id === 'analysis' && entry.workspace.template === 'analysis' && sameWidgets(entry.workspace, r3Defaults.analysis())) {

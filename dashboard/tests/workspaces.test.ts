@@ -104,10 +104,11 @@ describe('default boards have no holes', () => {
       expect(holes(md, 8)).toBe(0);
     });
   }
-  it('Overview is key numbers, incidents, shadow AI, outcome split, weekly trend, EDR tile, people and the live feed; hidden widgets stay registered', () => {
+  it('Overview is key numbers, incidents, the calendar, shadow AI, people, outcome split, EDR tile and the live feed; hidden widgets stay registered', () => {
     const built = fromTemplate('overview');
-    expect(built.widgets.map((widget) => widget.type)).toEqual(['kpi-strip', 'incident-cards', 'shadow-ai', 'outcome-mix', 'weekly-trend', 'agents', 'people-risk', 'live-feed']);
-    expect(built.widgets.some((widget) => widget.type === 'calendar-heat')).toBe(false);
+    expect(built.widgets.map((widget) => widget.type)).toEqual(['kpi-strip', 'incident-cards', 'calendar-heat', 'shadow-ai', 'people-risk', 'outcome-mix', 'agents', 'live-feed']);
+    expect(built.widgets.some((widget) => widget.type === 'weekly-trend')).toBe(false);
+    expect(widgets.some((widget) => widget.type === 'weekly-trend' && !widget.hidden)).toBe(true);
     expect(widgets.some((widget) => widget.type === 'attention' && widget.hidden)).toBe(true);
     expect(widgets.some((widget) => widget.type === 'calendar-heat' && !widget.hidden)).toBe(true);
     expect(built.layouts.lg.length).toBeLessThanOrEqual(8);
