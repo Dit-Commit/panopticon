@@ -1,16 +1,16 @@
 /* Slate: the one colour scheme (owner's choice A2), light + dark. Everything else goes through these tokens.
    Interaction = accent (blue). Outcomes = blue ramp + the only warm colour (orange). Red = a small dot, never a fill. */
 :root {
-  --bg: #f6f7f9;
+  --bg: #eef1f5;
   --surface: #ffffff;
-  --surface-2: #eff1f4;
-  --ink: #151a21;
-  --ink-2: #38414d;
+  --surface-2: #f3f5f8;
+  --ink: #1e2633;
+  --ink-2: #3b4553;
   --ink-3: #5b6573;
-  --border: #e3e6eb;
+  --border: #e4e8ee;
   --accent: #2c58b8;
   --accent-soft: #e6edf9;
-  --grid: #e3e6eb;
+  --grid: #e4e8ee;
   --motion-quick: 120ms;
   --motion-standard: 200ms;
   --motion-slow: 320ms;
@@ -21,7 +21,10 @@
   --s-selected: #edf1fa;
   --s-primary-bg: #2c58b8;
   --s-primary-ink: #ffffff;
-  --s-shadow: 0 2px 3px rgb(21 26 33 / 4%), 0 8px 27px rgb(21 26 33 / 4%);
+  --s-shadow: 0 1px 2px rgb(15 23 42 / 6%), 0 1px 1px rgb(15 23 42 / 4%);
+  /* The bar floats above the page, so it gets a little more lift. Cards use a shadow OR a border, never both (--s-edge). */
+  --s-shadow-float: 0 2px 4px rgb(15 23 42 / 6%), 0 8px 24px rgb(15 23 42 / 8%);
+  --s-edge: transparent;
   --scrim: rgb(15 19 24 / 42%);
   --s-protected: #1d3f8f;
   --s-protected-bg: #e8eef9;
@@ -38,10 +41,10 @@
   --chart-stopped: var(--outcome-blocked);
   --chart-observed: #5676bd;
   --chart-neutral: #8792a2;
-  --chart-heat-0: #eceff3;
-  --chart-heat-1: #d3dcee;
-  --chart-heat-2: #9fb1d8;
-  --chart-heat-3: #5676bd;
+  --chart-heat-0: #eaeef3;
+  --chart-heat-1: #bccbea;
+  --chart-heat-2: #86a0d6;
+  --chart-heat-3: #4d6fbb;
   --chart-heat-4: #1d3f8f;
   /* Outcome colours: blocked = deep blue, redacted = grey-blue, warned = burnt orange (the only warm colour),
      logged = light neutral (a fill that always carries a label). Marks measure >= 3:1 on the card, except logged. */
@@ -51,14 +54,14 @@
   --outcome-logged: #d4d9e0;
   /* Text on a filled outcome colour (>= 4.5:1). */
   --on-blocked: #ffffff;
-  --on-redacted: #151a21;
-  --on-warned: #151a21;
-  --on-logged: #151a21;
+  --on-redacted: #1e2633;
+  --on-warned: #1e2633;
+  --on-logged: #1e2633;
   --s-series: #2c58b8;
   --s-series-2: #7f90ab;
   --s-series-3: #d9773a;
   --s-series-4: #5676bd;
-  --s-heat-1: #d3dcee; --s-heat-2: #9fb1d8; --s-heat-3: #5676bd; --s-heat-4: #1d3f8f;
+  --s-heat-1: #bccbea; --s-heat-2: #86a0d6; --s-heat-3: #4d6fbb; --s-heat-4: #1d3f8f;
   --s-radius-control: 8px;
   --s-radius-panel: 16px;
   --s-text-small: .75rem;
@@ -82,6 +85,8 @@
   --s-primary-bg: #7aa2f2;
   --s-primary-ink: #0f1318;
   --s-shadow: 0 2px 3px rgb(0 0 0 / 12%), 0 8px 27px rgb(0 0 0 / 12%);
+  --s-shadow-float: var(--s-shadow);
+  --s-edge: var(--border);
   --scrim: rgb(0 0 0 / 55%);
   --s-protected: #8fb0f5;
   --s-protected-bg: #1c2740;
