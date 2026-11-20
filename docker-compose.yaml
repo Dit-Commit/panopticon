@@ -19,9 +19,19 @@
 include:
   - edr/compose.yaml
 
+# Log rotation (GDPR issue #10): container logs hold usernames, reveal lines and request paths
+# (nginx), so they must not grow forever. At most 3 files of 10 MB per service; Docker and
+# podman both accept these options. The EDR services in edr/compose.yaml keep their own setup.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
     image: postgres:16                    # official image (hackathon rule); data format is tied to 16
+    logging: *logging
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-sentinel}
@@ -41,6 +51,7 @@ services:
 
   server:
     build: ./server
+    logging: *logging
     restart: unless-stopped
     # HASH_KEY, SEED_DEMO, webhook, rate limits: .env.example has working demo values,
     # a local .env (git-ignored) overrides them.
@@ -61,6 +72,7 @@ services:
   # Agents, extensions and the dashboard all use http://<host>:3000.
   dashboard:
     build: ./dashboard
+    logging: *logging
     restart: unless-stopped
     ports:
       - "3000:3000"
@@ -72,6 +84,7 @@ services:
   # into demo-certs (A101); its private key stays inside this container, not in the volume.
   mock-ai:
     build: ./demo/mock-ai
+    logging: *logging
     restart: unless-stopped
     environment:
       MOCK_AI_CERT_DIR: /certs
@@ -89,6 +102,7 @@ services:
   # It registers with the server like a laptop called demo-linux-01 and sends real events.
   agent-headless:
     build: ./agent
+    logging: *logging
     restart: unless-stopped
     hostname: demo-linux-01
     # --upstream-ca: mitmproxy trusts mock-ai's certificate, verification stays on (A100).
@@ -136,6 +150,7 @@ services:
   # PANOPTICON_MODE: the policy mode it judges against; only "block" is supported.
   traffic-gen:
     build: ./demo/traffic-gen
+    logging: *logging
     restart: unless-stopped
     network_mode: "service:agent-headless"
     environment:

@@ -15,6 +15,7 @@ import (
 	"github.com/Dit-Commit/panopticon/server/internal/dashboard"
 	"github.com/Dit-Commit/panopticon/server/internal/db"
 	"github.com/Dit-Commit/panopticon/server/internal/jobs"
+	"github.com/Dit-Commit/panopticon/server/internal/privacy"
 	"github.com/Dit-Commit/panopticon/server/internal/ratelimit"
 	"github.com/Dit-Commit/panopticon/server/internal/webhook"
 )
@@ -105,6 +106,16 @@ func main() {
 		log.Printf("dashboard login: on (%d users), employees shown as pseudonyms", len(users))
 	default:
 		log.Fatal("DASHBOARD_LOGIN must be on or off")
+	}
+	// GDPR issue #5: a real deployment (no demo seed) is told at startup what it leaves open.
+	for _, w := range privacy.DeploymentWarnings(privacy.Deployment{
+		SeedDemo:  os.Getenv("SEED_DEMO") == "true",
+		LoginOn:   a.Auth != nil,
+		EnrollOn:  os.Getenv("ENROLL_CODE") != "",
+		HashKey:   hk,
+		WebhookOn: a.Webhook != nil,
+	}) {
+		log.Printf("WARNING (privacy): %s", w)
 	}
 	// Silent sensors, every minute; their alerts go to the webhook like ingest's.
 	go jobs.EveryMinute(ctx, pool, func(alerts []webhook.Alert) {

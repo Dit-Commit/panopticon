@@ -77,6 +77,17 @@ func (e *env) insertAlert(eventID, status string, reviewed *time.Time) {
 	}
 }
 
+func (e *env) insertAlertCreated(eventID string, created time.Time, note *string) string {
+	e.t.Helper()
+	var id string
+	if err := e.pool.QueryRow(context.Background(), `
+		INSERT INTO alerts (event_id, severity, status, created_at, note) VALUES ($1, 'high', 'new', $2, $3)
+		RETURNING id::text`, eventID, created, note).Scan(&id); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
 func TestRetentionKeepsAlertedEventsAndOpenAlerts(t *testing.T) {
 	e := newEnv(t)
 	ag := e.registerAgent()
@@ -99,8 +110,8 @@ func TestRetentionKeepsAlertedEventsAndOpenAlerts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Alerts != 2 || res.Events != 3 {
-		t.Errorf("deleted %+v, want 2 alerts and 3 events", res)
+	if res.Alerts != 2 || res.Events != 3 || res.Dismissed != 0 {
+		t.Errorf("result %+v, want 2 alerts and 3 events deleted, nothing dismissed", res)
 	}
 	for id, keep := range map[string]bool{old: false, recent: true, openAlert: true, closedLong: false,
 		dismissedLong: false, closedRecent: true} {
@@ -113,8 +124,84 @@ func TestRetentionKeepsAlertedEventsAndOpenAlerts(t *testing.T) {
 	}
 
 	again, _ := jobs.Retention(context.Background(), e.pool, now)
-	if again.Alerts != 0 || again.Events != 0 {
+	if again.Alerts != 0 || again.Events != 0 || again.Dismissed != 0 {
 		t.Errorf("second run deleted %+v, want nothing", again)
+	}
+}
+
+// GDPR issue #10: an alert nobody reviews is dismissed after OpenAlertMaxAge (keeping any note
+// an analyst wrote), and then deleted with its event ClosedAlertRetention later, like any closed
+// alert. A younger open alert is not touched.
+func TestRetentionDismissesStaleOpenAlertsThenDeletesThem(t *testing.T) {
+	e := newEnv(t)
+	ag := e.registerAgent()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	days := func(n int) time.Time { return now.Add(-time.Duration(n) * 24 * time.Hour) }
+	note := "looked at it, waiting for HR"
+
+	staleEv := e.insertEvent(ag.AgentID, e.employeeID, days(200), 80, "high")
+	stale := e.insertAlertCreated(staleEv, days(181), nil)
+	notedEv := e.insertEvent(ag.AgentID, e.employeeID, days(200), 80, "high")
+	noted := e.insertAlertCreated(notedEv, days(181), &note)
+	youngEv := e.insertEvent(ag.AgentID, e.employeeID, days(200), 80, "high")
+	young := e.insertAlertCreated(youngEv, days(179), nil)
+
+	res, err := jobs.Retention(ctx, e.pool, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Dismissed != 2 || res.Alerts != 0 || res.Events != 0 {
+		t.Errorf("result %+v, want 2 dismissed and nothing deleted yet", res)
+	}
+	var status, by, gotNote string
+	if err := e.pool.QueryRow(ctx, `SELECT status, reviewed_by, note FROM alerts WHERE id = $1::uuid`, stale).
+		Scan(&status, &by, &gotNote); err != nil {
+		t.Fatal(err)
+	}
+	if status != "dismissed" || by != jobs.RetentionReviewer || gotNote != jobs.RetentionNote {
+		t.Errorf("stale alert = %s / %s / %q, want dismissed / %s / the retention note", status, by, gotNote, jobs.RetentionReviewer)
+	}
+	if got := e.scalar(`SELECT note FROM alerts WHERE id = $1::uuid`, noted); got != note {
+		t.Errorf("an analyst's note was replaced: %v", got)
+	}
+	if got := e.scalar(`SELECT status FROM alerts WHERE id = $1::uuid`, young); got != "new" {
+		t.Errorf("alert open for 179 days has status %v, want new", got)
+	}
+
+	// ClosedAlertRetention after the dismissal, the dismissed alerts and their events go.
+	later, err := jobs.Retention(ctx, e.pool, now.Add(jobs.ClosedAlertRetention+time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if later.Alerts != 2 {
+		t.Errorf("later run %+v, want the 2 dismissed alerts deleted", later)
+	}
+	for _, id := range []string{staleEv, notedEv} {
+		if e.scalar(`SELECT count(*) FROM events WHERE event_id = $1`, id) != int64(0) {
+			t.Errorf("event %s of a deleted alert is still there", id)
+		}
+	}
+}
+
+// GDPR issue #11: audit rows outlive the data they are about, then go after AuditRetention.
+func TestRetentionDeletesOldAuditRows(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, at := range []time.Time{now.Add(-jobs.AuditRetention - time.Hour), now.Add(-jobs.AuditRetention + time.Hour)} {
+		if _, err := e.pool.Exec(ctx, `
+			INSERT INTO audit_log (at, actor, actor_role, action, employee_id) VALUES ($1, 'rita', 'reviewer', 'reveal', $2::uuid)`,
+			at, e.employeeID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := jobs.Retention(ctx, e.pool, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 1 || e.scalar(`SELECT count(*) FROM audit_log`) != int64(1) {
+		t.Errorf("result %+v, %v rows left; want 1 deleted, 1 kept", res, e.scalar(`SELECT count(*) FROM audit_log`))
 	}
 }
 

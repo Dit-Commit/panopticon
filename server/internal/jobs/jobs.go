@@ -19,7 +19,15 @@ import (
 const (
 	EventRetention       = 90 * 24 * time.Hour  // events, unless an alert keeps them
 	ClosedAlertRetention = 180 * 24 * time.Hour // reviewed / dismissed alerts, counted from reviewed_at
-	RiskWindow           = 30 * 24 * time.Hour  // employee risk looks at this many days of events
+	// OpenAlertMaxAge: an alert nobody reviewed is dismissed by retention this long after it was
+	// created (GDPR issue #10, storage limitation), and then deleted ClosedAlertRetention later
+	// like any closed alert. Before this, an open alert kept itself and its event forever.
+	OpenAlertMaxAge = 180 * 24 * time.Hour
+	RiskWindow      = 30 * 24 * time.Hour // employee risk looks at this many days of events
+	// AuditRetention: audit_log rows (migration 012) are kept 2 years, longer than any data they
+	// are about (at most OpenAlertMaxAge + ClosedAlertRetention), so a reveal can still be
+	// checked after the event itself is gone.
+	AuditRetention = 2 * 365 * 24 * time.Hour
 )
 
 // NightlyHour is when Nightly runs, in the location passed to it (Europe/Athens).
@@ -47,22 +55,43 @@ func NextRun(now time.Time, loc *time.Location, hour int) time.Time {
 	return next
 }
 
-// RetentionResult counts what one Retention run deleted.
+// RetentionReviewer and RetentionNote mark an alert that retention dismissed (OpenAlertMaxAge).
+const (
+	RetentionReviewer = "retention"
+	RetentionNote     = "Dismissed automatically: open for more than 180 days without review."
+)
+
+// RetentionResult counts what one Retention run dismissed and deleted.
 type RetentionResult struct {
-	Alerts int64 // closed alerts reviewed more than 180 days ago
-	Events int64 // events older than 90 days without an alert (incl. ones freed by the above)
+	Dismissed int64 // open alerts older than OpenAlertMaxAge, now dismissed
+	Audit     int64 // audit_log rows older than AuditRetention
+	Alerts    int64 // closed alerts reviewed more than 180 days ago
+	Events    int64 // events older than 90 days without an alert (incl. ones freed by the above)
 }
 
-// Retention deletes, in one transaction:
-//  1. reviewed and dismissed alerts whose reviewed_at is more than 180 days before now;
-//  2. events older than 90 days that have no alert.
+// Retention, in one transaction:
+//  0. dismisses open ('new') alerts created more than OpenAlertMaxAge before now, stamping
+//     reviewed_by "retention", reviewed_at now and a note (an existing note is kept);
+//  1. deletes reviewed and dismissed alerts whose reviewed_at is more than 180 days before now;
+//  2. deletes events older than 90 days that have no alert;
+//  3. deletes audit_log rows older than AuditRetention.
 //
-// An open ('new') alert is never deleted, and it keeps its event: an analyst still has to look
-// at it. Deleting an event cascades to its alert, which is why step 2 skips events with one.
+// An open alert younger than OpenAlertMaxAge is never touched, and it keeps its event: an
+// analyst still has to look at it. Deleting an event cascades to its alert, which is why step 2
+// skips events with one. So nothing is kept longer than OpenAlertMaxAge + ClosedAlertRetention.
 func Retention(ctx context.Context, db DB, now time.Time) (RetentionResult, error) {
 	var res RetentionResult
 	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
+			UPDATE alerts
+			SET status = 'dismissed', reviewed_by = $2, reviewed_at = $3, note = coalesce(note, $4)
+			WHERE status = 'new' AND created_at < $1`,
+			now.Add(-OpenAlertMaxAge), RetentionReviewer, now, RetentionNote)
+		if err != nil {
+			return err
+		}
+		res.Dismissed = tag.RowsAffected()
+		tag, err = tx.Exec(ctx, `
 			DELETE FROM alerts
 			WHERE status IN ('reviewed', 'dismissed') AND reviewed_at < $1`,
 			now.Add(-ClosedAlertRetention))
@@ -79,6 +108,11 @@ func Retention(ctx context.Context, db DB, now time.Time) (RetentionResult, erro
 			return err
 		}
 		res.Events = tag.RowsAffected()
+		tag, err = tx.Exec(ctx, `DELETE FROM audit_log WHERE at < $1`, now.Add(-AuditRetention))
+		if err != nil {
+			return err
+		}
+		res.Audit = tag.RowsAffected()
 		return nil
 	})
 	return res, err
@@ -153,7 +187,10 @@ func RunNightly(ctx context.Context, db DB, now time.Time) {
 	if r, err := Retention(ctx, db, now); err != nil {
 		log.Printf("jobs: retention: %v", err)
 	} else {
-		log.Printf("jobs: retention deleted %d event(s), %d closed alert(s)", r.Events, r.Alerts)
+		log.Printf("jobs: retention dismissed %d open alert(s) over the age limit, deleted %d event(s), %d closed alert(s)", r.Dismissed, r.Events, r.Alerts)
+		if r.Audit > 0 {
+			log.Printf("jobs: retention deleted %d audit row(s)", r.Audit)
+		}
 	}
 	if n, err := RecomputeRisk(ctx, db, now); err != nil {
 		log.Printf("jobs: risk recompute: %v", err)
