@@ -29,10 +29,7 @@ dialog.s-search.s-modal {
   overflow: auto;
 }
 
-dialog.s-search::backdrop {
-  background: transparent;
-  backdrop-filter: blur(4px);
-}
+dialog.s-search::backdrop { background: rgb(12 21 23 / 24%); }
 
 .s-search-sheet { min-inline-size: 0; }
 .s-search-bar {
@@ -47,7 +44,13 @@ dialog.s-search::backdrop {
 .s-search-bar > svg { inline-size: 16px; flex: none; }
 .s-search-bar:focus-within { border-block-end-color: var(--accent); }
 
-.s-search-field {
+dialog.s-search .s-search-field {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  min-block-size: 0;
+  background: transparent;
+  outline: none;
   display: flex;
   flex: 1;
   flex-wrap: wrap;
@@ -91,6 +94,7 @@ dialog.s-search .s-search-field input:focus-visible { outline: none; }
 .s-search-results ul { list-style: none; max-block-size: var(--s-search-list-height); overflow: auto; }
 
 .s-search-results li {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -101,14 +105,16 @@ dialog.s-search .s-search-field input:focus-visible { outline: none; }
   cursor: pointer;
 }
 
-.s-search-results li[aria-selected="true"] { background: var(--s-selected); box-shadow: inset 2px 0 var(--accent); }
+.s-search-results li[aria-selected="true"] { background: var(--surface-2); }
+.s-search-results li[aria-selected="true"]::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; inline-size: 2px; background: var(--accent); }
+.s-search-results mark { background: none; color: inherit; font-weight: 600; }
 .s-search-results li[aria-disabled="true"] { cursor: default; color: var(--ink-3); }
 .s-search-row-title, .s-search-row-meta { display: grid; min-inline-size: 0; }
 .s-search-row-title { flex: 1; }
 .s-search-row-meta { justify-items: end; max-inline-size: 42%; }
 .s-search-row-title > *, .s-search-row-meta > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-inline-size: 100%; }
-.s-search-row-title > span { font-weight: 550; }
-.s-search-row-title code, .s-search-row-meta small { font-size: var(--s-text-small); color: var(--ink-3); }
+.s-search-row-title > span { font-weight: 400; }
+.s-search-row-title code, .s-search-row-meta small, .s-search-count { font-size: var(--s-text-small); color: var(--ink-3); }
 .s-search-row-title code, .s-search-help code { font-family: var(--font-mono); }
 .s-search-count, .s-search-preview dd, .s-search-status { font-variant-numeric: tabular-nums; }
 
