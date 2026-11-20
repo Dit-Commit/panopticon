@@ -82,9 +82,6 @@ browser**. Then paste one of the test values from that page into ChatGPT or Clau
 warns, masks or blocks it, and the event appears on the dashboard. The dashboard's first-visit tour
 and its **How it works** panels explain each page.
 
-<p align="center"><a href="docs/assets/extension-demo.mp4"><img src="docs/assets/extension-demo.jpg" alt="Browser extension demo: the warn banner stops an IBAN before it is sent to an AI chat" width="80%"></a><br>
-<a href="docs/assets/extension-demo.mp4">▶ The extension in 75 seconds</a>: connect the browser, paste an IBAN into an AI chat, see the warning, then the masked event in Logs</p>
-
 A fresh clone needs no setup: Compose reads `.env.example`, which holds public demo values only.
 **The first build takes about 8 minutes and about 5 GB of downloads** (measured Fri 20 Nov on a
 Mac with Colima, starting from an empty Docker: about 5½ minutes to build, 2 to start and check).
