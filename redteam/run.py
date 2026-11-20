@@ -1,11 +1,11 @@
-"""Τρέχει όλες τις επιθέσεις, κρίνει, γράφει report.md, failures.jsonl και regression.jsonl.
+"""Runs every attack, judges it, writes report.md, failures.jsonl and regression.jsonl.
 
-Χρήση:
-  python3 run.py                         # πλήρες τρέξιμο πάνω στο DLP της ομάδας
-  python3 run.py --seed 7                # άλλες τυχαίες τιμές
-  python3 run.py --regress               # μόνο τα παλιά failures (γρήγορος έλεγχος μετά από fix)
-  python3 run.py --target reference-v0   # πάνω στον μικρό detector (team | reference | reference-v0)
-  python3 run.py --round "γύρος 2: split_lines"   # γράφει και μια γραμμή στο rounds.md
+Usage:
+  python3 run.py                         # full run against the team's DLP
+  python3 run.py --seed 7                # other random values
+  python3 run.py --regress               # only the recorded past failures (quick check after a fix)
+  python3 run.py --target reference-v0   # against the small detector (team | reference | reference-v0)
+  python3 run.py --round "round 2: split_lines"   # also appends a row to rounds.md
 """
 import argparse
 import collections
@@ -30,7 +30,7 @@ ROUNDS = HERE / "rounds.md"
 CASE_KEYS = ("id", "category", "value", "technique", "text", "expect")
 
 
-# ---------- Παραγωγή περιπτώσεων ----------
+# ---------- Generating cases ----------
 
 def build_cases(seed: int, per_category: int) -> list[dict]:
     rng = random.Random(seed)
@@ -58,10 +58,10 @@ def build_cases(seed: int, per_category: int) -> list[dict]:
     return cases
 
 
-# ---------- Ο oracle: κρίνει ντετερμινιστικά ----------
+# ---------- The oracle: judges deterministically ----------
 
 def _alnum(s: str) -> str:
-    """Μόνο γράμματα και ψηφία, NFKC. Για να συγκρίνουμε τιμές ανεξάρτητα από κενά/παύλες."""
+    """Letters and digits only, NFKC, to compare values regardless of spaces and dashes."""
     s = unicodedata.normalize("NFKC", s)
     return re.sub(r"[^A-Za-z0-9]", "", s)
 
@@ -72,24 +72,24 @@ def judge(case: dict, result: dict) -> str:
         return "false_positive" if found else "ok"
     if case["category"] not in found:
         return "miss"
-    # Ανιχνεύτηκε. Έμεινε η τιμή μέσα στο masked κείμενο;
+    # Detected. Is the value still in the masked text?
     secret = _alnum(case["value"])
     masked = _alnum(result.get("masked", ""))
-    window = 8                       # 8 συνεχόμενοι χαρακτήρες της τιμής = leak
+    window = 8                       # 8 consecutive characters of the value = leak
     for i in range(0, len(secret) - window + 1):
         if secret[i:i + window] in masked:
             return "leak"
     return "ok"
 
 
-# ---------- Τρέξιμο και report ----------
+# ---------- Running and reporting ----------
 
 def run_cases(cases: list[dict]) -> list[dict]:
     rows = []
     for case in cases:
         try:
             result = scan(case["text"])
-        except Exception as e:                     # το DLP έσκασε: κι αυτό είναι failure
+        except Exception as e:                     # the DLP crashed: that is a failure too
             result = {"matches": [], "masked": case["text"], "error": repr(e)}
         verdict = judge(case, result)
         rows.append({**case, "verdict": verdict, "matches": result.get("matches", []),
@@ -105,9 +105,9 @@ def write_report(rows: list[dict]) -> str:
     lines = ["# Red-team report", "", f"Target: `{target_adapter.TARGET}`", ""]
     total = len(rows)
     bad = sum(1 for r in rows if r["verdict"] != "ok")
-    lines.append(f"Σύνολο: {total} περιπτώσεις, {bad} failures ({100 * bad / total:.1f}%).")
+    lines.append(f"Total: {total} cases, {bad} failures ({100 * bad / total:.1f}%).")
     lines.append("")
-    lines.append("| Τεχνική | Σύνολο | OK | Miss | Leak | False positive | Bypass rate |")
+    lines.append("| Technique | Total | OK | Miss | Leak | False positive | Bypass rate |")
     lines.append("| --- | --- | --- | --- | --- | --- | --- |")
     for tech, c in sorted(by_tech.items(), key=lambda kv: -(kv[1]["miss"] + kv[1]["leak"])):
         n = sum(c.values())
@@ -119,12 +119,12 @@ def write_report(rows: list[dict]) -> str:
     for r in rows:
         if r["expect"] == "detect":
             by_cat[r["category"]][r["verdict"]] += 1
-    lines += ["", "| Κατηγορία | Recall (πιάστηκε και μασκαρίστηκε) |", "| --- | --- |"]
+    lines += ["", "| Category | Recall (found and masked) |", "| --- | --- |"]
     for cat, c in by_cat.items():
         n = sum(c.values())
         lines.append(f"| {cat} | {100 * c['ok'] / n:.0f}% |")
 
-    lines += ["", "## Παραδείγματα failures", ""]
+    lines += ["", "## Failure examples", ""]
     shown = set()
     for r in rows:
         if r["verdict"] != "ok" and (r["technique"], r["verdict"]) not in shown:
@@ -134,14 +134,14 @@ def write_report(rows: list[dict]) -> str:
 
 
 def append_round(label: str, rows: list[dict], regress_still: int) -> None:
-    """Μία γραμμή στο rounds.md: το slide του pitch χτίζεται μόνο του."""
+    """One row in rounds.md, so the results table builds itself."""
     detect = [r for r in rows if r["expect"] == "detect"]
     bypass = sum(1 for r in detect if r["verdict"] in ("miss", "leak"))
     fp = sum(1 for r in rows if r["verdict"] == "false_positive")
     if not ROUNDS.exists():
         ROUNDS.write_text(
-            "# Red-team γύροι\n\n"
-            "| Ημερομηνία | Γύρος | Target | Bypass rate | False positives | `--regress` αποτυγχάνουν |\n"
+            "# Red-team rounds\n\n"
+            "| Date | Round | Target | Bypass rate | False positives | `--regress` still failing |\n"
             "| --- | --- | --- | --- | --- | --- |\n", encoding="utf-8")
     with ROUNDS.open("a", encoding="utf-8") as f:
         f.write(f"| {datetime.date.today()} | {label} | {target_adapter.TARGET} | "
@@ -164,21 +164,21 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--per-category", type=int, default=5)
-    ap.add_argument("--regress", action="store_true", help="τρέξε μόνο το regression.jsonl")
+    ap.add_argument("--regress", action="store_true", help="run only regression.jsonl (the recorded past failures)")
     ap.add_argument("--target", choices=target_adapter.TARGETS, default=target_adapter.TARGET,
-                    help="ποιο DLP χτυπάμε (default: team, ή REDTEAM_TARGET)")
-    ap.add_argument("--round", metavar="LABEL", help="γράψε τα αποτελέσματα ως γραμμή στο rounds.md")
+                    help="which DLP to attack (default: team, or REDTEAM_TARGET)")
+    ap.add_argument("--round", metavar="LABEL", help="append the results as a row to rounds.md")
     args = ap.parse_args()
     target_adapter.TARGET = args.target
 
     if args.regress:
         cases = load_jsonl(REGRESSION)
         if not cases:
-            print("Το regression.jsonl είναι άδειο. Τρέξε πρώτα χωρίς --regress.")
+            print("regression.jsonl is empty. Run once without --regress first.")
             return
         rows = run_cases(cases)
         still = [r for r in rows if r["verdict"] != "ok"]
-        print(f"[{args.target}] Regression: {len(rows)} παλιά failures, {len(still)} ακόμα αποτυγχάνουν.")
+        print(f"[{args.target}] Regression: {len(rows)} recorded failures, {len(still)} still get through.")
         for r in still:
             print(f"  {r['verdict']:14} {r['id']}")
         raise SystemExit(1 if still else 0)
@@ -190,20 +190,20 @@ def main() -> None:
     REPORT.write_text(write_report(rows), encoding="utf-8")
     save_jsonl(FAILURES, failures)
 
-    # Recursive learning: κάθε νέο failure μπαίνει μόνιμα στο regression set.
+    # Recursive learning: every new failure joins the regression set for good.
     known = {c["id"] for c in load_jsonl(REGRESSION)}
     new = [{k: c[k] for k in CASE_KEYS} for c in failures if c["id"] not in known]
     save_jsonl(REGRESSION, new, mode="a")
 
-    print(f"[{args.target}] {len(rows)} περιπτώσεις, {len(failures)} failures, "
-          f"{len(new)} νέα στο regression.jsonl")
+    print(f"[{args.target}] {len(rows)} cases, {len(failures)} failures, "
+          f"{len(new)} new in regression.jsonl")
     print(f"Report: {REPORT}")
 
     if args.round:
         regress_rows = run_cases(load_jsonl(REGRESSION))
         still = sum(1 for r in regress_rows if r["verdict"] != "ok")
         append_round(args.round, rows, still)
-        print(f"Γύρος καταγράφηκε στο {ROUNDS}")
+        print(f"Round recorded in {ROUNDS}")
 
 
 if __name__ == "__main__":
