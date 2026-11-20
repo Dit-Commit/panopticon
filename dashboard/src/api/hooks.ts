@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api, ApiError, qs, type Query } from './client';
 import type {
   EmployeeReveal,
@@ -375,17 +375,24 @@ export function useDemoMode() {
   });
 }
 
+/**
+ * After the demo switch, nothing loaded before it may survive: the Home history (['sentinel', ...]:
+ * activity, open alerts and their loading progress) merges pages and keeps "live" events newer than
+ * the fresh answer, so a plain refetch kept every demo event when demo was turned off (Marios, Fri 20).
+ * Reset those to empty first, then refetch everything else.
+ */
+export async function afterDemoSwitch(qc: QueryClient, mode: DemoMode) {
+  await qc.cancelQueries();
+  qc.setQueryData(keys.demoMode, mode);
+  const resets = [qc.resetQueries({ queryKey: ['sentinel'] }), qc.resetQueries({ queryKey: keys.liveFeed })];
+  await Promise.all([...resets, qc.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'sentinel' && query.queryKey[0] !== keys.demoMode[0] }, { cancelRefetch: false })]);
+}
+
 export function useUpdateDemoMode() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (show_demo: boolean) => api<DemoMode>('/demo-mode', { method: 'PUT', json: { show_demo } }),
-    onSuccess: async (mode) => {
-      await qc.cancelQueries();
-      qc.setQueryData(keys.demoMode, mode);
-      // The incremental feed must restart from the full, newly filtered result.
-      const resetFeed = qc.resetQueries({ queryKey: keys.liveFeed });
-      await Promise.all([resetFeed, qc.invalidateQueries({}, { cancelRefetch: false })]);
-    },
+    onSuccess: (mode) => afterDemoSwitch(qc, mode),
   });
 }
 
