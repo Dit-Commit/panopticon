@@ -3601,6 +3601,14 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_card_after_spaced_key_is_card` | a spaced key, then ` card 4111 1111 1111 1111` | one `api_key` not covering the card, and one `credit_card` |
 | `test_spaced_key_stops_before_words` | a spaced key followed by ` please rotate it today` | the `api_key` match ends at the key's last chunk |
 
+**Fix round 2 (Fri 20 Nov, after re-review: approve with leftovers; Evgenii: "b").** Code `d2b95e2`. Real Presidio (`en_core_web_sm`) tags "Summarise Project Bluefin" (a capitalised verb first) as one PERSON span, so "starts with a project word" misses it. A `person_name` span that **contains** a project word as a whole word anywhere (same list and folding; "Project:" with a colon too) is dropped. The second leftover (a spaced key ending a chunk early, still reported) goes to the backlog.
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_person_span_containing_project_word_dropped` (`test_tier2.py`) | fake Presidio PERSON over "Summarise Project Bluefin" in "Summarise Project Bluefin for the board" | no `person_name` |
+| `test_project_colon_name_dropped` | fake PERSON over "Project: Bluefin" and over "Bluefin" in "Project: Bluefin" | no `person_name` |
+| `test_project_word_inside_longer_word_kept` | fake PERSON over "Projectman Smith" | `person_name` kept (whole word only) |
+
 
 ---
 
