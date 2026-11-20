@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'reac
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, UNAUTHORIZED_EVENT } from '../api/client';
 import { keys, useLogin, useSession } from '../api/hooks';
+import { Logo } from '../sentinel/logo';
 import { btnPrimary, input } from './Controls';
 
 /**
@@ -69,7 +70,7 @@ function LoginPage({ expired }: { expired: boolean }) {
     <main className="grid min-h-screen place-items-center bg-bg px-4 py-10">
       <div className="w-full max-w-sm">
         <h1 className="mb-6 flex items-center justify-center gap-2 text-xl font-semibold text-ink">
-          <img src="/favicon.svg" alt="" className="h-7 w-7" />
+          <Logo size={28} className="text-accent" />
           Panopticon
         </h1>
         <form onSubmit={submit} className="rounded-xl border border-line bg-surface p-5 shadow-sm" aria-describedby={message ? errId : undefined}>

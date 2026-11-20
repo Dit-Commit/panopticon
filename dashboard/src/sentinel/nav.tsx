@@ -243,6 +243,13 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
     </button>
   </Tooltip>;
 
+  const tryIt = <Tooltip content="Try it (opens in a new tab)" placement={tipPlacement}>
+    <a href={`${location.protocol}//${location.hostname}:3200/`} target="_blank" rel="noopener noreferrer" className="s-try-it" aria-label="Try it (opens in a new tab)" data-tour="nav-try">
+      <span className="s-try-it-text" aria-hidden="true">Try it ↗</span>
+      <Icon name="external" className="s-try-it-icon" />
+    </a>
+  </Tooltip>;
+
   return <>
     <div className="s-dock-wrap" ref={wrap} data-hidden={dockHidden || undefined} onFocusCapture={() => setHidden(false)}>
       <div className="s-dock">
@@ -259,6 +266,7 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
         </nav>
         <SearchTrigger compact={compactFind || position === 'left'} placement={tipPlacement} open={chrome.onFind} warm={chrome.onWarmFind} />
         {!dockHidden && demoMarker}
+        {tryIt}
         <details
           className="s-dock-overflow"
           ref={overflow}
@@ -289,9 +297,6 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
                 ))}
               </div>
             )}
-            <a href={`${location.protocol}//${location.hostname}:3200/`} target="_blank" rel="noopener noreferrer" data-tour="nav-try" onClick={() => fromOverflow(() => {})}>
-              <Icon name="external" />Try it ↗
-            </a>
             <NavLink to="/extension" data-tour="nav-extension" onClick={() => fromOverflow(() => {})}><Icon name="extension" />Browser extension</NavLink>
             <NavLink to="/help" onClick={() => fromOverflow(() => {})}><Icon name="info" />How it works</NavLink>
             <button type="button" data-tour="tour-button" onClick={() => fromOverflow(tour.start)}><Icon name="help" />Take the tour</button>

@@ -415,6 +415,9 @@
 .s-demo-marker { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: var(--s-radius-control); color: var(--ink-3); font-size: 11.5px; font-weight: 500; white-space: nowrap; transition: color 120ms, background-color 120ms; }
 .s-demo-marker:hover { background: var(--surface-2); color: var(--ink); }
 .s-demo-marker-dot { display: inline-block; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--s-warn); }
+.s-try-it { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border: 1px solid var(--accent); border-radius: var(--s-radius-control); color: var(--accent); font-size: 12px; font-weight: 500; white-space: nowrap; transition: background-color 120ms; }
+.s-try-it:hover { background: var(--accent-soft); }
+.s-try-it-icon { display: none; width: 14px; height: 14px; }
 .s-dock-demo-collapsed { position: fixed; z-index: 20; inset: auto auto 12px 12px; }
 [data-dock="top"] .s-dock-demo-collapsed { inset: 12px auto auto 12px; }
 .s-dock-demo-collapsed .s-demo-marker { height: 32px; background: var(--surface); border: 1px solid var(--border); }
@@ -467,6 +470,14 @@
 [data-dock="left"] .s-dock-find span, [data-dock="left"] .s-dock-find kbd { display: none; }
 [data-dock="left"] .s-demo-marker { padding: 0; width: 36px; justify-content: center; }
 [data-dock="left"] .s-demo-marker-text { display: none; }
+[data-dock="left"] .s-try-it { width: 36px; height: 36px; padding: 0; justify-content: center; }
+[data-dock="left"] .s-try-it-text { display: none; }
+[data-dock="left"] .s-try-it-icon { display: block; }
+@media (max-width: 900px) {
+  .s-try-it { width: 28px; padding: 0; justify-content: center; }
+  .s-try-it-text { display: none; }
+  .s-try-it-icon { display: block; }
+}
 [data-dock="left"] .s-dock-menu { inset: auto auto 0 calc(100% + 8px); }
 /* Phone: a full-width bar; icon with a short label under it. */
 @media (max-width: 730px) {
@@ -483,6 +494,9 @@
   .s-dock-wrap .s-dock .s-dock-find, .s-dock-overflow summary { width: clamp(30px, 9vw, 36px); background: transparent; }
   .s-demo-marker { width: 22px; padding: 0; justify-content: center; }
   .s-demo-marker-text { display: none; }
+  .s-try-it { width: 28px; padding: 0; justify-content: center; }
+  .s-try-it-text { display: none; }
+  .s-try-it-icon { display: block; }
   .s-shell[data-dock="bottom"] .s-toast-region { bottom: 70px; }
   .s-shell[data-dock="bottom"] > .s-main { padding-bottom: calc(var(--dock-clearance) + env(safe-area-inset-bottom)); }
 }

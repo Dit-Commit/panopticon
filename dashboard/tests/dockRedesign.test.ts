@@ -36,13 +36,19 @@ describe('dock redesign', () => {
     const html = dock();
     const bar = html.slice(html.indexOf('<nav'), html.indexOf('</nav>'));
     expect(bar.match(/<a /g)).toHaveLength(6);
-    expect(bar).not.toContain('Try it');
     expect(bar).not.toContain('Event logs');
   });
 
-  it('moves Try it into the More menu, still opening a new tab', () => {
-    const menu = dock().slice(dock().indexOf('s-dock-menu'));
-    expect(menu).toMatch(/<a [^>]*:3200\/[^>]*target="_blank"[^>]*>.*Try it/);
+  it('shows Try it as a visible outlined button in the dock, outside the More menu, opening a new tab', () => {
+    const html = dock();
+    const menuAt = html.indexOf('s-dock-menu');
+    const link = html.slice(0, menuAt).match(/<a [^>]*class="s-try-it"[^>]*>/)?.[0] ?? '';
+    expect(link).toContain(':3200/');
+    expect(link).toContain('target="_blank"');
+    expect(link).toContain('rel="noopener noreferrer"');
+    expect(link).toContain('data-tour="nav-try"');
+    expect(html).toContain('aria-label="Try it (opens in a new tab)"');
+    expect(html.slice(menuAt)).not.toContain('Try it');
   });
 
   it('puts the theme switch in the More menu only', () => {
