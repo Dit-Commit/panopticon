@@ -48,8 +48,9 @@ describe('logo', () => {
 });
 
 describe('Try it', () => {
-  it('is on the Home header as a secondary button to the :3200 page in a new tab', () => {
+  it('lives only in the dock (owner: not twice), not in the Home header', () => {
     const home = read('src/sentinel/workspaces/Home.tsx');
-    expect(home).toMatch(/<a href=\{`\$\{location\.protocol\}\/\/\$\{location\.hostname\}:3200\/`\} target="_blank" rel="noopener noreferrer"[^>]*>Try the live demo/);
+    expect(home).not.toContain(':3200/');
+    expect(read('src/sentinel/nav.tsx')).toContain('data-tour="nav-try"');
   });
 });

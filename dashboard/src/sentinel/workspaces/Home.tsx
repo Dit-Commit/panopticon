@@ -130,7 +130,6 @@ export default function Home() {
     <header className="s-home-head">
       <div data-tour="home-heading" className="s-home-title"><h1>Home</h1><p>{formatDayLong(new Date().toISOString())} · Athens</p></div>
       <Link to={workspace.id === 'insights' ? '/help#insights' : '/help'} data-tour="how-button" className="s-button"><Icon name="info" />How it works</Link>
-      <a href={`${location.protocol}//${location.hostname}:3200/`} target="_blank" rel="noopener noreferrer" data-tour="home-try" className="s-button s-try-live">Try the live demo ↗</a>
     </header>
     <WorkspaceTabs state={state} active={workspace.id} open={open} actions={!editing && editToggle} />
     <section role="tabpanel" id={`ws-panel-${workspace.id}`} aria-labelledby={`ws-tab-${workspace.id}`} className="s-home-panel">
