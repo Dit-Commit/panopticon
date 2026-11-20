@@ -5,10 +5,12 @@ import { formatNumber, useNow } from '../../lib/format';
 import { Icon } from '../icons';
 import { play } from '../motion';
 import { maxWorkspaces, useWorkspaceState } from '../workspaces/store';
+import { remember } from './cache';
 import { demoAction } from './demo';
 import { addFilters, filterLabel, parseFilters, type SearchFilter } from './filters';
 import { imeKey, insertPastedText, searchInputLimit, searchText } from './input';
 import { buildIndex, catalogItems, incidentDetails, type SearchItem } from './index';
+import { highlight } from './highlight';
 import { filterSuggestions, match } from './match';
 import { emptyResults, readRecents, recordRecent, selectedIndex } from './recents';
 import { coverageMessages, useSearchSources } from './sources';
@@ -88,10 +90,21 @@ export function Palette({ opening, pages, dark, density, dismiss, go, command }:
     subtitle: board.id === 'insights' ? 'G S' : undefined, path: `/?ws=${encodeURIComponent(board.id)}`,
     preview: [['Widgets', formatNumber(board.widgets.length)]],
   })), [workspaces]);
-  const catalog = useMemo(() => catalogItems({
-    people, tools, sensors, servers, policies, alerts: [opened, reviewed, dismissed], events,
-  }), [people, tools, sensors, servers, policies, opened, reviewed, dismissed, events]);
-  const index = useMemo(() => buildIndex([...pages, ...boards, ...commands, ...catalog]), [pages, boards, commands, catalog]);
+  // Entity results are built after the first paint, so opening never waits for them; both steps are remembered between openings.
+  const [entities, setEntities] = useState(false);
+  useEffect(() => {
+    let timer = 0;
+    const frame = requestAnimationFrame(() => { timer = window.setTimeout(() => setEntities(true), 0); });
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  }, []);
+  const catalog = useMemo(() => entities
+    ? remember('catalog', [people, tools, sensors, servers, policies, opened, reviewed, dismissed, events],
+      () => catalogItems({ people, tools, sensors, servers, policies, alerts: [opened, reviewed, dismissed], events }))
+    : [], [entities, people, tools, sensors, servers, policies, opened, reviewed, dismissed, events]);
+  const fixed = useMemo(() => [...pages, ...boards, ...commands], [pages, boards, commands]);
+  const signature = useMemo(() => fixed.map((item) => `${item.id}|${item.title}|${item.description ?? ''}|${item.disabled ? 1 : 0}`).join('\n'), [fixed]);
+  const index = useMemo(() => remember(catalog.length ? 'index' : 'index-fixed', [signature, catalog.length ? catalog : null],
+    () => buildIndex(catalog.length ? [...fixed, ...catalog] : fixed)), [signature, catalog]); // eslint-disable-line react-hooks/exhaustive-deps
   const matching = useMemo(() => {
     if (parsed.text || filters.length) return match(index, parsed.text, filters, Math.max(now, Date.now()));
     const items = emptyResults(recents, index.byId, [...pages, ...commands.slice(0, 4)]);
@@ -120,7 +133,7 @@ export function Palette({ opening, pages, dark, density, dismiss, go, command }:
     if (!node) return;
     node.showModal();
     input.current?.focus({ preventScroll: true });
-    fade.current = play(node, [{ opacity: 0 }, { opacity: 1 }], 'quick');
+    fade.current = play(node, [{ opacity: 0, transform: 'scale(.98)' }, { opacity: 1, transform: 'scale(1)' }], 'quick');
     return () => { fade.current?.cancel(); node.close(); };
   }, []);
 
@@ -146,7 +159,7 @@ export function Palette({ opening, pages, dark, density, dismiss, go, command }:
       dismiss();
       after?.();
     };
-    fade.current = play(node, [{ opacity }, { opacity: 0 }], 'quick');
+    fade.current = play(node, [{ opacity, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.98)' }], 'quick');
     if (fade.current) void fade.current.finished.then(finish, finish);
     else finish();
   }
@@ -271,7 +284,8 @@ export function Palette({ opening, pages, dark, density, dismiss, go, command }:
                 aria-disabled={disabled || undefined} onMouseMove={() => setActiveId(option.id)}
                 onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option)}>
                 <span className="s-search-row-title">
-                  <span>{item?.title ?? ('filter' in option ? filterLabel(option.filter) : '')}</span>
+                  <span>{item ? highlight(item.title, parsed.text).map((piece, n) => piece.hit ? <mark key={n}>{piece.text}</mark> : piece.text)
+                    : 'filter' in option ? filterLabel(option.filter) : ''}</span>
                   {id && <code title={id}>{id}</code>}
                 </span>
                 <span className="s-search-row-meta">

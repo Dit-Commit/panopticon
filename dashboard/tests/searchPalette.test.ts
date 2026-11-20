@@ -33,6 +33,9 @@ function renderPalette(query = '', client = new QueryClient(), pasted = false) {
   }
 }
 
+// Matched characters are wrapped in <mark>; compare the visible text.
+const plain = (html: string) => html.replace(/<\/?mark>/g, "");
+
 function firstOption(html: string) {
   return html.match(/<li[^>]*role="option"[^>]*>.*?<\/li>/)?.[0];
 }
@@ -71,7 +74,7 @@ describe('search palette render', () => {
   it('renders the supported toggle action from cached demo settings', () => {
     const client = new QueryClient();
     client.setQueryData(keys.demoMode, { show_demo: true });
-    expect(firstOption(renderPalette('hide demo data', client))).toContain('Hide demo data');
+    expect(plain(firstOption(renderPalette('hide demo data', client)))).toContain('Hide demo data');
   });
 
   it('shows a searchable fallback explanation when the demo endpoint is absent', async () => {
@@ -82,7 +85,7 @@ describe('search palette render', () => {
       retry: false,
     }).catch(() => {});
     const html = renderPalette('turn off demo data', client);
-    expect(firstOption(html)).toContain('Demo data settings');
+    expect(plain(firstOption(html))).toContain('Demo data settings');
     expect(html).toContain('This server does not provide a live demo data switch.');
   });
 });
