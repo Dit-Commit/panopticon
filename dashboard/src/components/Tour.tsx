@@ -174,7 +174,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const asked = new URLSearchParams(window.location.search).get('tour') === '1';
     if (!asked && (navigator.webdriver || stored() !== null)) return;
-    const t = window.setTimeout(start, asked ? 0 : 700);
+    // 1.5 s on a first visit (R4g): let the first screen's data and entrance animations settle.
+    const t = window.setTimeout(start, asked ? 0 : 1500);
     return () => window.clearTimeout(t);
   }, [start]);
 
@@ -255,10 +256,26 @@ function useTarget(names: string[] | undefined, ready: boolean, key: number) {
       }
       return null;
     };
+    // R4g (Marios: the first tour run was glitchy, the second fine): on a first visit the page is
+    // still settling when the tour starts: data arrives in stages, widgets rise in (a transform the
+    // rect includes), the next route's code loads, and a skeleton is swapped for the real element
+    // (the one we measured is detached). Two measurements (now and +450 ms) locked onto stale
+    // positions. So follow the target every frame while the step is open, find it again if it was
+    // replaced, and only re-render when the box really moved.
+    let raf = 0;
+    let last = '';
     const measure = () => {
       if (!el) return;
       const r = el.getBoundingClientRect();
+      const next = `${Math.round(r.top)},${Math.round(r.left)},${Math.round(r.width)},${Math.round(r.height)}`;
+      if (next === last) return;
+      last = next;
       setBox({ top: r.top, left: r.left, width: r.width, height: r.height });
+    };
+    const follow = () => {
+      if (el && !el.isConnected) el = find(); // replaced by a re-render: look it up again
+      measure();
+      raf = window.requestAnimationFrame(follow);
     };
     const look = () => {
       el = find();
@@ -266,19 +283,15 @@ function useTarget(names: string[] | undefined, ready: boolean, key: number) {
         const tall = el.getBoundingClientRect().height > window.innerHeight * 0.6;
         const smooth = allowsMotion();
         el.scrollIntoView({ block: tall ? 'start' : 'center', behavior: smooth ? 'smooth' : 'auto' });
-        measure();
-        timer = window.setTimeout(measure, 450); // after a smooth scroll
+        follow();
       } else if (tries++ < 30) {
         timer = window.setTimeout(look, 100); // the page may still be loading
       }
     };
     look();
-    window.addEventListener('scroll', measure, true);
-    window.addEventListener('resize', measure);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('scroll', measure, true);
-      window.removeEventListener('resize', measure);
+      window.cancelAnimationFrame(raf);
     };
   }, [key, ready]); // `names` belongs to the step, and `key` is the step
   return box;
