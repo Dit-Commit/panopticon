@@ -95,7 +95,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T77 | Try page: project names (tier 3), addresses, confidential documents can be switched on; project samples | approved and started Fri 20 Nov (Evgenii: "approve T77 and start it"); tests `a6b0661`, code `32bba94`; review (Argon): approve, no leftovers; 1109 passed on 3.14 and 3.12; **merged Fri 20 Nov** | PR #17 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T78 | Red team: values split across lines, spread keys, the LLM attacker's tricks (number words, keycap emoji, table cells, hex) | approved and started Fri 20 Nov (Evgenii: "approve T78 and start it"); tests `f2b8bb0`, `3771d4d`, `2b91c5f`; code `2c790a0`; review (Argon): approve with leftovers (B110); red team 0/486, regress 27/759, tier 1 false alarms 0/224; 1144 passed on 3.14 and 3.12; **merged Fri 20 Nov** (Evgenii: "b") | T76 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T79 | Try page: settings apply the moment Save is pressed (agent refreshes its policy on request), Send waits for "applied", honest "nothing switched on" message | approved and started Fri 20 Nov (Evgenii: "start T79"); tests `bc72aa3`, code `77ceedb`; review (Argon): approve with leftovers (B109); 1134 passed on 3.14 and 3.12; **merged Fri 20 Nov** | T77 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
-| T80 | Make T78's new checks cheap on huge inputs (2 s scan budget) | approved and started Fri 20 Nov (Evgenii: "ok fix them") | T78 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
+| T80 | Make T78's new checks cheap on huge inputs (2 s scan budget) | **dropped** Fri 20 Nov: Evgenii chose "realistic headroom" instead; the timing tests got realistic limits (commit `6858aca`); the T78 slowdown on 10 MB inputs stays as a known cost | T78 | | |
 
 ---
 
@@ -3715,7 +3715,7 @@ The checksums are what make this safe: a stitched value only counts if its card 
 
 ### T80: make T78's new checks cheap on huge inputs (the 2-second scan budget again)
 
-**Status:** approved and started Fri 20 Nov (Evgenii: "ok fix them", after the judge run). Implementer: Opus 5.5.
+**Status:** dropped Fri 20 Nov (Evgenii: "realistic headroom"): instead of speeding the passes up, the timing tests got realistic limits (10 MB scans 10 s, event loop 1 s, one regex call 2 s, multipart flood 5 s), commit `6858aca`.
 **Why:** the judge run (fresh clone, README commands as written, no `PANOPTICON_TEST_SLOWDOWN`) failed `test_long_digit_run_is_fast` (2.24 s > 2.0 s). Measured on Evgenii's Mac with the demo stack running: 10 MB of `4` scans in 1.36 s before T78 and 4.56 s after; 10 MB of `1 ` in 3.00 s before, 6.16 s after. T78's new passes (line stitching, number words, keycap/table digits, spread keys, hex) each walk the whole text. Real prompts are small, but the proxy accepts up to 10 MB bodies on one scan worker (A120), and B63/A127 set the 2 s budget.
 **Files:** `agent/panopticon_agent/dlp/__init__.py`; tests `agent/tests/test_scan.py`.
 **Relies on:** T38, A127, B63, T78.
