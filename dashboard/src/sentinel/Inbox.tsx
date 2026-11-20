@@ -166,6 +166,15 @@ export default function Inbox() {
   const severityFilter = SEVERITIES.find((severity) => severity === params.get('severity'));
   const teamFilter = params.get('team');
   const dataFilter = params.get('data');
+  // What the search box compares against, built once per list (normalize folds case, accents and
+  // alphabet): titles, person, device, team, tool, data types (names and ids, so "ΑΦΜ" finds "afm")
+  // and the masked snippets, like the Logs search.
+  const searchText = useMemo(() => new Map(source.map((incident) => {
+    const { event } = incident.lead;
+    return [incident, [incidentTitle(incident), eventTitle(event), event.employee_name, event.hostname, event.department, toolName(event),
+      ...incident.categories, ...incident.categories.map(dataName), dataGroup(incident), ...incident.entries.map((entry) => entry.event.redacted_snippet)]
+      .map((value) => normalize(value ?? '')).join(' ')];
+  })), [source]);
   const rows = useMemo(() => {
     const search = normalize(query);
     return source.filter((incident) => {
@@ -178,10 +187,9 @@ export default function Inbox() {
         && resolveTool(event)?.name !== toolFilter && !legacyTools?.has(toolName(event))) return false;
       if (dataFilter && !incident.categories.includes(dataFilter) && dataGroup(incident) !== dataFilter) return false;
       if (!search) return true;
-      return [incidentTitle(incident), eventTitle(event), event.employee_name, event.hostname, event.department, toolName(event),
-        ...incident.categories.map(dataName), dataGroup(incident)].map((value) => normalize(value ?? '')).join(' ').includes(search);
+      return !!searchText.get(incident)?.includes(search);
     }).sort((a, b) => sortIncidents(a, b, recent));
-  }, [source, query, sensitive, eventView, severityFilter, teamFilter, outcomeFilter, toolFilter, dataFilter, legacyTeams, legacyTools, resolveTool, recent]);
+  }, [source, searchText, query, sensitive, eventView, severityFilter, teamFilter, outcomeFilter, toolFilter, dataFilter, legacyTeams, legacyTools, resolveTool, recent]);
   const rowMotion = useInboxMotion(list, rows, view, dataQuery.data);
   const realRows = rows.length;
   const attemptCount = sensitive ? rows.reduce((total, incident) => total + incident.entries.length, 0) : null;

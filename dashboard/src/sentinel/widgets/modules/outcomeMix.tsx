@@ -79,7 +79,10 @@ function OutcomeMix({ activity, days }: { activity: ReturnType<typeof useCovered
 
       <WidgetState sources={[activity.waiting ? { ...activity, isPending: true, data: undefined } : activity]} empty={!total && 'No attempts'} error="Outcome split unavailable">
         <div className="s-mix">
-          <div className="s-mix-bar" role="img" aria-label={`${formatNumber(stoppedCount)} of ${formatNumber(total)} attempts stopped`}>
+          {/* The bar's segments are mouse shortcuts (links); keyboard and screen readers use the list below,
+              so the bar is hidden from them rather than an image wrapping links (axe: nested-interactive). */}
+          <p className="sr-only">{`${formatNumber(stoppedCount)} of ${formatNumber(total)} attempts stopped`}</p>
+          <div className="s-mix-bar" aria-hidden="true">
             {outcomes.map((outcome) => counts[outcome] > 0 && <Link key={outcome} to={inbox({ outcome })} tabIndex={-1}
               title={`${outcomeNames[outcome]} · ${formatNumber(counts[outcome])} (${Math.round(counts[outcome] / total * 100)}%)`}
               style={{ width: `${counts[outcome] / total * 100}%`, background: outcomeColor[outcome] }} />)}

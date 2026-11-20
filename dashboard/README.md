@@ -3,148 +3,101 @@
 <!-- nav -->
 [Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · **Dashboard** · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
 
-React + Vite + Tailwind. Spec: [`../contract/FRONTEND.md`](../contract/FRONTEND.md).
+Where security analysts see what was sent to AI tools, review incidents, and set the policy every
+sensor follows. React 19, Vite, Tailwind, TanStack Query. It runs at **http://127.0.0.1:3000** with
+the rest of the stack.
+
+![Home: stopped attempts, the week's most important incidents, shadow AI and risky people](../docs/screenshots/overview-desktop.png)
 
 ## Pages
 
 | Page | What an analyst does there |
 |---|---|
-| **Home** | Widget workspaces for activity, open incidents, sensor coverage, policy posture and the live feed |
-| **Inbox** | Review grouped incidents with masked evidence, resolve or dismiss alerts with a note, and undo |
-| **Logs** | Every event with search and filters (period, severity, type, action, tool, data category, department, source, approval, account; on phones the last six fold under **More filters**); details drawer; CSV export |
-| **Policies** | Default policy plus department and employee overrides; each setting can inherit; "what applies" preview; safe against two people saving at once |
-| **Devices** | Every sensor (agent, extension, demo, EDR): online / degraded / offline, last seen, policy version applied |
-| **Insights** | Home workspace with activity trends, breakdowns by destination, team and data category, and drill-downs |
-| **AI tools** | Review usage, recent detections and catalog entries, then approve or revoke approval |
-| **People** | Risk-ranked list; detail with devices, policy in effect and recent events |
-| **Browser extension** | Set the extension up in three steps: install (**Add to Chrome** once it's in the Web Store, else the `panopticon-extension.zip` download and Load unpacked), **Connect this browser** with one click (the page finds the installed extension; enrolling by hand stays as a fallback), try it with copyable test values. Enrolled browsers live |
+| **Home** | *Overview* and *Analysis* workspaces of widgets: stopped attempts, most important incidents, shadow AI radar, risk by person, trends by tool, team and data type, live feed. Layouts are editable, and you can add your own workspaces. |
+| **Inbox** | Review incidents with masked evidence, resolve or dismiss them with a note, and undo. Keyboard: J / K to move, E to resolve, D to dismiss. |
+| **Logs** | Every event, with search and filters, a details drawer and CSV export |
+| **Policies** | Company default, with department and person overrides that inherit field by field. A plain-language summary shows what applies. Changes reach every sensor within about 30 s. |
+| **AI tools** | Shadow-AI inventory with risk ratings: approve or revoke a tool |
+| **MCP servers** | MCP servers found on machines: allow or flag them |
+| **People** | Risk-ranked people with their devices, the policy in effect and recent events. With login on, people are pseudonyms; a reviewer can reveal one, and every reveal is logged. |
+| **Devices** | Every sensor (desktop agent, extension, EDR): online, degraded or offline, last seen, policy version |
+| **Browser extension** | Install the extension, connect it in one click, and try it with copyable test values |
 
-Times are Europe/Athens. Every page has loading, empty and error states, works at phone width, and can be
-used with the keyboard alone. Light and dark theme.
+| Inbox | Policies |
+|---|---|
+| ![Inbox](../docs/screenshots/alerts-desktop.png) | ![Policies](../docs/screenshots/policies-desktop.png) |
 
-**Around the pages:**
-- **How it works** in the dock menu opens the guide. Home, Inbox, Policies and AI tools link to
-  relevant sections. Logs, People, Devices, and MCP servers also have explanations on their pages.
-- **Take the tour** in the dock menu opens a twelve-step walkthrough. Next, Back, Skip and the
-  arrow and Escape keys work throughout. The tour starts once on a first visit, except in
-  automated browsers. Open it directly with `?tour=1`.
-- **Demo environment** on the dock opens **Show demo data**. The reversible switch uses
-  `GET /api/demo-mode` and `PUT /api/demo-mode`. If loading the setting fails, the panel shows
-  the manual steps for that server.
-- **Dock** provides customizable navigation and a menu with Browser extension, help, and the
-  signed-in account. **Try it ↗** opens the interactive demo on port 3200 in a new tab.
-- **Zoom:** no page scrolls sideways from 320 px to 2732 px wide (50 % to 400 % zoom on a laptop);
-  content stops widening at 1600 px. Small fade-ins when pages and data appear. All motion is off
-  when the system asks for reduced motion.
+**Around the pages:** **Ctrl K** search across people, events, tools and pages (Greek and Latin
+spellings find each other: "maria" finds "Μαρία"), a first-visit tour (`?tour=1`), **How it works**
+guides on every page, and light and dark themes. Every page works at phone width and with the
+keyboard alone, and passes axe (WCAG 2.1 AA) checks in both themes. Times are shown in Europe/Athens.
+
+## Sign-in
+
+Login is on by default. The sign-in screen has one-click buttons for the public demo accounts
+`analyst` / `analyst-demo` and `reviewer` / `reviewer-demo`. Analysts see pseudonyms (`emp-34ca`),
+and only a reviewer can reveal a name. For a real deployment, set your own `DASHBOARD_USERS` and build
+with `VITE_DEMO_LOGIN=off`.
 
 ## Architecture
 
 ```
- Browser
-   React 19 + React Router 7            pages/ and sentinel/ (dock, widget workspaces, Inbox, search)
-     │  data hooks (TanStack Query)     src/api/hooks.ts: caching, polling for the live feed
-     ▼
-   src/api/client.ts   fetch /api/…, JSON, session cookie, errors from the server's {"error"}
-     │  types          src/api/types.ts, generated from contract/openapi.yaml (npm run types)
-     ▼
- nginx :3000 (the dashboard image)   serves the built app, forwards /api/ to the Go server :8080
-
- In development without a backend: Mock Service Worker (src/mocks/) answers every /api/ call the way
- contract/openapi.yaml says the real server does, from contract/examples/ and a small in-memory db.
+ Browser:  React 19 + React Router 7     pages/ and sentinel/ (dock, workspaces, Inbox, search)
+             │ TanStack Query            src/api/hooks.ts: caching, polling for the live feed
+             ▼
+           src/api/client.ts             fetch /api/…, session cookie, server errors
+             │ types                     src/api/types.ts, generated from contract/openapi.yaml
+             ▼
+ nginx :3000 (dashboard image)           serves the app, forwards /api/ to the Go server :8080
 ```
 
-- **Login:** on by default. The sign-in screen has one-click buttons for the two public demo accounts
-  (analyst, reviewer); build with `VITE_DEMO_LOGIN=off` for a real deployment. With login on,
-  employees are shown as pseudonyms and only a reviewer can reveal a name.
-- **One contract:** types come from `contract/openapi.yaml`, so a server change that breaks the
-  contract shows up as a type error here.
+Types are generated from the [contract](../contract/), so a server change that breaks it shows up as
+a type error here. Without a backend, Mock Service Worker (`src/mocks/`) answers every `/api/` call
+from `contract/examples/`.
 
-## Run it (mock data, no backend needed)
-
-Needs Node 22 or newer (`node -v`).
+## Run it
 
 ```bash
-cd dashboard
-npm ci
-npm run dev
+# with the whole stack (what the judges run), from the repo root
+docker compose up --build                 # → http://127.0.0.1:3000
+
+# on its own, with mock data (Node 22+)
+cd dashboard && npm ci && npm run dev     # → http://localhost:5173
+
+# live reload against the running stack
+npm run dev:backend                       # /api → http://localhost:3000 (API_TARGET=… to change it)
 ```
 
-Open http://localhost:5173. All `/api` calls are answered by MSW from `src/mocks/data/*.json`
-(copies of `contract/examples`). The live feed adds events every few seconds.
-
-Add `?mock=error` or `?mock=empty` to any page URL to see the error and empty states. Add `?mock=login` to try dashboard login (decision D4) with the mocks: the sign-in page, pseudonymized employees and Reveal. Demo accounts `analyst` / `analyst-demo` and `reviewer` / `reviewer-demo` (as in `.env.example`); it stays on for that tab until `?mock=nologin`. `/extension?mock=store` shows the Browser extension page as it looks once the store link is set (a made-up link). The demo setting is held in memory by the mocks. Mock lists keep their sample records in both switch positions. Against the real server, login follows `DASHBOARD_LOGIN`: the dashboard asks `GET /api/session` and needs no setting of its own.
-
-## Run against the real backend
-
-**Everything in Docker** (what the judges run): from the repo root, `docker compose up --build`
-(or `podman compose up --build`), then open http://localhost:3000. That's the built dashboard in nginx,
-with `/api/` forwarded to the Go server and the demo seed loaded. Reset the database with `down -v`.
-
-**Live-reload dev against the real API:** start the backend as above, then:
-
-```bash
-npm run dev:backend
-```
-
-`/api` is proxied to `http://localhost:3000`. To hit a bare `go run .` on :8080 instead:
-
-```bash
-API_TARGET=http://localhost:8080 npm run dev:backend            # macOS / Linux / Git Bash
-$env:API_TARGET="http://localhost:8080"; npm run dev:backend   # PowerShell
-```
+With mock data, add `?mock=error`, `?mock=empty` or `?mock=login` to any URL to see those states.
 
 ## Tests
 
-Four layers, each catching a different kind of mistake:
-
-| Layer | Command | Checks | Needs |
+| Layer | Command | What it checks | Result |
 |---|---|---|---|
-| Unit | `npm test` | Athens time maths (DST, week start), policy inheritance and validation, event summaries | nothing |
-| Contract | `npm test` | Every mock response against `contract/schemas`, so the mocks can't drift from the server | nothing |
-| Live API | `npm run check:api -- <url>` | Every dashboard endpoint of a **running** server against the schemas; nginx routing, caching and headers on :3000; with `--write`, the whole sensor loop (register → heartbeat → policy → event → alert) | a running server |
-| Browser | `npm run test:e2e` | Every page at desktop and phone size: no errors, no sideways scroll, accessibility (axe, WCAG 2.1 AA) in light and dark; error and empty states; the analyst flows (review an alert, filter logs, export CSV, edit a policy, add an override, sanction a tool) | a browser (below) |
+| Unit + contract | `npm test` | Athens time maths, policy inheritance, search, and every mock response against `contract/schemas` | 608 / 608 |
+| Browser | `npm run test:e2e` | Every page at desktop and phone size: no errors, no sideways scroll, axe in light and dark, the analyst flows (review, filter, export, edit policy, approve a tool, reveal a name) | 191 passed, 0 failed |
+| Live API | `npm run check:api -- <url>` | A running server against the contract; with `--write`, the whole sensor loop | needs the stack |
 
-```bash
-npm test                                             # unit + contract, ~5 s
-npm run check:api                                    # against docker compose on :3000
-npm run check:api -- http://localhost:8080 --write   # against `go run .`, including the sensor loop
-npm run test:e2e                                     # browser tests on mock data (starts vite on :5179)
-PW_BASE_URL=http://localhost:3000 npm run test:e2e   # read-only browser tests against the docker stack
-SCREENSHOTS=1 PW_BASE_URL=http://localhost:3000 npx playwright test e2e/pages.spec.ts   # README screenshots → docs/screenshots/
-npx playwright show-report                           # what failed, with screenshots and traces
-```
-
-**Browser for the e2e tests.** Either run once `npx playwright install --with-deps chromium` (Linux and WSL
-need the `--with-deps` system libraries; it asks for sudo), or use a browser you already have with
-`PW_CHANNEL=msedge` or `PW_CHANNEL=chrome`.
-
-`--write` leaves one test sensor (`api-check-…`) and one test event behind; `docker compose down -v` clears them.
+`npm run build` type-checks and builds. The e2e tests need Chromium once
+(`npx playwright install chromium`), or use your browser with `PW_CHANNEL=chrome`.
+`SCREENSHOTS=1 npx playwright test e2e/pages.spec.ts --project=desktop` regenerates the screenshots
+in `docs/screenshots/`.
 
 ## Scripts
 
 | Command | What it does |
 |---|---|
-| `npm run dev` | Dev server with mock data |
-| `npm run dev:backend` | Dev server against the real API |
-| `npm run build` | Type-check and build to `dist/` |
-| `npm test` | Unit and contract tests |
-| `npm run test:e2e` | Browser tests (Playwright) |
-| `npm run check:api -- <url>` | Check a running server against the contract |
-| `npm run types` | Regenerate `src/api/types.ts` from `contract/openapi.yaml` (never edit that file by hand) |
-| `npm run sync-mocks` | Copy `contract/examples/*.json` into `src/mocks/data/` after the contract changes |
-| `npm run pack-extension` | Rebuild `public/downloads/panopticon-extension.zip` (the Browser extension page's download) from `../extension`; **run it after every extension change** and commit both files it writes. `npm test` fails while the zip is out of date. `-- --store` builds the Chrome Web Store upload (`../extension/store/README.md`) |
+| `npm run types` | Regenerate `src/api/types.ts` from `contract/openapi.yaml` (never edit it by hand) |
+| `npm run sync-mocks` | Copy `contract/examples/*.json` into `src/mocks/data/` after a contract change |
+| `npm run pack-extension` | Rebuild the extension download (`public/downloads/panopticon-extension.zip`). **Run it after every extension change**; `npm test` fails while the zip is out of date. `-- --store` builds the Chrome Web Store upload. |
 
 ## Troubleshooting
 
-- **Pages show "Couldn't load this" in `npm run dev`:** mocks didn't start. Open the browser console and look
-  for the MSW message. Hard-refresh (Ctrl+Shift+R). Check that `public/mockServiceWorker.js` exists.
-- **"Cannot find native binding" (rolldown) or "tsc is not recognized":** `node_modules` was installed on a
-  different system. Windows and WSL can't share one `node_modules`. Pick one, delete `node_modules`, and run
-  `npm ci` there. Don't delete `package-lock.json`.
-- **Edits don't show up in `npm run dev` under WSL:** the repo is under `/mnt/c`, where Linux doesn't get file
-  change events. Restart the dev server, or clone the repo inside WSL (`~/…`) instead.
-- **Contract tests fail with "Promise.withResolvers is not a function":** Node is older than 22. Tests carry a
-  fallback, but upgrade (`nvm install 22`) to match `package.json`.
-- **Don't put settings in `.env.development`:** the root `.gitignore` ignores `.env.*`, so teammates won't get it.
-  Mocks are on by default without any env file.
-- **Don't upgrade TypeScript to 7:** `openapi-typescript` needs the TS 5 compiler API.
+- **"Couldn't load this" in `npm run dev`:** the mocks didn't start. Hard-refresh, and check that
+  `public/mockServiceWorker.js` exists.
+- **"Cannot find native binding" or "tsc is not recognized":** `node_modules` came from another OS.
+  Windows and WSL can't share one. Delete it and run `npm ci` where you work.
+- **Edits don't show under WSL:** the repo is on `/mnt/c`, which sends no file events. Restart the dev
+  server, or clone inside WSL.
+- **Keep TypeScript on 5.x:** `openapi-typescript` needs the TS 5 compiler API.
+- **No settings in `.env.*` files:** the root `.gitignore` ignores them, so teammates never get them.

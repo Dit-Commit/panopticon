@@ -96,7 +96,7 @@ const STEPS: Step[] = [
     title: 'Everything else',
     body: () => (
       <>
-        Open <b>Insights</b> from Home for trends. The dock has <b>AI tools</b> and <b>People</b>.
+        Open the <b>Analysis</b> tab on Home for trends. The dock has <b>AI tools</b> and <b>People</b>.
         Find <b>MCP servers</b> in the dock menu.
       </>
     ),

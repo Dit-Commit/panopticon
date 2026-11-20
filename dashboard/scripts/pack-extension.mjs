@@ -30,7 +30,7 @@ export const META_NAME = 'panopticon-extension.json';
 // "Load unpacked" on the outer folder fails with "Manifest file is missing".
 export const FOLDER = 'panopticon-extension'; // the folder unzipping creates; the one to pick in "Load unpacked"
 
-const SKIP_TOP = new Set(['tests', 'store']); // top-level folders not shipped (store/: the Web Store listing material)
+const SKIP_TOP = new Set(['tests', 'store', 'docs']); // top-level folders not shipped (store/: the Web Store listing material; docs/: developer reference)
 
 // The Chrome Web Store build (`--store`): the same files, with a manifest the store accepts.
 //   - no "key": the store refuses it (it signs the extension with its own key, so the

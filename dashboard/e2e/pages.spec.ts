@@ -15,7 +15,8 @@ for (const p of PAGES) {
     if (process.env.SCREENSHOTS) {
       mkdirSync('../docs/screenshots', { recursive: true });
       await page.waitForTimeout(600); // let charts finish drawing
-      await page.screenshot({ path: `../docs/screenshots/${p.name}-${info.project.name}.png`, fullPage: info.project.name === 'desktop' });
+      // The window, not the full page: the dock floats, so a full-page capture paints it over the middle.
+      await page.screenshot({ path: `../docs/screenshots/${p.name}-${info.project.name}.png` });
     }
   });
 }

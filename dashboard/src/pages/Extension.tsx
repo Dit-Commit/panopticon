@@ -138,17 +138,22 @@ function ManualInstall({ pkg, preGranted }: { pkg: PackageInfo | undefined; preG
 
 const STATUS_TEXT: Record<string, string> = { ok: 'online', degraded: 'online, degraded', offline: 'offline', not_enrolled: 'not enrolled' };
 
+// With dashboard login on, People shows pseudonyms; only a reviewer can reveal an email, and the server logs it (GDPR).
+const REVEAL_STEPS = 'sign in as a reviewer, open People, pick the person and click Reveal name; every reveal is logged';
+
 /** "Connect this browser": the email (one from the directory by default) and one button. */
 function ConnectForm({
   defaultEmail,
   emails,
   emptyDirectory,
+  hiddenEmails,
   connect,
   onDone,
 }: {
   defaultEmail: string;
   emails: string[];
   emptyDirectory: boolean;
+  hiddenEmails: boolean;
   connect: (email: string, code?: string) => Promise<ConnectResult>;
   onDone: () => void;
 }) {
@@ -177,7 +182,11 @@ function ConnectForm({
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
         <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-ink-3" htmlFor={`${id}-email`}>
           {/* SEED_DEMO=false leaves the directory empty: the server then enrolls any email, unmatched. */}
-          {emptyDirectory ? 'Work email (no employees in the directory yet: any address works)' : 'Work email (an employee in the directory)'}
+          {emptyDirectory
+            ? 'Work email (no one on the People page yet: any address works)'
+            : hiddenEmails
+              ? `Work email (hidden for GDPR: ${REVEAL_STEPS})`
+              : 'Work email (someone on the People page)'}
           <input
             id={`${id}-email`}
             type="email"
@@ -292,7 +301,7 @@ export default function Extension() {
                   </button>
                 </p>
               ) : installed ? (
-                <ConnectForm defaultEmail={exampleEmail} emails={emails} emptyDirectory={employees.isSuccess && emails.length === 0} connect={ext.connect} onDone={() => { setChanging(false); qc.invalidateQueries({ queryKey: ['agents'] }); }} />
+                <ConnectForm defaultEmail={exampleEmail} emails={emails} emptyDirectory={employees.isSuccess && employees.data.length === 0} hiddenEmails={emails.length === 0 && (employees.data?.length ?? 0) > 0} connect={ext.connect} onDone={() => { setChanging(false); qc.invalidateQueries({ queryKey: ['agents'] }); }} />
               ) : (
                 <>
                   <p>After installing, reload this page and connect with one click here.</p>
@@ -311,7 +320,7 @@ export default function Extension() {
                         </dd>
                         <dt className="text-xs text-ink-3">Work email</dt>
                         <dd className="min-w-0">
-                          {exampleEmail ? <Value text={exampleEmail} what="work email" /> : <span>an employee’s email from the directory</span>}
+                          {exampleEmail ? <Value text={exampleEmail} what="work email" /> : <span>someone’s email from the People page (if hidden: {REVEAL_STEPS})</span>}
                         </dd>
                       </dl>
                     </div>

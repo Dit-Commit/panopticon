@@ -88,7 +88,7 @@ export function Palette({ opening, pages, dark, density, dismiss, go, command }:
   }, [workspaces.length, demo.title, demo.description, demo.disabled, density, dark]);
   const boards = useMemo(() => workspaces.map((board): SearchItem => ({
     id: `workspace:${board.id}`, title: board.name, kind: 'Workspace',
-    subtitle: board.id === 'insights' ? 'G S' : undefined, path: `/?ws=${encodeURIComponent(board.id)}`,
+    subtitle: board.id === 'analysis' ? 'G S' : undefined, path: `/?ws=${encodeURIComponent(board.id)}`,
     preview: [['Widgets', formatNumber(board.widgets.length)]],
   })), [workspaces]);
   // Entity results are built after the first paint, so opening never waits for them; both steps are remembered between openings.
