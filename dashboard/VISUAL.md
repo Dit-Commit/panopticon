@@ -19,6 +19,11 @@ Decided by the owner (Fri 20 Nov): **calm everywhere, cinematic in exactly three
 - **States:** skeleton while loading, an explicit "No data in this range" empty state, an error state with Retry. **A failed request never looks like good news** (no "0% stopped" or "No unapproved tools" on error).
 - **Motion:** data changes tween (≤ 300 ms); resizing never jumps (keep old layout during the gesture, settle once).
 
+## Where diagrams live (owner, Fri 20)
+- **Charts and diagrams live only in widgets** (Home boards: Overview, Analysis), where people choose and size them.
+- **Pages** (Inbox, People, person detail, Devices, AI tools, Policies, Logs, MCP, Help) show lists, tables and details: counts, chips, badges and short text, **no charts or sparklines**. A page that needs a time dimension uses a filter (e.g. day chips with counts), not a plot.
+- **Exception:** a small figure that explains a decision (EDR "Why was this flagged?": process chain, evidence bits, taint flow) is evidence, not decoration, and stays in the detail view.
+
 ## Motion (calm)
 Feedback ~120 ms, layout settles 160-200 ms, entrances ≤ 320 ms, easing `cubic-bezier(.2,.65,.3,1)`. Nothing loops or moves on its own on a normal screen. `prefers-reduced-motion` and the app's reduced-motion setting turn off all non-essential motion.
 
