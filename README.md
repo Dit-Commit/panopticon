@@ -232,12 +232,12 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
 
 ```bash
 (cd agent && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/python -m pytest -q)
-(cd edr && uv venv --python 3.11 && uv pip install -e '.[test]' && uv run --no-sync pytest)
+(cd edr && uv venv --python 3.11 && uv pip install -e '.[test]' && uv run --no-sync pytest)   # Linux (see edr/README.md)
 (cd server && go test ./tests/)
 (cd dashboard && npm ci && npx vitest run)
 (cd extension && node --test tests/)
-python3 contract/validate.py
-python3 redteam/run.py --regress
+agent/.venv/bin/python contract/validate.py      # needs jsonschema, which the agent's test install brings
+python3 redteam/run.py --regress                  # exits 1: 27 of 759 recorded attacks still get through (see "How well it works")
 ```
 
 Details per component in its README and in [`docs/TESTING.md`](docs/TESTING.md). The design
