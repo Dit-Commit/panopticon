@@ -10,6 +10,9 @@ JavaScript, no dependencies, **no build step**.
 
 ![The extension warns before an IBAN is sent to an AI chat](store/screenshots/1-warn.jpg)
 
+**[▶ Watch the 75-second demo](../docs/assets/extension-demo.mp4)**: connect the browser from the dashboard,
+paste an IBAN into an AI chat, see the warning, then the masked event in **Logs**.
+
 | | |
 |---|---|
 | **Sites** | ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral |
