@@ -10,8 +10,8 @@
     { "category": "iban", "count": 1 },
     { "category": "credit_card", "count": 1 }
   ],
-  "employee": "emp-3f2a9c1d",
+  "employee": "emp-3f2a",
   "department": "Finance",
   "occurred_at": "2026-11-16T09:41:07Z",
-  "text": "Panopticon: CRITICAL alert (risk 80): dlp_match on ChatGPT, iban ×1, credit_card ×1, blocked. emp-3f2a9c1d, Finance."
+  "text": "Panopticon: CRITICAL alert (risk 80): dlp_match on ChatGPT, iban ×1, credit_card ×1, blocked. emp-3f2a, Finance."
 }

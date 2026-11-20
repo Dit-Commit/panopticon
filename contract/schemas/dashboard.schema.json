@@ -75,7 +75,6 @@
               ]
             },
             "hostname": {
-              "description": "The sensor's machine name. With dashboard login on (DASHBOARD_LOGIN=on), 'host-' + the first 8 hex characters of HMAC-SHA256(hash_key, agent id) instead, because machine names often carry the user's name (GDPR issue #13); POST /api/employees/{id}/reveal gives a reviewer the real names.",
               "type": "string"
             },
             "sanctioned": {
@@ -498,7 +497,7 @@
           ]
         }
       },
-      "description": "With dashboard login on (DASHBOARD_LOGIN=on, decision D4), name is the employee's pseudonym (emp- + 8 hex of an HMAC of the id; 4 before GDPR issue #13, which collided at a few hundred employees), and email and os_username are null; POST /api/employees/{id}/reveal gives a reviewer the real values."
+      "description": "With dashboard login on (DASHBOARD_LOGIN=on, decision D4), name is the employee's pseudonym (emp- + 4 hex of an HMAC of the id), and email and os_username are null; POST /api/employees/{id}/reveal gives a reviewer the real values."
     },
     "employee_detail": {
       "allOf": [
@@ -572,7 +571,6 @@
           ]
         },
         "hostname": {
-          "description": "The sensor's machine name. With dashboard login on (DASHBOARD_LOGIN=on), 'host-' + the first 8 hex characters of HMAC-SHA256(hash_key, agent id) instead, because machine names often carry the user's name (GDPR issue #13); POST /api/employees/{id}/reveal gives a reviewer the real names.",
           "type": "string"
         },
         "os": {
@@ -910,14 +908,13 @@
       }
     },
     "employee_reveal": {
-      "description": "POST /api/employees/{id}/reveal (reviewers only), with a reveal_request body. Every reveal is written to the audit log (GET /api/audit-log) with who, when and the reason, in the same transaction that reads the name.",
+      "description": "POST /api/employees/{id}/reveal (reviewers only). Every reveal is written to the server log with who and when.",
       "type": "object",
       "required": [
         "id",
         "name",
         "email",
-        "os_username",
-        "hostnames"
+        "os_username"
       ],
       "properties": {
         "id": {
@@ -931,13 +928,6 @@
         },
         "os_username": {
           "type": "string"
-        },
-        "hostnames": {
-          "description": "The real machine names of this employee's sensors, for the pseudonymized hostnames shown elsewhere (GDPR issue #13).",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         }
       }
     },
@@ -985,187 +975,6 @@
         },
         "last_seen": {
           "$ref": "common.schema.json#/$defs/timestamp"
-        }
-      }
-    },
-    "reveal_request": {
-      "description": "Body of POST /api/employees/{id}/reveal (GDPR issue #11).",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "reason"
-      ],
-      "properties": {
-        "reason": {
-          "description": "Why this is needed, e.g. the alert or request it is for. Stored in the audit log; never shown to the employee's colleagues.",
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 300
-        }
-      }
-    },
-    "employee_export": {
-      "description": "GET /api/employees/{id}/export (reviewers only when login is on; written to the audit log). Everything the server holds about one employee, with real names, for a data-subject access request (GDPR Art. 15, issue #9). Events and alerts are those still kept by retention.",
-      "type": "object",
-      "required": [
-        "exported_at",
-        "employee",
-        "agents",
-        "events",
-        "alerts"
-      ],
-      "properties": {
-        "exported_at": {
-          "$ref": "common.schema.json#/$defs/timestamp"
-        },
-        "employee": {
-          "allOf": [
-            {
-              "$ref": "#/$defs/employee"
-            }
-          ],
-          "description": "Real name, email and os_username, even with login on."
-        },
-        "agents": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/endpoint"
-          },
-          "description": "Real hostnames."
-        },
-        "events": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/stored_event"
-          }
-        },
-        "alerts": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/alert"
-          }
-        }
-      }
-    },
-    "employee_erase_request": {
-      "description": "Body of POST /api/employees/{id}/erase (GDPR Art. 17, issue #9).",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "reason"
-      ],
-      "properties": {
-        "reason": {
-          "description": "Why this is needed, e.g. the alert or request it is for. Stored in the audit log; never shown to the employee's colleagues.",
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 300
-        }
-      }
-    },
-    "employee_erase_result": {
-      "description": "POST /api/employees/{id}/erase: what was deleted. The employee's events (and their alerts), their sensors (whose tokens stop working at once) and the employee row are deleted in one transaction. The audit log keeps one row: who erased which employee id, when and why.",
-      "type": "object",
-      "required": [
-        "employee_id",
-        "events",
-        "alerts",
-        "agents"
-      ],
-      "properties": {
-        "employee_id": {
-          "$ref": "common.schema.json#/$defs/uuid"
-        },
-        "events": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "alerts": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "agents": {
-          "type": "integer",
-          "minimum": 0
-        }
-      }
-    },
-    "audit_entry": {
-      "description": "One audit log row: a reviewer's reveal, export or erase (GDPR issue #11). Kept 2 years.",
-      "type": "object",
-      "required": [
-        "id",
-        "at",
-        "actor",
-        "actor_role",
-        "action",
-        "employee_id",
-        "reason"
-      ],
-      "properties": {
-        "id": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "at": {
-          "$ref": "common.schema.json#/$defs/timestamp"
-        },
-        "actor": {
-          "description": "Dashboard user name (DASHBOARD_USERS).",
-          "type": "string"
-        },
-        "actor_role": {
-          "enum": [
-            "analyst",
-            "reviewer"
-          ]
-        },
-        "action": {
-          "enum": [
-            "reveal",
-            "export",
-            "erase"
-          ]
-        },
-        "employee_id": {
-          "$ref": "common.schema.json#/$defs/uuid"
-        },
-        "reason": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "null only for reveals made before reasons were required."
-        }
-      }
-    },
-    "audit_page": {
-      "description": "GET /api/audit-log (reviewers only), newest first. next_cursor is opaque: pass it back as ?cursor= for the next page. null means no more.",
-      "type": "object",
-      "required": [
-        "items",
-        "next_cursor"
-      ],
-      "properties": {
-        "items": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/audit_entry"
-          }
-        },
-        "next_cursor": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       }
     }

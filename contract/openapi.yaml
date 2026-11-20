@@ -6,10 +6,8 @@ info:
     One server, two audiences.
     - Sensor API (desktop agent, browser extension, demo agent): bearer token from register.
     - Dashboard API (React app): optional login (D4). With DASHBOARD_LOGIN=on every dashboard route
-      needs the session cookie from POST /api/login (401 without it), and employees and sensor
-      hostnames are shown as pseudonyms. Off (the demo default): no login, real names.
-      GET /api/session tells which. Reveal, export and erase are reviewer-only and written to the
-      audit log (GET /api/audit-log) with a reason (GDPR issues #9, #11, #13).
+      needs the session cookie from POST /api/login (401 without it), and employees are shown as
+      pseudonyms. Off (the demo default): no login, real names. GET /api/session tells which.
 
     Every client uses http://<server-host>:3000 and adds the paths below.
     nginx forwards /api/ to the Go server on server:8080 with the prefix kept.
@@ -574,104 +572,16 @@ paths:
   /api/employees/{employee_id}/reveal:
     post:
       tags: [dashboard]
-      summary: Real name, email, OS user and hostnames of a pseudonymized employee (reviewers only, audited)
-      description: |
-        A reason is required (400 without one). The server writes the audit row in the same
-        transaction that reads the name: no audit row, no name. 404 when DASHBOARD_LOGIN is off.
+      summary: Real name, email and OS user of a pseudonymized employee (reviewers only, logged)
       security: [{ dashboardSession: [] }]
       parameters:
         - { name: employee_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: './schemas/dashboard.schema.json#/$defs/reveal_request' }
-            examples:
-              hr_case: { externalValue: './examples/reveal-request.json' }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema: { $ref: './schemas/dashboard.schema.json#/$defs/employee_reveal' }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-
-  /api/employees/{employee_id}/export:
-    get:
-      tags: [dashboard]
-      summary: Everything the server holds about one employee, for an access request (GDPR Art. 15)
-      description: |
-        Real names and hostnames, all events and alerts still kept by retention. With login on:
-        reviewers only (403 for analysts), and written to the audit log; the reason comes from
-        ?reason= (required, 3-300 characters, 400 without it). With login off (demo) anyone may
-        call it and nothing is audited, like every other dashboard route.
-      security: [{ dashboardSession: [] }]
-      parameters:
-        - { name: employee_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
-        - { name: reason, in: query, required: true, schema: { type: string, minLength: 3, maxLength: 300 } }
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: { $ref: './schemas/dashboard.schema.json#/$defs/employee_export' }
-              example: { $ref: './examples/employee-export.json' }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-
-  /api/employees/{employee_id}/erase:
-    post:
-      tags: [dashboard]
-      summary: Delete an employee and everything about them (GDPR Art. 17)
-      description: |
-        In one transaction: the employee's events (and their alerts), their sensors (tokens stop
-        working at once; a sensor that registers again starts unlinked) and the employee row.
-        The audit log keeps one row: who, when, why, and the employee id only. Cannot be undone.
-        With login on: reviewers only (403 for analysts). With login off (demo): anyone, not
-        audited. POST rather than DELETE because it carries a reason.
-      security: [{ dashboardSession: [] }]
-      parameters:
-        - { name: employee_id, in: path, required: true, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: './schemas/dashboard.schema.json#/$defs/employee_erase_request' }
-            examples:
-              leaver: { externalValue: './examples/employee-erase-request.json' }
-      responses:
-        '200':
-          description: Erased; counts of what was deleted.
-          content:
-            application/json:
-              schema: { $ref: './schemas/dashboard.schema.json#/$defs/employee_erase_result' }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-
-  /api/audit-log:
-    get:
-      tags: [dashboard]
-      summary: Who revealed, exported or erased whom, when and why (reviewers only)
-      description: Newest first, cursor paging. 404 when DASHBOARD_LOGIN is off (nothing is audited then); 403 for analysts.
-      security: [{ dashboardSession: [] }]
-      parameters:
-        - { $ref: '#/components/parameters/cursor' }
-        - { $ref: '#/components/parameters/limit' }
-        - { name: employee_id, in: query, schema: { $ref: './schemas/common.schema.json#/$defs/uuid' }, description: Only entries about this employee. }
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: { $ref: './schemas/dashboard.schema.json#/$defs/audit_page' }
-              example: { $ref: './examples/audit-log.json' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
