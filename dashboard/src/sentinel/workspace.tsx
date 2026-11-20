@@ -8,6 +8,8 @@ import { DesignPanel, useDesign } from './design';
 import { DockCustomizerModal } from './DockCustomizer';
 import { Icon } from './icons';
 import { incidents } from './model';
+import { useLiveActivity } from './liveActivity';
+import { LiveToast } from './LiveToast';
 import { animateExit, transitionView } from './motion';
 import { Dock, pageTitle, routes, shortcutFor, useGoShortcuts, useMediaQuery } from './nav';
 import { TooltipProvider } from './Tooltip';
@@ -104,6 +106,7 @@ export default function WorkspaceLayout() {
   const client = useQueryClient();
   const notice = notices.at(-1);
   const openAlerts = useReviewQueue('new');
+  useLiveActivity();
   const openCount = useMemo(() => openAlerts.data ? incidents(openAlerts.data.map((alert) => ({ alert, event: alert.event }))).length : null, [openAlerts.data]);
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -202,14 +205,15 @@ export default function WorkspaceLayout() {
         <Outlet />
       </main>
       <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
-      <div className="s-toast-region" role="status" aria-live="polite" aria-atomic="true">
-        {notice && <div className="s-toast" ref={toast} data-notice={notice.id} key={notice.id} onFocusCapture={(event) => {
+      <div className="s-toast-region">
+        <LiveToast />
+        <div role="status" aria-live="polite" aria-atomic="true">{notice && <div className="s-toast" ref={toast} data-notice={notice.id} key={notice.id} onFocusCapture={(event) => {
           if (event.relatedTarget instanceof HTMLElement && !event.currentTarget.contains(event.relatedTarget)) restoreToastFocus.current = event.relatedTarget;
         }}>
           <Icon name={notice.undo ? 'check' : 'activity'} /><span>{notice.text}</span>
           {notice.undo && <button className="s-toast-undo" onClick={() => undoNotice(notice)}>Undo <kbd>U</kbd></button>}
           <button className="s-icon-button" aria-label="Close notification" onClick={() => { clearNotice(notice.id); restoreFocus(); }}><Icon name="close" /></button>
-        </div>}
+        </div>}</div>
       </div>
       {designOpen && <DesignPanel {...appearance} close={() => setDesignOpen(false)} />}
     </div>

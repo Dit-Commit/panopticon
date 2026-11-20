@@ -61,7 +61,8 @@ export type HeroDataset = {
   stoppedAttempts: number;
   stoppedPct: number;
   peakBucketIndex: number;
-
+  /** The newest fresh arrival's own mark (dot key), if one is live. */
+  freshKey: string | null;
 };
 
 const severityRank: Record<Severity, number> = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -274,7 +275,7 @@ export function buildHeroData(
     stoppedAttempts,
     stoppedPct,
     peakBucketIndex,
-
+    freshKey: freshDot?.key ?? null,
   };
 }
 

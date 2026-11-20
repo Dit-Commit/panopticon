@@ -26,11 +26,18 @@ export const activityKey = ['sentinel', 'activity'] as const;
 export const reviewKey = (status: AlertStatus) => ['sentinel', 'alerts', status] as const;
 export const reviewStatuses: AlertStatus[] = ['new', 'reviewed', 'dismissed'];
 
+/** Start of the rolling 30-day history (Athens midnight 29 dates ago). */
+export const activityFrom = () => toIso(athensStartOfDay(Date.now(), -29));
+
+/**
+ * The history, loaded once. New events arrive through the shared live source
+ * (liveActivity.ts, mounted in WorkspaceLayout), so no consumer polls this query itself.
+ */
 export const activityOptions = () => ({
   queryKey: activityKey,
   queryFn: ({ signal }: { signal: AbortSignal }) =>
-    allPages<StoredEvent, EventPage>('/events', { from: toIso(athensStartOfDay(Date.now(), -29)) }, signal),
-  staleTime: 30_000, refetchInterval: 30_000,
+    allPages<StoredEvent, EventPage>('/events', { from: activityFrom() }, signal),
+  staleTime: 5 * 60_000,
 });
 
 export const alertOptions = (status: AlertStatus) => ({

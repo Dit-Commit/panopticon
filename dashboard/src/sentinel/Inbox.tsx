@@ -96,6 +96,8 @@ export default function Inbox() {
   const needsFocus = useRef(false);
   const scrollId = useRef<string | null>(null);
   const prevEntry = useRef<string | null>(null);
+  const implicitRow = useRef<{ context: string; key: string } | null>(null);
+  const revealed = useRef<string | null>(null);
   const longRange = params.get('range') === '30d';
   const week = weekStart();
   const rangeStart = longRange ? toIso(athensStartOfDay(Date.now(), -29)) : week;
@@ -180,7 +182,14 @@ export default function Inbox() {
   const realRows = rows.length;
   const attemptCount = sensitive ? rows.reduce((total, incident) => total + incident.entries.length, 0) : null;
   const timelineRows = rows;
-  const selectedRow = rows.find((incident) => incident.entries.some((entry) => selectedId === entryId(entry))) ?? rows[0];
+  // Without an explicit selection the detail shows the first row. A live arrival must not take that
+  // place from the reader: while the URL stays the same, keep the row that was already shown.
+  const context = params.toString();
+  const explicitRow = rows.find((incident) => incident.entries.some((entry) => selectedId === entryId(entry)));
+  const keptRow = !selectedId && implicitRow.current?.context === context
+    ? rows.find((incident) => incident.key === implicitRow.current?.key) : undefined;
+  const selectedRow = explicitRow ?? keptRow ?? rows[0];
+  implicitRow.current = !selectedId && selectedRow ? { context, key: selectedRow.key } : null;
   const historical = params.has('id') && selectedId && !selectedRow?.entries.some((entry) => selectedId === entryId(entry))
     ? [...newIncidents, ...resolvedIncidents, ...dismissedIncidents].find((incident) => incident.entries.some((entry) => selectedId === entryId(entry))) : undefined;
   const current = historical ?? selectedRow;
@@ -218,6 +227,13 @@ export default function Inbox() {
     prevEntry.current = eventId;
     if (changed) { setNoteOpen(false); setNote(''); if (detail.current) detail.current.scrollTop = 0; }
   }, [eventId]);
+
+  // A link that opens an exact attempt (the live toast, search) brings its row into view once.
+  useLayoutEffect(() => {
+    if (!selectedId || revealed.current === selectedId || !explicitRow) return;
+    revealed.current = selectedId;
+    scrollId.current = explicitRow.key;
+  }, [selectedId, explicitRow]);
 
   useLayoutEffect(() => {
     if (scrollId.current) {

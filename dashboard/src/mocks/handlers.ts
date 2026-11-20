@@ -27,10 +27,13 @@ import type {
 } from '../api/schema';
 import { athensStartOfDay, athensStartOfHour, toIso } from '../lib/format';
 import { resolve } from '../lib/policy';
-import { aiToolsView, db, employeesView, generateLiveEvent, mcpServersView, overviewView, rateTool } from './db';
+import { aiToolsView, db, employeesView, generateLiveEvent, live, mcpServersView, overviewView, rateTool } from './db';
 import healthJson from './data/health.json';
 
 // ---------------------------------------------------------------- helpers
+
+let lastLiveEvent = 0;
+const quietMode = () => live.quiet || new URLSearchParams(globalThis.location?.search ?? '').get('mock') === 'quiet';
 
 function mockMode(): 'error' | 'empty' | null {
   // globalThis, not window: the contract tests run these handlers in Node.
@@ -271,10 +274,16 @@ export const handlers = [
     if (mockMode() === 'empty') return HttpResponse.json({ items: [], next_cursor: null });
     const after = url.searchParams.get('after_seq');
     if (after !== null) {
-      if (Math.random() < 0.6) generateLiveEvent();
-      const limit = Math.min(200, Number(url.searchParams.get('limit')) || 20);
-      const items = db.events.filter((e) => e.seq > Number(after)).slice(0, limit);
-      return HttpResponse.json({ items, next_cursor: null } satisfies EventPage);
+      // The dashboard polls every 2 s; add a random event about every 10 s so a demo moves
+      // without a toast storm. ?mock=quiet turns random arrivals off (use __sentinelDemoArrival()).
+      if (!quietMode() && Date.now() - lastLiveEvent > 6_000 && Math.random() < 0.4) {
+        lastLiveEvent = Date.now();
+        generateLiveEvent();
+      }
+      // The real server's semantics: the usual filters, newest occurred_at first, cursor pages.
+      const rows = filterEvents(url.searchParams).filter((e) => e.seq > Number(after))
+        .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at) || b.seq - a.seq);
+      return HttpResponse.json(paginate(rows, url, 20) satisfies EventPage);
     }
     return HttpResponse.json(paginate(filterEvents(url.searchParams), url) satisfies EventPage);
   }),

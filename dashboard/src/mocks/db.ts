@@ -525,6 +525,56 @@ export function generateLiveEvent(): StoredEvent {
   return ev;
 }
 
+/** Dev-only live controls (src/mocks/browser.ts exposes them on window). */
+export const live = { quiet: false };
+
+const DEMO_ARRIVALS = {
+  iban: { category: 'iban', snippet: 'IBAN GR16 0110 1250 0000 0001 2300 695 → [IBAN]', score: 65 },
+  afm: { category: 'afm', snippet: 'ΑΦΜ 0****4321', score: 70 },
+  api_key: { category: 'api_key', snippet: 'export OPENAI_KEY=sk-****…a9f2', score: 75 },
+} as const;
+
+/**
+ * One deterministic Try-it arrival: a blocked attempt to Mock AI from the demo workstation,
+ * with an Open alert (the real Try page's scores: IBAN 65, AFM 70, API key 75).
+ */
+export function generateDemoArrival(kind: keyof typeof DEMO_ARRIVALS = 'iban'): StoredEvent {
+  const sample = DEMO_ARRIVALS[kind] ?? DEMO_ARRIVALS.iban;
+  const now = Date.now();
+  const demo = db.agents.find((a) => a.hostname === 'demo-linux-01');
+  const ev: StoredEvent = {
+    ...makeEvent(Math.random, now, Math.max(0, ...db.events.map((e) => e.seq)) + 1),
+    event_id: crypto.randomUUID(),
+    event_type: 'dlp_match',
+    occurred_at: toIso(now - 1_000),
+    received_at: toIso(now),
+    ai_tool: 'Mock AI',
+    domain: 'mock-ai.local',
+    action_taken: 'blocked',
+    dlp_matches: [{ category: sample.category, count: 1 }],
+    redacted_snippet: sample.snippet,
+    severity: 'high',
+    risk_score: sample.score,
+    source: 'agent',
+    agent_id: demo?.id ?? null,
+    employee_id: demo?.employee_id ?? null,
+    employee_name: 'Demo Workstation',
+    department: 'Demo',
+    hostname: 'demo-linux-01',
+    sanctioned: false,
+    alert_id: null,
+  } as StoredEvent;
+  const alert = alertFor(ev, () => 0, 0);
+  alert.id = crypto.randomUUID();
+  ev.alert_id = alert.id;
+  db.alerts.unshift(alert);
+  db.events.unshift(ev);
+  db.overview.events_today += 1;
+  db.overview.blocked_today += 1;
+  db.overview.high_risk_today += 1;
+  return ev;
+}
+
 // ---------------------------------------------------------------- derived views
 
 /** Employee risk per the scoring doc: 0.6 × highest score (30 d) + 0.4 × min(100, 5 × high/critical events). */

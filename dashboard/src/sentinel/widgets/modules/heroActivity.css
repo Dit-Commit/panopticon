@@ -120,6 +120,23 @@
   animation: s-hero-dot-pop 380ms var(--motion-settle, ease) both;
 }
 
+/* Moment 2's glow ring: one soft ring that grows and fades once (~1.1 s), then the mark stays calm. */
+.s-hero-fresh-ring {
+  fill: none;
+  stroke: var(--chart-mark);
+  stroke-width: 2;
+  opacity: 0;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: s-hero-fresh-ring 1100ms var(--motion-out, ease) 200ms both;
+}
+
+@keyframes s-hero-fresh-ring {
+  0% { transform: scale(.7); opacity: .6; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
+
 @keyframes s-hero-dot-pop {
   0% { transform: scale(0); opacity: 0; }
   70% { transform: scale(1.22); opacity: 1; }
@@ -252,5 +269,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .s-hero-dot-group.is-fresh .s-hero-dot-core { animation: none; }
+  .s-hero-fresh-ring { display: none; }
 }
 [data-motion="reduce"] .s-hero-dot-group.is-fresh .s-hero-dot-core { animation: none; }
+[data-motion="reduce"] .s-hero-fresh-ring { display: none; }

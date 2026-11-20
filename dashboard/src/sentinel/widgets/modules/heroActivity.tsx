@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import type { ActionTaken, Severity } from '../../../api/schema';
 import { formatCompact, formatDateTime, formatDay, formatNumber, formatTime, label, toIso, useNow } from '../../../lib/format';
 import { useActivity } from '../../data';
+import { useLiveState } from '../../liveActivity';
 import { Icon } from '../../icons';
 import { outcomeNames, personName } from '../../model';
 import { LoadError } from '../../presentation';
@@ -11,7 +12,7 @@ import { formatChartTooltip, pluralizeUnit, type ChartTooltipModel } from '../..
 import { activityLink, chartKeyIndex, chartRangeLabel } from '../../weekly';
 import { ChartFreshness, ChartHeader, ChartSkeleton } from '../ChartFrame';
 import { defineWidget, type SettingField } from '../types';
-import { buildHeroData, heroArrivals, outcomeStackOrder, type HeroBucket, type HeroDot, type HeroMode, type HeroRange } from './heroData';
+import { buildHeroData, outcomeStackOrder, type HeroBucket, type HeroDot, type HeroMode, type HeroRange } from './heroData';
 import './heroActivity.css';
 
 const rangeOptions: { value: HeroRange; label: string; short: string }[] = [
@@ -76,26 +77,16 @@ function HeroChartBody({
   const [pinnedTip, setPinnedTip] = useState<ChartTooltipTarget | null>(null);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [brush, setBrush] = useState<{ start: number; end: number; dragging: boolean } | null>(null);
-  const sequence = useRef<number | null>(null);
   const [activeBucket, setActiveBucket] = useState(0);
   const [activeDot, setActiveDot] = useState('');
   const brushOrigin = useRef<number | null>(null);
-  const [freshKeys, setFreshKeys] = useState<Set<string>>(new Set());
+  // The shared live source marks the newest arrival for ~8 s (liveActivity.ts).
+  const freshKeys = useLiveState().freshIds;
 
   const data = useMemo(
     () => buildHeroData(events ?? [], range, mode, stale ? updatedAt : Math.max(now, updatedAt), freshKeys),
     [events, range, mode, now, updatedAt, stale, freshKeys],
   );
-
-  useEffect(() => {
-    if (!events) return;
-    const arrivals = heroArrivals(events, sequence.current, updatedAt);
-    sequence.current = arrivals.maxSeq;
-    setFreshKeys(arrivals.ids);
-    if (!arrivals.ids.size) return;
-    const timer = window.setTimeout(() => setFreshKeys(new Set()), 1200);
-    return () => window.clearTimeout(timer);
-  }, [events, updatedAt]);
 
   useEffect(() => {
     setBrush(null);
@@ -515,7 +506,7 @@ function HeroChartBody({
             {/* Overlaid incident dots (size = severity + flood halo, colour = outcome) */}
             {placedDots.map((dot, index) => {
               const isActive = hoverDotKey === dot.key || pinnedId === dot.key;
-              const isFresh = freshKeys.has(dot.incident.lead.event.event_id);
+              const isFresh = dot.key === data.freshKey;
               return (
                 <g
                   key={dot.key}
@@ -526,7 +517,7 @@ function HeroChartBody({
                   data-active={isActive || undefined}
                   role="button"
                   tabIndex={!preview && dot.key === dotTabKey ? 0 : -1}
-                  aria-label={`${dot.isBiggestStop ? 'Biggest stopped incident: ' : ''}${dot.title} · ${formatNumber(dot.attempts)} ${pluralizeUnit(dot.attempts, 'attempts')} · ${outcomeNames[dot.outcome]} · ${label(dot.severity)} risk`}
+                  aria-label={`${isFresh ? 'New arrival: ' : ''}${dot.isBiggestStop ? 'Biggest stopped incident: ' : ''}${dot.title} · ${formatNumber(dot.attempts)} ${pluralizeUnit(dot.attempts, 'attempts')} · ${outcomeNames[dot.outcome]} · ${label(dot.severity)} risk`}
                   onPointerEnter={(event) => {
                     if (preview || brush?.dragging) return;
                     event.stopPropagation();
@@ -561,6 +552,8 @@ function HeroChartBody({
                   {(dot.isFlood || dot.isBiggestStop) && (
                     <circle className="s-hero-dot-halo" cx={dot.cx} cy={dot.cy} r={dot.r + 5} />
                   )}
+                  {/* The app's only glow: a ring that fades once around the newest arrival (VISUAL.md, moment 2). */}
+                  {isFresh && <circle className="s-hero-fresh-ring" cx={dot.cx} cy={dot.cy} r={dot.r + 3} aria-hidden="true" />}
                   <circle className="s-hero-dot-core" cx={dot.cx} cy={dot.cy} r={isActive ? dot.r + 1.5 : dot.r} />
                 </g>
               );
@@ -670,8 +663,8 @@ export default defineWidget({
   sizes: { min: { w: 8, h: 6 }, default: { w: 12, h: 7 }, max: { w: 12, h: 10 } },
   presets: { S: { w: 8, h: 6 }, M: { w: 8, h: 7 }, L: { w: 12, h: 7 }, XL: { w: 12, h: 9 } },
   settings: heroSettings,
-  useData: () => useActivity(),
-  render: (activity, { settings, setSetting, preview, width, height }) => {
+  useData: () => ({ activity: useActivity(), live: useLiveState() }),
+  render: ({ activity, live }, { settings, setSetting, preview, width, height }) => {
     const range: HeroRange = settings.range === '7' || settings.range === '30' ? settings.range : '24h';
     const mode: HeroMode = settings.mode === 'incidents' ? 'incidents' : 'attempts';
     return (
@@ -686,8 +679,8 @@ export default defineWidget({
         preview={preview}
         cardWidth={width}
         cardHeight={height}
-        stale={activity.isRefetchError}
-        updatedAt={activity.dataUpdatedAt}
+        stale={activity.isRefetchError || live.stale}
+        updatedAt={Math.max(activity.dataUpdatedAt, live.lastSuccess)}
       />
     );
   },

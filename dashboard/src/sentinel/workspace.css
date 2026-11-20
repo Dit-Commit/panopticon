@@ -278,6 +278,9 @@
 .s-toast-undo { display: flex; gap: 5px; align-items: center; min-height: 32px; padding: 3px 6px; color: var(--accent); font-size: 12px; font-weight: 600; border-radius: 6px; }
 .s-toast-undo:hover { background: var(--accent-soft); }
 .s-toast .s-icon-button { min-height: 31px; height: 31px; width: 31px; }
+.s-toast-region { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.s-live-toast[data-outcome="blocked"] > svg { color: var(--outcome-blocked); }
+.s-live-toast[data-outcome="redacted"] > svg { color: var(--outcome-redacted); }
 
 .s-modal { position: fixed; inset: min(18dvh, 150px) 0 auto; width: min(540px, calc(100% - 28px)); max-height: 75dvh; margin: 0 auto; border-radius: var(--s-radius-panel); background: var(--surface); color: var(--ink); border: 1px solid var(--border); box-shadow: 0 2px 4px rgb(0 0 0 / 8%), 0 12px 36px rgb(0 0 0 / 14%); font-size: 14px; }
 .s-modal::backdrop { background: rgb(12 21 23 / 42%); }
