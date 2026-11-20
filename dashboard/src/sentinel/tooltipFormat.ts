@@ -21,6 +21,7 @@ export type TooltipActions = {
   filterLabel?: string;
   onFilter?: () => void;
   copyText?: string;
+  links?: { href: string; label: string }[];
 };
 
 export type ChartTooltipModel = {

@@ -1,176 +1,156 @@
-import { useMemo, useRef, useState } from 'react';
-import type { ActionTaken, Severity } from '../api/schema';
-import { athensStartOfDay, formatDay, formatDayLong, formatNumber, toIso } from '../lib/format';
-import { emptyOutcomes, incidentTitle, outcomeNames, outcomes, type Incident } from './model';
-import { OutcomeLegend } from './presentation';
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { formatDay, formatNumber, toIso, useNow } from '../lib/format';
+import { useActivity } from './data';
+import { emptyOutcomes, eventRisk, outcomeNames, outcomes, type Incident } from './model';
 import { ChartFloatingTooltip, type ChartTooltipTarget } from './Tooltip';
-import { formatChartTooltip, pluralizeUnit, type ChartTooltipModel } from './tooltipFormat';
+import { formatChartTooltip, pluralizeUnit } from './tooltipFormat';
+import { activityLink, chartKeyIndex, chartRange, chartRangeLabel, linearShare, weekDayFilters } from './weekly';
+import { BarStack, ChartFreshness } from './widgets/ChartFrame';
 import './weekTimeline.css';
 
-const severityRank: Record<Severity, number> = { critical: 4, high: 3, medium: 2, low: 1 };
-
-type DayColumn = {
-  dayStart: number;
-  dayIso: string;
-  shortLabel: string;
-  longLabel: string;
-  incidents: Incident[];
-  counts: Record<ActionTaken, number>;
-  urgentCount: number;
-  attempts: number;
-  lead: Incident | null;
-  heightPct: number;
-  model: ChartTooltipModel;
-};
+export function weekColumns(rows: Incident[], starts: number[], ends: number[], from = starts[0]) {
+  const groups: Incident[][] = starts.map(() => []);
+  for (const incident of rows) {
+    const time = Date.parse(incident.last);
+    const index = starts.findIndex((start, day) => time >= Math.max(start, from) && time < ends[day]);
+    if (index >= 0) groups[index].push(incident);
+  }
+  const maximum = Math.max(0, ...groups.map((group) => group.length));
+  return groups.map((group, index) => {
+    const counts = emptyOutcomes();
+    let urgentCount = 0;
+    let attempts = 0;
+    for (const { lead, entries } of group) {
+      counts[lead.event.action_taken]++;
+      if (lead.event.severity === 'critical' || lead.event.severity === 'high') urgentCount++;
+      attempts += entries.filter(({ event }) => {
+        const time = Date.parse(event.occurred_at);
+        return time >= Math.max(starts[index], from) && time < ends[index];
+      }).length;
+    }
+    const lead = [...group].sort((a, b) => eventRisk(a.lead.event, b.lead.event))[0];
+    return {
+      from: toIso(starts[index]), until: toIso(ends[index]), group, counts, urgentCount, attempts, lead,
+      height: linearShare(group.length, maximum),
+    };
+  });
+}
 
 export default function WeekTimeline({ rows, selected, week, onSelect }: {
   rows: Incident[]; selected?: string; week: string; onSelect: (incident: Incident) => void;
 }) {
+  const [params] = useSearchParams();
+  const activity = useActivity(false);
+  const now = useNow(30_000);
   const plot = useRef<HTMLDivElement>(null);
-  const [hoverTip, setHoverTip] = useState<ChartTooltipTarget | null>(null);
-  const days = useMemo(() => Array.from({ length: 8 }, (_, index) => athensStartOfDay(Date.parse(week), index)), [week]);
+  const [hover, setHover] = useState<ChartTooltipTarget | null>(null);
+  const [pinned, setPinned] = useState<ChartTooltipTarget | null>(null);
+  const [table, setTable] = useState(false);
+  const [active, setActive] = useState<string>();
+  const observedAt = activity.isRefetchError ? activity.dataUpdatedAt : Math.max(now, activity.dataUpdatedAt);
+  const weekRange = useMemo(() => chartRange(7, observedAt, Date.parse(week)), [observedAt, week]);
+  const bounds = weekDayFilters(params, weekRange);
+  const timelineParams = new URLSearchParams(params);
+  if (params.get('toolGroup') === 'other') {
+    timelineParams.set('otherFrom', params.get('otherFrom') ?? bounds.from);
+    timelineParams.set('otherUntil', params.get('otherUntil') ?? bounds.until);
+  }
+  const from = Date.parse(bounds.from);
+  const until = Date.parse(bounds.until);
+  const columns = useMemo(() => weekColumns(rows, weekRange.starts, weekRange.ends.map((end) => Math.min(end, until)), from)
+    .map((column) => ({ ...column, available: Date.parse(column.until) > Math.max(from, Date.parse(column.from)) })),
+  [from, rows, until, weekRange]);
+  const total = columns.reduce((sum, column) => sum + column.group.length, 0);
+  const peak = Math.max(0, ...columns.map(({ group }) => group.length));
+  const peaks = columns.filter(({ group }) => group.length === peak);
+  const tabKey = columns.some(({ from }) => from === active) ? active : columns[0].from;
+  const title = peak && peaks.length === 1 ? `${formatDay(peaks[0].from)} was the busiest day for incidents` : 'Weekly incidents by outcome';
+  const dayLabel = (index: number) => `${formatDay(columns[index].from)}${index === 6 && weekRange.partial ? ' (partial)' : ''}`;
 
-  const columns = useMemo<DayColumn[]>(() => {
-    const grouped: Incident[][] = Array.from({ length: 7 }, () => []);
-    for (const incident of rows) {
-      if (incident.last < week) continue;
-      const when = Date.parse(incident.last);
-      const day = Math.max(0, Math.min(6, days.filter((start) => when >= start).length - 1));
-      grouped[day].push(incident);
-    }
-
-    const maxIncidents = Math.max(1, ...grouped.map((list) => list.length));
-
-    return grouped.map((list, index) => {
-      const sorted = [...list].sort((a, b) =>
-        severityRank[b.lead.event.severity] - severityRank[a.lead.event.severity]
-        || b.entries.length - a.entries.length
-        || b.last.localeCompare(a.last),
-      );
-      const counts = emptyOutcomes();
-      let urgentCount = 0;
-      let attempts = 0;
-      for (const inc of sorted) {
-        counts[inc.lead.event.action_taken]++;
-        if (inc.lead.event.severity === 'critical' || inc.lead.event.severity === 'high') urgentCount++;
-        attempts += inc.entries.length;
-      }
-      const dayStart = days[index];
-      const dayIso = toIso(dayStart);
-      const shortLabel = index === 6 ? 'Today' : formatDay(dayIso);
-      const longLabel = index === 6 ? 'Today (Athens)' : `${formatDayLong(dayIso)}, Athens`;
-      const lead = sorted[0] ?? null;
-      const heightPct = list.length > 0 ? Math.max(14, Math.round(Math.sqrt(list.length / maxIncidents) * 100)) : 0;
-
-      const tooltipRows = outcomes
-        .filter((outcome) => counts[outcome] > 0)
-        .map((outcome) => ({
-          label: outcomeNames[outcome],
-          value: counts[outcome],
-          unit: 'incidents',
-          marker: 'square' as const,
-          outcome,
-        }));
-
-      const model = formatChartTooltip({
-        title: longLabel,
-        subtitle: list.length
-          ? `${formatNumber(list.length)} ${pluralizeUnit(list.length, 'incidents')} · ${formatNumber(attempts)} ${pluralizeUnit(attempts, 'attempts')}`
-          : 'No matching incidents',
-        rows: tooltipRows,
-        context: lead ? `Top: ${incidentTitle(lead)}` : undefined,
-        hint: lead ? 'Click to open top incident' : undefined,
-      });
-
-      return { dayStart, dayIso, shortLabel, longLabel, incidents: sorted, counts, urgentCount, attempts, lead, heightPct, model };
+  function inspect(index: number, anchor: HTMLButtonElement, pin = false) {
+    const column = columns[index];
+    const { group, counts, attempts, lead, urgentCount } = column;
+    const model = formatChartTooltip({
+      title: `${dayLabel(index)} · Athens`,
+      subtitle: `${formatNumber(group.length)} ${pluralizeUnit(group.length, 'grouped incidents')} · ${formatNumber(attempts)} ${pluralizeUnit(attempts, 'attempts')}`,
+      rows: outcomes.map((outcome) => ({
+        label: outcomeNames[outcome], value: counts[outcome], unit: 'incidents', marker: 'square', outcome,
+      })),
+      context: urgentCount ? `${formatNumber(urgentCount)} high or critical` : undefined,
+      hint: lead ? 'Enter or click to inspect' : undefined,
+      actions: lead ? {
+        inboxHref: activityLink(weekDayFilters(timelineParams, column)), inboxLabel: 'Open matching attempts',
+        onFilter: () => onSelect(lead), filterLabel: 'Open top incident',
+      } : undefined,
     });
-  }, [rows, week, days]);
-
-  const totalWeek = columns.reduce((sum, col) => sum + col.incidents.length, 0);
-  const firstInteractive = columns.findIndex((col) => col.lead !== null);
-  const selectedDay = columns.findIndex((col) => col.incidents.some((inc) => inc.key === selected));
-
-  function handleKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
-    if (event.key === 'Escape') {
-      setHoverTip(null);
-      return;
-    }
-    const dir = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
-    if (!dir) return;
-    event.preventDefault();
-    for (let step = 1; step <= 7; step++) {
-      const next = index + dir * step;
-      if (next < 0 || next > 6) break;
-      if (columns[next].lead) {
-        plot.current?.querySelector<HTMLButtonElement>(`[data-wt-day="${next}"]`)?.focus();
-        break;
-      }
-    }
+    if (pin) {
+      if (!model.actions) return;
+      setHover(null);
+      setPinned({ anchor, model, placement: 'top', returnFocusTo: anchor });
+    } else setHover({ anchor, model, placement: 'top' });
   }
 
-  return (
-    <section className="s-timeline" aria-labelledby="week-timeline-heading">
-      <header className="s-chart-head">
-        <div>
-          <h2 id="week-timeline-heading">Weekly activity by outcome</h2>
-          <p>
-            Last 7 Athens days · {formatNumber(totalWeek)} {pluralizeUnit(totalWeek, 'incidents')} · Click any day to inspect its top incident
-          </p>
-        </div>
-        <OutcomeLegend />
-      </header>
+  function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.key === 'Escape') { setHover(null); return; }
+    const next = chartKeyIndex(event.key, index, 7);
+    if (next === undefined) return;
+    event.preventDefault();
+    plot.current?.querySelector<HTMLButtonElement>(`[data-wt-day="${next}"]`)?.focus();
+  }
 
-      {totalWeek === 0 ? (
-        <p className="s-chart-empty">No matching incidents in the last 7 Athens days.</p>
-      ) : (
-        <div
-          className="s-wt-columns"
-          ref={plot}
-          role="group"
-          aria-label="Weekly incidents by day. Use arrow keys to move between days."
-          onPointerLeave={() => setHoverTip(null)}
-        >
-          {columns.map((col, index) => {
-            const isSelected = index === selectedDay;
-            const tabIndex = selectedDay >= 0 ? (isSelected ? 0 : -1) : index === firstInteractive ? 0 : -1;
-            return (
-              <button
-                key={col.dayIso}
-                type="button"
-                className="s-wt-day"
-                data-wt-day={index}
-                disabled={!col.lead}
-                aria-current={isSelected ? 'true' : undefined}
-                aria-label={`${col.longLabel}: ${col.incidents.length} ${pluralizeUnit(col.incidents.length, 'incidents')}${col.urgentCount ? `, ${col.urgentCount} high or critical` : ''}`}
-                tabIndex={col.lead ? tabIndex : -1}
-                onPointerEnter={(event) => setHoverTip({ anchor: event.currentTarget, model: col.model, placement: 'top' })}
-                onPointerLeave={(event) => { if (event.currentTarget !== document.activeElement) setHoverTip(null); }}
-                onFocus={(event) => setHoverTip({ anchor: event.currentTarget, model: col.model, placement: 'top' })}
-                onBlur={() => setHoverTip(null)}
-                onClick={() => { if (col.lead) onSelect(col.lead); }}
-                onKeyDown={(event) => handleKeyDown(event, index)}
-              >
-                <span className="s-wt-track">
-                  <span className="s-wt-count">{formatNumber(col.incidents.length)}</span>
-                  {col.incidents.length > 0 && (
-                    <span className="s-wt-bar" style={{ height: `${col.heightPct}%` }} aria-hidden="true">
-                      {outcomes.map((outcome) => col.counts[outcome] > 0 && (
-                        <i key={outcome} data-outcome={outcome} style={{ flexGrow: col.counts[outcome] }} />
-                      ))}
-                    </span>
-                  )}
-                </span>
-                <span className="s-wt-label">{col.shortLabel}</span>
-                {col.urgentCount > 0
-                  ? <span className="s-wt-sev is-urgent">{col.urgentCount} high+</span>
-                  : <span className="s-wt-sev-empty" aria-hidden="true" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
+  const countsTable = <table>
+    <caption className="sr-only">Weekly incidents · {chartRangeLabel(bounds)}</caption>
+    <thead><tr><th scope="col">Athens date</th><th scope="col">Grouped incidents</th><th scope="col">Attempts</th>
+      {outcomes.map((outcome) => <th key={outcome} scope="col">{outcomeNames[outcome]}</th>)}
+      <th scope="col">High or critical incidents</th>
+    </tr></thead>
+    <tbody>{columns.map((column, index) => <tr key={column.from}>
+      <th scope="row">{dayLabel(index)}</th><td>{formatNumber(column.group.length)}</td><td>{formatNumber(column.attempts)}</td>
+      {outcomes.map((outcome) => <td key={outcome}>{formatNumber(column.counts[outcome])}</td>)}
+      <td>{formatNumber(column.urgentCount)}</td>
+    </tr>)}</tbody>
+  </table>;
 
-      <ChartFloatingTooltip hover={hoverTip} pinned={null} onClosePinned={() => {}} />
-    </section>
-  );
+  return <section className="s-timeline" aria-labelledby="week-timeline-heading">
+    <header className="s-chart-head">
+      <div><h2 id="week-timeline-heading">{title}</h2>
+        <p>{chartRangeLabel(bounds)} · Sentinel events · {formatNumber(total)} {pluralizeUnit(total, 'grouped incidents')}</p></div>
+      {!!total && <button className="s-text-button" type="button" aria-pressed={table} onClick={() => {
+        setTable(!table); setPinned(null); setHover(null);
+      }}>{table ? 'View chart' : 'View as table'}</button>}
+    </header>
+    {activity.isRefetchError && <ChartFreshness updatedAt={activity.dataUpdatedAt} retry={activity.refetch} />}
+    {!total ? <p className="s-chart-empty">No data in this range</p> : table
+      ? <div className="s-analysis-table" role="region" tabIndex={0} aria-label="Week activity data table">{countsTable}</div>
+      : <>
+        <div className="s-wt-columns" ref={plot} role="group" aria-label="Weekly incidents. Use arrow keys to inspect days.">
+          {columns.map((column, index) => <button key={column.from} type="button" className="s-wt-day" data-wt-day={index}
+            aria-current={column.group.some(({ key }) => key === selected) ? 'true' : undefined}
+            aria-label={`${dayLabel(index)} · ${formatNumber(column.group.length)} ${pluralizeUnit(column.group.length, 'incidents')}`}
+            tabIndex={column.from === tabKey ? 0 : -1}
+            onPointerEnter={(event) => inspect(index, event.currentTarget)}
+            onPointerLeave={(event) => { if (event.currentTarget !== document.activeElement) setHover(null); }}
+            onFocus={(event) => { setActive(column.from); inspect(index, event.currentTarget); }}
+            onBlur={() => setHover(null)} onClick={(event) => inspect(index, event.currentTarget, true)}
+            onKeyDown={(event) => navigate(event, index)}>
+            <span className="s-wt-track" aria-hidden="true">
+              <BarStack axis="Y" className="s-wt-bar" share={column.height}>
+                <span className="s-wt-count">{column.available ? formatNumber(column.group.length) : '—'}</span>
+                {outcomes.map((outcome) => column.counts[outcome] > 0 && (
+                  <i key={outcome} data-outcome={outcome} style={{ flexGrow: column.counts[outcome] }} />
+                ))}
+              </BarStack>
+            </span>
+            <span className="s-wt-label">{formatDay(column.from)}{index === 6 && weekRange.partial ? '*' : ''}</span>
+            <span className="s-wt-sev">{column.urgentCount > 0 ? `${column.urgentCount} high+` : ''}</span>
+          </button>)}
+        </div>
+        <div className="s-wt-outcomes" aria-label="Outcomes">
+          {outcomes.map((outcome) => <span key={outcome}><i data-outcome={outcome} />{outcomeNames[outcome]}</span>)}
+        </div>
+        <div className="sr-only">{countsTable}</div>
+      </>}
+    <ChartFloatingTooltip hover={hover} pinned={pinned} onClosePinned={() => setPinned(null)} />
+  </section>;
 }

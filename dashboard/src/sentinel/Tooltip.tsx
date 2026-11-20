@@ -220,6 +220,9 @@ function TooltipBody({ model, pinned, onClose }: { model: ChartTooltipModel; pin
               <Icon name="filter" /> {model.actions.filterLabel ?? 'Filter to this'}
             </Link>
           ) : null}
+          {model.actions.links?.map(({ href, label }) => (
+            <Link key={href} className="s-tip-action" to={href} onClick={onClose}>{label}</Link>
+          ))}
           {model.actions.copyText && (
             <button type="button" className="s-tip-action" onClick={copy}>
               <Icon name={copied ? 'check' : 'copy'} /> {copied ? 'Copied' : 'Copy'}
@@ -235,7 +238,7 @@ export type ChartTooltipTarget = {
   anchor: ReferenceType;
   model: ChartTooltipModel;
   placement?: Placement;
-  returnFocusTo?: HTMLElement | null;
+  returnFocusTo?: HTMLElement | SVGElement | null;
 };
 
 /**
@@ -279,12 +282,20 @@ export function ChartFloatingTooltip({
     }
   }, [hoverVisible, hover?.anchor, hoverFloat.refs, hoverFloat.update]);
 
+  const closePinned = (restoreFocus = false) => {
+    const returnTo = pinned?.returnFocusTo;
+    onClosePinned();
+    if (restoreFocus && returnTo?.isConnected) {
+      requestAnimationFrame(() => returnTo.focus({ preventScroll: true }));
+    }
+  };
+
   const pinFloat = useFloating<ReferenceType>({
     open: !!pinned,
     strategy: 'fixed',
     elements: { reference: (pinned?.anchor ?? null) as Element | null },
-    onOpenChange: (next) => {
-      if (!next) onClosePinned();
+    onOpenChange: (next, _event, reason) => {
+      if (!next) closePinned(reason === 'escape-key');
     },
     placement: pinned?.placement ?? 'top',
     whileElementsMounted: autoUpdate,
@@ -309,14 +320,6 @@ export function ChartFloatingTooltip({
   });
   const pinRole = useRole(pinFloat.context, { role: 'dialog' });
   const pinInteractions = useInteractions([pinDismiss, pinRole]);
-
-  const handleClose = () => {
-    const returnTo = pinned?.returnFocusTo;
-    onClosePinned();
-    if (returnTo?.isConnected) {
-      requestAnimationFrame(() => returnTo.focus({ preventScroll: true }));
-    }
-  };
 
   return (
     <FloatingPortal>
@@ -365,7 +368,7 @@ export function ChartFloatingTooltip({
               className="s-tip s-tip-popover"
               data-side={pinFloat.placement.split('-')[0]}
             >
-              <TooltipBody model={pinned.model} pinned onClose={handleClose} />
+              <TooltipBody model={pinned.model} pinned onClose={() => closePinned(true)} />
               <FloatingArrow
                 ref={pinArrow}
                 context={pinFloat.context}

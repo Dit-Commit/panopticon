@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { formatDateTime } from '../../lib/format';
 import { Link } from 'react-router-dom';
 import { Icon } from '../icons';
-import { play } from '../motion';
 import { Tooltip } from '../Tooltip';
 import { WidgetSettingsButton } from './chrome';
 
@@ -31,22 +31,29 @@ export function ChartHeader({ title, description, table, toggle, inbox, controls
   </header>;
 }
 
-export function BarStack({ axis, share, length, className, children, enter }: {
-  axis: 'X' | 'Y'; share: number; length: string; className: string; children: ReactNode; enter: boolean;
+export function BarStack({ axis, share, className, children }: {
+  axis: 'X' | 'Y'; share: number; className: string; children: ReactNode;
 }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const animation = useRef<Animation | undefined>(undefined);
-  const previous = useRef(enter ? 0 : share);
-  // The layout and labels take the final value immediately. Animate the visual ratio.
-  useLayoutEffect(() => {
-    const from = previous.current;
-    previous.current = share;
-    if (!share || from === share) return;
-    animation.current?.cancel();
-    animation.current = play(ref.current, [
-      { transform: `scale${axis}(${Math.max(.04, Math.min(3, from / share))})` },
-      { transform: `scale${axis}(1)` },
-    ]);
-  }, [axis, share]);
-  return <span ref={ref} className={className} style={axis === 'X' ? { width: length } : { height: length }}>{children}</span>;
+  const length = `${share * 100}%`;
+  return <span className={`s-chart-stack ${className}`}
+    style={axis === 'X' ? { width: length } : { height: length }}>{children}</span>;
+}
+
+export function ChartFreshness({ updatedAt, retry }: { updatedAt: number; retry: () => unknown }) {
+  return <p className="s-chart-freshness" role="status">
+    Refresh failed · Last updated {formatDateTime(new Date(updatedAt).toISOString())} Athens
+    {' '}<button type="button" className="s-text-button" onClick={retry}>Retry</button>
+  </p>;
+}
+
+
+export function ChartSkeleton({ label = 'Loading chart', form = 'columns' }: {
+  label?: string; form?: 'bars' | 'columns' | 'heat' | 'line';
+}) {
+  const count = form === 'heat' ? 7 : form === 'bars' ? 4 : 8;
+  return <div className="s-chart-skeleton" data-form={form} role="status" aria-label={label}>
+    {form === 'line' ? <svg aria-hidden="true" viewBox="0 0 300 100" preserveAspectRatio="none">
+      <path d="M0 84L40 68 75 78 112 48 150 58 187 30 225 62 263 46 300 20V100H0Z" />
+    </svg> : Array.from({ length: count }, (_, index) => <span key={index} aria-hidden="true" />)}
+  </div>;
 }

@@ -39,6 +39,7 @@ export const templates = {
       ['heatmap', 0, 0, 6, 6], ['categories', 6, 0, 6, 6],
       ['departments', 0, 6, 6, 6], ['destinations', 6, 6, 6, 6],
       ['people-risk', 0, 12, 6, 5], ['mcp-servers', 6, 12, 6, 5],
+      ['sensitive-flow', 0, 17, 12, 9],
     ]),
   },
   edr: {
