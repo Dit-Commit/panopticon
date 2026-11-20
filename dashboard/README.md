@@ -1,5 +1,8 @@
 # Dashboard
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · **Dashboard** · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 React + Vite + Tailwind. Spec: [`../contract/FRONTEND.md`](../contract/FRONTEND.md).
 
 ## Pages
@@ -33,6 +36,28 @@ used with the keyboard alone. Light and dark theme.
 - **Zoom:** no page scrolls sideways from 320 px to 2732 px wide (50 % to 400 % zoom on a laptop);
   content stops widening at 1600 px. Small fade-ins when pages and data appear. All motion is off
   when the system asks for reduced motion.
+
+## Architecture
+
+```
+ Browser
+   React 19 + React Router 7            pages/ and sentinel/ (dock, widget workspaces, Inbox, search)
+     │  data hooks (TanStack Query)     src/api/hooks.ts: caching, polling for the live feed
+     ▼
+   src/api/client.ts   fetch /api/…, JSON, session cookie, errors from the server's {"error"}
+     │  types          src/api/types.ts, generated from contract/openapi.yaml (npm run types)
+     ▼
+ nginx :3000 (the dashboard image)   serves the built app, forwards /api/ to the Go server :8080
+
+ In development without a backend: Mock Service Worker (src/mocks/) answers every /api/ call the way
+ contract/openapi.yaml says the real server does, from contract/examples/ and a small in-memory db.
+```
+
+- **Login:** on by default. The sign-in screen has one-click buttons for the two public demo accounts
+  (analyst, reviewer); build with `VITE_DEMO_LOGIN=off` for a real deployment. With login on,
+  employees are shown as pseudonyms and only a reviewer can reveal a name.
+- **One contract:** types come from `contract/openapi.yaml`, so a server change that breaks the
+  contract shows up as a type error here.
 
 ## Run it (mock data, no backend needed)
 

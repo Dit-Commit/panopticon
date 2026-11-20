@@ -1,24 +1,41 @@
-# Red-team harness για το DLP
+# Red-team harness for the DLP
 
-Επιτίθεται στο DLP με ~490 synthetic παραλλαγές, κρίνει ντετερμινιστικά, και κάθε failure
-γίνεται μόνιμο test στο `regression.jsonl`. Python 3.11+, μόνο standard library, χωρίς δίκτυο.
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
 
-| Αρχείο | Τι κάνει |
+Attacks the DLP with about 490 synthetic variants of sensitive values, judges each result
+deterministically, and keeps every failure as a permanent test in `regression.jsonl`. Python 3.11+,
+standard library only, no network.
+
+| File | What it does |
 | --- | --- |
-| `canaries.py` | Ψεύτικα IBAN / κάρτες / ΑΦΜ / API keys με έγκυρα checksums + hard negatives |
-| `mutators.py` | 12 τεχνικές παράκαμψης (8 στην τιμή, 4 σε όλο το κείμενο) |
-| `target_adapter.py` | Το μόνο αρχείο που αγγίζει το DLP. Targets: `team` (default), `reference`, `reference-v0` |
-| `run.py` | Παράγει περιπτώσεις, τρέχει, κρίνει, γράφει `report.md`, `failures.jsonl`, `regression.jsonl`, `rounds.md` |
-| `attacker.py` | Προαιρετικό: LLM εφευρίσκει νέες τεχνικές. Default δωρεάν τοπικά με Ollama (`ollama serve`, `ollama pull huihui_ai/qwen3-abliterated:8b`, ~5 GB, χωράει σε 8 GB VRAM). `--backend anthropic` για Claude (πληρωμένο) |
-| `regression.jsonl` | Κάθε failure που βρέθηκε ποτέ. Μόνο μεγαλώνει. Committed |
-| `rounds.md` | Ένας πίνακας ανά γύρο fix: το slide του pitch. Committed |
+| `canaries.py` | Fake IBANs, cards, ΑΦΜ and API keys with valid checksums, plus hard negatives (look-alikes that must not be flagged) |
+| `mutators.py` | 12 bypass techniques (8 change the value, 4 change the whole text): spaces, zero-width characters, fullwidth and look-alike letters, Base64, URL-encoding, split lines, ... |
+| `target_adapter.py` | The only file that touches the DLP. Targets: `team` (default, `agent/panopticon_agent/dlp`), `reference`, `reference-v0` |
+| `run.py` | Generates the cases, runs them, judges them (miss / leak / false positive), writes `report.md`, `failures.jsonl`, `regression.jsonl`, `rounds.md` |
+| `attacker.py` | Optional: an LLM invents new techniques. Free and local by default with Ollama (`ollama serve`, `ollama pull huihui_ai/qwen3-abliterated:8b`, about 5 GB, fits in 8 GB of VRAM); `--backend anthropic` uses Claude (paid) |
+| `regression.jsonl` | Every failure ever found. Only grows. Committed |
+| `rounds.md` | One table row per fix round: the bypass rate going down. Committed |
 
-## Ο βρόχος
+## The loop
 
-1. `python3 run.py` και άνοιξε το `report.md`: διάλεξε την τεχνική με το υψηλότερο bypass rate.
-2. Δες ένα παράδειγμα στο `failures.jsonl` (`text` και `masked`).
-3. Διόρθωσε **μία** τεχνική στο `agent/panopticon_agent/dlp/` (όχι μία τιμή: δοκίμασε και `--seed 2`).
-4. `python3 run.py --regress`: όσο λιγότερα αποτυγχάνουν τόσο καλύτερα, 0 = όλα κλειστά.
-5. `python3 run.py --round "γύρος N: <τι διόρθωσες>"`: bypass κάτω, false positives στο 0.
+1. `python3 run.py` and open `report.md`: pick the technique with the highest bypass rate.
+2. Look at an example in `failures.jsonl` (`text` and `masked`).
+3. Fix **one technique** in `agent/panopticon_agent/dlp/` (not one value: also try `--seed 2`).
+4. `python3 run.py --regress`: the fewer old failures still fail, the better; 0 means all closed.
+5. `python3 run.py --round "round N: <what you fixed>"`: bypass rate down, false positives at 0.
 
-Το `--regress` επιστρέφει exit code 1 όσο υπάρχει έστω ένα παλιό failure, άρα μπαίνει κατευθείαν σε CI.
+`--regress` exits with code 1 while even one old failure still gets through, so it can run in CI.
+
+## Results so far
+
+| Round | Bypass rate | False positives |
+| --- | --- | --- |
+| 0, baseline (Tue 17 Nov) | 61.7% | 0 |
+| 1 (separators, ΑΦΜ / ΑΜΚΑ context) | 45.0% | 0 |
+| 2 (red-team fixes, number runs) | 12.5% | 0 |
+| Fri 20 Nov, after T76 (spaced API keys) | 10.3% | 0 |
+
+What still gets through: a value split across lines with words in between, and API keys typed one
+character at a time with spaces. Of 759 attacks recorded over all rounds, 179 still get through,
+from those same families. Details: [`rounds.md`](rounds.md) and `report.md` after a run.

@@ -1,5 +1,8 @@
 # clipctl
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 Checks the clipboard for sensitive data. It sends the copied text to the desktop
 agent's local scan API (`127.0.0.1:8897`, `POST /scan`) and prints what the agent
 found. clipctl has no detection of its own: the agent's DLP and the company policy
@@ -13,6 +16,17 @@ clipctl watch   # check every new copy until Ctrl+C
 `check` exits with 0 when the clipboard is clean or empty, 1 when sensitive data is
 found, and 2 on an error (agent not running, no policy yet, text over 1 MiB once JSON-encoded).
 `watch` prints a line only for findings and errors, and keeps going after an error.
+
+## How it fits in
+
+```
+ clipboard ──► clipctl ──POST /scan──► desktop agent's local scan API (127.0.0.1:8897)
+                  ▲                         same DLP tiers and company policy as the proxy
+                  └──── categories, counts, the policy's action ◄──┘
+```
+
+clipctl never sees the policy or sends anything to the server itself: it asks the
+[desktop agent](../agent/README.md), which must be running.
 
 ## What it reads and shows
 

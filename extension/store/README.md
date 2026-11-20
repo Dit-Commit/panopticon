@@ -1,5 +1,8 @@
 # Publishing the extension in the Chrome Web Store
 
+<!-- nav -->
+[Overview](../../README.md) · [Desktop agent](../../agent/README.md) · [Extension](../../extension/README.md) · [EDR](../../edr/README.md) · [Server](../../server/README.md) · [Dashboard](../../dashboard/README.md) · [Contract](../../contract/README.md) · [Testing](../../docs/TESTING.md) · [All docs](../../README.md#documentation-map)
+
 Why: Chrome installs extensions with one click ("Add to Chrome") only from its Web Store. Any
 other way needs Developer mode and "Load unpacked". Published as **Unlisted**, it doesn't appear in
 search; only people with the link can install it. The dashboard's Browser extension page then shows

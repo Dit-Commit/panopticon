@@ -1,5 +1,8 @@
 # Panopticon: GDPR and EU AI Act report
 
+<!-- nav -->
+[Overview](../README.md) · [Desktop agent](../agent/README.md) · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 Status on Fri 20 Nov 2026, for the code on `main`. This is our own engineering assessment, written
 to show judges and future customers where Panopticon stands. **It is not legal advice.** A company
 that deploys Panopticon on real employees needs its own data-protection officer and lawyer to
@@ -159,7 +162,7 @@ The company that installs it is the **deployer**.
 | Record-keeping (logs) | 12 | Every detection is an event with time, sensor, category, action; reveals audited; events kept 90–180 days | Logs of policy changes (who changed what, when) |
 | Transparency to deployers | 13 | READMEs, testing guide, measured accuracy per detector | An "instructions for use" document with intended purpose, limits and how to oversee it |
 | Human oversight | 14 | Alerts go to a human review queue; employees see a coach message and can be warned instead of blocked; the EDR's freeze of an agent is off by default and reversible | A way to turn the per-employee risk score off; a stated rule that no employment decision rests on it alone |
-| Accuracy, robustness, cybersecurity | 15 | Red team: 12.3% of disguised values get through (from 61.7%); tier 1 false alarms 0/200, tier 2 11/200; EDR: Codex 28/30 and Claude 30/30 detected, 0 false alarms in about 15 host-hours of developer desktops; fails closed by policy | Held-out evaluation for the network DLP (today's sets were also used to build it) |
+| Accuracy, robustness, cybersecurity | 15 | Red team: 10.3% of disguised values get through (from 61.7%); tier 1 false alarms 0/200, tier 2 11/200; EDR: Codex 28/30 and Claude 30/30 detected, 0 false alarms in about 15 host-hours of developer desktops; fails closed by policy | Held-out evaluation for the network DLP (today's sets were also used to build it) |
 | Quality management, conformity assessment, registration, CE marking | 16–17, 43, 49 | Test-first workflow with independent review of every change (`docs/AI_AND_WORKFLOW.md`) | Internal-control conformity assessment (Annex VI), EU database registration, declaration of conformity |
 
 ### What the deploying company must do (Art. 26)

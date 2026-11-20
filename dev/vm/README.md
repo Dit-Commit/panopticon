@@ -1,5 +1,8 @@
 # Dev VMs
 
+<!-- nav -->
+[Overview](../../README.md) · [Desktop agent](../../agent/README.md) · [Extension](../../extension/README.md) · [EDR](../../edr/README.md) · [Server](../../server/README.md) · [Dashboard](../../dashboard/README.md) · [Contract](../../contract/README.md) · [Testing](../../docs/TESTING.md) · [All docs](../../README.md#documentation-map)
+
 Ubuntu 24.04 VMs for the parts of Sentinel that need root or can damage a machine: the EDR sensor (eBPF, privileged containers), firewall and proxy work, and red-team runs. Setup is three commands and takes about 5 minutes, most of it the first download.
 
 ## Who needs one

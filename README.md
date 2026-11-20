@@ -1,5 +1,8 @@
 # Panopticon
 
+<!-- nav -->
+**Overview** · [Desktop agent](agent/README.md) · [Extension](extension/README.md) · [EDR](edr/README.md) · [Server](server/README.md) · [Dashboard](dashboard/README.md) · [Contract](contract/README.md) · [Testing](docs/TESTING.md) · [All docs](#documentation-map)
+
 **See and control what your company sends to AI tools: from the browser, the network and the
 AI agents running on employees' machines.**
 
@@ -122,6 +125,46 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
   apply within ~30 s, no restart); events queue on disk and are sent in batches, so nothing is lost
   while the server is down.
 
+## How the parts work together
+
+**One prompt's journey**, from an employee's laptop to an analyst's screen:
+
+```
+ 1. Employee types a prompt with a card number into ChatGPT
+        │
+        ├─ Browser extension (in the page)       ├─ Desktop agent (in the network path)
+        │   scans before send, ~1 ms               │   PAC → local proxy → extract text/files
+        │                                          │   → DLP tiers 1–3 → policy.decide()
+        ▼                                          ▼
+ 2. Decision from the company policy: log · warn · redact · block
+        redact: the AI gets [REDACTED:credit_card_1]; the answer comes back with the real value
+        block:  the employee sees the company's coach message instead
+        │
+ 3. Event: category + count + masked snippet + keyed hash (never the prompt or the value)
+        │   queued on disk, sent in batches with a bearer token
+        ▼
+ 4. Server (Go): validates against contract/ → risk score 0–100 (event type + the AI tool's
+        risk + the heaviest data category) → alert when high → PostgreSQL → optional signed webhook
+        ▼
+ 5. Dashboard (React): Inbox / Logs / Overview; analysts see pseudonyms (emp-xxxx);
+        a reviewer may reveal a name, and every reveal is audited
+```
+
+**The policy goes the other way.** An admin edits a policy on the dashboard (company default,
+department, or one employee). Every sensor pulls its *effective* policy on its heartbeat (about every
+30 s) and applies it with no restart: the agent rebuilds its PAC file and allowed hosts, the extension
+its rules.
+
+**The EDR runs beside them.** On Linux it watches processes, not prompts: an AI coding agent that
+loops (think, run a command, think again), reads a sensitive file while talking to an AI service, or
+opens a decoy file becomes an `agent_detected`, `taint_flow` or `canary_touch` event, scored and
+shown like the rest.
+
+**Who trusts whom.** Sensors register once (optionally with an enrollment code) and get a token;
+the server stores only its hash. Analysts sign in to the dashboard (login on by default). The
+contract (`contract/`) is the single source of truth for every request and response, and the
+server rejects unknown fields from sensors.
+
 ## Components
 
 | Folder | What it is | Main features | Docs |
@@ -141,13 +184,13 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
 Honest numbers, measured on our own synthetic data; the details are in each component's README.
 
 **Network DLP (desktop agent)**
-- **Red team, 486 disguised values** (`redteam/run.py`, Fri 20 Nov): **12.3% get through**
+- **Red team, 486 disguised values** (`redteam/run.py`, Fri 20 Nov): **10.3% get through**
   (61.7% on Tue 17 Nov). Nothing gets through with dashes, zero-width characters, fullwidth or
   look-alike letters, Base64, URL-encoding, JSON or code blocks. What still gets through: a value
   split across lines with words in between (all 40 cases), and API keys typed one character at a
-  time with spaces (`s k - a n t ...`). Of 759 attacks recorded over all rounds, 207 still get
+  time with spaces (`s k - a n t ...`). Of 759 attacks recorded over all rounds, 179 still get
   through, the same split-line and spread-key families.
-- **Recall per category** (red team): IBAN, card, ΑΦΜ / ΑΜΚΑ 92%, API keys 75%.
+- **Recall per category** (red team): IBAN, card, ΑΦΜ / ΑΜΚΑ 92%, API keys 83%.
 - **False positives:** tier 1 (checksums) flagged 0 of 200 everyday English and Greek texts
   (`agent/eval/fp_check.py`); tier 2 (Presidio) flagged 11 of 200, mostly capitalised words read as
   names. Tier 3 (GLiNER) found the secret in 9 of 12 secret prompts with no false marks on 12
@@ -222,3 +265,37 @@ See `redteam/README.md` for the fix loop.
 
 Details, the models we tested and rejected, and the full workflow:
 [`docs/AI_AND_WORKFLOW.md`](docs/AI_AND_WORKFLOW.md).
+
+## Documentation map
+
+**Start here**
+
+| Document | For |
+|---|---|
+| This README | What Panopticon is, the 5-minute tour, architecture, results |
+| [`docs/TESTING.md`](docs/TESTING.md) | Step-by-step testing on macOS and Linux: the stack, the agent on a real laptop, the extension, real AI sites, troubleshooting |
+| [`docs/Panopticon_Architecture.html`](docs/Panopticon_Architecture.html) | The full design document |
+| [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | GDPR and EU AI Act: where Panopticon stands and what a company must do |
+| [`docs/AI_AND_WORKFLOW.md`](docs/AI_AND_WORKFLOW.md) | The AI inside the product, the models we tested, the AI-assisted workflow we built it with |
+
+**Components**
+
+| Component | README | Deeper docs |
+|---|---|---|
+| Desktop agent (network DLP) | [`agent/README.md`](agent/README.md): features, architecture, run, options, results, resource use | [`agent/AGENTS.md`](agent/AGENTS.md) (rules), [`agent/docs/DECISIONS.md`](agent/docs/DECISIONS.md), [`agent/docs/TASKS.md`](agent/docs/TASKS.md), [`agent/docs/BACKLOG.md`](agent/docs/BACKLOG.md) |
+| Browser extension | [`extension/README.md`](extension/README.md): how it works, privacy, tests, company deployment | [`extension/store/README.md`](extension/store/README.md) (Chrome Web Store) |
+| EDR sensor | [`edr/README.md`](edr/README.md): what it detects, Compose modes, held-out results, limits | [`edr/docs/CODEMAP.md`](edr/docs/CODEMAP.md) (code map), [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md), [`edr/docs/RATIONALE.md`](edr/docs/RATIONALE.md) |
+| Server | [`server/README.md`](server/README.md): run, settings, API, scoring, privacy and retention | [`server/CLAUDE.md`](server/CLAUDE.md) (layout and rules), [`server/TODO.md`](server/TODO.md) |
+| Dashboard | [`dashboard/README.md`](dashboard/README.md): pages, run with mock or real data, tests | [`contract/FRONTEND.md`](contract/FRONTEND.md) (spec) |
+| Contract | [`contract/README.md`](contract/README.md): rules, files, how each team uses it | [`contract/openapi.yaml`](contract/openapi.yaml), [`contract/schemas/`](contract/schemas/), [`contract/examples/`](contract/examples/) |
+| Clipboard checker | [`clipctl/README.md`](clipctl/README.md) | |
+| Red team | [`redteam/README.md`](redteam/README.md) | `redteam/report.md`, `redteam/rounds.md` |
+| Demo services | [`agent/README.md`](agent/README.md#in-docker-the-demo) (mock-ai, traffic-gen, try page) | `demo/` |
+
+**Development**
+
+| Document | For |
+|---|---|
+| [`dev/vm/README.md`](dev/vm/README.md) | Linux VMs for EDR development |
+| [`dev/record/README.md`](dev/record/README.md) | Recording a desktop session for EDR evaluation |
+| [`dev/test-chat/README.md`](dev/test-chat/README.md) | A stand-in AI site on `localhost:3100` for testing the extension without an AI account |

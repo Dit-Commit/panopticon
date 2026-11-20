@@ -1,5 +1,8 @@
 # Panopticon network DLP: the desktop agent
 
+<!-- nav -->
+[Overview](../README.md) · **Desktop agent** · [Extension](../extension/README.md) · [EDR](../edr/README.md) · [Server](../server/README.md) · [Dashboard](../dashboard/README.md) · [Contract](../contract/README.md) · [Testing](../docs/TESTING.md) · [All docs](../README.md#documentation-map)
+
 Employees paste customer data, card numbers, Greek tax IDs and API keys into ChatGPT, Claude
 or Gemini every day. The company never sees this happen. The desktop agent sits on each laptop,
 between the browser (and command-line tools) and the AI sites. It reads what is about to be
@@ -201,9 +204,9 @@ Measured Fri 20 Nov on synthetic data (no real personal data anywhere).
 
 | Check | Result |
 |---|---|
-| Red team: 486 disguised values, 12 techniques | **12.3% get through** (61.7% on Tue 17 Nov). 0% with dashes, zero-width characters, fullwidth or look-alike letters, Base64, URL-encoding, JSON, code blocks; API keys with spaces between chunks now caught (T76) |
+| Red team: 486 disguised values, 12 techniques | **10.3% get through** (61.7% on Tue 17 Nov). 0% with dashes, zero-width characters, fullwidth or look-alike letters, Base64, URL-encoding, JSON, code blocks; API keys with spaces between chunks now caught (T76) |
 | What still gets through | a value split across lines with words in between (all 40 cases: joining lines would flag ordinary text); API keys typed one character at a time with spaces |
-| Recall per category (red team) | IBAN, card, ΑΦΜ / ΑΜΚΑ 92%; API keys 75% |
+| Recall per category (red team) | IBAN, card, ΑΦΜ / ΑΜΚΑ 92%; API keys 83% |
 | False alarms, tier 1, on 200 everyday English and Greek texts (`eval/fp_check.py`) | **0 / 200**: checksums make a random number almost never a card, IBAN or ID |
 | False alarms, tier 2 (Presidio) | 11 / 200: 9 "names" (3 are real public figures, the rest capitalised words such as "Banana", "Santorini"), 2 fictional toll-free numbers |
 | Tier 3 (GLiNER), first sample | the secret found in 9 of 12 secret prompts (English and Greek), no false marks on 12 harmless ones |
