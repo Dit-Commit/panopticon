@@ -3,7 +3,7 @@ import { api, qs, type Query } from '../../api/client';
 import { keys, useAgents, useAiTools, useEmployees, useMcpServers, usePolicies } from '../../api/hooks';
 import type { Alert, AlertStatus, StoredEvent } from '../../api/schema';
 import { athensStartOfDay, toIso } from '../../lib/format';
-import { activityOptions, alertOptions } from '../data';
+import { activityOptions, alertOptions, useProgress, type Name, type Progress } from '../data';
 
 const pageSize = 200;
 export const alertPageBudget = 3;
@@ -51,15 +51,21 @@ export async function loadPages<T>(budget: number, fetchPage: (cursor: string | 
   return { items, coverage: 'partial' };
 }
 
+/** A cached list is the whole list only once progressive loading says so; before that it is a partial head. */
+export function cacheIsComplete(items: unknown, isError: boolean, progress: Progress | undefined) {
+  return !!items && !isError && progress?.complete === true;
+}
+
 /** Passive cache observers share Inbox/AI Tools results without starting their unbounded readers. */
 function useHistory<T>(
   options: { queryKey: readonly string[]; queryFn: (context: { signal: AbortSignal }) => Promise<T[]>; staleTime: number },
-  path: string, params: () => Query, budget: number, demand: boolean,
+  path: string, params: () => Query, budget: number, demand: boolean, progressName: Name,
 ) {
+  const progress = useProgress(progressName);
   const client = useQueryClient();
   const cached = useQuery({ ...options, enabled: false });
   const cachedItems = client.getQueryState(options.queryKey)?.isInvalidated ? undefined : cached.data;
-  const useCache = !!cachedItems && !cached.isError;
+  const useCache = cacheIsComplete(cachedItems, cached.isError, progress);
   const bounded = useQuery({
     queryKey: ['search', ...options.queryKey],
     queryFn: ({ signal }) => loadPages<T>(budget, (cursor) =>
@@ -79,7 +85,7 @@ const alertNames: Record<AlertStatus, string> = {
 };
 
 function useSearchAlerts(status: AlertStatus, demand: boolean) {
-  const source = useHistory<Alert>(alertOptions(status), '/alerts', () => ({ status }), alertPageBudget, demand);
+  const source = useHistory<Alert>(alertOptions(status), '/alerts', () => ({ status }), alertPageBudget, demand, `alerts:${status}`);
   return { ...source, name: alertNames[status] };
 }
 
@@ -93,7 +99,7 @@ export function useSearchSources(demand: boolean) {
   const reviewed = useSearchAlerts('reviewed', demand);
   const dismissed = useSearchAlerts('dismissed', demand);
   const activity = useHistory<StoredEvent>(activityOptions(), '/events',
-    () => ({ from: toIso(athensStartOfDay(Date.now(), -29)) }), activityPageBudget, demand);
+    () => ({ from: toIso(athensStartOfDay(Date.now(), -29)) }), activityPageBudget, demand, 'activity');
   const status: SourceStatus[] = [
     { name: 'people', coverage: inventoryCoverage(people) },
     { name: 'AI tools', coverage: inventoryCoverage(tools) },
