@@ -84,7 +84,7 @@ func (a *API) IngestEvents(w http.ResponseWriter, r *http.Request) {
 				resp.Rejected = append(resp.Rejected, rejectedEvent{*e.EventID, "agent_id does not match the token"})
 				continue
 			}
-			inserted, alert, err := insertEvent(ctx, tx, e, s.EmployeeID, tools)
+			inserted, alert, err := insertEvent(ctx, tx, e, s.EmployeeID, s.IsDemo, tools)
 			if err != nil {
 				return err
 			}
@@ -141,7 +141,7 @@ func (a *API) loadCatalog(ctx context.Context) ([]scoring.CatalogTool, error) {
 
 // insertEvent scores and stores one event, plus its alert. false = duplicate event_id.
 // The returned alert (for the webhook) is nil unless one was created.
-func insertEvent(ctx context.Context, tx pgx.Tx, e *contract.Event, employeeID *string, tools []scoring.CatalogTool) (bool, *webhook.Alert, error) {
+func insertEvent(ctx context.Context, tx pgx.Tx, e *contract.Event, employeeID *string, isDemo bool, tools []scoring.CatalogTool) (bool, *webhook.Alert, error) {
 	cats := make([]string, 0, len(e.DLPMatches))
 	for _, m := range e.DLPMatches {
 		cats = append(cats, m.Category)
@@ -189,13 +189,13 @@ func insertEvent(ctx context.Context, tx pgx.Tx, e *contract.Event, employeeID *
 	err = tx.QueryRow(ctx, `
 		INSERT INTO events (event_id, agent_id, employee_id, occurred_at, event_type, ai_tool, domain,
 		                    process, action_taken, dlp_matches, redacted_snippet, content_hash,
-		                    policy_version, upload, local_ai, process_chain, evidence, severity, risk_score, account, mcp)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		                    policy_version, upload, local_ai, process_chain, evidence, severity, risk_score, account, mcp, is_demo)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 		ON CONFLICT (event_id) DO NOTHING
 		RETURNING event_id::text`,
 		*e.EventID, *e.AgentID, employeeID, e.Occurred, *e.EventType, e.AITool, e.Domain,
 		e.Process, *e.ActionTaken, json.RawMessage(dlpJSON), e.RedactedSnippet, e.ContentHash,
-		*e.PolicyVersion, upload, localAI, e.ProcessChain, evidence, severity, risk, e.Account, mcp,
+		*e.PolicyVersion, upload, localAI, e.ProcessChain, evidence, severity, risk, e.Account, mcp, isDemo,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil, nil // already stored: the sensor resent it

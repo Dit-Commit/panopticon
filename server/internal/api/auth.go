@@ -17,6 +17,7 @@ import (
 type sensor struct {
 	ID         string
 	EmployeeID *string
+	IsDemo     bool
 }
 
 type ctxKey struct{}
@@ -42,9 +43,9 @@ func (a *API) SensorAuth(next http.Handler) http.Handler {
 		sum := sha256.Sum256([]byte(token))
 		var s sensor
 		err := a.DB.QueryRow(r.Context(),
-			`SELECT id::text, employee_id::text FROM agents WHERE token_hash = $1`,
+			`SELECT id::text, employee_id::text, is_demo FROM agents WHERE token_hash = $1`,
 			hex.EncodeToString(sum[:]),
-		).Scan(&s.ID, &s.EmployeeID)
+		).Scan(&s.ID, &s.EmployeeID, &s.IsDemo)
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusUnauthorized, "unknown token")
 			return

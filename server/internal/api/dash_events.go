@@ -125,6 +125,9 @@ func (a *API) ListEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	var args dashboard.Args
 	where := f.Where(&args)
+	if !a.showDemo(r.Context()) {
+		where += " AND NOT e.is_demo"
+	}
 	if s := q.Get("cursor"); s != "" {
 		c, err := dashboard.DecodeCursor(s)
 		if err != nil {
@@ -190,8 +193,12 @@ func (a *API) ExportEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	f.NoNameSearch = a.pseudonymous(r.Context())
 	var args dashboard.Args
+	where := f.Where(&args)
+	if !a.showDemo(r.Context()) {
+		where += " AND NOT e.is_demo"
+	}
 	items, err := a.queryStoredEvents(r.Context(),
-		"WHERE "+f.Where(&args)+eventOrder+" LIMIT "+strconv.Itoa(maxExportRows), args.Values)
+		"WHERE "+where+eventOrder+" LIMIT "+strconv.Itoa(maxExportRows), args.Values)
 	if err != nil {
 		log.Printf("export: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

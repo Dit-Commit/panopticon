@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/contract"
@@ -54,28 +55,34 @@ func (a *API) Register(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	var employeeID *string
+	var empIsDemo bool
 	if err := a.DB.QueryRow(ctx,
-		`SELECT id::text FROM employees WHERE os_username = $1 OR lower(email) = lower($1) LIMIT 1`,
+		`SELECT id::text, is_demo FROM employees WHERE os_username = $1 OR lower(email) = lower($1) LIMIT 1`,
 		req.OSUser,
-	).Scan(&employeeID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	).Scan(&employeeID, &empIsDemo); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		log.Printf("register: match employee: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
+	hostLower := strings.ToLower(req.Hostname)
+	isDemo := empIsDemo || req.Kind == "demo" || strings.HasPrefix(hostLower, "demo") ||
+		strings.Contains(hostLower, "agent-sim") || strings.EqualFold(req.OSUser, "demo")
+
 	var agentID string
 	if err := a.DB.QueryRow(ctx, `
 		INSERT INTO agents (kind, browser, employee_id, hostname, os, os_version, agent_version,
-		                    os_user, token_hash, last_seen)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+		                    os_user, token_hash, last_seen, is_demo)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10)
 		ON CONFLICT ON CONSTRAINT agents_identity_uniq DO UPDATE SET
 			browser = EXCLUDED.browser, employee_id = EXCLUDED.employee_id, os = EXCLUDED.os,
 			os_version = EXCLUDED.os_version, agent_version = EXCLUDED.agent_version,
 			token_hash = EXCLUDED.token_hash, status = 'ok', detail = NULL, last_seen = now(),
-			demo_status = NULL -- a real sensor took over a seeded row: stop simulating it
+			demo_status = NULL, -- a real sensor took over a seeded row: stop simulating it
+			is_demo = EXCLUDED.is_demo
 		RETURNING id::text`,
 		req.Kind, req.Browser, employeeID, req.Hostname, req.OS, req.OSVersion, req.AgentVersion,
-		req.OSUser, tokenHash,
+		req.OSUser, tokenHash, isDemo,
 	).Scan(&agentID); err != nil {
 		log.Printf("register: upsert agent: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

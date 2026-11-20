@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Dit-Commit/panopticon/server/internal/auth"
@@ -27,6 +28,11 @@ type API struct {
 	// enrollCode (D3): when set, register needs it. Set through SetEnrollCode.
 	enrollCode     string
 	enrollFailures *ratelimit.Attempts
+
+	// Live runtime toggle for hiding sample-org & demo-sensor data (app_settings.show_demo).
+	demoMu     sync.RWMutex
+	demoLoaded bool
+	demoOn     bool
 }
 
 // SetEnrollCode turns on the enrollment check (D3) with code ("" = off).
@@ -128,4 +134,6 @@ func (a *API) dashboardRoutes(r chi.Router) {
 	r.Get("/api/analytics/breakdown", a.Breakdown)
 	r.Post("/api/employees/{employee_id}/reveal", a.RevealEmployee)
 	r.Get("/api/mcp-servers", a.ListMCPServers)
+	r.Get("/api/demo-mode", a.GetDemoMode)
+	r.Put("/api/demo-mode", a.SetDemoMode)
 }
