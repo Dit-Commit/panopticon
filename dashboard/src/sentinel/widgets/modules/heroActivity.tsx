@@ -7,6 +7,7 @@ import { useActivity } from '../../data';
 import { Icon } from '../../icons';
 import { Metric } from '../../Metric';
 import { outcomeNames, personName } from '../../model';
+import { observeLayoutSize } from '../../motion';
 import { LoadError } from '../../presentation';
 import { ChartFloatingTooltip, Tooltip, type ChartTooltipTarget } from '../../Tooltip';
 import { formatChartTooltip, pluralizeUnit, type ChartTooltipModel } from '../../tooltipFormat';
@@ -94,15 +95,11 @@ function HeroChartBody({
   useEffect(() => {
     const node = plotWrap.current;
     if (!node) return;
-    const measure = () => {
-      const w = Math.max(280, Math.round(node.clientWidth));
-      const h = Math.max(136, Math.round(node.clientHeight));
+    return observeLayoutSize(node, (width, height) => {
+      const w = Math.max(280, width);
+      const h = Math.max(136, height);
       setPlotBox((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
+    });
   }, [table, pending, error]);
 
   const data = useMemo(

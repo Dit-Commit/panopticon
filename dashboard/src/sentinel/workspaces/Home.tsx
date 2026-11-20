@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { Link, useSearchParams } from 'react-router-dom';
 import { formatDayLong } from '../../lib/format';
 import { Icon } from '../icons';
+import { allowsMotion } from '../motion';
 import { Tooltip } from '../Tooltip';
 import { useWorkspace } from '../workspace';
 import { Gallery } from '../widgets/Gallery';
@@ -39,6 +40,7 @@ export default function Home() {
   const editButton = useRef<HTMLButtonElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const focusEdit = useRef(false);
+  const addFocusFrame = useRef(0);
   const requested = params.get('ws');
   const lastRequested = useRef<string | null>(null);
   const missing = useRef<string | null>(null);
@@ -96,13 +98,17 @@ export default function Home() {
     setGallery(false);
     setEditing(true);
     setStatus(`${getWidget(type)?.title} added.`);
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const grip = document.querySelector<HTMLElement>(`[data-instance="${added}"] .s-widget-grip`);
-      grip?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      grip?.focus({ preventScroll: true });
-    }));
+    cancelAnimationFrame(addFocusFrame.current);
+    addFocusFrame.current = requestAnimationFrame(() => {
+      addFocusFrame.current = requestAnimationFrame(() => {
+        const grip = document.querySelector<HTMLElement>(`[data-instance="${added}"] .s-widget-grip`);
+        grip?.scrollIntoView({ block: 'center', behavior: allowsMotion() ? 'smooth' : 'instant' });
+        grip?.focus({ preventScroll: true });
+      });
+    });
   }
 
+  useLayoutEffect(() => () => cancelAnimationFrame(addFocusFrame.current), [workspace.id]);
   useEffect(() => {
     if (focusEdit.current) editButton.current?.focus({ preventScroll: true });
     focusEdit.current = false;

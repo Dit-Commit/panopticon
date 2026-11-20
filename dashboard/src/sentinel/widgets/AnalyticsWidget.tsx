@@ -8,7 +8,7 @@ import { WidgetState, type WidgetSource } from './states';
 import { ChartFloatingTooltip, Tooltip, type ChartTooltipTarget } from '../Tooltip';
 import { formatChartTooltip, formatHourWindow, type ChartTooltipModel } from '../tooltipFormat';
 import { activityLink } from '../weekly';
-import { buildChart, sum, weekdays, type AnalyticId, type ChartData, type ChartOptions, type ChartRow, type Source } from './analyticsData';
+import { aggregateChart, sum, weekdays, type AnalyticId, type ChartData, type ChartOptions, type ChartRow, type Source } from './analyticsData';
 import { BarStack, ChartHeader } from './ChartFrame';
 import type { Size } from './types';
 import './analytics.css';
@@ -552,7 +552,8 @@ function AnalyticsWidget({ id, title, size, source, queries, showMonth, options 
 }) {
   const [table, setTable] = useState(false);
   const ready = queries.every((query) => query.data !== undefined);
-  const data = useMemo(() => ready ? buildChart(id, source, size, options) : null, [id, options, ready, size, source]);
+  const aggregated = useMemo(() => ready ? aggregateChart(id, source, options) : null, [id, options, ready, source]);
+  const data = useMemo(() => aggregated && ('forSize' in aggregated ? aggregated.forSize(size) : aggregated), [aggregated, size]);
   const sensitive = id !== 'edr' && id !== 'adoption' && id !== 'discovery' && !(id === 'heatmap' && options?.metric === 'all');
   const sparse = data?.sparse;
   const sparseFinding = source.range === 7 ? 'Too few attempts this week for a pattern' : 'Too few attempts for a monthly pattern';

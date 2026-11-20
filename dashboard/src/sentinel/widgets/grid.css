@@ -1,33 +1,48 @@
-/* Modular Bento Grid: pure CSS Grid (12 / 8 / 1 cols, grid-auto-flow: dense) with GPU FLIP drag-to-reorder. */
-
 .s-grid { position: relative; min-height: 120px; }
 .s-bento-grid {
   display: grid;
-  grid-template-columns: repeat(var(--bento-cols, 12), minmax(0, 1fr));
-  gap: 16px;
-  grid-auto-flow: dense;
-  align-items: stretch;
+  grid-template-columns: repeat(var(--bento-cols), minmax(0, 1fr));
+  gap: var(--bento-gap);
+  grid-auto-flow: row;
+  align-items: start;
 }
 
+.s-bento-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(var(--drag-height, var(--bento-height)), auto);
+  min-width: 0;
+}
 .s-bento-item {
   position: relative;
-  min-width: 0;
-  transition: box-shadow 160ms ease, outline-color 140ms ease;
-}
-
-.s-bento-item.is-dragging {
-  opacity: .95;
-  box-shadow: 0 18px 46px rgb(0 0 0 / 26%), 0 2px 10px rgb(0 0 0 / 12%);
-  cursor: grabbing !important;
-  will-change: transform;
-  outline: 2px solid var(--accent) !important;
-}
-
-.s-bento-placeholder {
+  isolation: isolate;
+  border: 1px solid transparent;
   border-radius: var(--s-radius-panel);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border: 2px dashed color-mix(in srgb, var(--accent) 70%, transparent);
-  min-height: 180px;
+  transition: outline-color var(--motion-quick) var(--motion-out);
+}
+.s-bento-surface { position: absolute; inset: -1px; z-index: -1; pointer-events: none; transform-origin: top left; }
+
+.s-bento-slot[data-dragging] {
+  border-radius: var(--s-radius-panel);
+  box-shadow: inset 0 0 0 1px var(--border);
+  background: var(--surface-2);
+}
+.s-bento-slot[data-dragging] .s-bento-item {
+  position: fixed;
+  z-index: 16;
+  margin: 0;
+  pointer-events: none;
+  will-change: transform;
+  outline: 1px solid var(--accent);
+}
+
+.s-bento-outline {
+  position: fixed;
+  contain: strict;
+  z-index: 16;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  border-radius: var(--s-radius-panel);
 }
 
 .s-widget { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: visible; }
@@ -41,7 +56,7 @@
 
 /* The edit bar is the drag handle (the "header grip"). Buttons inside it do not start a drag. */
 .s-widget-bar { display: flex; align-items: center; gap: 4px; min-height: 32px; padding: 2px 4px; cursor: grab; user-select: none; touch-action: none;
-  border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 5%, var(--surface-2)); border-radius: var(--s-radius-panel) var(--s-radius-panel) 0 0; }
+  border-bottom: 1px solid var(--border); background: var(--surface-2); border-radius: var(--s-radius-panel) var(--s-radius-panel) 0 0; }
 .s-widget-bar:active { cursor: grabbing; }
 .s-widget-bar .s-icon-button { width: 28px; height: 28px; min-height: 28px; flex: none; }
 .s-widget-bar .s-icon-button svg { width: 15px; height: 15px; }
@@ -71,17 +86,30 @@
 .s-grid[data-editing] .s-week-story-head { padding-block: 4px 0; }
 .s-grid[data-editing] .s-attention .s-section-head { min-height: 36px; padding-block: 6px 4px; }
 
-/* Resize handles: a corner glyph and two generous edge strips, visible in edit mode only. */
-.s-grid .react-grid-item > .react-resizable-handle { opacity: 1; z-index: 4; background: none; }
-.s-grid .react-grid-item > .react-resizable-handle::after { border: 0; }
-.s-grid .react-grid-item > .react-resizable-handle-se { width: 28px; height: 28px; right: 0; bottom: 0; cursor: nwse-resize; }
-.s-grid .react-grid-item > .react-resizable-handle-se::after { right: 5px; bottom: 5px; width: 10px; height: 10px; border-right: 2.5px solid var(--accent); border-bottom: 2.5px solid var(--accent); border-radius: 0 0 3px 0; opacity: .75; transition: opacity 120ms; }
-.s-grid .react-grid-item > .react-resizable-handle-e { top: 44px; bottom: 28px; right: -8px; width: 16px; height: auto; margin: 0; transform: none; cursor: ew-resize; }
-.s-grid .react-grid-item > .react-resizable-handle-s { left: 16px; right: 28px; bottom: -8px; height: 16px; width: auto; margin: 0; transform: none; cursor: ns-resize; }
-.s-grid .react-grid-item > :is(.react-resizable-handle-e, .react-resizable-handle-s)::after { inset: auto; background: var(--accent); border-radius: 2px; opacity: .4; transition: opacity 120ms, transform 120ms; }
-.s-grid .react-grid-item > .react-resizable-handle-e::after { width: 3px; height: 34px; right: 6px; top: calc(50% - 17px); }
-.s-grid .react-grid-item > .react-resizable-handle-s::after { height: 3px; width: 34px; bottom: 6px; left: calc(50% - 17px); }
-.s-grid .react-grid-item > .react-resizable-handle:hover::after, .s-grid .react-grid-item.resizing > .react-resizable-handle::after { opacity: 1; }
+/* The corner and edge strips share the same pointer gesture. */
+.s-bento-resize { position: absolute; z-index: 4; touch-action: none; }
+.s-bento-resize[data-resize-axis="corner"] { width: 28px; height: 28px; right: 0; bottom: 0; cursor: nwse-resize; }
+.s-bento-resize[data-resize-axis="right"] { top: 36px; bottom: 28px; right: -6px; width: 12px; cursor: ew-resize; }
+.s-bento-resize[data-resize-axis="bottom"] { left: 12px; right: 28px; bottom: -6px; height: 12px; cursor: ns-resize; }
+.s-bento-resize::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  opacity: .75;
+  transition: opacity var(--motion-quick) var(--motion-out);
+}
+.s-bento-resize:hover::after { opacity: 1; }
+.s-bento-resize[data-resize-axis="corner"]::after {
+  right: 5px;
+  bottom: 5px;
+  width: 10px;
+  height: 10px;
+  border-right: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  border-bottom-right-radius: var(--s-radius-control);
+}
+.s-bento-resize[data-resize-axis="right"]::after { right: 5px; top: calc(50% - 12px); height: 24px; border-right: 2px solid var(--accent); }
+.s-bento-resize[data-resize-axis="bottom"]::after { bottom: 5px; left: calc(50% - 12px); width: 24px; border-bottom: 2px solid var(--accent); }
 
 /* Settings popover (portalled to body). */
 .s-widget-settings { position: fixed; z-index: 60; width: 356px; max-width: calc(100vw - 16px); padding: 12px 16px 12px; box-shadow: 0 2px 4px rgb(0 0 0 / 8%), 0 12px 36px rgb(0 0 0 / 16%); }
@@ -139,7 +167,7 @@
 .s-widget .s-stopped-counts strong { font-size: 24px; font-weight: 600; letter-spacing: -.035em; }
 .s-widget .s-stopped-counts { gap: 6px 15px; }
 .s-widget .s-coverage-total + .s-coverage { margin-top: 8px; }
-.s-widget[data-widget="attention"] { border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); }
+.s-widget[data-widget="attention"] > .s-bento-surface { border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); }
 .s-widget[data-widget="attention"] .s-tile-icon { color: var(--accent); background: var(--accent-soft); }
 .s-widget .s-digest-copy { margin-top: 8px; font-size: 13px; }
 .s-widget .s-attention-list { padding-inline: 8px; }
@@ -172,8 +200,3 @@
 .s-gallery-card .s-button { justify-self: start; }
 .s-gallery-card .s-button:disabled { color: var(--ink-3); background: var(--surface-2); }
 .s-gallery-empty { padding: 24px 16px; color: var(--ink-3); }
-
-@media (prefers-reduced-motion: reduce) {
-  .s-grid .react-grid-item, .s-grid .react-grid-layout { transition: none !important; }
-}
-[data-motion="reduce"] .s-grid :is(.react-grid-item, .react-grid-layout) { transition: none !important; }
