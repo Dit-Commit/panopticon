@@ -125,11 +125,12 @@ MOCK_AI = "Mock AI"
 # A fail_mode of None is "company default" (inherit). Sure (source).
 MODES = ("monitor", "warn", "redact", "block")
 FAIL_MODES = ("open", "closed")
-# The categories the page offers: tier 1 plus Presidio's person_name and phone, the
-# ones the server's dlpCategories knows (event.go; T71 fix round). source_code (also
-# known there) is not offered. Sure (source).
+# The categories the page offers: tier 1, Presidio's person_name, phone and address,
+# GLiNER's codename (tier 3) and confidential_doc (document fingerprints), all in the
+# server's dlpCategories (event.go, PR #17; T77). source_code (also known there) is
+# not offered: the agent has no detector for it. Sure (source).
 TIER1 = ["iban", "credit_card", "afm", "amka", "api_key", "email"]
-PAGE_CATEGORIES = (*TIER1, "person_name", "phone")
+PAGE_CATEGORIES = (*TIER1, "person_name", "phone", "address", "codename", "confidential_doc")
 # Coach message: at most 280 characters (contract, server dashboard.go, database
 # VARCHAR(280); T71 fix round). Sure (source).
 MAX_COACH_CHARS = 280
