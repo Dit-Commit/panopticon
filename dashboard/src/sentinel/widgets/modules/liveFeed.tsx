@@ -69,7 +69,7 @@ export default defineWidget({
   category: 'Triage',
   icon: 'activity',
   multiple: false,
-  description: 'Newest sensitive detections with links to evidence. Activity history refreshes every 30 s.',
+  description: 'Newest sensitive detections with links to evidence. Live: new detections arrive every 2 s.',
   sizes: { min: { w: 4, h: 6 }, default: { w: 6, h: 6 }, max: { w: 12, h: 7 } },
   presets: { S: { w: 4, h: 6 }, M: { w: 6, h: 6 }, L: { w: 8, h: 6 }, XL: { w: 12, h: 6 } },
   settings: [

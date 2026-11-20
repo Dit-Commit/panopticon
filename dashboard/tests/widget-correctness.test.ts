@@ -111,7 +111,7 @@ describe('late widgets', () => {
   });
 
   it('describes the thirty-second history refresh in the gallery', () => {
-    expect(getWidget('live-feed')!.description).toContain('refreshes every 30 s');
+    expect(getWidget('live-feed')!.description).toContain('every 2 s');
   });
 
   it('names the People risk ranking after the score and its time window', () => {
