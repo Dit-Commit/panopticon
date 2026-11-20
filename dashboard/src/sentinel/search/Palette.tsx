@@ -9,7 +9,7 @@ import { maxWorkspaces, useWorkspaceState } from '../workspaces/store';
 import { remember } from './cache';
 import { demoAction } from './demo';
 import { addFilters, filterLabel, parseFilters, type SearchFilter } from './filters';
-import { imeKey, insertPastedText, searchInputLimit, searchText } from './input';
+import { imeKey, insertPastedText, searchInputLimit, searchText, shortcutKey } from './input';
 import { buildIndex, catalogItems, incidentDetails, type SearchItem } from './index';
 import { highlight } from './highlight';
 import { filterSuggestions, match } from './match';
@@ -237,7 +237,7 @@ export function Palette({ opening, pages, dark, density, dismiss, go, command }:
     onClick={(event) => { if (event.target === dialog.current) close(); }}
     onKeyDown={(event) => {
       if (imeKey(event.nativeEvent, composing.current)) return;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if ((event.ctrlKey || event.metaKey) && shortcutKey(event) === 'k') {
         event.preventDefault(); event.stopPropagation();
         if (!event.repeat) close();
       } else if (event.key === '?' && !event.altKey && !event.ctrlKey && !event.metaKey) {

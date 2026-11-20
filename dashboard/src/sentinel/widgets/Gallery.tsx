@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { Icon } from '../icons';
+import { normalize } from '../search/filters';
 import { Modal } from '../workspace';
 import { maxWidgets } from '../workspaces/store';
 import { pixelBox } from './layout';
@@ -35,10 +36,10 @@ function Thumbnail({ type, w, h }: { type: string; w: number; h: number }) {
 export function Gallery({ present, count, onAdd, onClose }: { present: Set<string>; count: number; onAdd: (type: string) => void; onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<Category | 'All'>('All');
-  const search = useDeferredValue(query.trim().toLocaleLowerCase());
+  const search = useDeferredValue(normalize(query));
   const full = count >= maxWidgets;
   const shown = widgets.filter((widget) => !widget.hidden && (category === 'All' || widget.category === category)
-    && (!search || `${widget.title} ${widget.category} ${widget.description}`.toLocaleLowerCase().includes(search)));
+    && (!search || normalize(`${widget.title} ${widget.category} ${widget.description}`).includes(search)));
   return <Modal title="Widget gallery" onClose={onClose} className="s-widget-gallery">
     <div className="s-dialog-head"><h2>Widget gallery</h2>
       <button className="s-icon-button" aria-label="Close widget gallery" onClick={onClose}><Icon name="close" /></button></div>

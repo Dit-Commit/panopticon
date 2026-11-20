@@ -37,6 +37,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 
 | Date | What landed | Verified by |
 |---|---|---|
+| Fri 20 | Accent-insensitive search: `search_fold()` (lower + `unaccent` + ς→σ, migration 014) for `/api/events` and `/api/employees` `q`, replacing `ILIKE`; "μαρια"/"ΜΑΡΙΑ" find "Μαρία" | `TEST_DATABASE_URL` suite all pass (Greek employee + accented event queries in `api_dashboard_test.go`); with `ILIKE` put back those tests fail |
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |
 | Sun 15 | Tests moved to `server/tests/` (40 tests: 24 pure, 16 DB); validation moved to `internal/contract`, catalog lookup to `scoring.Lookup` | all pass; a deliberate scoring bug (unknown tool 30→20) fails 4 tests across unit and HTTP levels |

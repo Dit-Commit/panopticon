@@ -5,6 +5,7 @@ import { useQueryParams } from '../lib/queryParams';
 import { useAiTools, usePolicies } from '../api/hooks';
 import type { AiTool, StoredEvent } from '../api/schema';
 import { formatDay, formatNumber, toIso } from '../lib/format';
+import { normalize } from './search/filters';
 import { prefetchEvent, useActivity } from './data';
 import { useDecisions } from './decisions';
 import { trendText } from './dayGroups';
@@ -132,7 +133,7 @@ export default function Tools() {
     all: (tool: AiTool) => tool.in_catalog,
   };
   const rows = inventory.filter((tool) => filterTools[tab as keyof typeof filterTools](tool) && (!unapprovedOnly || !tool.sanctioned)
-    && `${tool.name} ${tool.domains.join(' ')}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+    && normalize(`${tool.name} ${tool.domains.join(' ')}`).includes(normalize(search)))
     .sort((a, b) => Number(!!usage.get(b.name)?.sensitive.length) - Number(!!usage.get(a.name)?.sensitive.length)
       || Number(a.in_catalog) - Number(b.in_catalog)
       || b.users_30d - a.users_30d || a.name.localeCompare(b.name));
