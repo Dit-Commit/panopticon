@@ -1,7 +1,7 @@
 """traffic-gen: replays labelled prompts through the Panopticon proxy (T25, A99, A103, T69).
 
 What it does: each pass sends the prompts in prompts.jsonl and then a batch of freshly
-generated prompts (T69), one every few seconds, as `POST https://<host>/v1/chat` (the
+generated prompts (T69), one every 40 seconds on average (random gaps of 15 to 90 s), as `POST https://<host>/v1/chat` (the
 hosts of the fictional AI tools, T77, E174; all served by mock-ai) through the agent's
 proxy on 127.0.0.1:8899, sees whether the proxy stopped it, and logs precision and
 recall when a pass ends. Then it starts the next pass, so the dashboard's live feed
@@ -35,6 +35,10 @@ Why it is built this way:
   the old fixed-only behaviour. Empty means the default; not a whole number or
   negative means the default and one warning (T74). TRAFFIC_GEN_SEED (optional)
   makes runs repeatable.
+- TRAFFIC_GEN_EVERY_S (default 40) is the mean gap in seconds between two prompts. The
+  actual gap is random (exponential, clamped to 15-90 s), so the feed looks like people,
+  not a clock. Empty means the default; not a positive number means the default and
+  one warning.
 """
 import http.client
 import json
@@ -76,8 +80,12 @@ MODE = os.environ.get("PANOPTICON_MODE", "block")
 
 PROMPTS_FILE = Path(__file__).resolve().parent / "prompts.jsonl"
 
-# Seconds between two prompts ("one every few seconds", architecture doc). Ours.
-SEND_EVERY = 5.0
+# Mean seconds between two prompts when TRAFFIC_GEN_EVERY_S is not set: about 90 prompts an
+# hour, a believable company instead of a flood (the old fixed 5 s gave 720 an hour). Ours.
+DEFAULT_EVERY_S = 40.0
+# The shortest and the longest gap between two prompts, in seconds: the random gap is clamped
+# to this range so a run never bursts or stalls. Ours.
+MIN_GAP_S, MAX_GAP_S = 15.0, 90.0
 # Seconds between two checks while waiting for the CA file and the proxy. Ours.
 WAIT_EVERY = 2.0
 # Timeout for one request. The proxy answers a block at once; mock-ai at once. Ours.
@@ -459,12 +467,39 @@ def random_count(raw: str | None) -> int:
     return count
 
 
+def every_seconds(raw: str | None) -> float:
+    """TRAFFIC_GEN_EVERY_S as a mean gap in seconds: unset or empty gives the default.
+
+    Not a positive finite number also gives the default, with one warning that names
+    the variable but not its value (same rule as random_count).
+    """
+    if raw is None or not raw.strip():
+        return DEFAULT_EVERY_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if not (value > 0 and math.isfinite(value)):
+        logger.warning("TRAFFIC_GEN_EVERY_S is not a positive number; "
+                       "using the default (%g)", DEFAULT_EVERY_S)
+        return DEFAULT_EVERY_S
+    return value
+
+
+def next_gap(rng: random.Random, mean: float) -> float:
+    """Seconds to wait before the next prompt: exponential with the given mean (what random
+    arrivals look like), then clamped to [MIN_GAP_S, MAX_GAP_S]. Clamping moves the real
+    mean a little away from `mean`; fine for a demo."""
+    return min(MAX_GAP_S, max(MIN_GAP_S, rng.expovariate(1.0 / mean)))
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     fixed = load_prompts(PROMPTS_FILE)
     # One generator per process; a seed only when asked for (repeatable runs).
     rng = random.Random(os.environ.get("TRAFFIC_GEN_SEED") or None)
     count = random_count(os.environ.get("TRAFFIC_GEN_RANDOM"))
+    every = every_seconds(os.environ.get("TRAFFIC_GEN_EVERY_S"))
     wait_for_proxy(CA_FILE)
     opener = make_opener(CA_FILE)
 
@@ -472,7 +507,7 @@ def main() -> None:
 
     def send_slowly(text: str) -> int | None:
         nonlocal sent
-        time.sleep(SEND_EVERY)
+        time.sleep(next_gap(rng, every))
         url = target_url(sent, TARGET_HOSTS)
         sent += 1
         return send_through_proxy(opener, text, url)

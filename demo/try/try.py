@@ -11,6 +11,8 @@ next to it:
 - GET  /api/settings        -> the Demo Workstation policy and demo-linux-01's status (T71)
 - PUT  /api/settings        {field: value, ...}    -> saves those fields, answers as GET
 - POST /api/settings/reset  -> puts back the demo default (A105), answers as GET
+- GET  /api/demo-mode       -> {"show_demo": bool|null}: the server's GET /api/demo-mode; null if
+                               the server did not answer (the page then shows no notice)
 
 Each try (a) asks the agent's local scan API on 127.0.0.1:8897 (/scan or
 /scan-file) which categories are in it, and (b) sends it through the agent's
@@ -324,6 +326,8 @@ def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
         if problem:
             return _error(400, problem)
         return put_settings(data)
+    if route == "/api/demo-mode" and method == "GET":
+        return get_demo_mode()
     if route == "/api/settings/reset" and method == "POST":
         return put_settings({**DEMO_DEFAULT, "block_mock_ai": False})
 
@@ -520,6 +524,20 @@ def get_settings() -> Response:
         return _json(200, settings_view(record, _demo_agent()))
     except ServerError as exc:
         return _server_error(exc)
+
+
+def get_demo_mode() -> Response:
+    """GET /api/demo-mode: whether the dashboard shows demo data. Never an error.
+
+    Tries from this page count as demo data, so with show_demo false they don't appear
+    in the dashboard. Any failure or odd answer is show_demo null: the page says nothing.
+    """
+    try:
+        data = _server_call("GET", "/api/demo-mode")
+    except ServerError:
+        return _json(200, {"show_demo": None})
+    flag = data.get("show_demo") if isinstance(data, dict) else None
+    return _json(200, {"show_demo": flag if isinstance(flag, bool) else None})
 
 
 def put_settings(changes: dict) -> Response:

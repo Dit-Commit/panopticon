@@ -557,6 +557,7 @@ class _FakeServer:
         self.put_status = put_status
         self.put_error = put_error
         self.calls: list[tuple[str, str, Any]] = []
+        self.demo_mode: Any = None  # None: the route answers 404 like an old server
 
     def handle_http(self, method: str, url: str, body_bytes: bytes | None) -> tuple[int, bytes]:
         assert url.startswith("http://server:8080"), f"Unexpected URL: {url}"
@@ -568,6 +569,8 @@ class _FakeServer:
             return 200, json.dumps(self.policies).encode("utf-8")
         if method == "GET" and path == "/api/agents":
             return 200, json.dumps(self.agents).encode("utf-8")
+        if method == "GET" and path == "/api/demo-mode" and self.demo_mode is not None:
+            return 200, json.dumps(self.demo_mode).encode("utf-8")
         if method == "PUT" and path.startswith("/api/policies/"):
             policy_id = path.removeprefix("/api/policies/")
             if self.put_status is not None:
@@ -1374,3 +1377,34 @@ def test_settings_view_has_no_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
     data = json.loads(resp_body)
     assert "keywords" not in data["policy"]
     assert "keywords" not in data
+
+
+# --- try polish: demo-mode notice ---
+
+
+@pytest.mark.parametrize(
+    ("server_answer", "expected"),
+    [({"show_demo": False}, False), ({"show_demo": True}, True), (None, None),
+     ({"show_demo": "yes"}, None), ({"other": 1}, None)],
+)
+def test_demo_mode_route(
+    monkeypatch: pytest.MonkeyPatch, server_answer: Any, expected: bool | None
+) -> None:
+    # The page asks try.py, which asks the server; any failure or odd answer is null.
+    try_mod = _load_try()
+    server = _FakeServer([], [])
+    server.demo_mode = server_answer
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, resp_body = _call_handle(try_mod, "GET", "/api/demo-mode", {}, b"")
+
+    assert status == 200
+    assert json.loads(resp_body) == {"show_demo": expected}
+    assert [c[0] for c in server.calls] == ["GET"]
+
+
+def test_page_polish_features() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    for needle in ("/api/demo-mode", "Try a sample file", "What you typed", "See it in the dashboard",
+                   "Demo data is hidden in the dashboard", "prefers-color-scheme"):
+        assert needle in html, needle

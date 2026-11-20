@@ -5,9 +5,12 @@
 --
 --   * Safe use: every employee gets 5 to 25 Microsoft Copilot visits 15 to 60 days ago
 --     (logged, low, 10), on weekdays 08:00-19:00 Athens time, a few evenings.
---   * Risky use: 10 employees in all five departments paste sensitive data into unapproved AI
---     tools between 1 and 60 days ago, about 40 to 70 dlp_match events plus a few uploads and
---     ai_access events. More of them are recent (an upward trend in the last 2 weeks).
+--   * Risky use: 30 employees (6 in each of the five departments) paste sensitive data into
+--     unapproved AI tools between 1 and 60 days ago. Each has 20 to 30 dlp_match events, 1 to 4
+--     uploads and 1 to 4 ai_access events: about 900 sensitive attempts in all, so about 20 per
+--     weekday (17 in the oldest 2 weeks, 23 in the newest 2: roughly +40%, see the trend note in
+--     the loop). Weekends stay quiet (a weekend date is kept with probability 0.1, about 2 a day).
+--       The first 10 are the original profiles, the other 20 are new:
 --       netemployee7   Finance      IBAN, email             ChatGPT, Claude
 --       netemployee18  Engineering  API keys, source code   DeepSeek, ChatGPT, Cursor
 --       netemployee29  HR           AFM, AMKA, email        ChatGPT, Claude
@@ -18,9 +21,12 @@
 --       netemployee36  Engineering  source code, API keys   Cursor, DeepSeek, ChatGPT
 --       netemployee45  Finance      IBAN, card numbers      ChatGPT, DeepSeek
 --       netemployee33  Sales        card numbers, email     Claude, Perplexity
+--       netemployee5, 15, 25, 35 (Finance), 6, 21, 31, 46 (Engineering), 2, 12, 37, 47 (HR),
+--       3, 13, 28, 43 (Sales), 4, 19, 39, 49 (Legal): profiles of the same kind, see the arrays.
 --   * action_taken on dlp_match: about 40% blocked, 20% redacted, 40% warned.
---   * One alert per high/critical event. Alerts older than 7 days are reviewed (most) or
---     dismissed (some), a few hours after creation, by "sample analyst".
+--   * One alert per high/critical event. Alerts older than 7 days, and 9 in 10 of the last
+--     7 days, are reviewed (most) or dismissed (some), a few hours after creation, by
+--     "sample analyst"; about 10 stay open.
 -- Scores follow the scoring proposal, as in demo.sql: base(event_type) + tool points
 -- + max(data weight) + 5 x extra categories. Tool points: ChatGPT, DeepSeek and Cursor 30 (high);
 -- Claude, Gemini and Perplexity 20 (medium). Weights: api_key and credit_card 45, afm and amka 40,
@@ -31,15 +37,29 @@
 
 DO $$
 DECLARE
-    risky_n  INT[]  := ARRAY[7, 18, 29, 41, 14, 24, 22, 36, 45, 33];
+    risky_n  INT[]  := ARRAY[7, 18, 29, 41, 14, 24, 22, 36, 45, 33,
+                             5, 15, 25, 35, 6, 21, 31, 46, 2, 12,
+                             37, 47, 3, 13, 28, 43, 4, 19, 39, 49];
     risky_tl TEXT[] := ARRAY['ChatGPT,Claude', 'DeepSeek,ChatGPT,Cursor', 'ChatGPT,Claude',
                              'Gemini,Perplexity', 'Claude,ChatGPT', 'Perplexity,Gemini',
                              'ChatGPT,Gemini', 'Cursor,DeepSeek,ChatGPT', 'ChatGPT,DeepSeek',
-                             'Claude,Perplexity'];
+                             'Claude,Perplexity',
+                             'ChatGPT,Gemini', 'Claude,DeepSeek', 'ChatGPT,Perplexity', 'Gemini,Claude',
+                             'ChatGPT,Cursor', 'Cursor,Claude', 'DeepSeek,Gemini', 'ChatGPT,Claude',
+                             'Claude,ChatGPT', 'Gemini,ChatGPT',
+                             'ChatGPT,DeepSeek', 'Perplexity,ChatGPT', 'Gemini,Claude', 'ChatGPT,Perplexity',
+                             'Claude,Gemini', 'ChatGPT,Claude', 'Perplexity,DeepSeek', 'Gemini,ChatGPT',
+                             'ChatGPT,Claude', 'Claude,Perplexity'];
     risky_ct TEXT[] := ARRAY['iban,email', 'api_key,source_code', 'afm,amka,email',
                              'credit_card,email', 'afm,email', 'email,iban',
                              'amka,afm', 'source_code,api_key', 'iban,credit_card',
-                             'credit_card,email'];
+                             'credit_card,email',
+                             'iban,email', 'credit_card,iban', 'email,iban', 'iban,credit_card',
+                             'api_key,source_code', 'source_code,api_key', 'api_key,source_code', 'source_code,api_key',
+                             'afm,amka,email', 'amka,email',
+                             'afm,amka', 'amka,afm,email', 'credit_card,email', 'credit_card,email',
+                             'email,credit_card', 'email,afm',
+                             'afm,email', 'email,iban', 'afm,email,iban', 'email,afm'];
     files    TEXT[] := ARRAY['payments_service.zip', 'customers_q3.xlsx', 'payroll_2026.csv',
                              'contract_draft.docx', 'orders_export.csv'];
     i INT; j INT; p INT; d INT; h INT; mi INT; n_safe INT; n_dlp INT; n_up INT; n_ai INT;
@@ -68,14 +88,14 @@ BEGIN
         IF NOT FOUND THEN CONTINUE; END IF;
 
         n_safe := 5 + floor(random() * 21)::INT;          -- 5 to 25 Copilot visits
-        p := array_position(risky_n, i);                   -- NULL for the 40 safe employees
+        p := array_position(risky_n, i);                   -- NULL for the 20 safe-only employees
         n_dlp := 0; n_up := 0; n_ai := 0;
         IF p IS NOT NULL THEN
             tools := string_to_array(risky_tl[p], ',');
             cats  := string_to_array(risky_ct[p], ',');
-            n_dlp := 4 + floor(random() * 4)::INT;         -- 4 to 7 per person, about 55 in all
-            n_up  := CASE WHEN random() < 0.5 THEN 1 ELSE 0 END;
-            n_ai  := CASE WHEN random() < 0.5 THEN 1 ELSE 0 END;
+            n_dlp := 20 + floor(random() * 11)::INT;       -- 20 to 30 per person, about 750 in all
+            n_up  := 1 + floor(random() * 4)::INT;         -- 1 to 4 uploads, about 75 in all
+            n_ai  := 1 + floor(random() * 4)::INT;         -- 1 to 4 plain visits, about 75 in all
         END IF;
 
         FOR j IN 1..(n_safe + n_dlp + n_up + n_ai) LOOP
@@ -84,13 +104,18 @@ BEGIN
                          WHEN j <= n_safe + n_dlp + n_up THEN 'upload'
                          ELSE 'access' END;
 
-            -- how many days ago: safe use 15 to 60, risky use 1 to 60 leaning recent (trend);
-            -- weekdays mostly (a weekend date is kept with probability 0.1)
+            -- How many days ago. Safe use: 15 to 60, uniform. Risky use: draw d uniform from 1 to 60,
+            -- then keep it with probability 1 - d/170 (otherwise draw again). Older days are kept less
+            -- often, so the density falls linearly with age: the newest 2 weeks (d 1-14, kept about
+            -- 0.96 on average) get 0.96 / 0.69 = about 1.4 times the events of the oldest 2 weeks
+            -- (d 47-60, kept about 0.69 on average): +40%. Weekdays mostly (a weekend date is kept
+            -- with probability 0.1).
             LOOP
                 IF kind = 'safe' THEN d := 15 + floor(random() * 46)::INT;
-                ELSE d := 1 + floor(60 * power(random(), 1.5))::INT; END IF;
-                EXIT WHEN extract(isodow FROM date_trunc('day', now() AT TIME ZONE 'Europe/Athens') - d * interval '1 day') < 6
-                          OR random() < 0.1;
+                ELSE d := 1 + floor(random() * 60)::INT; END IF;
+                EXIT WHEN (extract(isodow FROM date_trunc('day', now() AT TIME ZONE 'Europe/Athens') - d * interval '1 day') < 6
+                           OR random() < 0.1)
+                          AND (kind = 'safe' OR random() < 1 - d::DOUBLE PRECISION / 170);
             END LOOP;
             -- working hours 08:00-18:59, about one in eight in the evening 19:00-21:59
             IF random() < 0.12 THEN h := 19 + floor(random() * 3)::INT;
@@ -173,11 +198,13 @@ BEGIN
             FROM ai_tools tl WHERE tl.name = tool;
             IF NOT FOUND THEN CONTINUE; END IF;           -- tool missing from the catalog: no event
 
-            -- one alert per high/critical event, as the ingest pipeline would do; the old ones
-            -- were handled by an analyst a few hours later
+            -- one alert per high/critical event, as the ingest pipeline would do. An analyst
+            -- handled them a few hours later: all older than 7 days, and 9 in 10 of the last
+            -- week, so about 10 stay open (plus demo.sql's) and the Inbox looks like a team
+            -- that keeps up (Marios, Fri 20). 0.1 is ours, picked for the demo.
             IF sev IN ('high', 'critical') THEN
                 r := random();
-                IF rec < now() - interval '7 days' THEN
+                IF rec < now() - interval '7 days' OR random() >= 0.1 THEN
                     INSERT INTO alerts (event_id, severity, created_at, status, reviewed_by, reviewed_at)
                     VALUES (ev, sev, rec,
                             CASE WHEN r < 0.75 THEN 'reviewed' ELSE 'dismissed' END,
