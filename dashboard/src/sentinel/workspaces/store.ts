@@ -1,0 +1,299 @@
+import { useSyncExternalStore } from 'react';
+import { breakpointNames, columns, constrain, maxRows, place, specFor, type Breakpoint, type Item, type Layouts } from '../widgets/layout';
+import { changedSettings, getWidget, specOf } from '../widgets/registry';
+import type { Settings } from '../widgets/types';
+
+export const maxWorkspaces = 6;
+export const maxWidgets = 24;
+const storageKey = 'sentinel.workspaces.v2';
+export const exportFormat = 'sentinel.workspace';
+
+export type Instance = { i: string; type: string; settings: Settings };
+export type Workspace = { id: string; name: string; template: TemplateId | null; widgets: Instance[]; layouts: Layouts };
+export type WorkspaceState = { version: 1; active: string; workspaces: Workspace[] };
+
+type Row = [type: string, x: number, y: number, w: number, h: number, settings?: Settings];
+const board = (rows: Row[]) => ({
+  widgets: rows.map(([type, , , , , settings]) => ({ i: type, type, settings: settings ?? {} })),
+  layouts: { lg: rows.map(([type, x, y, w, h]) => ({ i: type, x, y, w, h })) },
+});
+
+/** Starting templates. Default tabs are Overview and Insights; EDR and Blank remain available in + New. */
+export const templates = {
+  overview: {
+    name: 'Overview', description: 'Live hero stream, triage queue, outcome mix, policy posture, live feed, and shadow AI radar.',
+    build: () => board([
+      ['hero-activity', 0, 0, 12, 7],
+      ['attention', 0, 7, 6, 7], ['outcome-mix', 6, 7, 6, 5],
+      ['stopped', 0, 14, 4, 5], ['coverage', 4, 14, 4, 5], ['policy-posture', 8, 14, 4, 5],
+      ['live-feed', 0, 19, 6, 6], ['shadow-ai', 6, 19, 6, 6],
+    ]),
+  },
+  insights: {
+    name: 'Insights', description: 'Deep-dive charts: activity heatmap, data categories, departments, risky people, and MCP servers.',
+    build: () => board([
+      ['heatmap', 0, 0, 6, 6], ['categories', 6, 0, 6, 6],
+      ['departments', 0, 6, 6, 6], ['destinations', 6, 6, 6, 6],
+      ['people-risk', 0, 12, 6, 5], ['mcp-servers', 6, 12, 6, 5],
+    ]),
+  },
+  edr: {
+    name: 'EDR', description: 'Terminal AI agents on Linux machines, sensor coverage, and detections by type.',
+    build: () => board([
+      ['agents', 0, 0, 4, 5], ['coverage', 4, 0, 4, 5], ['attention', 8, 0, 4, 5, { rows: '3' }],
+      ['edr', 0, 5, 12, 7],
+      ['heatmap', 0, 12, 6, 6], ['departments', 6, 12, 6, 6],
+    ]),
+  },
+} as const;
+export type TemplateId = keyof typeof templates;
+export const templateIds = Object.keys(templates) as TemplateId[];
+export const defaultWorkspaceIds: TemplateId[] = ['overview', 'insights'];
+export const isTemplate = (value: unknown): value is TemplateId => typeof value === 'string' && Object.hasOwn(templates, value);
+
+/** A template's widgets, keeping only types the registry knows (a removed module never breaks a board). */
+export function fromTemplate(template: TemplateId | null) {
+  if (!template) return { widgets: [], layouts: { lg: [] } };
+  const built = templates[template].build();
+  const known = new Set(built.widgets.filter((widget) => getWidget(widget.type)).map((widget) => widget.i));
+  return { widgets: built.widgets.filter((widget) => known.has(widget.i)), layouts: { lg: built.layouts.lg.filter((item) => known.has(item.i)) } };
+}
+
+export function initialState(): WorkspaceState {
+  return { version: 1, active: 'overview', workspaces: defaultWorkspaceIds.map((id) => ({ id, name: templates[id].name, template: id, ...fromTemplate(id) })) };
+}
+
+export function uniqueName(name: string, taken: string[]) {
+  const base = name.trim().replace(/\s+\d+$/, '') || 'Workspace';
+  if (!taken.includes(name.trim()) && name.trim()) return name.trim();
+  for (let n = 2; ; n++) if (!taken.includes(`${base} ${n}`)) return `${base} ${n}`;
+}
+
+export const newId = (prefix = 'ws') => `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+
+// ---- Strict validation, shared by storage and import -------------------------------------------------------------
+
+type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const onlyKeys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).find((key) => !allowed.includes(key));
+const idPattern = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+function readLayout(raw: unknown, breakpoint: Breakpoint, widgets: Instance[]): Result<Item[]> {
+  if (!Array.isArray(raw)) return fail(`The ${breakpoint} layout must be a list.`);
+  const cols = columns[breakpoint];
+  const items: Item[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) return fail(`A ${breakpoint} layout entry is not an object.`);
+    const extra = onlyKeys(entry, ['i', 'x', 'y', 'w', 'h']);
+    if (extra) return fail(`Unknown layout field “${extra}”.`);
+    const { i, x, y, w, h } = entry;
+    if (typeof i !== 'string' || !widgets.some((widget) => widget.i === i)) return fail(`The ${breakpoint} layout places an unknown widget.`);
+    if (items.some((item) => item.i === i)) return fail(`The ${breakpoint} layout places “${i}” twice.`);
+    if (![x, y, w, h].every((value) => Number.isInteger(value))) return fail(`Layout positions must be whole grid units (“${i}”).`);
+    const box = { i, x: x as number, y: y as number, w: w as number, h: h as number };
+    if (box.x < 0 || box.y < 0 || box.y > 400 || box.w < 1 || box.h < 1 || box.h > maxRows || box.x + box.w > cols) return fail(`“${i}” is outside the ${cols}-column grid.`);
+    const type = widgets.find((widget) => widget.i === i)!.type;
+    items.push(constrain(box, specFor(specOf(type), breakpoint), cols));
+  }
+  return { ok: true, value: items };
+}
+
+/** Validates one workspace (from storage or from an imported file). Unknown fields, widgets or setting values are errors. */
+export function readWorkspace(raw: unknown, { exported = false } = {}): Result<Omit<Workspace, 'id'> & { id?: string }> {
+  if (!isRecord(raw)) return fail('The file does not contain a workspace object.');
+  if (exported) {
+    if (raw.format !== exportFormat) return fail('This is not a Sentinel workspace file.');
+    if (raw.version !== 1) return fail('This workspace file comes from an unsupported version.');
+  }
+  const extra = onlyKeys(raw, exported ? ['format', 'version', 'name', 'template', 'widgets', 'layouts', 'exported_at'] : ['id', 'name', 'template', 'widgets', 'layouts']);
+  if (extra) return fail(`Unknown field “${extra}”.`);
+  if (!exported && (typeof raw.id !== 'string' || !idPattern.test(raw.id))) return fail('A workspace id is invalid.');
+  if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 40) return fail('The workspace name must be 1 to 40 characters.');
+  if (raw.template !== null && raw.template !== undefined && !isTemplate(raw.template)) return fail('Unknown template.');
+  if (!Array.isArray(raw.widgets) || raw.widgets.length > maxWidgets) return fail(`A workspace holds a list of up to ${maxWidgets} widgets.`);
+  const widgets: Instance[] = [];
+  for (const entry of raw.widgets) {
+    if (!isRecord(entry)) return fail('A widget entry is not an object.');
+    const unknownField = onlyKeys(entry, ['i', 'type', 'settings']);
+    if (unknownField) return fail(`Unknown widget field “${unknownField}”.`);
+    if (typeof entry.i !== 'string' || !idPattern.test(entry.i) || widgets.some((widget) => widget.i === entry.i)) return fail('Widget ids must be unique short lowercase names.');
+    const module = typeof entry.type === 'string' ? getWidget(entry.type) : undefined;
+    if (!module) return fail(`Unknown widget type “${String(entry.type)}”.`);
+    if (!module.multiple && widgets.some((widget) => widget.type === module.type)) return fail(`“${module.title}” can appear only once.`);
+    const settings: Settings = {};
+    const rawSettings = entry.settings ?? {};
+    if (!isRecord(rawSettings)) return fail(`Settings for “${module.title}” must be an object.`);
+    for (const [key, value] of Object.entries(rawSettings)) {
+      const field = module.settings.find((option) => option.key === key);
+      if (!field) return fail(`“${module.title}” has no setting “${key}”.`);
+      if (typeof value !== 'string' || !field.options.some((option) => option.value === value)) return fail(`“${String(value)}” is not a valid ${field.label.toLowerCase()} for “${module.title}”.`);
+      settings[key] = value;
+    }
+    widgets.push({ i: entry.i, type: module.type, settings: changedSettings(module.type, settings) });
+  }
+  if (!isRecord(raw.layouts)) return fail('The workspace has no layouts.');
+  const unknownBreakpoint = onlyKeys(raw.layouts, breakpointNames);
+  if (unknownBreakpoint) return fail(`Unknown screen size “${unknownBreakpoint}”.`);
+  const layouts: Layouts = { lg: [] };
+  for (const breakpoint of breakpointNames) {
+    if (raw.layouts[breakpoint] === undefined) {
+      if (breakpoint === 'lg') return fail('The workspace needs a desktop (lg) layout.');
+      continue;
+    }
+    const layout = readLayout(raw.layouts[breakpoint], breakpoint, widgets);
+    if (!layout.ok) return layout;
+    // A widget the file forgot to place still appears, in the first free spot.
+    const items = [...layout.value];
+    for (const widget of widgets) {
+      if (items.some((item) => item.i === widget.i)) continue;
+      const spec = specFor(specOf(widget.type), breakpoint);
+      items.push({ i: widget.i, ...spec.default, ...place(items, spec.default, columns[breakpoint]) });
+    }
+    layouts[breakpoint] = items;
+  }
+  return { ok: true, value: { ...(typeof raw.id === 'string' && { id: raw.id }), name: raw.name.trim(), template: isTemplate(raw.template) ? raw.template : null, widgets, layouts } };
+}
+
+export function exportWorkspace(workspace: Workspace) {
+  return {
+    format: exportFormat, version: 1, name: workspace.name, template: workspace.template, exported_at: new Date().toISOString(),
+    widgets: workspace.widgets.map(({ i, type, settings }) => ({ i, type, settings: changedSettings(type, settings) })),
+    layouts: workspace.layouts,
+  };
+}
+
+export function readState(text: string | null): WorkspaceState {
+  try {
+    const raw: unknown = text ? JSON.parse(text) : null;
+    if (isRecord(raw) && raw.version === 1 && Array.isArray(raw.workspaces)) {
+      const workspaces: Workspace[] = [];
+      for (const entry of raw.workspaces.slice(0, maxWorkspaces)) {
+        const result = readWorkspace(entry);
+        if (result.ok && result.value.id && !workspaces.some((workspace) => workspace.id === result.value.id)) workspaces.push(result.value as Workspace);
+      }
+      if (workspaces.length) {
+        const active = typeof raw.active === 'string' && workspaces.some((workspace) => workspace.id === raw.active) ? raw.active : workspaces[0].id;
+        return { version: 1, active, workspaces };
+      }
+    }
+  } catch { /* A damaged entry falls back to the templates. */ }
+  return initialState();
+}
+
+// ---- The store ------------------------------------------------------------------------------------------------------
+
+type History = { past: Workspace[]; future: Workspace[] };
+let state: WorkspaceState | null = null;
+const histories = new Map<string, History>();
+const listeners = new Set<() => void>();
+
+function current(): WorkspaceState {
+  if (!state) {
+    let text: string | null = null;
+    try { text = localStorage.getItem(storageKey); } catch { /* Private mode: the templates apply for this session. */ }
+    state = readState(text);
+  }
+  return state;
+}
+function commit(next: WorkspaceState) {
+  state = next;
+  try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Session state remains. */ }
+  for (const listener of listeners) listener();
+}
+const history = (id: string) => histories.get(id) ?? { past: [], future: [] };
+const replace = (id: string, workspace: Workspace) => ({ ...current(), workspaces: current().workspaces.map((entry) => entry.id === id ? workspace : entry) });
+
+export const workspaceStore = {
+  get: current,
+  subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  /** Test hook: forget the in-memory copy. */
+  reset(next?: WorkspaceState) { state = next ?? null; histories.clear(); },
+  setActive(id: string) {
+    if (current().active !== id && current().workspaces.some((workspace) => workspace.id === id)) commit({ ...current(), active: id });
+  },
+  /** Change a workspace. `record` adds the previous version to its undo history. */
+  update(id: string, change: (workspace: Workspace) => Workspace, record = true) {
+    const before = current().workspaces.find((workspace) => workspace.id === id);
+    if (!before) return;
+    const after = change(before);
+    if (after === before) return;
+    if (record) {
+      const { past } = history(id);
+      histories.set(id, { past: [...past.slice(-49), before], future: [] });
+    }
+    commit(replace(id, after));
+  },
+  step(id: string, direction: 'undo' | 'redo') {
+    const workspace = current().workspaces.find((entry) => entry.id === id);
+    const { past, future } = history(id);
+    if (!workspace) return false;
+    if (direction === 'undo' && past.length) {
+      histories.set(id, { past: past.slice(0, -1), future: [workspace, ...future] });
+      commit(replace(id, { ...past.at(-1)!, name: workspace.name }));
+      return true;
+    }
+    if (direction === 'redo' && future.length) {
+      histories.set(id, { past: [...past, workspace], future: future.slice(1) });
+      commit(replace(id, { ...future[0], name: workspace.name }));
+      return true;
+    }
+    return false;
+  },
+  canStep(id: string) { const { past, future } = history(id); return { undo: past.length > 0, redo: future.length > 0 }; },
+  /** Adds a workspace after the active one and opens it. Returns its id, or null at the cap. */
+  add(workspace: Omit<Workspace, 'id' | 'name'> & { name: string; id?: string }) {
+    const { workspaces, active } = current();
+    if (workspaces.length >= maxWorkspaces) return null;
+    const taken = workspaces.map((entry) => entry.id);
+    const id = workspace.id && !taken.includes(workspace.id) ? workspace.id : (() => { let id = newId(); while (taken.includes(id)) id = newId(); return id; })();
+    const created: Workspace = { ...workspace, id, name: uniqueName(workspace.name, workspaces.map((entry) => entry.name)) };
+    const index = workspaces.findIndex((entry) => entry.id === active);
+    commit({ ...current(), active: id, workspaces: [...workspaces.slice(0, index + 1), created, ...workspaces.slice(index + 1)] });
+    return id;
+  },
+  duplicate(id: string) {
+    const source = current().workspaces.find((workspace) => workspace.id === id);
+    return source ? workspaceStore.add({ ...structuredClone(source), id: undefined, name: `${source.name} copy` }) : null;
+  },
+  rename(id: string, name: string) {
+    const clean = name.trim().slice(0, 40);
+    const { workspaces } = current();
+    if (!clean) return;
+    commit({ ...current(), workspaces: workspaces.map((workspace) => workspace.id === id
+      ? { ...workspace, name: uniqueName(clean, workspaces.filter((entry) => entry.id !== id).map((entry) => entry.name)) } : workspace) });
+  },
+  move(id: string, to: number) {
+    const workspaces = [...current().workspaces];
+    const from = workspaces.findIndex((workspace) => workspace.id === id);
+    const target = Math.max(0, Math.min(workspaces.length - 1, to));
+    if (from < 0 || from === target) return;
+    workspaces.splice(target, 0, ...workspaces.splice(from, 1));
+    commit({ ...current(), workspaces });
+  },
+  /** Removes a workspace and returns a function that puts it back where it was (for the Undo toast). */
+  remove(id: string) {
+    const before = current();
+    const index = before.workspaces.findIndex((workspace) => workspace.id === id);
+    if (index < 0 || before.workspaces.length === 1) return null;
+    const workspaces = before.workspaces.filter((workspace) => workspace.id !== id);
+    const active = before.active === id ? workspaces[Math.min(index, workspaces.length - 1)].id : before.active;
+    commit({ ...before, active, workspaces });
+    const removed = before.workspaces[index];
+    return () => {
+      const now = current();
+      if (now.workspaces.some((workspace) => workspace.id === id) || now.workspaces.length >= maxWorkspaces) return false;
+      const restored = [...now.workspaces];
+      restored.splice(Math.min(index, restored.length), 0, removed);
+      commit({ ...now, active: id, workspaces: restored });
+      return true;
+    };
+  },
+  resetToTemplate(id: string) {
+    workspaceStore.update(id, (workspace) => workspace.template ? { ...workspace, ...fromTemplate(workspace.template) } : { ...workspace, widgets: [], layouts: { lg: [] } });
+  },
+};
+
+export function useWorkspaceState() {
+  return useSyncExternalStore(workspaceStore.subscribe, workspaceStore.get, workspaceStore.get);
+}

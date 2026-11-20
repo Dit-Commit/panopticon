@@ -6,6 +6,7 @@ import { StatusBadge } from '../components/Badges';
 import { Card, PageHeader } from '../components/Card';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { employeeLabel, formatDateTime, label, timeAgo, useNow } from '../lib/format';
+import { Tooltip } from '../sentinel/Tooltip';
 
 export default function Endpoints() {
   const [params, setParams] = useSearchParams();
@@ -33,7 +34,7 @@ export default function Endpoints() {
 
   return (
     <>
-      <PageHeader title="Endpoints">Refreshes every 15 s</PageHeader>
+      <PageHeader title="Devices">Sensor status updates every 15 s</PageHeader>
 
       <div className="mb-4 flex flex-wrap items-center gap-2" aria-label="Sensors by status">
         {counts.map(({ s, n }) => (
@@ -47,7 +48,7 @@ export default function Endpoints() {
             }`}
           >
             <StatusBadge status={s} />
-            <span className="font-semibold text-ink tabular-nums">{all.data ? n : '–'}</span>
+            <span className="font-semibold text-ink tabular-nums">{all.data ? n : '—'}</span>
           </button>
         ))}
       </div>
@@ -137,9 +138,11 @@ function Row({ a, now, currentPolicy }: { a: Endpoint; now: number; currentPolic
         {a.detail && <p className="mt-1 max-w-[220px] text-xs text-ink-3">{a.detail}</p>}
       </td>
       <td className="px-4 py-3 text-ink-2">
-        <time dateTime={a.last_seen ?? undefined} title={formatDateTime(a.last_seen)}>
-          {timeAgo(a.last_seen, now)}
-        </time>
+        <Tooltip content={formatDateTime(a.last_seen)}>
+          <time dateTime={a.last_seen ?? undefined}>
+            {timeAgo(a.last_seen, now)}
+          </time>
+        </Tooltip>
       </td>
       <td className="px-4 py-3 tabular-nums">
         {a.policy_version === null ? (

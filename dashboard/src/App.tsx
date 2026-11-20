@@ -1,20 +1,15 @@
 import { lazy, Suspense } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
-import Layout from './components/Layout';
-import Overview from './pages/Overview';
-import Endpoints from './pages/Endpoints';
-import Placeholder from './pages/Placeholder';
-import AiTools from './pages/AiTools';
-import McpServers from './pages/McpServers';
-import Policies from './pages/Policies';
-import Alerts from './pages/Alerts';
-import Logs from './pages/Logs';
-import Employees from './pages/Employees';
-import EmployeeDetail from './pages/EmployeeDetail';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import WorkspaceLayout from './sentinel/workspace';
+import Home from './sentinel/workspaces/Home';
+import './sentinel/workspace.css';
+import './sentinel/motion.css';
+import { LoadingRows } from './sentinel/presentation';
 
-// Analytics pulls in the chart library, so it loads only when opened.
-const Analytics = lazy(() => import('./pages/Analytics'));
+const SecondaryRoutes = lazy(() => import('./pages/SecondaryRoutes'));
+const Inbox = lazy(() => import('./sentinel/Inbox'));
+const Tools = lazy(() => import('./sentinel/Tools'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -25,20 +20,17 @@ const queryClient = new QueryClient({
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter useTransitions={false}>
         <Routes>
-          <Route element={<Layout />}>
-            <Route index element={<Overview />} />
-            <Route path="alerts" element={<Alerts />} />
-            <Route path="logs" element={<Logs />} />
-            <Route path="policies" element={<Policies />} />
-            <Route path="endpoints" element={<Endpoints />} />
-            <Route path="analytics" element={<Suspense fallback={<p className="text-sm text-ink-3">Loading…</p>}><Analytics /></Suspense>} />
-            <Route path="ai-tools" element={<AiTools />} />
-            <Route path="mcp-servers" element={<McpServers />} />
-            <Route path="employees" element={<Employees />} />
-            <Route path="employees/:id" element={<EmployeeDetail />} />
-            <Route path="*" element={<Placeholder title="Page not found" />} />
+          <Route element={<WorkspaceLayout />}>
+            <Route index element={<Home />} />
+            <Route path="alerts" element={<Suspense fallback={<LoadingRows label="Loading Inbox" />}><Inbox /></Suspense>} />
+            {/* Insights became a workspace on Home. */}
+            <Route path="analytics" element={<Navigate to="/?ws=insights" replace />} />
+            <Route path="ai-tools" element={<Suspense fallback={<LoadingRows label="Loading AI tools" />}><Tools /></Suspense>} />
+            <Route path="*" element={<Suspense fallback={<LoadingRows label="Loading page" />}>
+              <SecondaryRoutes />
+            </Suspense>} />
           </Route>
         </Routes>
       </BrowserRouter>

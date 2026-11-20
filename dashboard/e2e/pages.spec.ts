@@ -20,11 +20,17 @@ for (const p of PAGES) {
   });
 }
 
-test('every nav link opens its page', async ({ page }, info) => {
-  await open(page, '/', 'Overview');
+test('every nav or command links to its page', async ({ page }) => {
+  await open(page, '/', 'Home');
   for (const p of PAGES.slice(1)) {
-    if (info.project.name === 'phone') await page.getByRole('button', { name: /Menu/ }).click();
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: p.heading, exact: true }).click();
+    if (['/logs', '/mcp-servers'].includes(p.path)) {
+      await page.getByRole('button', { name: 'Open command palette' }).click();
+      await page.getByRole('combobox', { name: /Search pages/ }).fill(p.path === '/logs' ? 'Event logs' : p.heading);
+      await page.keyboard.press('Enter');
+    } else {
+      // A link's name can carry a count after the page name (Inbox, 8 open incidents).
+      await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: new RegExp(`^${p.heading}\\b`) }).click();
+    }
     await expect(page.getByRole('heading', { level: 1, name: p.heading })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`${p.path}$`));
   }
@@ -35,7 +41,7 @@ test('an unknown address shows "Page not found"', async ({ page }) => {
 });
 
 test('the skip link is the first thing Tab reaches', async ({ page }) => {
-  await open(page, '/', 'Overview');
+  await open(page, '/', 'Home');
   await page.keyboard.press('Tab');
   const skip = page.getByRole('link', { name: 'Skip to content' });
   await expect(skip).toBeFocused();
@@ -43,7 +49,8 @@ test('the skip link is the first thing Tab reaches', async ({ page }) => {
 });
 
 test('dark theme switches and survives a reload', async ({ page }, info) => {
-  await open(page, '/', 'Overview');
+  await open(page, '/', 'Home');
+  if (info.project.name === 'phone') await page.getByLabel('More Sentinel options').click();
   const toggle = page.getByRole('button', { name: /Switch to (dark|light) theme/ }).filter({ visible: true }).first();
   const wasDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
   await toggle.click();

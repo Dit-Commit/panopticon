@@ -1,8 +1,10 @@
 import type { StoredEvent } from '../api/schema';
 import { ScrollBox } from './ScrollBox';
 import { employeeLabel, formatDateTime, label, timeAgo } from '../lib/format';
-import { AccountTag, ActionBadge, SeverityBadge } from './Badges';
-import { eventSummary } from './EventRow';
+import { AccountTag, SeverityBadge } from './Badges';
+import { eventSentence } from '../sentinel/model';
+import { Outcome } from '../sentinel/presentation';
+import { Tooltip } from '../sentinel/Tooltip';
 
 /**
  * Events as a table that scrolls inside its own box. The summary cell holds a real button,
@@ -19,10 +21,10 @@ export function EventTable({
   now: number;
   hideEmployee?: boolean;
 }) {
-  const heads = ['Time', 'Severity', ...(hideEmployee ? [] : ['Employee']), 'What happened', 'Action', 'Account', 'Source', 'Device'];
+  const heads = ['Time', 'Severity', ...(hideEmployee ? [] : ['Employee']), 'AI tool', 'What happened', 'Action', 'Account', 'Source', 'Device'];
   return (
     <ScrollBox label="Events table">
-      <table className="w-full min-w-[1000px] text-left text-sm">
+      <table className="w-full min-w-[1040px] text-left text-sm">
         <thead className="bg-surface-2 text-xs text-ink-3">
           <tr>
             {heads.map((h) => (
@@ -36,9 +38,11 @@ export function EventTable({
           {events.map((e) => (
             <tr key={e.event_id} onClick={() => onOpen(e)} className="cursor-pointer align-top hover:bg-surface-2/60">
               <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">
-                <time dateTime={e.occurred_at} title={formatDateTime(e.occurred_at)}>
-                  {timeAgo(e.occurred_at, now)}
-                </time>
+                <Tooltip content={formatDateTime(e.occurred_at)}>
+                  <time dateTime={e.occurred_at}>
+                    {timeAgo(e.occurred_at, now)}
+                  </time>
+                </Tooltip>
               </td>
               <td className="px-4 py-2.5">
                 <SeverityBadge severity={e.severity} />
@@ -49,24 +53,28 @@ export function EventTable({
                   {e.department && <span className="block text-xs text-ink-3">{e.department}</span>}
                 </td>
               )}
+              <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">
+                {e.ai_tool || e.mcp?.client || <span className="text-ink-3">—</span>}
+              </td>
               <td className="max-w-[340px] px-4 py-2.5">
-                <button
-                  type="button"
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    onOpen(e);
-                  }}
-                  className="block w-full truncate text-left font-medium text-ink hover:text-accent"
-                  title="Open details"
-                >
-                  {eventSummary(e)}
-                </button>
+                <Tooltip content="Open details">
+                  <button
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onOpen(e);
+                    }}
+                    className="block w-full truncate text-left font-medium text-ink hover:text-accent"
+                  >
+                    {eventSentence(e)}
+                  </button>
+                </Tooltip>
                 {e.redacted_snippet && (
                   <span className="block truncate font-mono text-xs text-ink-3">{e.redacted_snippet}</span>
                 )}
               </td>
               <td className="px-4 py-2.5">
-                <ActionBadge action={e.action_taken} />
+                <Outcome action={e.action_taken} />
               </td>
               <td className="px-4 py-2.5">
                 <AccountTag account={e.account} />

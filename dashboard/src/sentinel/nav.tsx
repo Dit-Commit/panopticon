@@ -1,0 +1,281 @@
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import type { Placement } from '@floating-ui/react';
+import { formatNumber } from '../lib/format';
+import { dockCatalog, hiddenDockItems, useDockState, visibleDockItems, type DockItemMeta } from './dockStore';
+import { Icon } from './icons';
+import { allowsMotion, play, transitionView } from './motion';
+import { Tooltip } from './Tooltip';
+
+export type NavRoute = DockItemMeta;
+export const routes = dockCatalog;
+/** Destinations without a dock item that keep a G shortcut: Insights is a Home workspace now; T is the old Today key. */
+export const shortcutOnly: { label: string; to: string; key: string }[] = [
+  { label: 'Insights', to: '/?ws=insights', key: 's' },
+  { label: 'Home', to: '/', key: 't' },
+];
+export const moreRoutes = dockCatalog.filter((item) => !item.defaultVisible);
+export const shortcutFor = (route: { key: string }) => `G ${route.key.toUpperCase()}`;
+
+export function pageTitle(pathname: string) {
+  return dockCatalog.find((item) => item.to === pathname)?.label
+    ?? (pathname.startsWith('/employees/') ? 'Person' : 'Page not found');
+}
+
+export function useMediaQuery(query: string) {
+  return useSyncExternalStore((change) => {
+    const list = window.matchMedia(query);
+    list.addEventListener('change', change);
+    return () => list.removeEventListener('change', change);
+  }, () => window.matchMedia(query).matches, () => false);
+}
+
+type Chrome = {
+  openCount: number | null;
+  dark: boolean;
+  onFind: () => void;
+  onWarmFind: () => void;
+  onTheme: () => void;
+  onHelp: () => void;
+  onDesign: () => void;
+  onCustomizeDock: () => void;
+  warm: (path: string) => void;
+};
+
+function Badge({ count, label }: { count: number | null; label?: string }) {
+  if (!count) return null;
+  return <span className="s-nav-badge" aria-label={label ?? `${formatNumber(count)} open`}>{count > 99 ? '99+' : formatNumber(count)}</span>;
+}
+
+function RouteLink({ route, chrome, placement, iconOnly }: { route: NavRoute; chrome: Chrome; placement: Placement; iconOnly: boolean }) {
+  const badge = route.to === '/alerts' ? chrome.openCount : null;
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const link = (
+    <NavLink
+      to={route.to}
+      end={route.to === '/'}
+      className="s-dock-link"
+      onFocus={() => chrome.warm(route.to)}
+      onMouseEnter={() => chrome.warm(route.to)}
+      onClick={(event) => {
+        if (event.defaultPrevented || pathname === route.to || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        transitionView('route', () => navigate(route.to));
+      }}
+    >
+      {({ isActive }) => (
+        <>
+          {isActive && <span className="s-dock-current" aria-hidden="true" />}
+          <Icon name={route.icon} />
+          <span className="s-nav-text">{route.label}</span>
+          <Badge count={badge} label={badge ? `${formatNumber(badge)} open incidents` : undefined} />
+        </>
+      )}
+    </NavLink>
+  );
+  return (
+    <Tooltip content={`${route.label} (${shortcutFor(route)})`} placement={placement} disabled={!iconOnly}>
+      {link}
+    </Tooltip>
+  );
+}
+
+export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom' | 'left' | 'top' }) {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const dock = useDockState();
+  const visible = visibleDockItems(dock);
+  const hiddenRoutes = hiddenDockItems(dock);
+  const wrap = useRef<HTMLDivElement>(null);
+  const overflow = useRef<HTMLDetailsElement>(null);
+  const navList = useRef<HTMLUListElement>(null);
+  const prevRects = useRef<Map<string, DOMRect>>(new Map());
+  const phone = useMediaQuery('(max-width: 730px)');
+  const compactFind = useMediaQuery('(max-width: 1050px)');
+  const position = phone ? 'bottom' : placement;
+  const tipPlacement: Placement = position === 'top' ? 'bottom' : position === 'left' ? 'right' : 'top';
+  const [hidden, setHidden] = useState(false);
+
+  // Smooth FLIP reorder animation when dock items are reordered or toggled.
+  const orderSignature = visible.map((item) => item.id).join(',');
+  useLayoutEffect(() => {
+    const list = navList.current;
+    if (!list) return;
+    const nodes = Array.from(list.querySelectorAll<HTMLElement>('[data-dock-id]'));
+    const nextRects = new Map<string, DOMRect>();
+    for (const node of nodes) {
+      const id = node.dataset.dockId!;
+      nextRects.set(id, node.getBoundingClientRect());
+    }
+    if (prevRects.current.size > 0 && allowsMotion()) {
+      for (const node of nodes) {
+        const id = node.dataset.dockId!;
+        const before = prevRects.current.get(id);
+        const after = nextRects.get(id);
+        if (!before || !after) {
+          play(node, [{ opacity: 0, transform: 'scale(.86)' }, { opacity: 1, transform: 'scale(1)' }], 'standard');
+          continue;
+        }
+        const dx = before.left - after.left;
+        const dy = before.top - after.top;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+          play(node, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }], 'standard');
+        }
+      }
+    }
+    prevRects.current = nextRects;
+  }, [orderSignature, position]);
+
+  useEffect(() => {
+    setHidden(false);
+    if (overflow.current) overflow.current.open = false;
+  }, [pathname, position]);
+
+  useEffect(() => {
+    let origin = Math.max(window.scrollY, 0);
+    let near = false;
+    const reveal = () => setHidden(false);
+    function scroll() {
+      const y = Math.max(window.scrollY, 0);
+      const delta = y - origin;
+      if (y <= 8 || delta < -8) reveal();
+      else if (delta > 8 && position !== 'left' && !near && !wrap.current?.matches(':focus-within, :hover') && !overflow.current?.open) {
+        setHidden(true);
+      }
+      if (y <= 8 || Math.abs(delta) > 8) origin = y;
+    }
+    function pointer(event: PointerEvent) {
+      if (event.pointerType === 'touch') return;
+      near = position === 'bottom' ? event.clientY >= window.innerHeight - 34 : position === 'top' && event.clientY <= 34;
+      if (near) reveal();
+    }
+    function outside(event: PointerEvent) {
+      if (overflow.current && !overflow.current.contains(event.target as Node)) overflow.current.open = false;
+    }
+    window.addEventListener('scroll', scroll, { passive: true });
+    window.addEventListener('pointermove', pointer, { passive: true });
+    document.addEventListener('pointerdown', outside);
+    return () => {
+      window.removeEventListener('scroll', scroll);
+      window.removeEventListener('pointermove', pointer);
+      document.removeEventListener('pointerdown', outside);
+    };
+  }, [pathname, position]);
+
+  const modeLabel = chrome.dark ? 'Switch to light theme' : 'Switch to dark theme';
+  function fromOverflow(action: () => void) {
+    const menu = overflow.current;
+    menu?.querySelector('summary')?.focus();
+    if (menu) menu.open = false;
+    action();
+  }
+
+  return (
+    <div className="s-dock-wrap" ref={wrap} data-hidden={hidden || undefined} onFocusCapture={() => setHidden(false)}>
+      <div className="s-dock">
+        <Tooltip content="Sentinel home" placement={tipPlacement}>
+          <Link className="s-brand" to="/" aria-label="Sentinel home">
+            <span className="s-brand-icon"><Icon name="logo" /></span>
+          </Link>
+        </Tooltip>
+        <nav aria-label="Main">
+          <ul ref={navList} className="s-dock-items">
+            {visible.map((route, index) => {
+              const split = index > 0 && visible[index - 1].group !== route.group;
+              return (
+                <li key={route.id} data-dock-id={route.id} className="s-dock-item" data-split={split || undefined}>
+                  <RouteLink route={route} chrome={chrome} placement={tipPlacement} iconOnly={position === 'left' || phone} />
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+        <span className="s-dock-split" aria-hidden="true" />
+        <Tooltip content="Find anything (Ctrl K)" placement={tipPlacement} disabled={!compactFind && position !== 'left'}>
+          <button
+            className="s-dock-find"
+            onClick={chrome.onFind}
+            aria-label="Open command palette"
+            onMouseEnter={chrome.onWarmFind}
+            onFocus={chrome.onWarmFind}
+          >
+            <Icon name="search" /><span>Find</span><kbd>Ctrl K</kbd>
+          </button>
+        </Tooltip>
+        <Tooltip content={modeLabel} placement={tipPlacement}>
+          <button className="s-icon-button s-dock-mode" aria-label={modeLabel} onClick={chrome.onTheme}>
+            <Icon name={chrome.dark ? 'sun' : 'moon'} />
+          </button>
+        </Tooltip>
+        <details
+          className="s-dock-overflow"
+          ref={overflow}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && overflow.current?.open) {
+              event.preventDefault();
+              fromOverflow(() => {});
+            }
+          }}
+        >
+          <Tooltip content="More Sentinel options" placement={tipPlacement}>
+            <summary className="s-icon-button" aria-label="More Sentinel options"><Icon name="more" /></summary>
+          </Tooltip>
+          <div className="s-paper s-dock-menu">
+            {hiddenRoutes.length > 0 && (
+              <div className="s-dock-menu-group" role="group" aria-label="More pages">
+                <span className="s-dock-menu-label">More pages</span>
+                {hiddenRoutes.map((route) => (
+                  <button
+                    key={route.id}
+                    type="button"
+                    onClick={() => fromOverflow(() => transitionView('route', () => navigate(route.to)))}
+                  >
+                    <Icon name={route.icon} />
+                    <span>{route.label}</span>
+                    <kbd>{shortcutFor(route)}</kbd>
+                  </button>
+                ))}
+              </div>
+            )}
+            <button type="button" onClick={() => fromOverflow(chrome.onCustomizeDock)}><Icon name="sliders" />Customize dock</button>
+            <button type="button" onClick={() => fromOverflow(chrome.onDesign)}><Icon name="design" />Design</button>
+            <button type="button" onClick={() => fromOverflow(chrome.onHelp)}><Icon name="help" />Help and shortcuts</button>
+            <button type="button" className="s-dock-mobile-mode" onClick={() => fromOverflow(chrome.onTheme)}>
+              <Icon name={chrome.dark ? 'sun' : 'moon'} />{modeLabel}
+            </button>
+          </div>
+        </details>
+      </div>
+    </div>
+  );
+}
+
+/** G then a letter goes to a page — works for all destinations, including items hidden from the dock. */
+export function useGoShortcuts(enabled: boolean, onGo: () => void) {
+  const navigate = useNavigate();
+  const pending = useRef(0);
+  useEffect(() => {
+    if (!enabled) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const key = event.key.toLowerCase();
+      if (pending.current && Date.now() - pending.current < 1500) {
+        pending.current = 0;
+        const route = dockCatalog.find((item) => item.key === key) ?? shortcutOnly.find((item) => item.key === key);
+        if (route) {
+          // Page shortcuts ignore prevented keys, so the second letter never acts there (D in the Inbox would dismiss).
+          event.preventDefault();
+          onGo();
+          transitionView('route', () => navigate(route.to));
+        }
+        return;
+      }
+      if (key === 'g' && !event.repeat) pending.current = Date.now();
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [enabled, navigate, onGo]);
+}

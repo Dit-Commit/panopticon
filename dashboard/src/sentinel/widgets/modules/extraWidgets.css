@@ -1,0 +1,290 @@
+/* Shared styles for Sentinel's extra operational & visual widgets. */
+
+.s-xwidget {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  height: 100%;
+  min-height: 0;
+}
+
+.s-xwidget-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.s-xwidget-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.s-xwidget-title h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.s-xwidget-title p {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-top: 2px;
+}
+
+.s-xwidget-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+/* Outcome split donut */
+.s-donut-layout {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex: 1;
+  min-height: 0;
+  flex-wrap: wrap;
+}
+
+.s-donut-wrap {
+  position: relative;
+  width: 128px;
+  height: 128px;
+  flex: none;
+}
+
+.s-donut-wrap svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.s-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+}
+
+.s-donut-center strong {
+  font: 700 24px/1 var(--font-mono);
+  color: var(--ink);
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.s-donut-center span {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.s-donut-list {
+  display: grid;
+  gap: 7px;
+  flex: 1 1 130px;
+  min-width: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.s-donut-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.s-donut-list li > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.s-donut-list li i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex: none;
+}
+
+.s-donut-list li strong {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compact list rows (Live feed, MCP, People risk, Shadow AI) */
+.s-xlist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+}
+
+.s-xlist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: inherit;
+  transition: background 120ms ease;
+}
+
+.s-xlist-row:hover {
+  background: var(--surface-2);
+}
+
+.s-xlist-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.s-xlist-main strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.s-xlist-main small {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.s-xlist-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 12px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.s-xpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+.s-xpill.is-good {
+  color: var(--outcome-logged);
+  border-color: color-mix(in srgb, var(--outcome-logged) 35%, transparent);
+  background: color-mix(in srgb, var(--outcome-logged) 10%, transparent);
+}
+
+.s-xpill.is-warn {
+  color: var(--outcome-warned);
+  border-color: color-mix(in srgb, var(--outcome-warned) 35%, transparent);
+  background: color-mix(in srgb, var(--outcome-warned) 10%, transparent);
+}
+
+.s-xpill.is-danger {
+  color: var(--outcome-blocked);
+  border-color: color-mix(in srgb, var(--outcome-blocked) 35%, transparent);
+  background: color-mix(in srgb, var(--outcome-blocked) 10%, transparent);
+}
+
+/* Risk bar */
+.s-risk-track {
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.s-risk-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--outcome-warned);
+}
+
+.s-risk-fill[data-level="high"] {
+  background: var(--outcome-blocked);
+}
+
+.s-risk-fill[data-level="low"] {
+  background: var(--outcome-logged);
+}
+
+/* Policy posture */
+.s-posture-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.s-posture-stat {
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.s-posture-stat span {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.s-posture-stat strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  text-transform: capitalize;
+  font-variant-numeric: tabular-nums;
+}
+
+.s-posture-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.s-xwidget-empty {
+  margin: auto 0;
+  padding: 12px 0;
+  font-size: 13px;
+  color: var(--ink-3);
+}

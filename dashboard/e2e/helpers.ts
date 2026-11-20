@@ -5,15 +5,14 @@ import AxeBuilder from '@axe-core/playwright';
 export const usingMocks = !process.env.PW_BASE_URL || process.env.PW_MOCKS === '1';
 
 export const PAGES = [
-  { path: '/', heading: 'Overview', name: 'overview' },
-  { path: '/alerts', heading: 'Alerts', name: 'alerts' },
+  { path: '/', heading: 'Home', name: 'overview' },
+  { path: '/alerts', heading: 'Inbox', name: 'alerts' },
   { path: '/logs', heading: 'Logs', name: 'logs' },
   { path: '/policies', heading: 'Policies', name: 'policies' },
-  { path: '/endpoints', heading: 'Endpoints', name: 'endpoints' },
-  { path: '/analytics', heading: 'Analytics', name: 'analytics' },
+  { path: '/endpoints', heading: 'Devices', name: 'endpoints' },
   { path: '/ai-tools', heading: 'AI tools', name: 'ai-tools' },
   { path: '/mcp-servers', heading: 'MCP servers', name: 'mcp-servers' },
-  { path: '/employees', heading: 'Employees', name: 'employees' },
+  { path: '/employees', heading: 'People', name: 'employees' },
 ] as const;
 
 /** Every test fails on an uncaught page error or a console error. */

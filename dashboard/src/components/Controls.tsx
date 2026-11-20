@@ -2,10 +2,10 @@
 import type { ReactNode } from 'react';
 
 export const btn =
-  'inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50';
+  's-button';
 export const btnPrimary =
-  'inline-flex items-center justify-center gap-1.5 rounded-md border border-transparent bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#121211]';
-export const input = 'rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink placeholder:text-ink-3';
+  's-button s-primary';
+export const input = 'min-h-9 rounded-lg border border-line bg-surface px-2 py-1 text-[13px] text-ink placeholder:text-ink-3 hover:bg-surface-2';
 
 export function Select({
   id,

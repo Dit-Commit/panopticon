@@ -8,6 +8,8 @@ import { ScrollBox } from '../components/ScrollBox';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { formatDateTime, formatNumber, timeAgo, useNow } from '../lib/format';
 import { draftOf, normalizeMcpEntry } from '../lib/policy';
+import { Icon } from '../sentinel/icons';
+import { Tooltip } from '../sentinel/Tooltip';
 
 type ListStatus = 'allowed' | 'not_allowed' | 'no_list';
 
@@ -68,9 +70,9 @@ export default function McpServers() {
 
       {servers.data && (
         <p className="mb-4 text-sm text-ink-2">
-          <span className="font-semibold text-ink">{all.length}</span> distinct servers ·{' '}
-          <span className="font-semibold text-ink">{formatNumber(devices)}</span> installs ·{' '}
-          <span className="font-semibold text-ink">{remote}</span> reach a remote host ·{' '}
+          <span className="font-semibold text-ink">{all.length}</span> distinct {all.length === 1 ? 'server' : 'servers'} ·{' '}
+          <span className="font-semibold text-ink">{formatNumber(devices)}</span> {devices === 1 ? 'install' : 'installs'} ·{' '}
+          <span className="font-semibold text-ink">{remote}</span> {remote === 1 ? 'reaches' : 'reach'} a remote host ·{' '}
           {allowList ? (
             <>
               <span className="font-semibold text-ink">{flagged}</span> not on the allow list
@@ -185,17 +187,13 @@ function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyReco
       <td className="px-4 py-3">
         {st === 'allowed' ? (
           <span className="inline-flex items-center gap-1 text-xs text-ink-2">
-            <span aria-hidden className="text-ok">
-              ✓
-            </span>
+            <Icon name="check" className="h-3.5 w-3.5 text-ok" />
             Allowed
           </span>
         ) : st === 'not_allowed' ? (
           <span className="flex flex-col items-start gap-1">
             <span className="inline-flex items-center gap-1 text-xs text-ink-2">
-              <span aria-hidden className="text-sev-critical">
-                ✕
-              </span>
+              <Icon name="close" className="h-3.5 w-3.5 text-sev-critical" />
               Not on the list
             </span>
             <button
@@ -220,10 +218,12 @@ function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyReco
       <td className="px-4 py-3 text-right text-ink-2 tabular-nums">{formatNumber(s.employee_count)}</td>
       <td className="px-4 py-3 text-right text-ink-2 tabular-nums">{formatNumber(s.device_count)}</td>
       <td className="px-4 py-3 text-xs whitespace-nowrap text-ink-3">
-        <span title={formatDateTime(s.last_seen)}>Last {timeAgo(s.last_seen, now)}</span>
-        <span className="block" title={formatDateTime(s.first_seen)}>
-          First {timeAgo(s.first_seen, now)}
-        </span>
+        <Tooltip content={formatDateTime(s.last_seen)}><span>Last {timeAgo(s.last_seen, now)}</span></Tooltip>
+        <Tooltip content={formatDateTime(s.first_seen)}>
+          <span className="block">
+            First {timeAgo(s.first_seen, now)}
+          </span>
+        </Tooltip>
       </td>
     </tr>
   );
