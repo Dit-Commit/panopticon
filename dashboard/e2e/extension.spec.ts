@@ -147,8 +147,9 @@ test('a server that needs an enrollment code: the field appears, and the code is
 
 test('the menu leads to it', async ({ page }, info) => {
   test.skip(info.project.name === 'phone', 'the phone menu is covered elsewhere');
-  await open(page, '/', 'Overview');
-  await page.getByRole('navigation').getByRole('link', { name: 'Browser extension' }).click();
+  await open(page, '/', 'Home');
+  await page.getByLabel('More Sentinel options').click();
+  await page.locator('.s-dock-menu').getByRole('link', { name: 'Browser extension' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Browser extension' })).toBeVisible();
 });
 
