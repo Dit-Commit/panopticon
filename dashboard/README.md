@@ -41,6 +41,10 @@ with `VITE_DEMO_LOGIN=off`.
 
 ## Architecture
 
+<p align="center"><img src="../docs/assets/diagrams/dashboard-stack.svg" alt="Dashboard: React pages use TanStack Query hooks, which call a small fetch client with types generated from the contract; nginx on port 3000 serves the app and forwards /api/ to the Go server" width="100%"></p>
+
+<details><summary>Text version</summary>
+
 ```
  Browser:  React 19 + React Router 7     pages/ and sentinel/ (dock, workspaces, Inbox, search)
              │ TanStack Query            src/api/hooks.ts: caching, polling for the live feed
@@ -50,6 +54,8 @@ with `VITE_DEMO_LOGIN=off`.
              ▼
  nginx :3000 (dashboard image)           serves the app, forwards /api/ to the Go server :8080
 ```
+
+</details>
 
 Types are generated from the [contract](../contract/), so a server change that breaks it shows up as
 a type error here. Without a backend, Mock Service Worker (`src/mocks/`) answers every `/api/` call

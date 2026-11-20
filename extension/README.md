@@ -50,6 +50,10 @@ http://127.0.0.1:3100 with sample buttons.
 
 ## How it works
 
+<p align="center"><img src="../docs/assets/diagrams/extension-flow.svg" alt="Browser extension: in the AI site tab, hook.js in the page world wraps fetch, XHR and WebSocket and asks content.js for a verdict over postMessage; content.js scans (dlp.js), decides (policy.js), masks (events.js) and shows a banner (ui.js); the service worker sw.js queues events and sends them to the server with a bearer token" width="100%"></p>
+
+<details><summary>Text version</summary>
+
 ```
 AI site tab ──────────────────────────────────────────────────────────┐
 │  page world            isolated world (content scripts)             │
@@ -67,6 +71,8 @@ AI site tab ──────────────────────�
                                              ▼ fetch, bearer token, batched
                                Panopticon server /api/ (same contract as the desktop agent)
 ```
+
+</details>
 
 | Policy decision | What the employee sees |
 |---|---|

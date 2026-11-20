@@ -25,6 +25,10 @@ block; off by default.
 
 **Architecture**
 
+<p align="center"><img src="../docs/assets/diagrams/edr-pipeline.svg" alt="EDR pipeline: Tracee, /proc polling or a recording feed events through the reader into a pure pipeline (process tree, DNS names, enrollment, canaries, detectors, fusion in bits); report.py turns findings into contract events, response.py can freeze or thaw, client.py sends them to the server" width="100%"></p>
+
+<details><summary>Text version</summary>
+
 ```
  Tracee (eBPF, kernel)  or  /proc polling (unprivileged demo)  or  a recording (replay)
         │ one JSON line per event: process start, file open, connect, DNS answer
@@ -45,6 +49,8 @@ block; off by default.
         ▼
  Panopticon server :3000 → dashboard
 ```
+
+</details>
 
 Module-by-module map: [`docs/CODEMAP.md`](docs/CODEMAP.md). Every decision and its reason:
 [`docs/DECISIONS.md`](docs/DECISIONS.md) (E-n).
