@@ -138,7 +138,7 @@ To test it with your own text or files, with nothing installed on the laptop: th
 page at `http://127.0.0.1:3200` (`demo/try/`) or `scripts/try.sh "text"` / `scripts/try.sh -f FILE`
 send it through this same agent and show `blocked`, `redacted`, `passed` or `clean` with the
 categories found. A redacted try shows both sides of unredact: "What the AI saw" (placeholders)
-and "Answer you got back" (your values restored). `scripts/try-all.sh` sends 13 published test
+and "Answer you got back" (your values restored). `scripts/try-all.sh` sends 15 published test
 values (English and Greek, every detector) through the agent in one go and prints one line each. Details: [`../docs/TESTING.md`](../docs/TESTING.md#try-your-own-text-no-install).
 
 ### On a laptop (macOS, Linux; Windows code exists but is not tested on a real machine)

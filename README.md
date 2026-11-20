@@ -46,8 +46,10 @@ some Docker setups on macOS publish ports on IPv4 only.
    **Person name** (under "Presidio, tier 2"), **Save**, wait for "Applied by the agent" (up to ~30 s), and send
    `Write to John Smith at john@example.com` again. You see **What the AI saw**
    (`[REDACTED:person_name_1] at [REDACTED:email_1]`) and **Answer you got back**, with the real
-   values put back by the agent: the AI never saw them. **Reset to demo default** puts it back.
-4. **All samples in one command:** `scripts/try-all.sh` sends 13 published test values (English
+   values put back by the agent: the AI never saw them. Tick **Project names and codenames**
+   too and send the **Project name** sample: tier 3 (GLiNER) finds "Bluefin" from the context alone
+   and the AI sees `[CODENAME_1]`. **Reset to demo default** puts it back.
+4. **All samples in one command:** `scripts/try-all.sh` sends 15 published test values (English
    and Greek) through the agent and prints the result of each.
    One value of your own: `scripts/try.sh "my card is 4111 1111 1111 1111"` or `scripts/try.sh -f file.pdf`.
 5. **Back on the dashboard**, open **Logs** (filter on laptop `demo-linux-01`) or **Alerts**: each try
@@ -80,7 +82,7 @@ docker compose ps                                  # 13 services; edr-replay exi
 docker compose stop traffic-gen agent-sim          # quiet the scripted traffic
 docker compose down                                # stop
 docker compose down -v                             # stop and wipe the database
-scripts/try-all.sh                                 # 13 test values through the real agent, one line each
+scripts/try-all.sh                                 # 15 test values through the real agent, one line each
 scripts/fresh-clone-check.sh                       # clone, build with no cache, start and run 20 checks
 ```
 
