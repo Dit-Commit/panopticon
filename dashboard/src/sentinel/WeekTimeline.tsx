@@ -1,12 +1,12 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { formatDay, formatNumber, toIso, useNow } from '../lib/format';
+import { formatNumber, toIso, useNow } from '../lib/format';
 import { useActivity } from './data';
-import { emptyOutcomes, eventRisk, outcomeNames, outcomes, type Incident } from './model';
-import { ChartFloatingTooltip, type ChartTooltipTarget } from './Tooltip';
-import { formatChartTooltip, pluralizeUnit } from './tooltipFormat';
-import { activityLink, chartKeyIndex, chartRange, chartRangeLabel, linearShare, weekDayFilters } from './weekly';
-import { BarStack, ChartFreshness } from './widgets/ChartFrame';
+import { dayText } from './dayGroups';
+import { emptyOutcomes, eventRisk, type Incident } from './model';
+import { pluralizeUnit } from './tooltipFormat';
+import { chartKeyIndex, chartRange, chartRangeLabel, linearShare, weekDayFilters } from './weekly';
+import { ChartFreshness } from './widgets/ChartFrame';
 import './weekTimeline.css';
 
 export function weekColumns(rows: Incident[], starts: number[], ends: number[], from = starts[0]) {
@@ -37,120 +37,114 @@ export function weekColumns(rows: Incident[], starts: number[], ends: number[], 
   });
 }
 
+export type DayChip = {
+  key: string; label: string; name: string; count: number; urgent: number; critical: number; high: number;
+  busiest: boolean; today: boolean; empty: boolean; day: boolean;
+};
+type Column = ReturnType<typeof weekColumns>[number] & { critical: number; high: number };
+
+/** The "All week" chip followed by one chip per day. The busiest day is marked only when it is unique. */
+export function weekChips(columns: Column[], partial: boolean): DayChip[] {
+  const total = columns.reduce((sum, column) => sum + column.group.length, 0);
+  const peak = Math.max(0, ...columns.map(({ group }) => group.length));
+  const peaks = columns.filter(({ group }) => group.length === peak);
+  const make = (key: string, label: string, full: string, count: number, column?: Column, today = false): DayChip => {
+    const urgent = column ? column.critical + column.high : 0;
+    const busiest = !!column && peak > 0 && peaks.length === 1 && peaks[0] === column;
+    return {
+      key, label, count, urgent, busiest, today, day: !!column, empty: !!column && !count,
+      critical: column?.critical ?? 0, high: column?.high ?? 0,
+      name: [full + (today ? ' (today, partial)' : ''), `${formatNumber(count)} ${pluralizeUnit(count, 'incidents')}`,
+        urgent ? `${formatNumber(urgent)} high or critical` : '', busiest ? 'busiest day' : ''].filter(Boolean).join(', '),
+    };
+  };
+  return [make('all', 'All week', 'All week', total), ...columns.map((column, index) => {
+    const ms = Date.parse(column.from);
+    return make(column.from, dayText(ms, false), dayText(ms), column.group.length, column, partial && index === columns.length - 1);
+  })];
+}
+
+export function DayChips({ chips, pressed, current, tabKey, onFocusChip, onChoose, onKeyDown }: {
+  chips: DayChip[]; pressed: string; current?: string; tabKey: string;
+  onFocusChip: (key: string) => void; onChoose: (chip: DayChip) => void;
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, index: number) => void;
+}) {
+  return <>{chips.map((chip, index) => <button key={chip.key} type="button" className="s-wt-chip" data-wt-chip={index}
+    aria-pressed={pressed === chip.key} aria-label={chip.name} title={chip.name}
+    aria-current={current === chip.key ? 'true' : undefined}
+    aria-disabled={chip.empty ? 'true' : undefined} data-empty={chip.empty ? '' : undefined}
+    tabIndex={chip.key === tabKey ? 0 : -1} onFocus={() => onFocusChip(chip.key)}
+    onKeyDown={(event) => onKeyDown(event, index)} onClick={() => onChoose(chip)}>
+    <span className="s-wt-name">{chip.label}{chip.today && <small> today</small>}</span>
+    <span className="s-wt-n">{formatNumber(chip.count)}</span>
+    {chip.critical > 0 && <i className="s-wt-mark" data-sev="critical" aria-hidden="true" />}
+    {chip.high > 0 && <i className="s-wt-mark" data-sev="high" aria-hidden="true" />}
+    {chip.busiest && <small className="s-wt-busiest">busiest</small>}
+  </button>)}</>;
+}
+
+/** Day chips for the Inbox "Week activity" view: weekday, date and incident count, no plot. */
+const dropKeys = ['from', 'until', 'weekday', 'hour', 'eventType', 'id', 'event', 'exact'];
+
 export default function WeekTimeline({ rows, selected, week, onSelect }: {
   rows: Incident[]; selected?: string; week: string; onSelect: (incident: Incident) => void;
 }) {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const activity = useActivity(false);
   const now = useNow(30_000);
-  const plot = useRef<HTMLDivElement>(null);
-  const [hover, setHover] = useState<ChartTooltipTarget | null>(null);
-  const [pinned, setPinned] = useState<ChartTooltipTarget | null>(null);
-  const [table, setTable] = useState(false);
+  const strip = useRef<HTMLDivElement>(null);
+  const [picked, setPicked] = useState<string>('all');
   const [active, setActive] = useState<string>();
   const observedAt = activity.isRefetchError ? activity.dataUpdatedAt : Math.max(now, activity.dataUpdatedAt);
   const weekRange = useMemo(() => chartRange(7, observedAt, Date.parse(week)), [observedAt, week]);
   const bounds = weekDayFilters(params, weekRange);
-  const timelineParams = new URLSearchParams(params);
-  if (params.get('toolGroup') === 'other') {
-    timelineParams.set('otherFrom', params.get('otherFrom') ?? bounds.from);
-    timelineParams.set('otherUntil', params.get('otherUntil') ?? bounds.until);
-  }
   const from = Date.parse(bounds.from);
   const until = Date.parse(bounds.until);
   const columns = useMemo(() => weekColumns(rows, weekRange.starts, weekRange.ends.map((end) => Math.min(end, until)), from)
-    .map((column) => ({ ...column, available: Date.parse(column.until) > Math.max(from, Date.parse(column.from)) })),
-  [from, rows, until, weekRange]);
+    .map((column) => {
+      const severities = column.group.map(({ lead }) => lead.event.severity);
+      return {
+        ...column, critical: severities.filter((value) => value === 'critical').length,
+        high: severities.filter((value) => value === 'high').length,
+      };
+    }), [from, rows, until, weekRange]);
   const total = columns.reduce((sum, column) => sum + column.group.length, 0);
-  const peak = Math.max(0, ...columns.map(({ group }) => group.length));
-  const peaks = columns.filter(({ group }) => group.length === peak);
-  const tabKey = columns.some(({ from }) => from === active) ? active : columns[0].from;
-  const title = peak && peaks.length === 1 ? `${formatDay(peaks[0].from)} was the busiest day for incidents` : 'Weekly incidents by outcome';
-  const dayLabel = (index: number) => `${formatDay(columns[index].from)}${index === 6 && weekRange.partial ? ' (partial)' : ''}`;
-
-  function inspect(index: number, anchor: HTMLButtonElement, pin = false) {
-    const column = columns[index];
-    const { group, counts, attempts, lead, urgentCount } = column;
-    const model = formatChartTooltip({
-      title: `${dayLabel(index)} · Athens`,
-      subtitle: `${formatNumber(group.length)} ${pluralizeUnit(group.length, 'grouped incidents')} · ${formatNumber(attempts)} ${pluralizeUnit(attempts, 'attempts')}`,
-      rows: outcomes.map((outcome) => ({
-        label: outcomeNames[outcome], value: counts[outcome], unit: 'incidents', marker: 'square', outcome,
-      })),
-      context: urgentCount ? `${formatNumber(urgentCount)} high or critical` : undefined,
-      hint: lead ? 'Enter or click to inspect' : undefined,
-      actions: lead ? {
-        inboxHref: activityLink(weekDayFilters(timelineParams, column)), inboxLabel: 'Open matching attempts',
-        onFilter: () => onSelect(lead), filterLabel: 'Open top incident',
-      } : undefined,
-    });
-    if (pin) {
-      if (!model.actions) return;
-      setHover(null);
-      setPinned({ anchor, model, placement: 'top', returnFocusTo: anchor });
-    } else setHover({ anchor, model, placement: 'top' });
-  }
+  const chips = weekChips(columns, weekRange.partial);
+  const tabKey = chips.some(({ key }) => key === active) ? active! : 'all';
+  const current = columns.find((column) => column.group.some((incident) => incident.key === selected))?.from;
 
   function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    if (event.key === 'Escape') { setHover(null); return; }
-    const next = chartKeyIndex(event.key, index, 7);
+    const next = chartKeyIndex(event.key, index, chips.length);
     if (next === undefined) return;
     event.preventDefault();
-    plot.current?.querySelector<HTMLButtonElement>(`[data-wt-day="${next}"]`)?.focus();
+    strip.current?.querySelector<HTMLButtonElement>(`[data-wt-chip="${next}"]`)?.focus();
   }
 
-  const countsTable = <table>
-    <caption className="sr-only">Weekly incidents · {chartRangeLabel(bounds)}</caption>
-    <thead><tr><th scope="col">Athens date</th><th scope="col">Grouped incidents</th><th scope="col">Attempts</th>
-      {outcomes.map((outcome) => <th key={outcome} scope="col">{outcomeNames[outcome]}</th>)}
-      <th scope="col">High or critical incidents</th>
-    </tr></thead>
-    <tbody>{columns.map((column, index) => <tr key={column.from}>
-      <th scope="row">{dayLabel(index)}</th><td>{formatNumber(column.group.length)}</td><td>{formatNumber(column.attempts)}</td>
-      {outcomes.map((outcome) => <td key={outcome}>{formatNumber(column.counts[outcome])}</td>)}
-      <td>{formatNumber(column.urgentCount)}</td>
-    </tr>)}</tbody>
-  </table>;
+  function chooseAll() {
+    setPicked('all');
+    const next = new URLSearchParams(params);
+    if (dropKeys.some((key) => next.has(key))) {
+      for (const key of dropKeys) next.delete(key);
+      setParams(next, { replace: true });
+    }
+  }
 
   return <section className="s-timeline" aria-labelledby="week-timeline-heading">
     <header className="s-chart-head">
-      <div><h2 id="week-timeline-heading">{title}</h2>
+      <div><h2 id="week-timeline-heading">Week by day</h2>
         <p>{chartRangeLabel(bounds)} · Sentinel events · {formatNumber(total)} {pluralizeUnit(total, 'grouped incidents')}</p></div>
-      {!!total && <button className="s-text-button" type="button" aria-pressed={table} onClick={() => {
-        setTable(!table); setPinned(null); setHover(null);
-      }}>{table ? 'View chart' : 'View as table'}</button>}
     </header>
     {activity.isRefetchError && <ChartFreshness updatedAt={activity.dataUpdatedAt} retry={activity.refetch} />}
-    {!total ? <p className="s-chart-empty">No data in this range</p> : table
-      ? <div className="s-analysis-table" role="region" tabIndex={0} aria-label="Week activity data table">{countsTable}</div>
-      : <>
-        <div className="s-wt-columns" ref={plot} role="group" aria-label="Weekly incidents. Use arrow keys to inspect days.">
-          {columns.map((column, index) => <button key={column.from} type="button" className="s-wt-day" data-wt-day={index}
-            aria-current={column.group.some(({ key }) => key === selected) ? 'true' : undefined}
-            aria-label={`${dayLabel(index)} · ${formatNumber(column.group.length)} ${pluralizeUnit(column.group.length, 'incidents')}`}
-            tabIndex={column.from === tabKey ? 0 : -1}
-            onPointerEnter={(event) => inspect(index, event.currentTarget)}
-            onPointerLeave={(event) => { if (event.currentTarget !== document.activeElement) setHover(null); }}
-            onFocus={(event) => { setActive(column.from); inspect(index, event.currentTarget); }}
-            onBlur={() => setHover(null)} onClick={(event) => inspect(index, event.currentTarget, true)}
-            onKeyDown={(event) => navigate(event, index)}>
-            <span className="s-wt-track" aria-hidden="true">
-              <BarStack axis="Y" className="s-wt-bar" share={column.height}>
-                <span className="s-wt-count">{column.available ? formatNumber(column.group.length) : '—'}</span>
-                {outcomes.map((outcome) => column.counts[outcome] > 0 && (
-                  <i key={outcome} data-outcome={outcome} style={{ flexGrow: column.counts[outcome] }} />
-                ))}
-              </BarStack>
-            </span>
-            <span className="s-wt-label">{formatDay(column.from)}{index === 6 && weekRange.partial ? '*' : ''}</span>
-            <span className="s-wt-sev">{column.urgentCount > 0 ? `${column.urgentCount} high+` : ''}</span>
-          </button>)}
-        </div>
-        <div className="s-wt-outcomes" aria-label="Outcomes">
-          {outcomes.map((outcome) => <span key={outcome}><i data-outcome={outcome} />{outcomeNames[outcome]}</span>)}
-        </div>
-        <div className="sr-only">{countsTable}</div>
-      </>}
-    <ChartFloatingTooltip hover={hover} pinned={pinned} onClosePinned={() => setPinned(null)} />
+    {!total ? <p className="s-chart-empty">No data in this range</p>
+      : <div className="s-wt-chips" ref={strip} role="group" aria-label="Filter by day. Use arrow keys to move between days.">
+        <DayChips chips={chips} pressed={picked} current={current} tabKey={tabKey} onFocusChip={setActive} onKeyDown={navigate}
+          onChoose={(chip) => {
+            if (!chip.day) { chooseAll(); return; }
+            const lead = columns.find((column) => column.from === chip.key)?.lead;
+            if (!lead) return;
+            setPicked(chip.key);
+            onSelect(lead);
+          }} />
+      </div>}
   </section>;
 }
