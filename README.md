@@ -106,6 +106,10 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
 
 ## Architecture
 
+<p align="center"><img src="docs/assets/diagrams/architecture.svg" alt="Architecture: the browser extension, the desktop agent and the EDR sensor on the employee laptop send masked events to the Go server, which stores them in PostgreSQL, sends alerts and serves the dashboard; policy and the hash key flow back to the sensors on heartbeat" width="100%"></p>
+
+<details><summary>Text version</summary>
+
 ```
  Employee laptop                                                    Server (Docker)
  ┌───────────────────────────────────────────────┐
@@ -123,6 +127,8 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
  └───────────────────────────────────────────────┘                    analysts and reviewers
 ```
 
+</details>
+
 - **One contract** ([`contract/`](contract/)): OpenAPI plus JSON Schemas for every request and
   event, checked in CI. Sensors send strictly (unknown fields are rejected).
 - **One address**: nginx on `:3000` serves the dashboard and forwards `/api/` to the server.
@@ -134,6 +140,10 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
 ## How the parts work together
 
 **One prompt's journey**, from an employee's laptop to an analyst's screen:
+
+<p align="center"><img src="docs/assets/diagrams/prompt-journey.svg" alt="One prompt's journey: the extension or the desktop agent scans the prompt, the company policy decides (log, warn, redact or block), a masked event goes to the server, which scores it and shows it on the dashboard" width="100%"></p>
+
+<details><summary>Text version</summary>
 
 ```
  1. Employee types a prompt with a card number into ChatGPT
@@ -155,6 +165,8 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
  5. Dashboard (React): Inbox / Logs / Overview; analysts see pseudonyms (emp-xxxx);
         a reviewer may reveal a name, and every reveal is audited
 ```
+
+</details>
 
 **The policy goes the other way.** An admin edits a policy on the dashboard (company default,
 department, or one employee). Every sensor pulls its *effective* policy on its heartbeat (about every
