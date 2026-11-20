@@ -2,14 +2,31 @@
    Tokens live in design.css. Solid fallbacks at the end. */
 
 /* A faint, static tint behind the page so the glass has something to show. */
-/* R4b (Marios: "the glass isn't working"): a visible but calm colour field, so frosting shows. Static, no motion. */
+/* R4b (Marios: "the glass isn't working"): a visible but calm colour field, so frosting shows.
+   The page colour sits on .s-shell::after (still); the glows sit on ::before, which is larger than the
+   screen so it can drift without showing an edge. */
+.s-shell::after {
+  content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none; background: var(--bg);
+}
 .s-shell::before {
-  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  content: ""; position: fixed; inset: -15%; z-index: -1; pointer-events: none;
   background:
-    radial-gradient(55% 45% at 8% 0%, var(--page-glow), transparent 72%),
-    radial-gradient(45% 40% at 92% 30%, var(--page-glow-2), transparent 70%),
-    radial-gradient(60% 50% at 70% 105%, var(--page-glow), transparent 72%),
-    var(--bg);
+    radial-gradient(40% 34% at 18% 12%, var(--page-glow), transparent 72%),
+    radial-gradient(32% 30% at 84% 34%, var(--page-glow-2), transparent 70%),
+    radial-gradient(44% 38% at 62% 92%, var(--page-glow), transparent 72%);
+}
+/* R4c (Marios: "make the hue in the background wave, subtly"): the glows drift and shift hue on a slow
+   80 s loop, back and forth. The one exception to VISUAL.md's "nothing moves on its own" (owner's call).
+   steps(320) = 4 updates a second instead of 60: each step is a ~1 px / 0.1° change (invisible as a jump),
+   and the frosted cards and dock only have to re-blur 4 times a second, which keeps the GPU cost low.
+   Off under reduced motion (OS setting or the app's setting); browsers pause it in hidden tabs. */
+@keyframes s-field-drift {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg) scale(1);      filter: hue-rotate(0deg); }
+  50%  { transform: translate3d(4%, -3%, 0) rotate(5deg) scale(1.06); filter: hue-rotate(22deg); }
+  100% { transform: translate3d(-3%, 4%, 0) rotate(-4deg) scale(1);   filter: hue-rotate(-16deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .s-shell::before { animation: s-field-drift 80s steps(320) infinite alternate; will-change: transform, filter; }
 }
 /* Cards: frosted over the colour field (Marios: "more blur"). Charts stay legible at ~72% opaque.
    The blur is switched off on the widget being dragged or resized, so moving widgets stays smooth. */

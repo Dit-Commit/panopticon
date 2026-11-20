@@ -201,7 +201,7 @@ export default function WorkspaceLayout() {
       <a className="s-skip" href="#main">Skip to content</a>
       <Dock chrome={chrome} placement={placement} />
       <main id="main" ref={main} tabIndex={-1} className={`s-main ${['/', '/alerts', '/ai-tools'].includes(location.pathname) ? '' : 's-secondary'}`}>
-        <Outlet />
+        <div className="s-route" key={location.pathname}><Outlet /></div>
       </main>
       <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
       <div className="s-toast-region">

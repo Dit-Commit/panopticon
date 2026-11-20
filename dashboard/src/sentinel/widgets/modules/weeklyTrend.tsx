@@ -98,6 +98,8 @@ export default defineWidget({
     const x = (index: number) => weeks.length === 1 ? W / 2 : pad.l + index * (W - pad.l - pad.r) / (weeks.length - 1);
     const y = (value: number) => pad.t + (1 - value / max) * (H - pad.t - pad.b);
     const point = (index: number) => `${x(index).toFixed(1)} ${y(weeks[index].total).toFixed(1)}`;
+    // A new key restarts the draw-in whenever the plotted values change (not on every refetch of equal data).
+    const redraw = weeks.map((week) => week.total).join(',');
     const done = weeks.slice(0, -1).map((_, index) => point(index));
     const solid = done.length > 1 ? `M${done.join(' L')}` : '';
     const dashed = weeks.length > 1 ? `M${point(weeks.length - 2)} L${point(weeks.length - 1)}` : '';
@@ -115,8 +117,8 @@ export default defineWidget({
           <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Sensitive attempts per week">
             <line className="s-trend-grid" x1={pad.l} x2={W - pad.r} y1={H - pad.b} y2={H - pad.b} />
             <line className="s-trend-grid" x1={pad.l} x2={W - pad.r} y1={y(max)} y2={y(max)} />
-            {area && <path className="s-trend-area" d={area} />}
-            {solid && <path className="s-trend-line s-draw" d={solid} pathLength={1} />}
+            {area && <path key={`a${redraw}`} className="s-trend-area" d={area} />}
+            {solid && <path key={`s${redraw}`} className="s-trend-line s-draw" d={solid} pathLength={1} />}
             {dashed && <path className="s-trend-line s-trend-dash" d={dashed} />}
             {weeks.map((week, index) => <circle key={week.start} className={week.current ? 's-trend-dot is-current' : 's-trend-dot'} cx={x(index)} cy={y(week.total)} r={week.current ? 4 : 3} />)}
             {weeks.map((week, index) => <text key={week.start} className="s-trend-label" x={x(index)} y={y(week.total) - 8} textAnchor="middle">
