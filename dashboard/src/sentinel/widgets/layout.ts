@@ -9,6 +9,9 @@ export const columns: Record<Breakpoint, number> = { lg: 12, md: 8, sm: 1 };
 export const rowHeight = 40;
 export const gap = 16;
 export const maxRows = 14;
+const minCardHeight = 180;
+const cardRowHeight = 46;
+const cardRowGap = 12;
 
 export type Item = { i: string; x: number; y: number; w: number; h: number };
 export type Layouts = { lg: Item[]; md?: Item[]; sm?: Item[] };
@@ -20,7 +23,10 @@ export function specFor(spec: SizeSpec, breakpoint: Breakpoint): SizeSpec {
   const cols = columns[breakpoint];
   if (cols === 12) return spec;
   const scale = (box: Box, round: (value: number) => number): Box => ({ w: clamp(round(box.w * cols / 12), 1, cols), h: box.h });
-  return { min: scale(spec.min, Math.ceil), default: scale(spec.default, Math.round), max: scale(spec.max, Math.ceil) };
+  const min = scale(spec.min, Math.ceil);
+  const max = scale(spec.max, Math.ceil);
+  const fallback = scale(spec.default, Math.round);
+  return { min, max, default: { ...fallback, w: clamp(fallback.w, min.w, max.w) } };
 }
 
 export function constrain(item: Item, spec: SizeSpec, cols: number): Item {
@@ -55,6 +61,104 @@ export function pixelBox(box: Box, containerWidth: number, cols: number) {
 }
 
 const readingOrder = (a: Item, b: Item) => a.y - b.y || a.x - b.x;
+
+export const cardHeight = (h: number) => Math.max(minCardHeight, (cardRowHeight + cardRowGap) * h - cardRowGap);
+
+export const columnPitch = (width: number, cols: number) => (width + gap) / cols;
+
+/** Use the same row wrapping as the rendered grid, keeping every preceding card ahead of this one. */
+function packInOrder(items: Item[], cols: number): Item[] {
+  let x = 0;
+  let y = 0;
+  let rowHeight = 0;
+  return items.map((item) => {
+    if (x + item.w > cols) {
+      x = 0;
+      y += rowHeight;
+      rowHeight = 0;
+    }
+    const placed = { i: item.i, x, y, w: item.w, h: item.h };
+    x += item.w;
+    rowHeight = Math.max(rowHeight, item.h);
+    return placed;
+  });
+}
+
+export function boardLayout(layouts: Layouts, breakpoint: Breakpoint) {
+  return [...(layouts[breakpoint] ?? layouts.lg)].sort(readingOrder);
+}
+
+/** Derive absent breakpoint footprints from desktop, using the same scale and limits as the presets. */
+export function footprint(box: Box, spec: SizeSpec, breakpoint: Breakpoint, derived = false): Box {
+  const cols = columns[breakpoint];
+  const { min, max } = specFor(spec, breakpoint);
+  return { w: clamp(derived ? Math.round(box.w * cols / columns.lg) : box.w, min.w, max.w), h: clamp(box.h, min.h, max.h) };
+}
+
+export function moveInOrder(order: readonly string[], id: string, index: number): string[] {
+  const next = [...order];
+  const from = next.indexOf(id);
+  if (from < 0) return next;
+  next.splice(from, 1);
+  next.splice(index, 0, id);
+  return next;
+}
+
+/** Commit against the captured layout, even if the board already renders the preview order. */
+export function commitLayout(layouts: Layouts, breakpoint: Breakpoint, start: Item[], order: readonly string[], resize?: { id: string; box: Box }): Layouts {
+  const byId = new Map(start.map((item) => [item.i, item]));
+  const changed = order.some((id, index) => id !== start[index]?.i);
+  const resized = resize && byId.get(resize.id);
+  const sizeChanged = resize && resized && (resized.w !== resize.box.w || resized.h !== resize.box.h);
+  if (!changed && !sizeChanged) return layouts;
+  const items = order.map((id) => {
+    const item = byId.get(id)!;
+    return resize?.id === id ? { ...item, ...resize.box } : item;
+  });
+  return { ...layouts, [breakpoint]: packInOrder(items, columns[breakpoint]) };
+}
+
+export type ResizeAxis = 'corner' | 'right' | 'bottom';
+
+/** Pointer deltas relative to the original footprint, including when content makes the card taller. */
+export function resizePreview(start: Box, spec: SizeSpec, pitch: number, axis: ResizeAxis, dx: number, dy: number) {
+  return {
+    dx: axis === 'bottom' ? 0 : clamp(dx, (spec.min.w - start.w) * pitch, (spec.max.w - start.w) * pitch),
+    dy: axis === 'right' ? 0 : clamp(dy, cardHeight(spec.min.h) - cardHeight(start.h), cardHeight(spec.max.h) - cardHeight(start.h)),
+  };
+}
+
+export function snapFootprint(start: Box, spec: SizeSpec, pitch: number, delta: { dx: number; dy: number }): Box {
+  const height = cardHeight(start.h) + delta.dy;
+  let h = start.h;
+  for (let row = spec.min.h; row <= spec.max.h; row++) {
+    if (Math.abs(cardHeight(row) - height) < Math.abs(cardHeight(h) - height)) h = row;
+  }
+  return { w: clamp(Math.round(start.w + delta.dx / pitch), spec.min.w, spec.max.w), h };
+}
+
+export function stepPreset<T extends Box>(presets: T[], current: Box, step: 1 | -1): T | undefined {
+  const exact = presets.findIndex(({ w, h }) => w === current.w && h === current.h);
+  if (exact >= 0) return presets[exact + step];
+  const area = current.w * current.h;
+  return step > 0 ? presets.find(({ w, h }) => w * h > area) : [...presets].reverse().find(({ w, h }) => w * h < area);
+}
+
+export function distinctPresets(presets: Record<Size, Box>) {
+  const seen = new Set<string>();
+  return sizes.flatMap((size) => {
+    const { w, h } = presets[size];
+    const dimensions = `${w}x${h}`;
+    if (seen.has(dimensions)) return [];
+    seen.add(dimensions);
+    return [{ size, w, h }];
+  });
+}
+
+export function presetArrowStep(key: string): 1 | -1 | undefined {
+  if (key === 'ArrowRight' || key === 'ArrowDown') return 1;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return -1;
+}
 
 /** Vertical compaction, the same algorithm the grid runs after every drag. */
 export function compact(items: Item[], cols: number): Item[] {

@@ -1,7 +1,7 @@
 import type { AiTool, StoredEvent } from '../../api/schema';
 import { athensStartOfDay, formatDay, formatNumber, formatTime, toIso } from '../../lib/format';
 import { agentEventTypes, dataCategories, dataName, isAgentEvent, isSensitive, outcomeNames, outcomes, resolveEventTool, toolName, toolStatus, unknownTool } from '../model';
-import { sensitiveDestinations } from '../weekly';
+import { limitSensitiveDestinations, rankSensitiveDestinations } from '../weekly';
 import type { Size } from './types';
 
 export type AnalyticId = 'destinations' | 'daily' | 'heatmap' | 'departments' | 'categories' | 'discovery' | 'adoption' | 'edr';
@@ -76,7 +76,7 @@ export interface Source {
   today: string;
 }
 
-export function buildChart(id: AnalyticId, { events, tools, range, today }: Source, size: Size = 'XL', options: ChartOptions = {}): ChartData {
+export function aggregateChart(id: AnalyticId, { events, tools, range, today }: Source, options: ChartOptions = {}): ChartData | { forSize: (size: Size) => ChartData } {
   const days = Array.from({ length: range }, (_, i) => toIso(athensStartOfDay(Date.parse(today), i - range + 1)));
   const dayIndex = new Map(days.map((date, index) => [parts(date).date, index]));
   const dates = days.map(formatDay);
@@ -88,22 +88,25 @@ export function buildChart(id: AnalyticId, { events, tools, range, today }: Sour
   const dayOf = (event: StoredEvent) => dayIndex.get(parts(event.occurred_at).date)!;
 
   if (id === 'destinations') {
-    const limit = options.top ?? { S: 8, M: 4, L: 6, XL: 8 }[size];
-    const result = sensitiveDestinations(scoped, tools, limit);
+    const ranking = rankSensitiveDestinations(scoped, tools);
     for (const event of sensitive()) trend[dayOf(event)]++;
-    const rows = result.shown.map((row, index) => {
-      const other = result.otherNames.size > 0 && index === result.shown.length - 1;
-      const filters: Record<string, string> = other ? { toolGroup: 'other', rows: String(limit) } : { tool: row.name };
-      return { label: row.name, values: outcomes.map((outcome) => row.counts[outcome]),
-        note: other || row.name === unknownTool ? undefined : toolStatus(row.tool),
-        filters };
-    });
-    const top = result.leader;
-    const leading = leaders(rows.filter(({ filters }) => !filters.toolGroup));
-    return { ...base, form: 'bars', rows, series: outcomeSeries, total: result.total, unit: 'sensitive attempts',
-      sparse: result.total < 10, compactFinding: leading.length > 1 ? `${leading.length} tools tied with ${formatNumber(totalOf(leading[0]))} each` : undefined,
-      metric: 'Sensitive attempts by destination and outcome',
-      finding: !top ? 'No identified destination' : leading.length > 1 ? tie(leading, 'tools') : `${top.name} received ${attempts(top.total)}` };
+    return { forSize(size) {
+      const limit = options.top ?? { S: 8, M: 4, L: 6, XL: 8 }[size];
+      const result = limitSensitiveDestinations(ranking, limit);
+      const rows = result.shown.map((row, index) => {
+        const other = result.otherNames.size > 0 && index === result.shown.length - 1;
+        const filters: Record<string, string> = other ? { toolGroup: 'other', rows: String(limit) } : { tool: row.name };
+        return { label: row.name, values: outcomes.map((outcome) => row.counts[outcome]),
+          note: other || row.name === unknownTool ? undefined : toolStatus(row.tool),
+          filters };
+      });
+      const top = result.leader;
+      const leading = leaders(rows.filter(({ filters }) => !filters.toolGroup));
+      return { ...base, form: 'bars', rows, series: outcomeSeries, total: result.total, unit: 'sensitive attempts',
+        sparse: result.total < 10, compactFinding: leading.length > 1 ? `${leading.length} tools tied with ${formatNumber(totalOf(leading[0]))} each` : undefined,
+        metric: 'Sensitive attempts by destination and outcome',
+        finding: !top ? 'No identified destination' : leading.length > 1 ? tie(leading, 'tools') : `${top.name} received ${attempts(top.total)}` };
+    } };
   }
   if (id === 'daily') {
     const rows = dates.map((label) => ({ label, values: zeros(4) }));

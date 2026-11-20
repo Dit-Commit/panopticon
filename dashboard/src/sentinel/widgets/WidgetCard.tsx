@@ -1,16 +1,17 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../icons';
+import { observeLayoutSize } from '../motion';
 import { Tooltip } from '../Tooltip';
 import { WidgetChromeContext, type WidgetChrome } from './chrome';
-import { sizeBucket, type Direction } from './layout';
+import { distinctPresets, presetArrowStep, sizeBucket, type Direction } from './layout';
 import { getWidget, settingsFor } from './registry';
 import { sizes, type Box, type Settings, type Size, type WidgetModule } from './types';
 
 /** Board commands a card can call. One stable object, so cards stay memoised while the grid moves. */
 export type GridCommands = {
   move: (i: string, direction: Direction) => void;
-  resize: (i: string, dw: number, dh: number) => void;
+  resize: (i: string, step: 1 | -1) => void;
   preset: (i: string, size: Size) => void;
   remove: (i: string) => void;
   focusSibling: (i: string, step: 1 | -1) => void;
@@ -19,60 +20,23 @@ export type GridCommands = {
 };
 export const GridCommandsContext = createContext<GridCommands | null>(null);
 
-let gridInteracting = false;
-const settleListeners = new Set<() => void>();
-
-/** Pauses card ResizeObserver work while a drag or resize gesture is active, then flushes once on release. */
-export function setGridInteracting(active: boolean) {
-  gridInteracting = active;
-  if (!active) {
-    for (const listener of settleListeners) listener();
-  }
+export function focusAdjacentPreset(button: HTMLButtonElement, step: 1 | -1): Size | undefined {
+  const target = (step === 1 ? button.nextElementSibling : button.previousElementSibling) as HTMLButtonElement | null;
+  target?.focus({ preventScroll: true });
+  return target ? target.value as Size : undefined;
 }
 
-/** Measures the card without forced reflows; pauses completely during grid drag/resize so charts never re-render mid-gesture. */
+/** Commit size and its rendering bucket together after the shared measurement pause. */
 function useMeasure(node: React.RefObject<HTMLElement | null>, fallback: Size) {
-  const [bucket, setBucket] = useState<Size>(fallback);
-  const [box, setBox] = useState({ width: 0, height: 0 });
+  const [measure, setMeasure] = useState({ width: 0, height: 0, bucket: fallback });
   useLayoutEffect(() => {
     const element = node.current;
     if (!element) return;
-    let timer = 0;
-    let frame = 0;
-    const commitSize = (rawWidth: number, rawHeight: number, immediate: boolean) => {
-      const width = Math.round(rawWidth);
-      const height = Math.round(rawHeight);
-      if (!width && !height) return;
-      setBucket(sizeBucket(width, height));
-      window.clearTimeout(timer);
-      const commit = () => setBox((previous) => previous.width === width && previous.height === height ? previous : { width, height });
-      if (immediate) commit();
-      else timer = window.setTimeout(commit, 120);
-    };
-    commitSize(element.clientWidth, element.clientHeight, true);
-    const observer = new ResizeObserver((entries) => {
-      if (gridInteracting) return;
-      const rect = entries.at(-1)?.contentRect;
-      if (!rect) return;
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (!gridInteracting) commitSize(rect.width, rect.height, false);
-      });
+    return observeLayoutSize(element, (width, height) => {
+      if (width || height) setMeasure({ width, height, bucket: sizeBucket(width, height) });
     });
-    observer.observe(element);
-    const onSettle = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => commitSize(element.clientWidth, element.clientHeight, true));
-    };
-    settleListeners.add(onSettle);
-    return () => {
-      settleListeners.delete(onSettle);
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-    };
   }, [node]);
-  return { bucket, ...box };
+  return measure;
 }
 
 const WidgetBody = memo(function WidgetBody({ module, instance, size, width, height, settings, preview, setSetting }: {
@@ -151,18 +115,10 @@ export const WidgetCard = memo(function WidgetCard({ i, type, settings: saved, e
     if (item) item.dataset.size = measure.bucket;
   }, [measure.bucket]);
 
-  const distinctSizes = useMemo(() => {
-    const seen = new Set<string>();
-    return sizes.filter((size) => {
-      const key = `${presets[size].w}x${presets[size].h}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [presets]);
-  const preset = distinctSizes.find((size) => presets[size].w === box.w && presets[size].h === box.h)
-    ?? distinctSizes.find((size) => presets[size].w === box.w)
-    ?? distinctSizes[0];
+  const distinctSizes = useMemo(() => distinctPresets(presets).map(({ size }) => size), [presets]);
+  const preset = distinctSizes.find((size) => presets[size].w === box.w && presets[size].h === box.h);
+  const [presetFocus, setPresetFocus] = useState<Size | null>(null);
+  const tabbablePreset = presetFocus ?? preset ?? distinctSizes[0];
   function gripKeys(event: KeyboardEvent<HTMLButtonElement>) {
     const { key } = event;
     if (/^[1-4]$/.test(key)) { event.preventDefault(); commands.preset(i, sizes[Number(key) - 1]); return; }
@@ -176,10 +132,10 @@ export const WidgetCard = memo(function WidgetCard({ i, type, settings: saved, e
   function resizeKeys(event: KeyboardEvent<HTMLButtonElement>) {
     const { key } = event;
     if (key === 'Home' || key === 'End') { event.preventDefault(); commands.preset(i, key === 'Home' ? 'S' : 'XL'); return; }
-    const step = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, [number, number]>)[key];
+    const step = presetArrowStep(key);
     if (!step) return;
     event.preventDefault();
-    commands.resize(i, step[0], step[1]);
+    commands.resize(i, step);
   }
 
   return <div ref={root} className="s-widget-frame">
@@ -191,16 +147,16 @@ export const WidgetCard = memo(function WidgetCard({ i, type, settings: saved, e
       </Tooltip>
       <span className="s-widget-bar-title">{module.title}</span>
       <span className="s-widget-bar-size" aria-hidden="true">{box.w}×{box.h}</span>
-      <div className="s-widget-sizes" role="group" aria-label={`Size of ${module.title}`} onKeyDown={(event) => {
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-        event.preventDefault();
-        const next = distinctSizes.indexOf(preset) + (event.key === 'ArrowLeft' ? -1 : 1);
-        if (!distinctSizes[next]) return;
-        commands.preset(i, distinctSizes[next]);
-        requestAnimationFrame(() => event.currentTarget?.querySelectorAll('button')[next]?.focus());
-      }}>
-        {distinctSizes.map((value) => <button key={value} type="button" aria-label={`${module.title} size ${value}`} aria-pressed={value === preset}
-          tabIndex={value === preset ? 0 : -1} onClick={() => commands.preset(i, value)}>{value}</button>)}
+      <div className="s-widget-sizes" role="group" aria-label={`Size of ${module.title}`}
+        onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPresetFocus(null); }}>
+        {distinctSizes.map((value) => <button key={value} type="button" value={value} aria-label={`${module.title} size ${value}`} aria-pressed={value === preset}
+          tabIndex={value === tabbablePreset ? 0 : -1} onFocus={() => setPresetFocus(value)} onClick={() => commands.preset(i, value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            const size = focusAdjacentPreset(event.currentTarget, event.key === 'ArrowRight' ? 1 : -1);
+            if (size) commands.preset(i, size);
+          }}>{value}</button>)}
       </div>
       <Tooltip content="Resize with arrow keys (arrows, Home, End)">
         <button type="button" className="s-icon-button s-widget-resize" aria-label={`Resize ${module.title}`}

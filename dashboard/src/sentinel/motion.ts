@@ -15,7 +15,7 @@ export function stopMotion() {
   for (const animation of running) animation.cancel();
 }
 
-export function play(element: Element | null | undefined, frames: Keyframe[], pace: 'quick' | 'standard' | 'slow' = 'standard', curve = 'out') {
+export function play(element: Element | null | undefined, frames: Keyframe[], pace: 'quick' | 'standard' | 'slow' | 'layout' = 'standard', curve = 'out') {
   if (!element || !allowsMotion() || !element.animate) return;
   const tokens = motionTokens ??= getComputedStyle(document.documentElement);
   const duration = Number.parseFloat(tokens.getPropertyValue(`--motion-${pace}`));
@@ -24,19 +24,6 @@ export function play(element: Element | null | undefined, frames: Keyframe[], pa
   running.add(animation);
   void animation.finished.then(() => running.delete(animation), () => running.delete(animation));
   return animation;
-}
-
-// Sample a damped spring once. WAAPI interpolates the result on the compositor.
-const springOffsets = Array.from({ length: 13 }, (_, index) => {
-  if (index === 12) return 0;
-  const time = index / 12;
-  return Math.exp(-7 * time) * (Math.cos(10 * time) + .7 * Math.sin(10 * time));
-});
-
-export function spring(node: Element, x: number, y: number, base = '') {
-  return play(node, springOffsets.map((offset) => ({
-    transform: `${base} translate3d(${x * offset}px,${y * offset}px,0)`,
-  })), 'quick', 'even');
 }
 
 export function transitionView(kind: 'route' | 'design', update: () => void) {
@@ -69,38 +56,113 @@ export function transitionView(kind: 'route' | 'design', update: () => void) {
 
 const inView = (rect: DOMRect) => rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
 
-const layoutAnimations = new WeakMap<HTMLElement, Animation>();
+const layoutAnimations = new WeakMap<HTMLElement, Animation[]>();
 
-export function captureLayout(nodes: Iterable<HTMLElement>) {
+export function captureLayout(nodes: Iterable<HTMLElement>, surfaceSelector?: string) {
   if (!allowsMotion()) return null;
-  const before = new Map<HTMLElement, DOMRect>();
+  const before = new Map<HTMLElement, { rect: DOMRect; surface: HTMLElement | null }>();
   for (const node of nodes) {
-    const rect = node.getBoundingClientRect();
-    if (inView(rect)) before.set(node, rect);
+    const surface = surfaceSelector ? node.querySelector<HTMLElement>(surfaceSelector) : null;
+    const rect = (surface ?? node).getBoundingClientRect();
+    if (inView(rect)) before.set(node, { rect, surface });
   }
   return before;
+}
+
+export function cancelLayout(nodes: Iterable<HTMLElement>) {
+  for (const node of nodes) {
+    layoutAnimations.get(node)?.forEach((animation) => animation.cancel());
+    layoutAnimations.delete(node);
+  }
 }
 
 export function settleLayout(before: ReturnType<typeof captureLayout>) {
   if (!before || !allowsMotion()) return;
   const nodes = [...before.keys()].filter((node) => node.isConnected);
-  for (const node of nodes) layoutAnimations.get(node)?.cancel();
-  const after = nodes.map((node) => node.getBoundingClientRect());
+  cancelLayout(nodes);
+  const after = nodes.map((node) => (before.get(node)!.surface ?? node).getBoundingClientRect());
   nodes.forEach((node, index) => {
-    const previous = before.get(node)!;
+    const { rect: previous, surface } = before.get(node)!;
     const rect = after[index];
-    if (!inView(rect)) return;
+    if (!inView(rect) || !rect.width) return;
     const x = previous.x - rect.x;
     const y = previous.y - rect.y;
+    const animations: Animation[] = [];
     if (Math.abs(x) > 1 || Math.abs(y) > 1) {
-      const animation = spring(node, x, y);
-      if (animation) layoutAnimations.set(node, animation);
+      const animation = play(node, [{ transform: `translate3d(${x}px, ${y}px, 0)` }, { transform: 'none' }], 'layout');
+      if (animation) animations.push(animation);
     }
-    if (previous.width !== rect.width || previous.height !== rect.height) {
-      play(node.querySelector('.s-widget-content'), [{ opacity: .75, transform: 'scale(.99)' }, { opacity: 1, transform: 'none' }],
-        'quick', 'settle');
+    if (surface && (previous.width !== rect.width || previous.height !== rect.height)) {
+      // The surface settles in size while the content uses its final layout.
+      const animation = play(surface, [
+        { transform: `scale(${previous.width / rect.width}, ${previous.height / rect.height})` },
+        { transform: 'none' },
+      ], 'layout');
+      if (animation) animations.push(animation);
     }
+    if (!animations.length) return;
+    layoutAnimations.set(node, animations);
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (layoutAnimations.get(node) === animations) layoutAnimations.delete(node);
+    });
   });
+}
+
+type SizeReader = () => (() => void) | undefined;
+const sizeReaders = new Set<SizeReader>();
+const pendingReaders = new Set<SizeReader>();
+let measurementPauses = 0;
+let measurementFrame = 0;
+
+function scheduleMeasurements() {
+  if (measurementPauses || measurementFrame || !pendingReaders.size) return;
+  measurementFrame = requestAnimationFrame(() => {
+    measurementFrame = 0;
+    const commits = [...pendingReaders].map((read) => read());
+    pendingReaders.clear();
+    commits.forEach((commit) => commit?.());
+  });
+}
+
+/** Hold observed dimensions through the gesture and sample settled sizes in one frame. */
+export function pauseLayoutMeasurements() {
+  measurementPauses++;
+  cancelAnimationFrame(measurementFrame);
+  measurementFrame = 0;
+  return () => {
+    if (--measurementPauses) return;
+    sizeReaders.forEach((read) => pendingReaders.add(read));
+    scheduleMeasurements();
+  };
+}
+
+export function observeLayoutSize(element: HTMLElement, commit: (width: number, height: number) => void) {
+  let lastWidth = -1;
+  let lastHeight = -1;
+  const read = () => {
+    const { clientWidth: width, clientHeight: height } = element;
+    if (width === lastWidth && height === lastHeight) return;
+    lastWidth = width;
+    lastHeight = height;
+    return () => commit(width, height);
+  };
+  const request = () => {
+    pendingReaders.add(read);
+    scheduleMeasurements();
+  };
+  sizeReaders.add(read);
+  if (measurementPauses) request();
+  else read()?.();
+  const observer = new ResizeObserver(request);
+  observer.observe(element);
+  return () => {
+    observer.disconnect();
+    sizeReaders.delete(read);
+    pendingReaders.delete(read);
+    if (pendingReaders.size) return;
+    cancelAnimationFrame(measurementFrame);
+    measurementFrame = 0;
+  };
 }
 
 export function animateExit(node: HTMLElement | null | undefined, style: 'row' | 'toast') {

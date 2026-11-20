@@ -1,399 +1,346 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import type { Instance, Workspace } from '../workspaces/store';
-import { breakpoints, columns, presetBox, specFor, tidy, type Breakpoint, type Item, type Layouts } from './layout';
+import { cancelLayout, captureLayout, pauseLayoutMeasurements, settleLayout } from '../motion';
+import {
+  boardLayout, breakpoints, cardHeight, columnPitch, columns, commitLayout, distinctPresets, footprint, gap, moveInOrder,
+  presetBox, resizePreview, snapFootprint, specFor, stepPreset, type Breakpoint, type Item, type Layouts, type ResizeAxis,
+} from './layout';
+import { captureGesture, type Point } from './gesture';
 import { changedSettings, getWidget, settingsFor, specOf } from './registry';
-import { sizes, type Size } from './types';
-import { GridCommandsContext, setGridInteracting, WidgetCard, type GridCommands } from './WidgetCard';
-import { allowsMotion } from '../motion';
+import { sizes, type Box, type Size, type SizeSpec } from './types';
+import { GridCommandsContext, WidgetCard, type GridCommands } from './WidgetCard';
 import './grid.css';
 
 export type GridChange = { widgets?: Instance[]; layouts: Layouts; message: string };
 
-/** Returns the valid, distinct preset sizes for a widget so every preset keeps all content visible. */
-export function validPresetsFor(type: string, breakpoint: Breakpoint): { size: Size; w: number; h: number }[] {
-  const module = getWidget(type);
-  const spec = specOf(type);
-  const seen = new Set<string>();
-  const out: { size: Size; w: number; h: number }[] = [];
-  for (const size of sizes) {
-    const raw = presetBox(spec, module?.presets, size);
-    const scaled = specFor({ min: raw, default: raw, max: raw }, breakpoint).default;
-    const key = `${scaled.w}x${scaled.h}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ size, w: scaled.w, h: scaled.h });
-  }
-  return out;
-}
+type BoardItem = Item & { widget: Instance };
+type Hit = { id: string; left: number; top: number; right: number; bottom: number };
+type Gesture = {
+  owner: HTMLDivElement;
+  slot: HTMLElement;
+  card: HTMLElement;
+  id: string;
+  start: Point;
+  point: Point;
+  origin: DOMRect;
+  board: BoardItem[];
+  boardWidth: number;
+  dispose: () => void;
+  resume: () => void;
+} & (
+  { kind: 'drag'; lifted: boolean; previewed: boolean; order: string[]; hits: Hit[]; dirtyHits: boolean; lastHit?: Hit; grip: HTMLButtonElement | null }
+  | { kind: 'resize'; axis: ResizeAxis; box: Box; spec: SizeSpec; pitch: number; outline: HTMLDivElement }
+);
 
-/** Rebuilds dense, non-overlapping layouts from an ordered widget list + per-widget sizes. */
-function packFromOrder(widgets: Instance[], sizesById: Map<string, { w: number; h: number }>, cols: number, breakpoint: Breakpoint): Item[] {
-  const raw: Item[] = widgets.map((widget, idx) => {
-    const fallback = specFor(specOf(widget.type), breakpoint).default;
-    const box = sizesById.get(widget.i) ?? fallback;
-    return { i: widget.i, x: 0, y: idx, w: Math.min(box.w, cols), h: box.h };
+const cards = (grid: HTMLElement) => grid.querySelectorAll<HTMLElement>('[data-bento-item]');
+const snapshot = (nodes: Iterable<HTMLElement>) => captureLayout(nodes, ':scope > .s-bento-surface');
+const inside = (hit: Hit, x: number, y: number) => x >= hit.left && x <= hit.right && y >= hit.top && y <= hit.bottom;
+const pointerDelta = (gesture: Gesture) => ({ dx: gesture.point.x - gesture.start.x, dy: gesture.point.y - gesture.start.y });
+
+function hitTargets(grid: HTMLElement, liftedId: string): Hit[] {
+  const { scrollX, scrollY } = window;
+  return Array.from(grid.querySelectorAll<HTMLElement>('[data-bento-slot]')).flatMap((slot) => {
+    const id = slot.dataset.bentoSlot!;
+    if (id === liftedId) return [];
+    const rect = slot.getBoundingClientRect();
+    return [{ id, left: rect.left + scrollX, top: rect.top + scrollY, right: rect.right + scrollX, bottom: rect.bottom + scrollY }];
   });
-  return tidy(raw, cols);
 }
 
-/**
- * Apple/macOS-style Bento Grid:
- * - Pure CSS Grid (12 / 8 / 1 cols, grid-auto-flow: dense) with content-safe preset sizes.
- * - Zero-lag pointer drag runs outside React's render loop (GPU translate3d) with GPU FLIP
- *   transitions for neighbours when tiles reorder or change preset size.
- */
+function presetFootprints(type: string, breakpoint: Breakpoint): Record<Size, Box> {
+  const spec = specOf(type);
+  const module = getWidget(type);
+  return Object.fromEntries(sizes.map((size) => [size, footprint(presetBox(spec, module?.presets, size), spec, breakpoint, true)])) as Record<Size, Box>;
+}
+
 export function Grid({ workspace, editing, onChange }: {
   workspace: Workspace;
   editing: boolean;
   onChange: (change: GridChange) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const outlineRef = useRef<HTMLDivElement>(null);
+  const gestureRef = useRef<Gesture | null>(null);
+  const previousRects = useRef<ReturnType<typeof snapshot>>(null);
+  const pendingFocus = useRef<(() => void) | null>(null);
   const [width, setWidth] = useState(1270);
   const [status, setStatus] = useState('');
-  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragHeight, setDragHeight] = useState<number>(0);
+  const [previewOrder, setPreviewOrder] = useState<{ board: BoardItem[]; order: string[] } | null>(null);
 
-  // Measure container width with a lightweight ResizeObserver.
   useLayoutEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const update = () => {
-      const next = Math.round(el.clientWidth);
-      if (next > 0) setWidth((prev) => (Math.abs(prev - next) < 2 ? prev : next));
+    const grid = containerRef.current!;
+    const measure = () => {
+      const next = grid.clientWidth;
+      if (next > 0) setWidth(next);
+      const gesture = gestureRef.current;
+      if (gesture?.kind === 'drag') gesture.dirtyHits = true;
     };
-    update();
-    let timer = 0;
-    const ro = new ResizeObserver(() => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(update, 100);
-    });
-    ro.observe(el);
-    return () => { ro.disconnect(); window.clearTimeout(timer); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    return () => observer.disconnect();
   }, []);
 
   const breakpoint: Breakpoint = width >= breakpoints.lg ? 'lg' : width >= breakpoints.md ? 'md' : 'sm';
   const cols = columns[breakpoint];
-
-  // Reading-order widget list from the saved layout.
-  const orderedWidgets = useMemo(() => {
-    const layout = workspace.layouts[breakpoint] ?? workspace.layouts.lg;
-    const pos = new Map(layout.map((item) => [item.i, item]));
-    const known = workspace.widgets.filter((widget) => getWidget(widget.type));
-    const sorted = [...known].sort((a, b) => {
-      const ia = pos.get(a.i);
-      const ib = pos.get(b.i);
-      if (!ia || !ib) return 0;
-      return ia.y - ib.y || ia.x - ib.x;
-    });
-    if (!dragOrder) return sorted;
-    const byId = new Map(sorted.map((w) => [w.i, w]));
-    return dragOrder.map((id) => byId.get(id)).filter((w): w is Instance => !!w);
-  }, [workspace.widgets, workspace.layouts, breakpoint, dragOrder]);
-
-  const sizesById = useMemo(() => {
-    const layout = workspace.layouts[breakpoint] ?? workspace.layouts.lg;
-    const map = new Map<string, { w: number; h: number }>();
-    for (const widget of workspace.widgets) {
-      const item = layout.find((entry) => entry.i === widget.i);
-      const def = specFor(specOf(widget.type), breakpoint).default;
-      map.set(widget.i, item ? { w: Math.min(item.w, cols), h: item.h } : def);
+  const board = useMemo<BoardItem[]>(() => {
+    const byId = new Map(workspace.widgets.filter((widget) => getWidget(widget.type)).map((widget) => [widget.i, widget]));
+    const items: BoardItem[] = [];
+    for (const item of boardLayout(workspace.layouts, breakpoint)) {
+      const widget = byId.get(item.i);
+      if (!widget) continue;
+      items.push({ ...item, ...footprint(item, specOf(widget.type), breakpoint, !workspace.layouts[breakpoint]), widget });
+      byId.delete(item.i);
     }
-    return map;
-  }, [workspace.widgets, workspace.layouts, breakpoint, cols]);
+    for (const widget of byId.values()) {
+      items.push({ i: widget.i, x: 0, y: 0, ...specFor(specOf(widget.type), breakpoint).default, widget });
+    }
+    return items;
+  }, [workspace.id, workspace.widgets, workspace.layouts, breakpoint]);
+  const boardById = useMemo(() => new Map(board.map((item) => [item.i, item])), [board]);
+  const dragOrder = previewOrder?.board === board ? previewOrder.order : null;
+  const visibleBoard = dragOrder ? dragOrder.map((id) => boardById.get(id)).filter((item) => item !== undefined) : board;
+  const presets = useMemo(() => new Map(workspace.widgets.map(({ type }) => [type, presetFootprints(type, breakpoint)])), [workspace.widgets, breakpoint]);
+  const latest = useRef({ workspace, breakpoint, board, boardById, presets, onChange });
+  latest.current = { workspace, breakpoint, board, boardById, presets, onChange };
 
-  // GPU FLIP animation whenever widget order or preset sizes change.
-  const prevRects = useRef<Map<string, DOMRect>>(new Map());
-  const flipSignature = orderedWidgets.map((w) => {
-    const box = sizesById.get(w.i);
-    return `${w.i}:${box?.w ?? 0}x${box?.h ?? 0}`;
-  }).join('|');
+  const gripFor = useCallback((id: string) => containerRef.current?.querySelector<HTMLButtonElement>(`[data-instance="${CSS.escape(id)}"] .s-widget-grip`), []);
 
-  const snapshotRects = useCallback(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const next = new Map<string, DOMRect>();
-    container.querySelectorAll<HTMLElement>('[data-bento-item]').forEach((el) => {
-      const id = el.dataset.bentoItem;
-      if (id && !el.classList.contains('is-dragging')) {
-        next.set(id, el.getBoundingClientRect());
-      }
-    });
-    prevRects.current = next;
+  const persist = useCallback((layouts: Layouts, message: string) => {
+    latest.current.onChange({ layouts, message });
+    setStatus(message);
   }, []);
 
-  useLayoutEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const before = prevRects.current;
-    const next = new Map<string, DOMRect>();
-    const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-bento-item]'));
-    for (const node of nodes) {
-      const id = node.dataset.bentoItem!;
-      if (!node.classList.contains('is-dragging')) {
-        next.set(id, node.getBoundingClientRect());
-      }
-    }
-    if (before.size > 0 && allowsMotion()) {
-      for (const node of nodes) {
-        const id = node.dataset.bentoItem!;
-        if (id === draggingId) continue;
-        const oldRect = before.get(id);
-        const newRect = next.get(id);
-        if (!oldRect || !newRect) continue;
-        const dx = oldRect.left - newRect.left;
-        const dy = oldRect.top - newRect.top;
-        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-          node.animate(
-            [
-              { transform: `translate3d(${dx}px, ${dy}px, 0)` },
-              { transform: 'translate3d(0, 0, 0)' },
-            ],
-            { duration: 220, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
-          );
-        }
-      }
-    }
-    prevRects.current = next;
-  }, [flipSignature, draggingId]);
-
-  const latest = useRef({ workspace, breakpoint, cols, orderedWidgets, sizesById, onChange });
-  latest.current = { workspace, breakpoint, cols, orderedWidgets, sizesById, onChange };
-
-  const commitOrderAndSizes = useCallback((nextWidgets: Instance[], nextSizes: Map<string, { w: number; h: number }>, message: string) => {
-    const { workspace, breakpoint, cols, onChange } = latest.current;
-    snapshotRects();
-    const packed = packFromOrder(nextWidgets, nextSizes, cols, breakpoint);
-    const layouts: Layouts = { ...workspace.layouts, [breakpoint]: packed };
-    if (breakpoint === 'lg') {
-      delete layouts.md;
-      delete layouts.sm;
-    }
-    onChange({ widgets: nextWidgets, layouts, message });
-    setStatus(message);
-  }, [snapshotRects]);
-
-  // Pointer drag state (runs outside React render loop for 60/120 fps).
-  const dragRef = useRef<{
-    id: string;
-    node: HTMLElement;
-    startX: number;
-    startY: number;
-    originLeft: number;
-    originTop: number;
-    width: number;
-    height: number;
-    active: boolean;
-    order: string[];
-    lastSwapAt: number;
-  } | null>(null);
-
-  useEffect(() => () => { setGridInteracting(false); }, []);
-
-  useEffect(() => {
-    if (!editing) {
-      setDragOrder(null);
-      setDraggingId(null);
-      setGridInteracting(false);
-    }
-  }, [editing]);
-
-  const onCardPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>, id: string) => {
-    if (!editing || event.button !== 0) return;
-    const target = event.target as HTMLElement;
-    if (target.closest('button:not(.s-widget-grip), a, input, select, textarea, .s-widget-sizes, .s-widget-settings-button')) {
+  const paint = useCallback((gesture: Gesture, preview: boolean) => {
+    const { dx, dy } = pointerDelta(gesture);
+    if (gesture.kind === 'resize') {
+      const delta = resizePreview(gesture.box, gesture.spec, gesture.pitch, gesture.axis, dx, dy);
+      gesture.outline.style.width = `${gesture.origin.width + delta.dx}px`;
+      gesture.outline.style.height = `${gesture.origin.height + delta.dy}px`;
       return;
     }
-    const node = event.currentTarget;
-    const rect = node.getBoundingClientRect();
-    const order = latest.current.orderedWidgets.map((w) => w.i);
+    if (!gesture.lifted && Math.hypot(dx, dy) < 5) return;
 
-    dragRef.current = {
-      id,
-      node,
-      startX: event.clientX,
-      startY: event.clientY,
-      originLeft: rect.left,
-      originTop: rect.top,
-      width: rect.width,
-      height: rect.height,
-      active: false,
-      order,
-      lastSwapAt: 0,
-    };
-
-    const onMove = (moveEvent: PointerEvent) => {
-      const state = dragRef.current;
-      if (!state) return;
-      const dx = moveEvent.clientX - state.startX;
-      const dy = moveEvent.clientY - state.startY;
-      if (!state.active) {
-        if (Math.hypot(dx, dy) < 5) return;
-        state.active = true;
-        if (containerRef.current) containerRef.current.dataset.interacting = 'true';
-        setGridInteracting(true);
-        setDragHeight(state.height);
-        setDraggingId(state.id);
-        setDragOrder(state.order);
-        state.node.style.position = 'fixed';
-        state.node.style.left = `${state.originLeft}px`;
-        state.node.style.top = `${state.originTop}px`;
-        state.node.style.width = `${state.width}px`;
-        state.node.style.height = `${state.height}px`;
-        state.node.style.margin = '0';
-        state.node.style.zIndex = '60';
-        state.node.style.pointerEvents = 'none';
+    if (gesture.dirtyHits) {
+      gesture.hits = hitTargets(gesture.owner, gesture.id);
+      gesture.dirtyHits = false;
+    }
+    const x = gesture.point.x + window.scrollX;
+    const y = gesture.point.y + window.scrollY;
+    if (gesture.lastHit && !inside(gesture.lastHit, x, y)) gesture.lastHit = undefined;
+    const hit = gesture.lastHit ? undefined : gesture.hits.find((target) => inside(target, x, y));
+    if (hit) {
+      gesture.lastHit = hit;
+      gesture.order = moveInOrder(gesture.order, gesture.id, gesture.order.indexOf(hit.id));
+      if (preview) {
+        gesture.previewed = true;
+        previousRects.current = snapshot([...cards(gesture.owner)].filter((node) => node !== gesture.card));
+        setPreviewOrder({ board: gesture.board, order: gesture.order });
       }
-      state.node.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.015)`;
+    }
+    if (!gesture.lifted) {
+      gesture.lifted = true;
+      gesture.slot.dataset.dragging = '';
+      gesture.slot.style.setProperty('--drag-height', `${gesture.origin.height}px`);
+      Object.assign(gesture.card.style, {
+        left: `${gesture.origin.left}px`, top: `${gesture.origin.top}px`,
+        width: `${gesture.origin.width}px`, height: `${gesture.origin.height}px`,
+      });
+    }
+    gesture.card.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+  }, []);
 
-      // Throttle midpoint swap checks slightly so rapid sweeps feel silky and never thrash.
-      const now = performance.now();
-      if (now - state.lastSwapAt < 75) return;
-      const container = containerRef.current;
-      if (!container) return;
-
-      const siblings = Array.from(container.querySelectorAll<HTMLElement>('[data-bento-item]'));
-      for (const sibling of siblings) {
-        const sid = sibling.dataset.bentoItem;
-        if (!sid || sid === state.id) continue;
-        const r = sibling.getBoundingClientRect();
-        if (
-          moveEvent.clientX >= r.left &&
-          moveEvent.clientX <= r.right &&
-          moveEvent.clientY >= r.top &&
-          moveEvent.clientY <= r.bottom
-        ) {
-          const fromIdx = state.order.indexOf(state.id);
-          const toIdx = state.order.indexOf(sid);
-          if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
-            snapshotRects();
-            const next = [...state.order];
-            next.splice(fromIdx, 1);
-            next.splice(toIdx, 0, state.id);
-            state.order = next;
-            state.lastSwapAt = now;
-            setDragOrder(next);
-          }
-          break;
+  const endGesture = useCallback((release?: Point, unmount = false) => {
+    const gesture = gestureRef.current;
+    if (!gesture) return;
+    gestureRef.current = null;
+    gesture.dispose();
+    const { board, breakpoint, workspace } = latest.current;
+    let result: { layouts: Layouts; message: string } | undefined;
+    if (release && gesture.board === board) {
+      const item = board.find(({ i }) => i === gesture.id)!;
+      const name = getWidget(item.widget.type)!.title;
+      if (gesture.kind === 'resize') {
+        gesture.point = release;
+        const { dx, dy } = pointerDelta(gesture);
+        const delta = resizePreview(gesture.box, gesture.spec, gesture.pitch, gesture.axis, dx, dy);
+        const box = snapFootprint(gesture.box, gesture.spec, gesture.pitch, delta);
+        result = { layouts: commitLayout(workspace.layouts, breakpoint, board, board.map(({ i }) => i), { id: item.i, box }),
+          message: `${name} resized to ${box.w} by ${box.h}.` };
+      } else {
+        if (release.x !== gesture.point.x || release.y !== gesture.point.y) {
+          gesture.point = release;
+          paint(gesture, false);
         }
+        result = { layouts: commitLayout(workspace.layouts, breakpoint, gesture.board, gesture.order),
+          message: `${name} moved to position ${gesture.order.indexOf(item.i) + 1}.` };
       }
-    };
+    }
+    const change = result && result.layouts !== workspace.layouts ? result : undefined;
+    if (change) previousRects.current = snapshot(cards(gesture.owner));
+    else previousRects.current = null;
 
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      const state = dragRef.current;
-      dragRef.current = null;
-      if (!state || !state.active) return;
-
-      state.node.style.position = '';
-      state.node.style.left = '';
-      state.node.style.top = '';
-      state.node.style.width = '';
-      state.node.style.height = '';
-      state.node.style.margin = '';
-      state.node.style.zIndex = '';
-      state.node.style.pointerEvents = '';
-      state.node.style.transform = '';
-
-      delete containerRef.current?.dataset.interacting;
-      setGridInteracting(false);
-      setDraggingId(null);
-
-      const { orderedWidgets, sizesById } = latest.current;
-      const beforeIds = orderedWidgets.map((w) => w.i);
-      const changed = state.order.some((idVal, idx) => beforeIds[idx] !== idVal);
-      setDragOrder(null);
-
-      if (changed) {
-        const byId = new Map(orderedWidgets.map((w) => [w.i, w]));
-        const nextWidgets = state.order.map((idVal) => byId.get(idVal)).filter((w): w is Instance => !!w);
-        const movedWidget = byId.get(state.id);
-        const title = getWidget(movedWidget?.type ?? '')?.title ?? 'Widget';
-        const newIndex = state.order.indexOf(state.id) + 1;
-        commitOrderAndSizes(nextWidgets, sizesById, `${title} moved to position ${newIndex}.`);
+    if (gesture.kind === 'drag' && gesture.lifted) {
+      delete gesture.slot.dataset.dragging;
+      gesture.slot.style.removeProperty('--drag-height');
+      Object.assign(gesture.card.style, { left: '', top: '', width: '', height: '', transform: '' });
+      if (gesture.grip && !unmount) {
+        const focus = () => gesture.grip?.focus({ preventScroll: true });
+        if (change || gesture.previewed) pendingFocus.current = focus;
+        else focus();
       }
-    };
+    }
+    if (gesture.kind === 'resize') {
+      gesture.outline.hidden = true;
+      gesture.outline.removeAttribute('style');
+    }
+    delete gesture.owner.dataset.interacting;
+    gesture.resume();
+    if (unmount) return;
+    setPreviewOrder(null);
+    if (change) persist(change.layouts, change.message);
+  }, [paint, persist]);
 
-    window.addEventListener('pointermove', onMove, { passive: true });
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  }, [editing, snapshotRects, commitOrderAndSizes]);
+  useLayoutEffect(() => {
+    const grid = containerRef.current!;
+    return () => {
+      endGesture(undefined, true);
+      cancelLayout(cards(grid));
+    };
+  }, [workspace.id, endGesture]);
+
+  useLayoutEffect(() => {
+    const gesture = gestureRef.current;
+    if (gesture && (!editing || gesture.board !== board || gesture.boardWidth !== width)) endGesture();
+  }, [board, editing, width, endGesture]);
+
+  useLayoutEffect(() => {
+    const gesture = gestureRef.current;
+    if (gesture?.kind === 'drag') {
+      gesture.hits = hitTargets(gesture.owner, gesture.id);
+      gesture.dirtyHits = false;
+    }
+    settleLayout(previousRects.current);
+    previousRects.current = null;
+    pendingFocus.current?.();
+    pendingFocus.current = null;
+  }, [board, dragOrder]);
+
+  function pointerDown(event: PointerEvent<HTMLDivElement>) {
+    if (!editing || event.button !== 0 || gestureRef.current || event.defaultPrevented) return;
+    const target = event.target as Element;
+    const card = target.closest<HTMLElement>('[data-bento-item]');
+    const slot = card?.parentElement;
+    const grid = event.currentTarget;
+    if (!card || !slot || slot.parentElement !== grid) return;
+    const handle = target.closest<HTMLElement>('[data-resize-axis]');
+    if (!handle) {
+      if (event.pointerType === 'touch' && !target.closest('.s-widget-bar')) return;
+      if (target.closest('button:not(.s-widget-grip), a, input, select, textarea, label, summary, [role="button"], [contenteditable], [data-mark], .s-widget-sizes, .s-hero-plot-wrap')) return;
+    }
+    const id = card.dataset.bentoItem!;
+    const item = boardById.get(id);
+    if (!item) return;
+    cancelLayout(cards(grid));
+    const origin = card.getBoundingClientRect();
+    const start = { x: event.clientX, y: event.clientY };
+    // The grid stays mounted while the preview moves its keyed children.
+    const dispose = captureGesture(grid, event.pointerId, (point) => {
+      const gesture = gestureRef.current!;
+      gesture.point = point;
+      paint(gesture, true);
+    }, endGesture);
+    const base = { owner: grid, slot, card, id, start, point: start, origin, board, boardWidth: width,
+      dispose, resume: pauseLayoutMeasurements() };
+    if (handle) {
+      event.preventDefault();
+      const outline = outlineRef.current!;
+      Object.assign(outline.style, { left: `${origin.left}px`, top: `${origin.top}px`, width: `${origin.width}px`, height: `${origin.height}px` });
+      outline.hidden = false;
+      gestureRef.current = { ...base, kind: 'resize', axis: handle.dataset.resizeAxis as ResizeAxis, box: item,
+        spec: specFor(specOf(item.widget.type), breakpoint), pitch: columnPitch(grid.clientWidth || width, cols), outline };
+    } else {
+      gestureRef.current = { ...base, kind: 'drag', lifted: false, previewed: false, order: board.map(({ i }) => i),
+        hits: hitTargets(grid, id), dirtyHits: false, grip: target.closest<HTMLButtonElement>('.s-widget-grip') };
+    }
+    grid.dataset.interacting = handle ? 'resize' : 'drag';
+  }
 
   const commands = useMemo<GridCommands>(() => {
-    const title = (i: string) => getWidget(latest.current.workspace.widgets.find((w) => w.i === i)?.type ?? '')?.title ?? 'Widget';
-    const keepFocus = (i: string) => requestAnimationFrame(() => {
-      const grip = document.querySelector<HTMLElement>(`[data-instance="${CSS.escape(i)}"] .s-widget-grip`);
-      grip?.scrollIntoView({ block: 'nearest' });
-    });
+    const title = (i: string) => getWidget(latest.current.boardById.get(i)?.widget.type ?? '')?.title ?? 'Widget';
+    const prepareSettle = () => { previousRects.current = snapshot(cards(containerRef.current!)); };
+    const updateLayout = (order: string[], message: string, resize?: { id: string; box: Box }) => {
+      const { workspace, board, breakpoint } = latest.current;
+      const layouts = commitLayout(workspace.layouts, breakpoint, board, order, resize);
+      if (layouts === workspace.layouts) return;
+      prepareSettle();
+      persist(layouts, message);
+    };
+    const choosePreset = (id: string, size: Size, box: Box) => {
+      const order = latest.current.board.map(({ i }) => i);
+      updateLayout(order, `${title(id)} set to size ${size}.`, { id, box });
+    };
     return {
       move(i, direction) {
-        const { orderedWidgets, sizesById } = latest.current;
-        const from = orderedWidgets.findIndex((w) => w.i === i);
+        if (gestureRef.current) return;
+        const order = latest.current.board.map(({ i }) => i);
+        const from = order.indexOf(i);
         if (from < 0) return;
         const to = direction === 'first' ? 0
-          : direction === 'last' ? orderedWidgets.length - 1
+          : direction === 'last' ? order.length - 1
           : direction === 'left' || direction === 'up' ? Math.max(0, from - 1)
-          : Math.min(orderedWidgets.length - 1, from + 1);
+          : Math.min(order.length - 1, from + 1);
         if (to === from) {
           setStatus(`${title(i)} cannot move further.`);
           return;
         }
-        const next = [...orderedWidgets];
-        next.splice(to, 0, ...next.splice(from, 1));
-        commitOrderAndSizes(next, sizesById, `${title(i)} moved to position ${to + 1}.`);
-        keepFocus(i);
+        pendingFocus.current = () => {
+          const grip = gripFor(i);
+          grip?.focus({ preventScroll: true });
+          grip?.closest('.s-bento-slot')?.scrollIntoView({ block: 'nearest' });
+        };
+        updateLayout(moveInOrder(order, i, to), `${title(i)} moved to position ${to + 1}.`);
       },
-      resize(i, dw) {
-        const { orderedWidgets, sizesById, breakpoint } = latest.current;
-        const widget = orderedWidgets.find((w) => w.i === i);
-        if (!widget) return;
-        const list = validPresetsFor(widget.type, breakpoint);
-        const cur = sizesById.get(i);
-        const curIdx = Math.max(0, list.findIndex((p) => p.w === cur?.w && p.h === cur?.h));
-        const nextIdx = Math.max(0, Math.min(list.length - 1, curIdx + (dw > 0 ? 1 : -1)));
-        if (nextIdx === curIdx) {
-          setStatus(`${title(i)} is at its size limit.`);
-          return;
-        }
-        const chosen = list[nextIdx];
-        const nextSizes = new Map(sizesById);
-        nextSizes.set(i, { w: chosen.w, h: chosen.h });
-        commitOrderAndSizes(orderedWidgets, nextSizes, `${title(i)} set to size ${chosen.size}.`);
+      resize(i, step) {
+        if (gestureRef.current) return;
+        const { boardById, presets } = latest.current;
+        const item = boardById.get(i);
+        if (!item) return;
+        const chosen = stepPreset(distinctPresets(presets.get(item.widget.type)!), item, step);
+        if (chosen) choosePreset(i, chosen.size, chosen);
+        else setStatus(`${title(i)} is at its size limit.`);
       },
       preset(i, size) {
-        const { orderedWidgets, sizesById, breakpoint } = latest.current;
-        const widget = orderedWidgets.find((w) => w.i === i);
-        if (!widget) return;
-        const list = validPresetsFor(widget.type, breakpoint);
-        const chosen = list.find((p) => p.size === size) ?? list[list.length - 1];
-        if (!chosen) return;
-        const cur = sizesById.get(i);
-        if (cur && cur.w === chosen.w && cur.h === chosen.h) return;
-        const nextSizes = new Map(sizesById);
-        nextSizes.set(i, { w: chosen.w, h: chosen.h });
-        commitOrderAndSizes(orderedWidgets, nextSizes, `${title(i)} set to size ${chosen.size}.`);
+        if (gestureRef.current) return;
+        const { boardById, presets } = latest.current;
+        const item = boardById.get(i);
+        if (item) choosePreset(i, size, presets.get(item.widget.type)![size]);
       },
       remove(i) {
-        const { workspace, orderedWidgets, sizesById, breakpoint, cols, onChange } = latest.current;
+        if (gestureRef.current) return;
+        const { workspace, board, onChange } = latest.current;
         const name = title(i);
-        const idx = orderedWidgets.findIndex((w) => w.i === i);
-        const neighbour = orderedWidgets[idx + 1]?.i ?? orderedWidgets[idx - 1]?.i;
-        const nextWidgets = orderedWidgets.filter((w) => w.i !== i);
-        snapshotRects();
-        const packed = packFromOrder(nextWidgets, sizesById, cols, breakpoint);
-        const layouts: Layouts = { lg: breakpoint === 'lg' ? packed : workspace.layouts.lg.filter((item) => item.i !== i) };
-        if (breakpoint !== 'lg') layouts[breakpoint] = packed;
-        onChange({ widgets: nextWidgets, layouts, message: `${name} removed.` });
+        const idx = board.findIndex((item) => item.i === i);
+        const neighbour = board[idx + 1]?.i ?? board[idx - 1]?.i;
+        const layouts = { ...workspace.layouts };
+        for (const breakpoint of Object.keys(layouts) as Breakpoint[]) {
+          const items = layouts[breakpoint];
+          if (items) layouts[breakpoint] = items.filter((item) => item.i !== i);
+        }
+        prepareSettle();
+        onChange({ widgets: workspace.widgets.filter((widget) => widget.i !== i), layouts, message: `${name} removed.` });
         setStatus(`${name} removed. Undo with Control Z.`);
-        requestAnimationFrame(() => ((neighbour ? document.querySelector<HTMLElement>(`[data-instance="${CSS.escape(neighbour)}"] .s-widget-grip`) : null)
-          ?? document.querySelector<HTMLElement>('[data-grid-add]'))?.focus({ preventScroll: false }));
+        const panel = containerRef.current?.closest<HTMLElement>('.s-home-panel');
+        const panelId = panel?.id;
+        requestAnimationFrame(() => {
+          const add = panel?.isConnected && panel.id === panelId ? panel.querySelector<HTMLElement>('[data-grid-add]') : null;
+          ((neighbour ? gripFor(neighbour) : null) ?? add)?.focus();
+        });
       },
       focusSibling(i, step) {
-        const order = latest.current.orderedWidgets.map((w) => w.i);
+        const order = latest.current.board.map((item) => item.i);
         const target = order[order.indexOf(i) + step];
-        if (target) document.querySelector<HTMLElement>(`[data-instance="${CSS.escape(target)}"] .s-widget-grip`)?.focus();
+        if (target) gripFor(target)?.focus();
       },
       setSetting(i, key, value) {
         const { workspace, onChange } = latest.current;
@@ -412,74 +359,30 @@ export function Grid({ workspace, editing, onChange }: {
         });
       },
     };
-  }, [commitOrderAndSizes, snapshotRects]);
-
-  const presetsMap = useMemo(() => Object.fromEntries(workspace.widgets.map(({ type }) => {
-    const module = getWidget(type);
-    return [type, Object.fromEntries(sizes.map((size) => [
-      size,
-      specFor({ min: presetBox(specOf(type), module?.presets, size), default: presetBox(specOf(type), module?.presets, size), max: presetBox(specOf(type), module?.presets, size) }, breakpoint).default,
-    ])) as Record<Size, { w: number; h: number }>];
-  })), [workspace.widgets, breakpoint]);
+  }, [gripFor, persist]);
 
   return (
     <GridCommandsContext.Provider value={commands}>
-      <div
-        ref={containerRef}
-        className="s-grid s-bento-grid"
-        data-editing={editing || undefined}
-        data-breakpoint={breakpoint}
-        style={{ '--bento-cols': cols } as CSSProperties}
-      >
-        {orderedWidgets.map((widget) => {
-          const module = getWidget(widget.type)!;
-          const box = sizesById.get(widget.i) ?? specFor(specOf(widget.type), breakpoint).default;
-          const span = Math.min(cols, Math.max(1, box.w));
-          const minHeight = Math.max(180, box.h * 46 + (box.h - 1) * 12);
-          const isDragging = draggingId === widget.i;
-          return (
-            <div key={widget.i} style={{ display: 'contents' }}>
-              {isDragging && (
-                <div
-                  className="s-bento-placeholder"
-                  aria-hidden="true"
-                  style={{
-                    gridColumn: `span ${span}`,
-                    minHeight: dragHeight || minHeight,
-                  }}
-                />
-              )}
-              <div
-                className={`s-widget s-paper s-bento-item ${isDragging ? 'is-dragging' : ''}`}
-                data-bento-item={widget.i}
-                data-widget={widget.type}
-                data-instance={widget.i}
-                aria-label={module.title}
-                role="article"
-                style={{
-                  gridColumn: `span ${span}`,
-                  minHeight,
-                }}
-                onPointerDown={(event) => onCardPointerDown(event, widget.i)}
-              >
-                <WidgetCard
-                  i={widget.i}
-                  type={widget.type}
-                  settings={widget.settings}
-                  editing={editing}
-                  w={box.w}
-                  h={box.h}
-                  presets={presetsMap[widget.type]}
-                />
-              </div>
+      <div ref={containerRef} className="s-grid s-bento-grid" data-editing={editing || undefined} data-breakpoint={breakpoint}
+        style={{ '--bento-cols': cols, '--bento-gap': `${gap}px` } as CSSProperties}
+        onPointerDown={pointerDown}>
+        {visibleBoard.map(({ i, widget, w, h }) => (
+          <div key={i} data-bento-slot={i} className="s-bento-slot" style={{ gridColumn: `span ${w}`, '--bento-height': `${cardHeight(h)}px` } as CSSProperties}>
+            <div className="s-widget s-bento-item" data-bento-item={i} data-widget={widget.type} data-instance={i}
+              aria-label={getWidget(widget.type)!.title} role="article">
+              <div className="s-paper s-bento-surface" aria-hidden="true" />
+              <WidgetCard i={i} type={widget.type} settings={widget.settings} editing={editing} w={w} h={h} presets={presets.get(widget.type)!} />
+              {editing && (['right', 'bottom', 'corner'] as const).map((axis) =>
+                <div key={axis} className="s-bento-resize" data-resize-axis={axis} aria-hidden="true" />)}
             </div>
-          );
-        })}
+          </div>
+        ))}
+        <div ref={outlineRef} className="s-bento-outline" aria-hidden="true" hidden />
       </div>
       <p className="sr-only" role="status" aria-live="polite">{status}</p>
       <span id="s-grid-keyboard-help" className="sr-only">
-        On a move grip: arrow keys reorder the widget, Home and End move it first or last, 1 to 4 choose preset sizes,
-        Alt with up or down arrow focuses the previous or next widget, Delete removes it.
+        On a move grip, use arrows to reorder, Home or End to move first or last, 1 to 4 for sizes, Alt and Up or Down to focus a neighbour, and Delete to remove.
+        On a resize button, use Up or Left for a smaller preset, Down or Right for a larger one, and Home or End for the smallest or largest preset.
       </span>
     </GridCommandsContext.Provider>
   );

@@ -1,3 +1,5 @@
+:root { --motion-layout: var(--motion-standard); }
+
 :root[data-motion-view] { view-transition-name: none; }
 :root[data-motion-view] .s-main h1 { view-transition-name: page-title; width: fit-content; }
 :root[data-motion-view="design"] .s-dock { view-transition-name: dock-design; }
@@ -11,11 +13,6 @@
 ::view-transition-new(dock-current):only-child { animation: s-fade-out var(--motion-quick) var(--motion-out) reverse both; }
 ::view-transition-old(dock-design) { animation: s-fade-out var(--motion-quick) both; }
 ::view-transition-new(dock-design) { animation: none; }
-
-.s-widget-grid[data-intro] > .s-widget {
-  animation: s-rise var(--motion-standard) var(--motion-out) calc(min(var(--widget-order), 5) * var(--motion-stagger)) backwards;
-}
-.s-widget-grid[data-intro] > .s-widget:focus-within { animation: none; }
 
 .s-dock-wrap { transition: transform var(--motion-standard) var(--motion-out); }
 .s-dock-wrap:focus-within { transition-duration: var(--motion-quick); }
