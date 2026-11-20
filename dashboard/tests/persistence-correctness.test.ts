@@ -103,10 +103,10 @@ describe('workspace records', () => {
   });
 
   it('purges layout history when deleting a workspace', () => {
-    workspaceStore.update('insights', (board) => ({ ...board, layouts: { lg: [] } }));
-    const restore = workspaceStore.remove('insights')!;
+    workspaceStore.update('analysis', (board) => ({ ...board, layouts: { lg: [] } }));
+    const restore = workspaceStore.remove('analysis')!;
     expect(restore()).toBe(true);
-    expect(workspaceStore.canStep('insights')).toEqual({ undo: false, redo: false });
+    expect(workspaceStore.canStep('analysis')).toEqual({ undo: false, redo: false });
   });
 
   it('reports a failed workspace write while retaining the current session edit', () => {

@@ -326,11 +326,12 @@ it('keeps the outcome pair and all nonzero heat marks above 3:1 on both Graphite
     return sum + [0.2126, 0.7152, 0.0722][index] * (value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
   }, 0);
   const themes = [
-    [':root {', ':root[data-sentinel-theme="graphite"] {', '#9c5a15', '#008366'],
-    ['.dark {', ':root.dark[data-sentinel-theme="graphite"] {', '#b97226', '#1b9a80'],
+    [':root {', ':root[data-sentinel-theme="graphite"] {', '#008366'],
+    ['.dark {', ':root.dark[data-sentinel-theme="graphite"] {', '#1b9a80'],
   ];
-  for (const [base, graphite, stopped, observed] of themes) {
-    expect(token(block(base), 'chart-stopped')).toBe(stopped);
+  for (const [base, graphite, observed] of themes) {
+    // R2: stopped marks follow the outcome tokens (teal), and every outcome colour is a mark of at least 3:1.
+    expect(block(base)).toContain('--chart-stopped: var(--outcome-blocked)');
     expect(token(block(base), 'chart-observed')).toBe(observed);
     const surface = luminance(token(block(graphite), 'surface')!);
     const neutral = token(block(base), 'chart-neutral')!;
@@ -339,7 +340,7 @@ it('keeps the outcome pair and all nonzero heat marks above 3:1 on both Graphite
       + .06 * parseInt(surfaceHex.slice(offset, offset + 2), 16)).toString(16).padStart(2, '0'));
     const ribbon = luminance(`#${mixed.join('')}`);
     expect((Math.max(ribbon, surface) + .05) / (Math.min(ribbon, surface) + .05)).toBeGreaterThanOrEqual(3);
-    for (const key of ['chart-stopped', 'chart-observed', 'chart-neutral', ...[1, 2, 3, 4].map((level) => `chart-heat-${level}`)]) {
+    for (const key of ['outcome-blocked', 'outcome-redacted', 'outcome-warned', 'outcome-logged', 'chart-observed', 'chart-neutral', ...[1, 2, 3, 4].map((level) => `chart-heat-${level}`)]) {
       const fill = luminance(token(block(base), key)!);
       expect((Math.max(fill, surface) + .05) / (Math.min(fill, surface) + .05)).toBeGreaterThanOrEqual(3);
     }

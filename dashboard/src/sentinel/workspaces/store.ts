@@ -14,7 +14,7 @@ export const exportFormat = 'sentinel.workspace';
 
 export type Instance = { i: string; type: string; settings: Settings };
 export type Workspace = { id: string; name: string; template: TemplateId | null; widgets: Instance[]; layouts: Layouts };
-export type WorkspaceState = { version: 1; active: string; workspaces: Workspace[] };
+export type WorkspaceState = { version: 2; active: string; workspaces: Workspace[] };
 
 type Row = [type: string, x: number, y: number, w: number, h: number, settings?: Settings];
 const board = (rows: Row[]) => ({
@@ -22,39 +22,55 @@ const board = (rows: Row[]) => ({
   layouts: { lg: rows.map(([type, x, y, w, h]) => ({ i: type, x, y, w, h })) },
 });
 
-/** Starting templates. Default tabs are Overview and Insights; EDR and Blank remain available in + New. */
+/** Starting templates (R2). Two default boards: Overview (what to look at now) and Analysis (every chart). */
 export const templates = {
   overview: {
-    name: 'Overview', description: 'Live hero stream, triage queue, outcome mix, policy posture, live feed, and shadow AI radar.',
+    name: 'Overview', description: 'Four key numbers, the most important incidents, a 9-week calendar, the triage queue and the live feed.',
+    build: () => board([
+      ['kpi-strip', 0, 0, 12, 3],
+      ['incident-cards', 0, 3, 8, 7], ['calendar-heat', 8, 3, 4, 7],
+      ['attention', 0, 10, 6, 7], ['live-feed', 6, 10, 6, 7],
+    ]),
+  },
+  analysis: {
+    name: 'Analysis', description: 'Every analytics chart: volume over time, outcomes, destinations, flow, EDR detections, people and adoption.',
     build: () => board([
       ['hero-activity', 0, 0, 12, 7],
-      ['attention', 0, 7, 6, 7], ['outcome-mix', 6, 7, 6, 5],
-      ['stopped', 0, 14, 4, 5], ['coverage', 4, 14, 4, 5], ['policy-posture', 8, 14, 4, 5],
-      ['live-feed', 0, 19, 6, 6], ['shadow-ai', 6, 19, 6, 6],
-    ]),
-  },
-  insights: {
-    name: 'Insights', description: 'Deep-dive charts: activity heatmap, data categories, departments, risky people, and MCP servers.',
-    build: () => board([
-      ['heatmap', 0, 0, 6, 6], ['categories', 6, 0, 6, 6],
-      ['departments', 0, 6, 6, 6], ['destinations', 6, 6, 6, 6],
-      ['people-risk', 0, 12, 6, 5], ['mcp-servers', 6, 12, 6, 5],
-      ['sensitive-flow', 0, 17, 12, 9],
-    ]),
-  },
-  edr: {
-    name: 'EDR', description: 'Terminal AI agents on Linux machines, sensor coverage, and detections by type.',
-    build: () => board([
-      ['agents', 0, 0, 4, 5], ['coverage', 4, 0, 4, 5], ['attention', 8, 0, 4, 5, { rows: '3' }],
-      ['edr', 0, 5, 12, 7],
-      ['heatmap', 0, 12, 6, 6], ['departments', 6, 12, 6, 6],
+      ['daily', 0, 7, 6, 6], ['categories', 6, 7, 6, 6],
+      ['heatmap', 0, 13, 6, 6], ['outcome-mix', 6, 13, 6, 6],
+      ['destinations', 0, 19, 12, 6],
+      ['edr', 0, 25, 6, 6], ['departments', 6, 25, 6, 6],
+      ['sensitive-flow', 0, 31, 12, 9],
+      ['adoption', 0, 40, 12, 6],
     ]),
   },
 } as const;
 export type TemplateId = keyof typeof templates;
 export const templateIds = Object.keys(templates) as TemplateId[];
-export const defaultWorkspaceIds: TemplateId[] = ['overview', 'insights'];
+export const defaultWorkspaceIds: TemplateId[] = ['overview', 'analysis'];
 export const isTemplate = (value: unknown): value is TemplateId => typeof value === 'string' && Object.hasOwn(templates, value);
+
+/** The R1 default boards, kept only to recognise an untouched saved copy during migration. */
+const legacyDefaults: Record<string, () => ReturnType<typeof board>> = {
+  overview: () => board([
+    ['hero-activity', 0, 0, 12, 7],
+    ['attention', 0, 7, 6, 7], ['outcome-mix', 6, 7, 6, 5],
+    ['stopped', 0, 14, 4, 5], ['coverage', 4, 14, 4, 5], ['policy-posture', 8, 14, 4, 5],
+    ['live-feed', 0, 19, 6, 6], ['shadow-ai', 6, 19, 6, 6],
+  ]),
+  insights: () => board([
+    ['heatmap', 0, 0, 6, 6], ['categories', 6, 0, 6, 6],
+    ['departments', 0, 6, 6, 6], ['destinations', 6, 6, 6, 6],
+    ['people-risk', 0, 12, 6, 5], ['mcp-servers', 6, 12, 6, 5],
+    ['sensitive-flow', 0, 17, 12, 9],
+  ]),
+  edr: () => board([
+    ['agents', 0, 0, 4, 5], ['coverage', 4, 0, 4, 5], ['attention', 8, 0, 4, 5, { rows: '3' }],
+    ['edr', 0, 5, 12, 7],
+    ['heatmap', 0, 12, 6, 6], ['departments', 6, 12, 6, 6],
+  ]),
+};
+const isLegacyTemplate = (value: unknown): value is string => typeof value === 'string' && Object.hasOwn(legacyDefaults, value);
 
 /** A template's widgets, keeping only types the registry knows (a removed module never breaks a board). */
 export function fromTemplate(template: TemplateId | null) {
@@ -65,7 +81,7 @@ export function fromTemplate(template: TemplateId | null) {
 }
 
 export function initialState(): WorkspaceState {
-  return { version: 1, active: 'overview', workspaces: defaultWorkspaceIds.map((id) => ({ id, name: templates[id].name, template: id, ...fromTemplate(id) })) };
+  return { version: 2, active: 'overview', workspaces: defaultWorkspaceIds.map((id) => ({ id, name: templates[id].name, template: id, ...fromTemplate(id) })) };
 }
 
 function boundedName(name: string, limit = maxWorkspaceName) {
@@ -126,7 +142,8 @@ export function readWorkspace(raw: unknown, { exported = false } = {}): Result<O
   if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > maxWorkspaceName) {
     return fail(`The workspace name must be 1 to ${maxWorkspaceName} characters.`);
   }
-  if (raw.template !== null && raw.template !== undefined && !isTemplate(raw.template)) return fail('Unknown template.');
+  // The retired Insights and EDR templates read as custom boards.
+  if (raw.template !== null && raw.template !== undefined && !isTemplate(raw.template) && !isLegacyTemplate(raw.template)) return fail('Unknown template.');
   if (!Array.isArray(raw.widgets) || raw.widgets.length > maxWidgets) return fail(`A workspace holds a list of up to ${maxWidgets} widgets.`);
   const widgets: Instance[] = [];
   for (const entry of raw.widgets) {
@@ -179,18 +196,54 @@ export function exportWorkspace(workspace: Workspace) {
   };
 }
 
+const sameWidgets = (workspace: Pick<Workspace, 'widgets' | 'layouts'>, tpl: ReturnType<typeof board>) => {
+  const widgets = (list: Instance[]) => list.map(({ i, type, settings }) => `${i}|${type}|${JSON.stringify(settings)}`).sort().join();
+  const boxes = (list: Item[]) => list.map(({ i, x, y, w, h }) => `${i}|${x}|${y}|${w}|${h}`).sort().join();
+  return widgets(workspace.widgets) === widgets(tpl.widgets) && boxes(workspace.layouts.lg) === boxes(tpl.layouts.lg);
+};
+
+/**
+ * Version 1 -> 2 (R2: two default boards). Nothing a person customised is lost:
+ * - an untouched default Overview becomes the new Overview; a changed one stays as it is;
+ * - an untouched Insights or EDR board is replaced by one Analysis board (at the first such position);
+ * - a changed Insights or EDR board stays as a custom board (its template link is dropped);
+ * - custom boards are untouched. The active board follows a replaced one to Analysis.
+ */
+export function migrateV1(entries: { workspace: Workspace; legacy: string | null }[], active: unknown) {
+  const out: Workspace[] = [];
+  const dropped = new Set<string>();
+  let analysisAt = -1;
+  for (const { workspace, legacy } of entries) {
+    const untouched = legacy !== null && isLegacyTemplate(legacy) && sameWidgets(workspace, legacyDefaults[legacy]());
+    if (untouched && legacy === 'overview') out.push({ ...workspace, template: 'overview', ...fromTemplate('overview') });
+    else if (untouched) {
+      dropped.add(workspace.id);
+      if (analysisAt < 0) analysisAt = out.length;
+    } else out.push(workspace);
+  }
+  if (dropped.size && !out.some((workspace) => workspace.id === 'analysis')) {
+    out.splice(analysisAt, 0, { id: 'analysis', name: uniqueName(templates.analysis.name, out.map((workspace) => workspace.name)), template: 'analysis', ...fromTemplate('analysis') });
+  }
+  const target = typeof active === 'string' && dropped.has(active) ? 'analysis' : active;
+  return { workspaces: out, active: target };
+}
+
 function parseState(text: string): { value: WorkspaceState | null; rejected: boolean } {
   try {
     const raw = parseStoredJson(text, maxWorkspaceBytes);
-    if (isRecord(raw) && raw.version === 1 && Array.isArray(raw.workspaces)) {
-      const workspaces: Workspace[] = [];
+    if (isRecord(raw) && (raw.version === 1 || raw.version === 2) && Array.isArray(raw.workspaces)) {
+      const entries: { workspace: Workspace; legacy: string | null }[] = [];
       for (const entry of raw.workspaces.slice(0, maxWorkspaces)) {
         const result = readWorkspace(entry);
-        if (result.ok && result.value.id && !workspaces.some((workspace) => workspace.id === result.value.id)) workspaces.push(result.value as Workspace);
+        if (result.ok && result.value.id && !entries.some(({ workspace }) => workspace.id === result.value.id)) {
+          entries.push({ workspace: result.value as Workspace, legacy: isRecord(entry) && typeof entry.template === 'string' ? entry.template : null });
+        }
       }
+      const migrated = raw.version === 1 ? migrateV1(entries, raw.active) : { workspaces: entries.map(({ workspace }) => workspace), active: raw.active };
+      const workspaces = migrated.workspaces;
       if (workspaces.length) {
-        const active = typeof raw.active === 'string' && workspaces.some((workspace) => workspace.id === raw.active) ? raw.active : workspaces[0].id;
-        return { value: { version: 1, active, workspaces }, rejected: workspaces.length !== raw.workspaces.length || active !== raw.active };
+        const active = typeof migrated.active === 'string' && workspaces.some((workspace) => workspace.id === migrated.active) ? migrated.active : workspaces[0].id;
+        return { value: { version: 2, active, workspaces }, rejected: entries.length !== raw.workspaces.length || (raw.version === 2 && active !== raw.active) };
       }
     }
   } catch { /* A damaged entry falls back to the templates. */ }
@@ -360,4 +413,9 @@ export function useWorkspaceState() {
 
 export function useWorkspaceNotice() {
   return useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getNotice, workspaceStore.getNotice);
+}
+
+/** Where a retired workspace link (`insights`, `edr`) goes, or null when the link is fine as it is. */
+export function retiredWorkspaceTarget(requested: string | null, existingIds: string[]) {
+  return requested !== null && isLegacyTemplate(requested) && requested !== 'overview' && !existingIds.includes(requested) ? 'analysis' : null;
 }
