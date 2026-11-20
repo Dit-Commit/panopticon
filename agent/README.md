@@ -204,10 +204,10 @@ Measured Fri 20 Nov on synthetic data (no real personal data anywhere).
 
 | Check | Result |
 |---|---|
-| Red team: 486 disguised values, 12 techniques | **10.3% get through** (61.7% on Tue 17 Nov). 0% with dashes, zero-width characters, fullwidth or look-alike letters, Base64, URL-encoding, JSON, code blocks; API keys with spaces between chunks now caught (T76) |
-| What still gets through | a value split across lines with words in between (all 40 cases: joining lines would flag ordinary text); API keys typed one character at a time with spaces |
-| Recall per category (red team) | IBAN, card, ΑΦΜ / ΑΜΚΑ 92%; API keys 83% |
-| False alarms, tier 1, on 200 everyday English and Greek texts (`eval/fp_check.py`) | **0 / 200**: checksums make a random number almost never a card, IBAN or ID |
+| Red team: 486 disguised values, 12 techniques | **0% get through** (0 of 486) (61.7% on Tue 17 Nov). 0% with dashes, zero-width characters, fullwidth or look-alike letters, Base64, URL-encoding, JSON, code blocks; API keys with spaces between chunks now caught (T76) |
+| What still gets through | none of the 486 (T78 added values split across lines, spread keys, number words, keycap emoji, table cells, hex); of 759 recorded past attacks, 27: reversed values, digits mixed with letters, values spread across sentences |
+| Recall per category (red team) | 100% for IBAN, card, ΑΦΜ / ΑΜΚΑ and API keys |
+| False alarms, tier 1, on 200 everyday English and Greek texts plus 24 tricky look-alikes (`eval/fp_check.py`) | **0 / 224**: checksums make a random number almost never a card, IBAN or ID |
 | False alarms, tier 2 (Presidio) | 11 / 200: 9 "names" (3 are real public figures, the rest capitalised words such as "Banana", "Santorini"), 2 fictional toll-free numbers |
 | Tier 3 (GLiNER), first sample | the secret found in 9 of 12 secret prompts (English and Greek), no false marks on 12 harmless ones |
 | Speed, live in Docker, all three tiers | 0.4 to 0.7 s per prompt; tier 3 about 0.25 s of that on a laptop CPU |

@@ -188,14 +188,13 @@ server rejects unknown fields from sensors.
 Honest numbers, measured on our own synthetic data; the details are in each component's README.
 
 **Network DLP (desktop agent)**
-- **Red team, 486 disguised values** (`redteam/run.py`, Fri 20 Nov): **10.3% get through**
-  (61.7% on Tue 17 Nov). Nothing gets through with dashes, zero-width characters, fullwidth or
-  look-alike letters, Base64, URL-encoding, JSON or code blocks. What still gets through: a value
-  split across lines with words in between (all 40 cases), and API keys typed one character at a
-  time with spaces (`s k - a n t ...`). Of 759 attacks recorded over all rounds, 179 still get
-  through, the same split-line and spread-key families.
-- **Recall per category** (red team): IBAN, card, ΑΦΜ / ΑΜΚΑ 92%, API keys 83%.
-- **False positives:** tier 1 (checksums) flagged 0 of 200 everyday English and Greek texts
+- **Red team, 486 disguised values** (`redteam/run.py`, Fri 20 Nov): **none get through** (61.7%
+  on Tue 17 Nov). That includes values split across lines with words between, API keys typed one
+  character at a time, digits written as words, keycap emoji, one digit per table cell and hex.
+  Of 759 attacks recorded over all rounds, 27 still get through: reversed values, digits mixed with
+  letters, and values spread across sentences.
+- **Recall per category** (red team): 100% for IBAN, card, ΑΦΜ / ΑΜΚΑ and API keys.
+- **False positives:** tier 1 (checksums) flagged 0 of 224 texts (200 everyday English and Greek ones plus 24 deliberately tricky look-alikes)
   (`agent/eval/fp_check.py`); tier 2 (Presidio) flagged 11 of 200, mostly capitalised words read as
   names. Tier 3 (GLiNER) found the secret in 9 of 12 secret prompts with no false marks on 12
   harmless ones, a small first sample.
