@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../src/api/client';
 import { keys } from '../src/api/hooks';
 import { demoAction } from '../src/sentinel/search/demo';
-import { emptyResults, parseRecents, recordRecent, selectedIndex } from '../src/sentinel/search/recents';
+import { emptyResults, emptySections, sectionMap, parseRecents, recordRecent, selectedIndex } from '../src/sentinel/search/recents';
 import { activityPageBudget, alertPageBudget, coverageMessages, inventoryCoverage, loadPages, warmSearch } from '../src/sentinel/search/sources';
 
 describe('search source coverage', () => {
@@ -139,5 +139,36 @@ describe('search demo command', () => {
 
   it('disables the command while checking for demo switch support', () => {
     expect(demoAction(undefined, null, true, false).disabled).toBe(true);
+  });
+});
+
+describe('empty-query sections', () => {
+  const mk = (id: string) => ({ id });
+  const a = mk('a'); const b = mk('b'); const c = mk('c'); const d = mk('d');
+  const byId = new Map([a, b, c, d].map((item) => [item.id, item]));
+  it('lists Recent first (newest first, at most 5), then Go to, then Actions', () => {
+    const sections = emptySections(['c', 'a'], byId, [a, b], [c, d]);
+    expect(Object.keys(sections)).toEqual(['Recent', 'Go to', 'Actions']);
+    expect(sections.Recent).toEqual([c, a]);
+    const many = Array.from({ length: 8 }, (_, n) => mk(`r${n}`));
+    expect(emptySections(many.map(({ id }) => id), new Map(many.map((item) => [item.id, item])), [], []).Recent).toHaveLength(5);
+  });
+  it('does not repeat a recent item in the defaults', () => {
+    const sections = emptySections(['c', 'a'], byId, [a, b], [c, d]);
+    expect(sections['Go to']).toEqual([b]);
+    expect(sections.Actions).toEqual([d]);
+  });
+  it('skips headings with the arrow keys because they are not options', () => {
+    const options = Object.values(emptySections(['c'], byId, [a], [d])).flat().map(({ id }) => ({ id }));
+    expect(options.map(({ id }) => id)).toEqual(['c', 'a', 'd']);
+    expect(selectedIndex(options, 'a')).toBe(1);
+  });
+});
+
+describe('section headings', () => {
+  it('are shown for an empty query and hidden when a query is typed', () => {
+    const sections = { Recent: [{ id: 'a' }], 'Go to': [{ id: 'b' }], Actions: [] };
+    expect([...sectionMap(sections, false)]).toEqual([['a', 'Recent'], ['b', 'Go to']]);
+    expect(sectionMap(sections, true).size).toBe(0);
   });
 });

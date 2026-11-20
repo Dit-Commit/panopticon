@@ -70,7 +70,7 @@ function LoginPage({ expired }: { expired: boolean }) {
       <div className="w-full max-w-sm">
         <h1 className="mb-6 flex items-center justify-center gap-2 text-xl font-semibold text-ink">
           <img src="/favicon.svg" alt="" className="h-7 w-7" />
-          Panopticon
+          Panopticon Sentinel
         </h1>
         <form onSubmit={submit} className="rounded-xl border border-line bg-surface p-5 shadow-sm" aria-describedby={message ? errId : undefined}>
           <h2 className="text-base font-semibold text-ink">Sign in</h2>

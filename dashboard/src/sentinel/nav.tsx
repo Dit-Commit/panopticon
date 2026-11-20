@@ -28,7 +28,7 @@ const hint = typeof navigator === 'undefined' ? 'Ctrl K' : searchHint(navigator.
 
 export function pageTitle(pathname: string) {
   return dockCatalog.find((item) => item.to === pathname)?.label
-    ?? (pathname === '/extension' ? 'Browser extension' : pathname === '/help' ? 'How Panopticon works'
+    ?? (pathname === '/extension' ? 'Browser extension' : pathname === '/help' ? 'How Panopticon Sentinel works'
       : pathname.startsWith('/employees/') ? 'Person' : 'Page not found');
 }
 

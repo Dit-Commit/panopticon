@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useDemoMode, useUpdateDemoMode } from '../../api/hooks';
 import { formatNumber, useNow } from '../../lib/format';
+import { detailLine } from './detail';
 import { Icon } from '../icons';
 import { play } from '../motion';
 import { maxWorkspaces, useWorkspaceState } from '../workspaces/store';
@@ -12,7 +13,7 @@ import { imeKey, insertPastedText, searchInputLimit, searchText } from './input'
 import { buildIndex, catalogItems, incidentDetails, type SearchItem } from './index';
 import { highlight } from './highlight';
 import { filterSuggestions, match } from './match';
-import { emptyResults, readRecents, recordRecent, selectedIndex } from './recents';
+import { emptySections, readRecents, sectionMap, recordRecent, selectedIndex } from './recents';
 import { coverageMessages, useSearchSources } from './sources';
 import './search.css';
 
@@ -107,9 +108,14 @@ export function Palette({ opening, pages, dark, density, dismiss, go, command }:
     () => buildIndex(catalog.length ? [...fixed, ...catalog] : fixed)), [signature, catalog]); // eslint-disable-line react-hooks/exhaustive-deps
   const matching = useMemo(() => {
     if (parsed.text || filters.length) return match(index, parsed.text, filters, Math.max(now, Date.now()));
-    const items = emptyResults(recents, index.byId, [...pages, ...commands.slice(0, 4)]);
+    const sections = emptySections(recents, index.byId, pages, commands.slice(0, 4));
+    const items = Object.values(sections).flat();
     return { total: items.length, results: items.map((item) => ({ item, members: item.members })) };
   }, [index, parsed.text, filters, now, recents, pages, commands]);
+  // Quiet headings above the empty-query list; they are not options, so the arrow keys skip them.
+  const sectionOf = useMemo(() => {
+    return sectionMap(emptySections(recents, index.byId, pages, commands.slice(0, 4)), !!(parsed.text || filters.length));
+  }, [index, parsed.text, filters, recents, pages, commands]);
   const suggesting = !!parsed.draft;
   const suggestions = useMemo(() => filterSuggestions(index, parsed.draft), [index, parsed.draft]);
   const options: ({ id: string; filter: SearchFilter } | { id: string; result: typeof matching.results[number] })[] = suggestions.length ? suggestions.map((filter) => ({ id: filter.key, filter }))
@@ -278,21 +284,27 @@ export function Palette({ opening, pages, dark, density, dismiss, go, command }:
               const result = 'result' in option ? option.result : undefined;
               const item = result?.item;
               const member = result?.members?.[0];
-              const id = item?.identifier ?? member?.alert?.id ?? member?.event.event_id;
+              const id = item ? detailLine(item, now) : undefined;
               const disabled = item?.disabled || (item?.id === commandId('demo') && update.isPending);
-              return <li key={option.id} id={resultOption(i)} role="option" aria-selected={i === active}
+              const section = !suggesting && item ? sectionOf.get(item.id) : undefined;
+              const previousItem = i > 0 ? options[i - 1] : undefined;
+              const previous = previousItem && 'result' in previousItem ? sectionOf.get(previousItem.result.item.id) : undefined;
+              return <Fragment key={option.id}>
+                {section && section !== previous && <li role="presentation" aria-hidden="true" className="s-search-section">{section}</li>}
+                <li id={resultOption(i)} role="option" aria-selected={i === active}
                 aria-disabled={disabled || undefined} onMouseMove={() => setActiveId(option.id)}
                 onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option)}>
                 <span className="s-search-row-title">
                   <span>{item ? highlight(item.title, parsed.text).map((piece, n) => piece.hit ? <mark key={n}>{piece.text}</mark> : piece.text)
                     : 'filter' in option ? filterLabel(option.filter) : ''}</span>
-                  {id && <code title={id}>{id}</code>}
+                  {id && <small className="s-search-row-detail" title={id}>{id}</small>}
                 </span>
                 <span className="s-search-row-meta">
                   {result?.members && result.members.length > 1 && <span className="s-search-count">×{formatNumber(result.members.length)}</span>}
                   {item && <small>{item.kind}{(member?.event.employee_name || item.subtitle) && ` · ${member?.event.employee_name || item.subtitle}`}</small>}
                 </span>
-              </li>;
+              </li>
+              </Fragment>;
             })}
           </ul>
           {!options.length && <p className="s-search-empty">{suggesting

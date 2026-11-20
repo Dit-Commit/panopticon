@@ -12,6 +12,8 @@ export type SearchItem = {
   title: string;
   kind: 'Page' | 'Workspace' | 'Action' | 'Person' | 'Sensor' | 'AI tool' | 'MCP server' | 'Policy' | 'Incident';
   identifier?: string;
+  /** Short second line shown under the title (see detail.ts). */
+  detail?: string;
   subtitle?: string;
   description?: string;
   preview?: Preview[];
@@ -49,6 +51,7 @@ export function catalogItems({ people, sensors, tools, servers, policies, alerts
     ...(people ?? []).map((person): SearchItem => ({
       id: `person:${person.id}`, kind: 'Person', title: person.name, identifier: person.id,
       path: `/employees/${encodeURIComponent(person.id)}`, subtitle: person.department,
+      detail: `${person.department || 'No department'} · risk ${readable(person.risk_score)}`,
       keywords: [person.email, person.os_username, person.last_event_at],
       facets: { person: [person.name, person.id, person.email ?? '', person.os_username ?? ''], dept: [person.department], time: time(person.last_event_at) },
       preview: [['Department', person.department || '—'], ['Risk score', readable(person.risk_score)], ['Devices', readable(person.device_count)]],
@@ -59,6 +62,7 @@ export function catalogItems({ people, sensors, tools, servers, policies, alerts
       return {
         id: `sensor:${sensor.id}`, kind: 'Sensor', title: sensor.hostname, identifier: sensor.id,
         path: sensorPath(sensor.id), subtitle: label(sensor.kind),
+        detail: `${sensor.hostname} · ${label(sensor.kind)} · ${label(sensor.status)}`,
         keywords: [name, owner?.department, sensor.os, sensor.os_version, sensor.status, sensor.last_seen],
         facets: { sensor: [sensor.kind], person: [name, owner?.email ?? '', owner?.os_username ?? '', sensor.employee_id ?? ''],
           dept: owner ? [owner.department] : [], time: time(sensor.last_seen) },
@@ -68,6 +72,7 @@ export function catalogItems({ people, sensors, tools, servers, policies, alerts
     }),
     ...(tools ?? []).map((tool): SearchItem => ({
       id: `tool:${tool.name}`, kind: 'AI tool', title: tool.name, identifier: tool.domains[0],
+      detail: `${toolStatus(tool)} · ${readable(tool.events_30d)} events in 30 d`,
       path: '/ai-tools' + qs({ filter: !tool.in_catalog && tool.events_30d > 0 ? 'review' : 'all', tool: tool.name }),
       keywords: [...tool.domains, toolStatus(tool), tool.risk_rating, String(tool.events_30d), String(tool.users_30d)],
       facets: { tool: [tool.name, ...tool.domains], time: time(tool.first_seen) },
@@ -85,6 +90,7 @@ export function catalogItems({ people, sensors, tools, servers, policies, alerts
       const owner = policy.scope === 'employee' ? byPerson.get(policy.scope_id ?? '') : undefined;
       return {
         id: `policy:${policy.id}`, kind: 'Policy', title: `${policy.scope_name} policy`, identifier: policy.id,
+        detail: `${label(policy.scope)} · ${mode} · v${readable(policy.version)}`,
         path: '/policies' + qs({ id: policy.id }), keywords: [policy.scope, policy.scope_name, policy.scope_id, mode],
         facets: {
           time: time(policy.updated_at), dept: [policy.scope === 'department' ? policy.scope_name : owner?.department ?? ''],

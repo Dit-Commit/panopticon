@@ -27,10 +27,10 @@ type Step = {
 const STEPS: Step[] = [
   {
     path: '/',
-    title: 'Welcome to Panopticon',
+    title: 'Welcome to Panopticon Sentinel',
     body: () => (
       <>
-        Employees paste company data (card numbers, IBANs, tax IDs, API keys) into AI chats. Panopticon catches it{' '}
+        Employees paste company data (card numbers, IBANs, tax IDs, API keys) into AI chats. Sentinel catches it{' '}
         <b>on the laptop, before it leaves</b>, and shows the security team what happened. This takes about a minute.
       </>
     ),
@@ -103,12 +103,12 @@ const STEPS: Step[] = [
   },
   {
     path: '/extension',
-    target: ['page'],
+    target: ['nav-try'],
     title: 'Try it yourself',
     body: () => (
       <>
-        Install the <b>browser extension</b>, connect it with one click, paste a test card number into ChatGPT or Claude, and
-        watch the event arrive in the dashboard. The dock’s Try it link opens the interactive demo.
+        The <b>Try it</b> button in the dock launches the interactive demo. To test for real, install the <b>browser extension</b>,
+        paste a test card number into ChatGPT or Claude, and watch the event arrive here.
       </>
     ),
   },

@@ -61,7 +61,7 @@ function EvidencePlot({ model }: { model: EdrExplanationModel }) {
     <h4 id={captionId}>{threshold === undefined ? 'Standalone evidence' : 'Fusion evidence by detector'}</h4>
     {rows.length > 0 ? <>
       <div className="s-edr-axis" aria-hidden="true">
-        <span>{axis.min}</span>
+        <span>{bits(axis.min)}</span>
         {zero > 10 && zero < 90 && <span className="s-edr-axis-zero">0</span>}
         {axis.max !== axis.min && <span>{bits(axis.max)}</span>}
         {axis.max === axis.min && <span>bits</span>}

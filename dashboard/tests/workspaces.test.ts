@@ -8,7 +8,8 @@ vi.hoisted(() => {
     localStorage: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value), clear: () => store.clear() },
   });
 });
-import { compact, derive, nudge, place, resizeBy, sizeBucket, tidy, type Item } from '../src/sentinel/widgets/layout';
+import { specFor } from '../src/sentinel/widgets/layout';
+import { compact, derive, nudge, pack, place, resizeBy, sizeBucket, tidy, type Item } from '../src/sentinel/widgets/layout';
 import { settingsFor, specOf, widgets } from '../src/sentinel/widgets/registry';
 import { exportWorkspace, fromTemplate, initialState, maxWorkspaces, readState, readWorkspace, templateIds, workspaceStore } from '../src/sentinel/workspaces/store';
 
@@ -81,6 +82,55 @@ describe('grid layout helpers', () => {
   });
   it('compaction floats widgets up into gaps', () => {
     expect(compact([{ i: 'x', x: 0, y: 5, w: 4, h: 3 }], 12)[0].y).toBe(0);
+  });
+});
+
+const holes = (items: Item[], cols: number) => {
+  const bottom = Math.max(...items.map((item) => item.y + item.h));
+  let empty = 0;
+  for (let y = 0; y < bottom; y++) for (let x = 0; x < cols; x++) {
+    if (!items.some((item) => x >= item.x && x < item.x + item.w && y >= item.y && y < item.y + item.h)) empty++;
+  }
+  return empty;
+};
+
+describe('default boards have no holes', () => {
+  for (const id of templateIds) {
+    it(`${id} packs without a hole at lg (12 columns) and md (8 columns)`, () => {
+      const lg = fromTemplate(id).layouts.lg;
+      expect(holes(lg, 12)).toBe(0);
+      expect(pack(lg, 12).map(({ i, x, y, w }) => ({ i, x, y, w }))).toEqual(order(lg).map((key) => { const it = lg.find((item) => item.i === key)!; return { i: key, x: it.x, y: it.y, w: it.w }; }));
+      const md = derive(lg, 8, (key) => specFor(specOf(fromTemplate(id).widgets.find((widget) => widget.i === key)!.type), 'md'));
+      expect(holes(md, 8)).toBe(0);
+    });
+  }
+  it('Overview is key numbers, incidents beside the calendar, then the live feed; the triage widget stays in the gallery', () => {
+    const built = fromTemplate('overview');
+    expect(built.widgets.map((widget) => widget.type)).toEqual(['kpi-strip', 'incident-cards', 'calendar-heat', 'live-feed']);
+    expect(widgets.some((widget) => widget.type === 'attention')).toBe(true);
+    const at = (key: string) => built.layouts.lg.find((item) => item.i === key)!;
+    expect(at('incident-cards').h).toBe(at('calendar-heat').h);
+    expect(at('incident-cards').w + at('calendar-heat').w).toBe(12);
+    expect(at('live-feed')).toMatchObject({ x: 0, w: 12 });
+  });
+  it('the Overview phone layout stacks one column in reading order and gives the key numbers three rows', () => {
+    const sm = fromTemplate('overview').layouts.sm!;
+    expect(sm.map((item) => item.i)).toEqual(['kpi-strip', 'incident-cards', 'calendar-heat', 'live-feed']);
+    expect(sm.every((item) => item.x === 0 && item.w === 1)).toBe(true);
+    expect(sm[0].h).toBe(3);
+    expect(holes(sm, 1)).toBe(0);
+  });
+  it('an untouched saved copy of the previous Overview gets the new one; a customised one is kept', () => {
+    const previous = {
+      id: 'overview', name: 'Overview', template: 'overview',
+      widgets: ['kpi-strip', 'incident-cards', 'calendar-heat', 'attention', 'live-feed'].map((type) => ({ i: type, type, settings: {} })),
+      layouts: { lg: [['kpi-strip', 0, 0, 12, 3], ['incident-cards', 0, 3, 8, 7], ['calendar-heat', 8, 3, 4, 7], ['attention', 0, 10, 6, 7], ['live-feed', 6, 10, 6, 7]]
+        .map(([i, x, y, w, h]) => ({ i, x, y, w, h })) },
+    };
+    const stored = (workspace: unknown) => JSON.stringify({ version: 2, active: 'overview', workspaces: [workspace] });
+    expect(readState(stored(previous)).workspaces[0].widgets.map((widget) => widget.type)).not.toContain('attention');
+    const moved = { ...previous, layouts: { lg: previous.layouts.lg.map((item) => item.i === 'attention' ? { ...item, w: 4 } : item) } };
+    expect(readState(stored(moved)).workspaces[0].widgets.map((widget) => widget.type)).toContain('attention');
   });
 });
 

@@ -172,8 +172,8 @@ test('employees: open one and see devices and policy', async ({ page }) => {
 
 test('Insights workspace (via /analytics redirect) switches a chart between plot and keyboard-accessible data', async ({ page }) => {
   await open(page, '/analytics', 'Home');
-  await expect(page).toHaveURL(/\?ws=insights/);
-  await expect(page.getByRole('tab', { name: 'Insights', selected: true })).toBeVisible();
+  await expect(page).toHaveURL(/\?ws=analysis/);
+  await expect(page.getByRole('tab', { name: 'Analysis', selected: true })).toBeVisible();
   const heat = page.getByRole('article', { name: 'Activity by hour' });
   const toggle = heat.getByRole('button', { name: 'View as table' });
   await toggle.click();
@@ -204,7 +204,7 @@ test('design URL choices persist, and workspaces stay independent', async ({ pag
   await expect(page.locator('.s-shell')).toHaveAttribute('data-dock', info.project.name === 'phone' ? 'bottom' : 'left');
   await expect(page.locator('.s-shell')).toHaveAttribute('data-density', 'compact');
   await page.getByRole('tab', { name: 'Insights' }).click();
-  await expect(page).toHaveURL(/\?ws=insights/);
+  await expect(page).toHaveURL(/\?ws=analysis/);
   await page.reload();
   await expect(page.getByRole('tab', { name: 'Insights', selected: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Overview' }).click();

@@ -114,7 +114,7 @@ dialog.s-search .s-search-field input:focus-visible { outline: none; }
 .s-search-row-meta { justify-items: end; max-inline-size: 42%; }
 .s-search-row-title > *, .s-search-row-meta > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-inline-size: 100%; }
 .s-search-row-title > span { font-weight: 400; }
-.s-search-row-title code, .s-search-row-meta small, .s-search-count { font-size: var(--s-text-small); color: var(--ink-3); }
+.s-search-row-title code, .s-search-row-title small, .s-search-row-meta small, .s-search-count { font-size: var(--s-text-small); color: var(--ink-3); }
 .s-search-row-title code, .s-search-help code { font-family: var(--font-mono); }
 .s-search-count, .s-search-preview dd, .s-search-status { font-variant-numeric: tabular-nums; }
 
@@ -167,3 +167,7 @@ dialog.s-search .s-search-field input:focus-visible { outline: none; }
   .s-search-preview { max-block-size: 25dvh; border-inline-start: 0; border-block-start: 1px solid var(--border); padding-block: 8px; }
   .s-search-preview dl { gap: 4px; }
 }
+
+/* Quiet section headings above the empty-query list (Recent, Go to, Actions). They are not options. */
+.s-search-section { padding: 8px 12px 2px; color: var(--ink-3); font-size: var(--s-text-small); font-weight: 500; pointer-events: none; }
+.s-search-section:not(:first-child) { margin-top: 8px; }
