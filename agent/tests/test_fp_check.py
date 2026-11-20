@@ -142,8 +142,9 @@ def test_fp_check_without_tier2_tier3(
     assert rc in (None, 0)
 
     out = capsys.readouterr().out
+    total = len(NEGATIVES_PATH.read_text(encoding="utf-8").splitlines())
     assert re.search(r"tier\s*1", out, re.I)
-    assert "200" in out
+    assert str(total) in out
     assert not re.search(r"tier\s*[23]\s*:\s*\d+\s*/\s*200", out, re.I)
     assert any(
         "2" in line
