@@ -85,7 +85,7 @@ GLiNER model with CPU-only PyTorch). Later starts take seconds.
 | On the dashboard | Where it comes from | Real or demo? |
 |---|---|---|
 | 50 employees, 14 days of history, 4 risky employees | `server/seed/demo.sql`, loaded once (`SEED_DEMO=true`) | Synthetic data, labelled "demo seed: status simulated" |
-| Live events from `demo-linux-01` (network DLP) | The **real desktop agent** in a container; `traffic-gen` sends labelled prompts (clean and sensitive) through it to a fake AI site every 5 s | Real detection and blocking, scripted input |
+| Live events from `demo-linux-01` (network DLP) | The **real desktop agent** in a container; `traffic-gen` sends labelled prompts (clean and sensitive) through it to a fake AI site about every 40 s | Real detection and blocking, scripted input |
 | Live events from `demo-linux-01` (EDR) | The **real EDR sensor** watching `agent-sim`, a scripted AI coding agent | Real detection, scripted behaviour |
 | Your own tries from http://127.0.0.1:3200 (`demo-linux-01`) | The **real desktop agent**, your text | Real detection, real input |
 | One taint finding from `edr-replay-demo` | A recorded Claude agent session replayed through the EDR once | Real detection, recorded input |
@@ -179,7 +179,7 @@ server rejects unknown fields from sensors.
 | [`extension/`](extension/) | Browser extension (Chrome / Edge, Manifest V3, no build step) | Checks pastes, typed prompts and files on AI sites before they are sent; banner with the policy's decision; masked events | [`extension/README.md`](extension/README.md) |
 | [`edr/`](edr/) | **Sentinel EDR** sensor for Linux (Python, standard library; Tracee eBPF or `/proc`) | Detects autonomous AI agents (statistical agent-loop detector), taint flows from sensitive files to AI endpoints, canary-file access, local model loads; optional freeze of a misbehaving agent; held-out evaluation with confidence intervals | [`edr/README.md`](edr/README.md) |
 | [`server/`](server/) | Go API + PostgreSQL | Risk scoring per event and per employee; alerts with review workflow; policy inheritance (default → department → employee); AI tool catalog with risk ratings; silent-sensor detection; pseudonymised views and logged reveals; signed alert webhook; retention | [`server/README.md`](server/README.md) |
-| [`dashboard/`](dashboard/) | React + Vite + Tailwind | Overview with live feed, Alerts queue, Logs with filters and CSV export, Policies, Endpoints, Analytics, AI tools, Employees; light / dark; works on a phone | [`dashboard/README.md`](dashboard/README.md) |
+| [`dashboard/`](dashboard/) | React + Vite + Tailwind | Home workspaces (overview, analysis, live feed), Inbox for incidents, Logs with filters and CSV export, Policies, AI tools, MCP servers, People, Devices; search in Greek or Latin; light / dark; works on a phone | [`dashboard/README.md`](dashboard/README.md) |
 | [`contract/`](contract/) | API and event contract | OpenAPI, JSON Schemas, examples, `validate.py` | [`contract/README.md`](contract/README.md) |
 | [`clipctl/`](clipctl/) | Clipboard checker (Go CLI) | Checks copied text with the desktop agent's local DLP; prints categories only | [`clipctl/README.md`](clipctl/README.md) |
 | [`redteam/`](redteam/) | Red-team harness for the DLP | ~490 obfuscated variants, every failure kept as a regression test | [below](#red-team) |
