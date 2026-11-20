@@ -33,7 +33,8 @@ is dropped. Keeping the English model off mostly-Greek text (A87 (3)) did not st
 the small Greek model can call such a word a person too.
 
 T76: a PERSON result right after a project word ("Project Bluefin", "το έργο Ωκεανός",
-_after_project_word) is dropped. It is a codename, not a person: dropping it here lets
+_after_project_word), or one that starts with a project word (real Presidio tags
+"Project Bluefin" as one PERSON; _starts_with_project_word, T76 fix round), is dropped. It is a codename, not a person: dropping it here lets
 tier 3 report it as `codename` (tier 3 skips characters tier 2 already matched).
 
 T57: `address`. A street with a house number (STREET_BEFORE_NUMBER, NUMBER_BEFORE_STREET)
@@ -141,6 +142,20 @@ def _after_project_word(text: str, start: int) -> bool:
             at = start - len(gap) - len(word)
             if at == 0 or not LETTER.match(text[at - 1]):
                 return True
+    return False
+
+
+def _starts_with_project_word(span: str) -> bool:
+    """True when the PERSON span itself starts with one of PROJECT_WORDS, followed by
+    the end of the span or a non-letter: "Project Bluefin", "Codename Nightjar" (real
+    Presidio with en_core_web_sm puts the project word inside the span, T76 review
+    finding 5), but not "Projection Smith". Compared with _fold_word, as in
+    _after_project_word."""
+    for word in PROJECT_WORDS:
+        if _fold_word(span[:len(word)]) != word or span[:len(word)] != span[:len(word)].strip():
+            continue
+        if len(span) == len(word) or not LETTER.match(span[len(word)]):
+            return True
     return False
 
 
@@ -422,7 +437,10 @@ class Tier2:
                         ) in NOT_A_PERSON:
                             continue
                         # A project's name, left for tier 3's codename (T76)
-                        if r.entity_type == "PERSON" and _after_project_word(text, start):
+                        if r.entity_type == "PERSON" and (
+                            _after_project_word(text, start)
+                            or _starts_with_project_word(text[start:end])
+                        ):
                             continue
                         # Checked on the full text, so a phone word just before the
                         # chunk boundary still counts

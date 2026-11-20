@@ -922,25 +922,64 @@ def _is_known_key(value: str) -> bool:
     return any(p.fullmatch(value) for p in API_KEY_PATTERNS)
 
 
+def _lower_word(chunk: str) -> bool:
+    """chunk is lowercase ASCII letters only: what an English prose word looks like
+    ("and", "please", "card"), and what a random key chunk rarely is."""
+    return chunk.isalpha() and chunk.islower()
+
+
+def _spaced_key_length(chunks: list[str]) -> int:
+    """How many of a run's chunks make the key, or 0 for no key (T76 fix round).
+
+    The shortest first n chunks (n >= 2) whose joined text is a whole key under
+    API_KEY_PATTERNS, extended one chunk at a time while the longer join is still a
+    whole key and the next chunk
+    - is not lowercase letters only ("Y3wB please rotate": the key ends at "Y3wB"),
+    - and does not start a known prefix (a second key on the same line).
+    Before the key is complete, two lowercase-letter chunks in a row mean prose: no key
+    ("the sk- prefix is used for keys made in 2026"). A single one is kept, since a
+    random chunk can be lowercase letters ("cymw" in the red-team Anthropic key).
+    Source: T76 fix round (review findings 2-4); this rule is the implementer's
+    choice among those the card allows. Sure (by decision)."""
+    n = 0
+    for i in range(1, len(chunks)):
+        chunk = chunks[i]
+        if not n:
+            if _lower_word(chunk) and (
+                    _lower_word(chunks[i - 1])
+                    or i + 1 < len(chunks) and _lower_word(chunks[i + 1])):
+                return 0
+            if _is_known_key("".join(chunks[:i + 1])):
+                n = i + 1
+        elif (_lower_word(chunk) or chunk.startswith(KNOWN_KEY_PREFIXES)
+              or not _is_known_key("".join(chunks[:i + 1]))):
+            break
+        else:
+            n = i + 1
+    return n
+
+
 def _spaced_key_matches(text: str) -> list[Match]:
-    """Keys with a known prefix typed with single spaces between chunks (T76). For each
-    run (SPACED_KEY_RUN), the longest first n chunks (n >= 2) whose joined text is a
-    whole key under API_KEY_PATTERNS give one api_key: value = the joined key, span =
-    the spaced text from the first chunk to the n-th. A run whose first chunk is already
-    a whole key is left alone: that key is found by _api_key_matches, and the words
-    after it ("sk-...7x9 is my key") are not glued onto it."""
+    """Keys with a known prefix typed with single spaces between chunks (T76). Each run
+    (SPACED_KEY_RUN) gives at most one api_key, as long as _spaced_key_length says:
+    value = the joined key, span = the spaced text from the first chunk to the last
+    one taken. The search goes on right after the key (or after the run's first chunk
+    when there is none), not after the whole run, so a second key on the same line,
+    or a key after a bare prefix mention ("AKIA or AKIA IOSF ..."), is still found.
+    A run whose first chunk is already a whole key is left alone: that key is found
+    by _api_key_matches, and the words after it ("sk-...7x9 is my key") are not glued
+    onto it. The lookbehind in SPACED_KEY_RUN still sees the text before `pos`."""
     found = []
-    for m in SPACED_KEY_RUN.finditer(text):
+    pos = 0
+    while (m := SPACED_KEY_RUN.search(text, pos)):
         chunks = m.group().split(" ")
-        if _is_known_key(chunks[0]):
-            continue
-        # Longest first: a key is taken whole (as _KEY_AFTER does for unspaced keys)
-        for n in range(len(chunks), 1, -1):
-            value = "".join(chunks[:n])
-            if _is_known_key(value):
-                end = m.start() + len(" ".join(chunks[:n]))
-                found.append(Match("api_key", value, m.start(), end))
-                break
+        n = 0 if _is_known_key(chunks[0]) else _spaced_key_length(chunks)
+        if n:
+            end = m.start() + len(" ".join(chunks[:n]))
+            found.append(Match("api_key", "".join(chunks[:n]), m.start(), end))
+            pos = end
+        else:
+            pos = m.start() + len(chunks[0])
     return found
 
 
