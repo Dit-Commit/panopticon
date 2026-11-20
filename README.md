@@ -23,7 +23,9 @@ Panopticon puts three sensors on the endpoint and a server with a dashboard in t
   command-line tool, and logs, warns, redacts or blocks it according to company policy (when it
   redacts, it puts your real values back into the AI's answer, so the AI never sees them),
 - an **EDR sensor** (Linux) that spots autonomous AI agents by what their processes do, and catches
-  sensitive files flowing to AI endpoints and decoy (canary) files being touched,
+  sensitive files flowing to AI endpoints and decoy (canary) files being touched. Its real mode reads
+  kernel events with eBPF (Tracee); the default demo runs it unprivileged on one container instead
+  ([see below](#the-edr-default-demo-vs-ebpf)),
 - a **server and dashboard** where security analysts see risk-scored events and alerts, set
   policy per company, department or employee, and get an inventory of the AI tools in use.
 
@@ -86,7 +88,7 @@ GLiNER model with CPU-only PyTorch). Later starts take seconds.
 |---|---|---|
 | 50 employees, 14 days of history, 4 risky employees | `server/seed/demo.sql`, loaded once (`SEED_DEMO=true`) | Synthetic data, labelled "demo seed: status simulated" |
 | Live events from `demo-linux-01` (network DLP) | The **real desktop agent** in a container; `traffic-gen` sends labelled prompts (clean and sensitive) through it to a fake AI site about every 40 s | Real detection and blocking, scripted input |
-| Live events from `demo-linux-01` (EDR) | The **real EDR sensor** watching `agent-sim`, a scripted AI coding agent | Real detection, scripted behaviour |
+| Live events from `demo-linux-01` (EDR) | The **real EDR sensor** in its unprivileged `/proc` mode, watching only `agent-sim`, a scripted AI coding agent in its own container | Real detection, scripted behaviour, reduced visibility ([why](#the-edr-default-demo-vs-ebpf)) |
 | Your own tries from http://127.0.0.1:3200 (`demo-linux-01`) | The **real desktop agent**, your text | Real detection, real input |
 | One taint finding from `edr-replay-demo` | A recorded Claude agent session replayed through the EDR once | Real detection, recorded input |
 
@@ -178,6 +180,23 @@ loops (think, run a command, think again), reads a sensitive file while talking 
 opens a decoy file becomes an `agent_detected`, `taint_flow` or `canary_touch` event, scored and
 shown like the rest.
 
+### The EDR: default demo vs eBPF
+
+The EDR has two ways to see processes, and **the default `docker compose up` uses the weaker one**,
+so that judges can run it without giving any container kernel privileges.
+
+| | Default stack | eBPF profile: `EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build` |
+|---|---|---|
+| Source | polls `/proc`, plus inotify for file reads | [Tracee](https://github.com/aquasecurity/tracee) eBPF: every exec, file open, connect and DNS answer from the kernel |
+| What it sees | only `agent-sim`'s container (it shares that PID namespace) | every process on the machine |
+| Privileges | none: no root, no `privileged`, no `cap_add`, no `pid: host` | Tracee needs `SYS_ADMIN`, `SYS_RESOURCE`, `NET_ADMIN`, `SYSLOG`: close to privileged ([reasons and risks](edr/README.md#tracee-ebpf-profile-capabilities-and-risks)) |
+| Gaps | a file open or connection shorter than the poll interval can be missed; file reads are attributed to the container, not the process (inotify gives no PID); it reports itself as `degraded: demo container only` | measured on Ubuntu 24.04, kernel 6.8 only |
+| Response | log only | log; freezing the agent is opt-in (`EDR_CONFIG_DIR=/app/demo/config-freeze EDR_PID_MODE=host`) |
+
+On a real Linux laptop the sensor is meant to run in the eBPF mode. The `/proc` mode exists so the demo
+works anywhere without privileges, and the EDR results below were measured with eBPF recordings, not with it.
+Details: [`edr/README.md`](edr/README.md#default-stack-unprivileged).
+
 **Who trusts whom.** Sensors register once (optionally with an enrollment code) and get a token;
 the server stores only its hash. Analysts sign in to the dashboard (login on by default). The
 contract (`contract/`) is the single source of truth for every request and response, and the
@@ -217,7 +236,7 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
   about 0.5 GB (tier 2) or 1.9 GB (tier 3). Which tiers to use where, and how to make it lighter:
   [`agent/README.md`](agent/README.md#resource-use-and-how-to-choose-the-tiers).
 
-**EDR** (held-out sessions, scored once, ship rule fixed before scoring; [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below))
+**EDR** (eBPF recordings of held-out sessions in a VM, scored once, ship rule fixed before scoring; [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below))
 - Codex agent runs detected 28 of 30; Claude Haiku 30 of 30; Codex told to avoid detection, 23 of 23.
 - **0 false alarms** in about 15 host-hours of developer desktops and VS Code.
 - Misses: aider with a local model (0 of 10, the model runs outside the agent's process tree);
