@@ -3,8 +3,10 @@ import { Link } from 'react-router-dom';
 import { ErrorState } from '../components/States';
 import type { ActionTaken, Severity, StoredEvent } from '../api/schema';
 import { formatBytes, formatDateTime, formatNumber, formatTime, label, timeAgo, useNow } from '../lib/format';
+import { EdrExplanation } from './EdrExplanation';
+import { explainEdrEvent, safeEdrHost, safeEdrName } from './edrExplanation';
 import { Icon, type IconName } from './icons';
-import { dataCategories, dataName, eventSentence, outcomeNames, outcomes, personName, since, toolName, type Incident } from './model';
+import { dataCategories, dataName, eventSentence, eventTitle, outcomeNames, outcomes, personName, since, toolName, type Incident } from './model';
 import { Tooltip } from './Tooltip';
 
 const outcomeIcons: Record<ActionTaken, IconName> = { blocked: 'stop', warned: 'warning', redacted: 'mask', logged: 'dot' };
@@ -66,11 +68,6 @@ export function GroupWindow({ incident }: { incident: Incident }) {
   </span>;
 }
 
-const detectors = {
-  agent_loop: 'Repeated agent actions', lineage: 'Related processes', taint: 'Sensitive-file activity',
-  canary: 'Decoy-file access', model_load: 'AI model loaded',
-};
-
 function Fact({ name, children }: { name: string; children: ReactNode }) {
   return <div><dt>{name}</dt><dd>{children}</dd></div>;
 }
@@ -78,74 +75,74 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 export function EvidenceContent({ event, incident, showAlertLink = false }: {
   event: StoredEvent; incident?: Incident; showAlertLink?: boolean;
 }) {
-  const matches = event.dlp_matches ?? [];
-  const evidence = [...(event.evidence ?? [])].sort((a, b) => b.bits - a.bits);
+  const edr = event.source === 'edr';
+  const explanation = explainEdrEvent(event);
   const grouped = incident && incident.entries.length > 1;
-  const categories = grouped ? incident.categories : dataCategories(event);
+  const categories = edr ? [] : grouped ? incident.categories : dataCategories(event);
+  const reportedTool = edr ? safeEdrName(event.ai_tool) : event.ai_tool;
   const tool = toolName(event);
+  const person = personName(event);
+  const department = edr ? safeEdrName(event.department) : event.department;
+  const employeeId = edr ? safeEdrName(event.employee_id) : event.employee_id;
+  const domain = edr ? safeEdrHost(event.domain) : event.domain;
+  const device = edr ? safeEdrHost(event.hostname) ?? 'Unknown' : event.hostname;
+  const eventId = edr ? safeEdrName(event.event_id) : event.event_id;
+  const alertId = edr ? safeEdrName(event.alert_id) : event.alert_id;
 
   return <div className="s-evidence">
+    {explanation && <EdrExplanation key={event.event_id} model={explanation}
+      detectionTitle={grouped || showAlertLink ? eventTitle(event) : undefined} />}
     {grouped && <div className="s-incident-summary">
-      <strong>{formatNumber(incident.entries.length)} similar attempts{event.action_taken === 'blocked' && ' · blocked every time'}</strong>
-      <span>{personName(event)} → {tool}</span>
+      <strong>{formatNumber(incident.entries.length)} {edr ? 'similar detections' : 'similar attempts'}{event.action_taken === 'blocked' && ' · blocked every time'}</strong>
+      <span>{person} → {tool}</span>
       <GroupWindow incident={incident} />
     </div>}
-    <p className="s-event-sentence">{eventSentence(event)}</p>
+    {!explanation && <p className="s-event-sentence">{eventSentence(event)}</p>}
     <dl className="s-evidence-facts" aria-label="Who and where">
-      <Fact name="Person">{event.employee_id ? <Link to={`/employees/${event.employee_id}`}>{personName(event)}</Link> : personName(event)}
-        {!!event.department && <small>{event.department}</small>}</Fact>
-      <Fact name="AI tool">{event.ai_tool ? <Link to={`/ai-tools?filter=all&tool=${encodeURIComponent(tool)}${event.domain ? `&domain=${encodeURIComponent(event.domain)}` : ''}`}>{tool}</Link> : tool}</Fact>
+      <Fact name="Person">{employeeId ? <Link to={`/employees/${employeeId}`}>{person}</Link> : person}
+        {!!department && <small>{department}</small>}</Fact>
+      <Fact name="AI tool">{reportedTool ? <Link to={`/ai-tools?filter=all&tool=${encodeURIComponent(tool)}${domain ? `&domain=${encodeURIComponent(domain)}` : ''}`}>{tool}</Link> : tool}</Fact>
       <Fact name="When"><HumanTime time={event.occurred_at} /><small>{formatTime(event.occurred_at)} Athens</small></Fact>
     </dl>
     {categories.length > 0 && <section className="s-evidence-section">
       <h3>{grouped ? 'Data across this incident' : 'Data involved'}</h3>
       <ul className="s-data-tags">{categories.map((category) => {
-        const count = grouped ? undefined : matches.find((match) => match.category === category)?.count;
+        const count = grouped ? undefined : event.dlp_matches?.find((match) => match.category === category)?.count;
         return <li key={category}>{dataName(category)}{count && count > 1 ? ` ×${count}` : ''}</li>;
       })}</ul>
     </section>}
-    {event.redacted_snippet && <section className="s-evidence-section">
+    {!edr && event.redacted_snippet && <section className="s-evidence-section">
       <h3>Masked snippet {grouped && <small>Example attempt</small>}</h3>
       <pre lang="und">{event.redacted_snippet}</pre>
     </section>}
     <details className="s-technical" key={event.event_id}>
       <summary><Icon name="down" />Technical evidence</summary>
       <div className="s-technical-body">
-        {event.process_chain?.length ? <section>
-          <h4>Process chain</h4><ol className="s-process">{event.process_chain.map((process, i) => <li key={i}><code>{process}</code></li>)}</ol>
-        </section> : null}
-        {evidence.length > 0 && <section>
-          <h4>Sensor findings</h4>
-          <p>One bit means a clue makes the sensor’s explanation twice as likely.</p>
-          <ul className="s-detectors">{evidence.map((item, i) => <li key={i}>
-            <strong>{detectors[item.detector]}</strong><span>{Number(item.bits.toFixed(1))} bits</span><code>{item.detail}</code>
-          </li>)}</ul>
-        </section>}
         <dl className="s-evidence-facts">
-          <Fact name="Device">{event.hostname}</Fact>
+          <Fact name="Device">{device}</Fact>
           <Fact name="Source">{label(event.source)}</Fact>
           <Fact name="Risk score">{event.risk_score} / 100</Fact>
           <Fact name="Occurred">{formatDateTime(event.occurred_at)} Athens</Fact>
           <Fact name="Received">{formatDateTime(event.received_at)} Athens</Fact>
           <Fact name="Policy version">{event.policy_version ?? 'Unknown'}</Fact>
-          {event.domain && <Fact name="Domain">{event.domain}</Fact>}
-          {event.process && <Fact name="Process"><code>{event.process}</code></Fact>}
-          {event.account && <Fact name="Account">{label(event.account)}</Fact>}
-          {event.upload && <Fact name="File">{event.upload.file_name} · {formatBytes(event.upload.size_bytes)} · {event.upload.scanned ? 'Scanned' : 'Contents unscanned'}</Fact>}
-          {event.local_ai && <Fact name="Local model">{event.local_ai.server ?? 'Unknown'} · {event.local_ai.bind_address}:{event.local_ai.port}</Fact>}
-          {event.mcp && <Fact name="Connection">
+          {domain && <Fact name="Domain">{domain}</Fact>}
+          {!edr && event.process && <Fact name="Process"><code>{event.process}</code></Fact>}
+          {!edr && event.account && <Fact name="Account">{label(event.account)}</Fact>}
+          {!edr && event.upload && <Fact name="File">{event.upload.file_name} · {formatBytes(event.upload.size_bytes)} · {event.upload.scanned ? 'Scanned' : 'Contents unscanned'}</Fact>}
+          {!edr && event.local_ai && <Fact name="Local model">{event.local_ai.server ?? 'Unknown'} · {event.local_ai.bind_address}:{event.local_ai.port}</Fact>}
+          {!edr && event.mcp && <Fact name="Connection">
             <Link to={`/mcp-servers?q=${encodeURIComponent(event.mcp.name)}`}>{event.mcp.name}</Link>
             {' · '}{event.mcp.transport}{event.mcp.target && ` · ${event.mcp.target}`}
             {event.mcp.allowed !== undefined && <small>{event.mcp.allowed ? 'Allowed by policy' : 'Missing from the allow list'}</small>}
             {event.mcp.has_secret && <small>Configuration contains a secret. The sensor sent only the flag.</small>}
           </Fact>}
-          <Fact name="Event ID"><code>{event.event_id}</code></Fact>
+          {eventId && <Fact name="Event ID"><code>{eventId}</code></Fact>}
           <Fact name="Sequence">{event.seq}</Fact>
-          {event.content_hash && <Fact name="Content fingerprint"><code>{event.content_hash}</code></Fact>}
+          {!edr && event.content_hash && <Fact name="Content fingerprint"><code>{event.content_hash}</code></Fact>}
         </dl>
       </div>
     </details>
-    {showAlertLink && event.alert_id && <Link className="s-inline-link" to={`/alerts?id=${event.alert_id}`}>Open the alert <Icon name="arrow" /></Link>}
+    {showAlertLink && alertId && <Link className="s-inline-link" to={`/alerts?id=${alertId}`}>Open the alert <Icon name="arrow" /></Link>}
   </div>;
 }
 

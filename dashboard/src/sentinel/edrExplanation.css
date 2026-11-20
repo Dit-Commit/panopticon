@@ -1,0 +1,203 @@
+.s-edr-explanation {
+  container-type: inline-size;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 8px 0 16px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.s-edr-explanation :is(h3, h4) {
+  font-size: var(--s-text-small);
+  font-weight: 600;
+}
+
+.s-edr-sentence {
+  margin-top: 4px;
+  max-width: 65ch;
+  font-size: var(--s-text-body);
+  line-height: 1.5;
+}
+
+.s-edr-lineage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: var(--s-text-small);
+}
+
+.s-edr-lineage li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.s-edr-lineage li + li::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.s-edr-lineage :is(code, .s-edr-unknown) {
+  min-width: 0;
+  border-radius: var(--s-radius-control);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  padding-inline: 8px;
+}
+
+.s-edr-lineage code, .s-edr-flow code { font-family: var(--font-mono); }
+.s-edr-lineage small { flex-shrink: 0; }
+
+.s-edr-lineage small,
+.s-edr-note,
+.s-edr-flow li > span,
+.s-edr-axis,
+.s-edr-threshold-label {
+  color: var(--ink-3);
+  font-size: var(--s-text-small);
+}
+
+.s-edr-flow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  font-size: var(--s-text-small);
+}
+
+.s-edr-flow li {
+  position: relative;
+  display: grid;
+  align-content: start;
+}
+
+.s-edr-flow li + li::before,
+.s-edr-flow li + li::after {
+  position: absolute;
+  content: "";
+  inset-block-start: 50%;
+}
+
+.s-edr-flow li + li::before {
+  inset-inline-start: -20px;
+  width: 12px;
+  border-top: 1px solid var(--ink-3);
+}
+
+.s-edr-flow li + li::after {
+  inset-inline-start: -12px;
+  width: 4px;
+  height: 4px;
+  border-top: 1px solid var(--ink-3);
+  border-right: 1px solid var(--ink-3);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.s-edr-flow :is(strong, code) { font-weight: 500; }
+
+.s-edr-plot {
+  display: grid;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.s-edr-axis {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+}
+
+.s-edr-axis-zero {
+  position: absolute;
+  inset-inline-start: var(--edr-zero);
+  transform: translateX(-50%);
+}
+
+.s-edr-bar-row { margin-block-end: 4px; }
+.s-edr-bar:focus-visible .s-edr-segment { background: var(--accent); }
+
+.s-edr-bar-label {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin-bottom: 4px;
+  font-size: var(--s-text-small);
+  color: var(--ink-2);
+}
+
+.s-edr-track {
+  position: relative;
+  height: 8px;
+  background: var(--surface-2);
+}
+
+.s-edr-track i { position: absolute; }
+
+.s-edr-segment {
+  inset-block: 0;
+  background: var(--ink-3);
+}
+
+.s-edr-segment:nth-child(even) { background: var(--ink-2); }
+.s-edr-segment::after { content: ""; position: absolute; inset: 0 0 0 auto; width: min(1px, 100%); background: var(--surface); }
+
+.s-edr-zero {
+  inset-block: 0;
+  inset-inline-start: var(--edr-zero);
+  border-left: 1px solid var(--ink-3);
+  translate: -100% 0;
+}
+
+.s-edr-net {
+  inset-block-start: 50%;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--surface);
+  background: var(--ink);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.s-edr-threshold {
+  inset-block: -4px -4px;
+  inset-inline-start: var(--edr-threshold);
+  border-left: 1px dashed var(--ink);
+  box-shadow: -1px 0 var(--surface);
+  translate: -100% 0;
+}
+
+.s-edr-threshold-label {
+  margin-top: 4px;
+  margin-inline-start: clamp(0px, calc(var(--edr-threshold) - 5rem), 100% - 12rem);
+}
+
+@container (max-width: 400px) {
+  .s-edr-lineage { display: grid; justify-items: start; }
+  .s-edr-lineage li { position: relative; }
+  .s-edr-lineage li + li::before {
+    position: absolute;
+    inset-block-start: -4px;
+    inset-inline-start: 8px;
+    height: 4px;
+    border-top: 0;
+    border-inline-start: 1px solid var(--border);
+  }
+  .s-edr-flow { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .s-edr-flow li + li::before {
+    inset: -14px auto auto 4px;
+    width: auto;
+    height: 12px;
+    border-top: 0;
+    border-inline-start: 1px solid var(--ink-3);
+  }
+  .s-edr-flow li + li::after {
+    inset: -6px auto auto 2px;
+    transform: rotate(135deg);
+  }
+}

@@ -1,5 +1,6 @@
-import type { ActionTaken, AiTool, Alert, StoredEvent } from '../api/schema';
+import { EDR_EVENT_TYPES, type ActionTaken, type AiTool, type Alert, type StoredEvent } from '../api/schema';
 import { athensStartOfDay, formatDay, formatTime, toIso } from '../lib/format';
+import { edrDetectionTitles, edrSentence, isEdrDetection, safeEdrHost, safeEdrName } from './edrExplanation';
 
 export const outcomes = ['blocked', 'redacted', 'warned', 'logged'] as const;
 export const outcomeNames: Record<ActionTaken, string> = {
@@ -11,9 +12,8 @@ export const weekStart = () => toIso(athensStartOfDay(Date.now(), -6));
 
 const findings: Record<StoredEvent['event_type'], string> = {
   dlp_match: 'Sensitive data in a message', ai_access: 'AI tool used', upload: 'File upload',
-  local_ai_exposed: 'Local AI reachable over the network', agent_detected: 'Terminal AI agent activity',
-  taint_flow: 'Terminal agent contacted AI after reading a file', canary_touch: 'Decoy file opened',
-  local_model: 'Local AI model activity', mcp_server: 'AI connection found in settings',
+  local_ai_exposed: 'Local AI reachable over the network', ...edrDetectionTitles,
+  mcp_server: 'AI connection found in settings',
   sensor_silent: 'Device monitoring interrupted',
 };
 
@@ -26,8 +26,10 @@ const names: Record<string, string> = {
 
 const sentenceDataName = (category: string) => names[category] ?? category.replace(/_/g, ' ');
 export const unknownTool = 'Tool not identified';
-export const toolName = (event: StoredEvent) => event.ai_tool || event.mcp?.client || unknownTool;
-export const personName = (event: StoredEvent) => event.employee_name || 'Unassigned device';
+export const toolName = (event: StoredEvent) =>
+  (event.source === 'edr' ? safeEdrName(event.ai_tool) : event.ai_tool || event.mcp?.client) || unknownTool;
+export const personName = (event: StoredEvent) =>
+  (event.source === 'edr' ? safeEdrName(event.employee_name) : event.employee_name) || 'Unassigned device';
 // Repeated high-volume traffic from the generator/scripted sensors groups into one incident per Athens day.
 const demoWord = /(^|[^a-z])demo([^a-z]|$)/i;
 const isGeneratorTraffic = (event: StoredEvent) => event.source === 'demo' || event.department?.toLowerCase() === 'demo'
@@ -56,8 +58,8 @@ export function resolveEventTool(catalog: AiTool[]) {
 
 export function dataCategories(event: StoredEvent): string[] {
   const categories: string[] = (event.dlp_matches ?? []).map((match) => match.category);
-  if (event.event_type === 'taint_flow' || event.evidence?.some((item) => item.detector === 'taint')) categories.push('sensitive_file');
-  if (event.event_type === 'canary_touch' || event.evidence?.some((item) => item.detector === 'canary')) categories.push('decoy_file');
+  if (event.event_type === 'taint_flow' || event.evidence?.some((item) => item?.detector === 'taint')) categories.push('sensitive_file');
+  if (event.event_type === 'canary_touch' || event.evidence?.some((item) => item?.detector === 'canary')) categories.push('decoy_file');
   return Array.from(new Set(categories));
 }
 
@@ -69,7 +71,7 @@ export function dataName(category: string) {
 export function isSensitive(event: StoredEvent) {
   return event.event_type === 'dlp_match' || !!event.dlp_matches?.length
     || event.event_type === 'taint_flow' || event.event_type === 'canary_touch'
-    || !!event.evidence?.some(({ detector }) => detector === 'canary' || detector === 'taint');
+    || !!event.evidence?.some((item) => item?.detector === 'canary' || item?.detector === 'taint');
 }
 
 export function eventTitle(event: StoredEvent, categories = dataCategories(event)) {
@@ -81,9 +83,12 @@ export function eventTitle(event: StoredEvent, categories = dataCategories(event
 const categoryList = new Intl.ListFormat('en-GB', { style: 'long', type: 'conjunction' });
 
 export function eventSentence(event: StoredEvent) {
-  const { event_type, evidence, employee_name, hostname, action_taken } = event;
-  const who = employee_name || hostname || 'a monitored device';
-  const destination = event.ai_tool || 'an AI service';
+  const detection = edrSentence(event);
+  if (detection) return detection;
+  const { event_type, employee_name, hostname, action_taken } = event;
+  const edr = event.source === 'edr';
+  const who = (edr ? safeEdrName(employee_name) ?? safeEdrHost(hostname) : employee_name || hostname) || 'a monitored device';
+  const destination = (edr ? safeEdrName(event.ai_tool) : event.ai_tool) || 'an AI service';
   const data = categoryList.format(dataCategories(event).map(sentenceDataName));
   const action = {
     blocked: 'Sentinel stopped it.',
@@ -91,15 +96,13 @@ export function eventSentence(event: StoredEvent) {
     redacted: 'Sentinel masked the sensitive values before sending.',
     logged: 'Sentinel logged it.',
   }[action_taken];
-  const sensitive = evidence?.find((item) => item.detector === 'taint')?.detail.split(' → ')[0];
-  const file = sensitive === 'customer export' ? 'the customer export' : 'a sensitive file';
   const agent = `A terminal AI agent on ${who}`;
   const description: Record<StoredEvent['event_type'], string> = {
     dlp_match: `${who} tried to share ${data || 'sensitive information'} with ${destination}.`,
     ai_access: `${who} tried to access ${destination}.`,
     upload: `${who} tried to upload a file${data ? ` containing ${data}` : ''} to ${destination}.`,
-    taint_flow: `${agent} read ${file} and then contacted ${destination}.`,
-    agent_detected: sensitive ? `${agent} read ${file} and then contacted ${destination}.` : `${agent} showed signs of running tasks on its own.`,
+    taint_flow: `${agent} read a sensitive file and then contacted ${destination}.`,
+    agent_detected: `${agent} showed signs of running tasks on its own.`,
     canary_touch: `A process on ${who} opened a decoy file used to detect suspicious access.`,
     local_model: `A process on ${who} showed signs of running an AI model on the device.`,
     local_ai_exposed: `An AI service running on ${who} was reachable by other devices on the network.`,
@@ -172,9 +175,12 @@ export function sortIncidents(a: Incident, b: Incident, recent = false) {
 export function incidentTitle(incident: Incident) {
   const { event } = incident.lead;
   if (incident.entries.length > 1) {
+    if (event.source === 'edr') {
+      const tool = safeEdrName(event.ai_tool);
+      return `Repeated EDR detections${tool ? ` · ${tool}` : ''}`;
+    }
     const target = event.ai_tool ? ` → ${toolName(event)}` : '';
     if (event.action_taken === 'blocked') return `Repeated sends stopped${target}`;
-    if (event.source === 'edr') return `Repeated terminal activity${target}`;
     return `Repeated automated activity${target}`;
   }
   return eventTitle(event, incident.categories);
@@ -194,32 +200,9 @@ export function dataGroup(incident: Incident) {
 
 export const statusNames = { new: 'Open', reviewed: 'Resolved', dismissed: 'Dismissed' } as const;
 
-export const agentEventTypes: StoredEvent['event_type'][] = ['agent_detected', 'taint_flow', 'canary_touch', 'local_model'];
-export const isAgentEvent = (event: StoredEvent) => event.source === 'edr' && agentEventTypes.includes(event.event_type);
+export const agentEventTypes = EDR_EVENT_TYPES;
+export const isAgentEvent = isEdrDetection;
 
-const acronyms = new Set(['vpn', 'api', 'ssh', 'aws', 'gcp', 'hr', 'crm', 'id', 'ids', 'pdf']);
-// Sensor labels are short names such as "customer export" or "vpn_passwords". Anything that looks like a path stays private.
-function plainLabel(raw?: string) {
-  const text = raw?.trim().replace(/_/g, ' ');
-  if (!text || /[/\\:()]/.test(text) || text.length > 40) return undefined;
-  return text.split(/\s+/).map((word) => acronyms.has(word.toLowerCase()) ? word.toUpperCase() : word).join(' ');
-}
-
-/** One plain sentence about what a terminal AI agent did, from the EDR's event type, evidence and tool. */
 export function agentSentence(event: StoredEvent) {
-  const who = event.employee_name || event.hostname || 'a monitored machine';
-  const tool = event.ai_tool || 'an AI service';
-  const taint = event.evidence?.find((item) => item.detector === 'taint');
-  const canary = event.evidence?.find((item) => item.detector === 'canary');
-  const file = plainLabel(taint?.detail.split(' → ')[0]);
-  const decoy = plainLabel(canary?.detail.match(/^canary (\S+)/)?.[1]);
-  const read = file ? `read the ${file.toLowerCase()}` : 'read a sensitive file';
-  const opened = `opened a decoy file${decoy ? ` (${decoy})` : ''}`;
-  if (event.event_type === 'local_model') return `A program on ${who} loaded an AI model on the machine itself.`;
-  if (event.event_type === 'canary_touch') return `A terminal agent on ${who} ${opened} planted to catch snooping.`;
-  if (event.event_type === 'taint_flow' || taint) {
-    return `A terminal agent on ${who} ${read}, then contacted ${tool}${event.event_type === 'agent_detected' && canary ? `, and ${opened}` : ''}.`;
-  }
-  if (canary) return `A terminal agent on ${who} ${opened} planted to catch snooping.`;
-  return `A terminal agent on ${who} worked on its own, asking ${tool} and acting on the answers.`;
+  return edrSentence(event) ?? eventTitle(event);
 }
