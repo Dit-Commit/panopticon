@@ -8,7 +8,7 @@ import { defineWidget } from '../types';
 import './extraWidgets.css';
 
 export default defineWidget({
-  type: 'mcp-servers',
+  type: 'mcp-servers', hidden: true,
   title: 'MCP servers',
   order: 5,
   category: 'AI tools',

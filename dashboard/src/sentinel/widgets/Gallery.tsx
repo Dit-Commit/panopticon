@@ -37,7 +37,7 @@ export function Gallery({ present, count, onAdd, onClose }: { present: Set<strin
   const [category, setCategory] = useState<Category | 'All'>('All');
   const search = useDeferredValue(query.trim().toLocaleLowerCase());
   const full = count >= maxWidgets;
-  const shown = widgets.filter((widget) => (category === 'All' || widget.category === category)
+  const shown = widgets.filter((widget) => !widget.hidden && (category === 'All' || widget.category === category)
     && (!search || `${widget.title} ${widget.category} ${widget.description}`.toLocaleLowerCase().includes(search)));
   return <Modal title="Widget gallery" onClose={onClose} className="s-widget-gallery">
     <div className="s-dialog-head"><h2>Widget gallery</h2>

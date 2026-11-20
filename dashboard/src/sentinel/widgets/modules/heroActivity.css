@@ -273,3 +273,12 @@
 }
 [data-motion="reduce"] .s-hero-dot-group.is-fresh .s-hero-dot-core { animation: none; }
 [data-motion="reduce"] .s-hero-fresh-ring { display: none; }
+
+/* R4: soft area for all attempts, thin accent line for stopped */
+.s-hero-area { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: none; }
+.s-hero-stopped-line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.s-hero-foot .s-tone-legend { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; margin: 0; padding: 0; }
+.s-hero-foot .s-tone-legend li { display: flex; align-items: center; gap: 6px; }
+.s-hero-foot .s-tone-legend li > span { display: inline-block; }
+.s-hero .s-hero-foot .s-outcome-legend li[data-line="stopped"] > span { width: 14px; height: 2px; background: var(--accent); border-radius: 1px; }
+.s-hero .s-hero-foot .s-outcome-legend li[data-line="all"] > span { width: 14px; height: 10px; background: color-mix(in srgb, var(--accent) 18%, transparent); border-radius: 3px; }

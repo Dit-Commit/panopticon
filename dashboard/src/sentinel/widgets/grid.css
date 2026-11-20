@@ -203,3 +203,20 @@
 .s-gallery-empty { padding: 24px 16px; color: var(--ink-3); }
 
 .s-grid-toolbar .s-button[aria-disabled="true"] { opacity: .5; cursor: default; }
+
+/* R4: widgets rise in once on board load, 40 ms apart. Off under prefers-reduced-motion and the app's reduced-motion setting. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .s-bento-slot { animation: s-rise 260ms cubic-bezier(.2,.65,.3,1) backwards; }
+  :root:not([data-motion="reduce"]) .s-bento-slot:nth-child(2) { animation-delay: 40ms; }
+  :root:not([data-motion="reduce"]) .s-bento-slot:nth-child(3) { animation-delay: 80ms; }
+  :root:not([data-motion="reduce"]) .s-bento-slot:nth-child(4) { animation-delay: 120ms; }
+  :root:not([data-motion="reduce"]) .s-bento-slot:nth-child(5) { animation-delay: 160ms; }
+  :root:not([data-motion="reduce"]) .s-bento-slot:nth-child(6) { animation-delay: 200ms; }
+  :root:not([data-motion="reduce"]) .s-bento-slot:nth-child(n+7) { animation-delay: 240ms; }
+  /* Lines draw in once; areas fade in behind them. */
+  :root:not([data-motion="reduce"]) .s-draw { stroke-dasharray: 1; animation: s-draw 520ms cubic-bezier(.2,.65,.3,1) 120ms backwards; }
+  :root:not([data-motion="reduce"]) :is(.s-hero-area, .s-trend-area) { animation: s-fade 420ms ease-out 200ms backwards; }
+}
+@keyframes s-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes s-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes s-fade { from { opacity: 0; } }

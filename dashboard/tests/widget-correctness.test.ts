@@ -216,12 +216,17 @@ describe('late widgets', () => {
     expect(html).not.toContain('0%');
   });
 
-  it('renders an outcome stroke in proportion to one in a thousand and gives its exact count in the legend', () => {
+  it('draws one proportion bar with a segment as wide as one in a thousand and the exact count in the legend', () => {
     const rows = [event(), ...Array.from({ length: 999 }, () => event({ action_taken: 'logged' }))];
     const html = widget('outcome-mix', query(rows));
-    const dash = Number(html.match(/stroke-dasharray="([^ ]+) /)?.[1]);
-    expect(dash).toBeCloseTo(2 * Math.PI * 48 / 1_000, 8);
-    expect(html).toMatch(/Blocked<\/span><strong>1<\/strong>/);
+    expect(html).toMatch(/width:0\.1%/);
+    expect(html).toMatch(/Blocked <strong>1<\/strong>/);
+    expect(html).not.toContain('stroke-dasharray');
+  });
+
+  it('titles the outcome mix with the computed share', () => {
+    const rows = [event(), event({ action_taken: 'redacted' }), event({ action_taken: 'warned' }), event({ action_taken: 'logged' })];
+    expect(widget('outcome-mix', query(rows))).toContain('50% of 4 attempts stopped');
   });
 
   it('provides an accessible table of the exact outcome counts', () => {

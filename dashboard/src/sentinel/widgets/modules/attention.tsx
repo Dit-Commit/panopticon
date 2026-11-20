@@ -102,7 +102,7 @@ function Attention({ data, rows }: { data: ReturnType<typeof useAttention>; rows
 }
 
 export default defineWidget({
-  type: 'attention', title: 'Needs your attention', order: 1, category: 'Triage', icon: 'inbox',
+  type: 'attention', hidden: true, title: 'Needs your attention', order: 1, category: 'Triage', icon: 'inbox',
   description: 'Open incidents waiting for review, highest risk first, with what was reviewed today.',
   sizes: { min: { w: 4, h: 4 }, default: { w: 6, h: 7 }, max: { w: 12, h: 10 } },
   presets: { S: { w: 4, h: 4 }, M: { w: 6, h: 5 }, L: { w: 6, h: 7 }, XL: { w: 12, h: 7 } },

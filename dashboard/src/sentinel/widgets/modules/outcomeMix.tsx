@@ -25,9 +25,9 @@ export default defineWidget({
   category: 'Sensitive data',
   icon: 'insights',
   multiple: true,
-  description: 'Radial breakdown of stopped vs continued sensitive-data attempts.',
-  sizes: { min: { w: 4, h: 5 }, default: { w: 4, h: 5 }, max: { w: 6, h: 6 } },
-  presets: { S: { w: 4, h: 5 }, M: { w: 4, h: 5 }, L: { w: 6, h: 5 }, XL: { w: 6, h: 5 } },
+  description: 'One bar showing how many sensitive attempts were stopped, redacted, warned or only logged.',
+  sizes: { min: { w: 4, h: 2 }, default: { w: 6, h: 3 }, max: { w: 12, h: 6 } },
+  presets: { S: { w: 4, h: 3 }, M: { w: 6, h: 3 }, L: { w: 8, h: 3 }, XL: { w: 12, h: 3 } },
   settings: [
     {
       key: 'range',
@@ -62,56 +62,32 @@ function OutcomeMix({ activity, days }: { activity: ReturnType<typeof useActivit
   }, [activity.data, from, until]);
   const inbox = (filters: Record<string, string> = {}) =>
     activityLink({ scope: 'sensitive', from, until, ...(days === 30 && { range: '30d' }), ...filters });
-  const r = 48;
-  const circumference = 2 * Math.PI * r;
-  let offset = 0;
+  const stoppedCount = counts.blocked + counts.redacted;
+  const title = total ? `${stoppedPct}% of ${formatNumber(total)} ${total === 1 ? 'attempt' : 'attempts'} stopped` : 'Outcome split';
 
   return (
     <section className="s-xwidget">
       <header className="s-xwidget-head">
         <div className="s-xwidget-title">
-          <span className="s-tile-icon"><Icon name="insights" /></span>
           <div>
-            <h2>Outcome split</h2>
-            <p>{days === 1 ? 'Today · Athens' : `Last ${days} Athens days`}
-              {total > 0 && ` · ${formatNumber(total)} ${total === 1 ? 'attempt' : 'attempts'}`}</p>
+            <h2>{title}</h2>
+            <p>{days === 1 ? 'Today' : `Last ${days} days`} · all sensors</p>
           </div>
         </div>
         <WidgetSettingsButton />
       </header>
 
       <WidgetState sources={[activity]} empty={!total && 'No attempts'} error="Outcome split unavailable">
-        <div className="s-donut-layout">
-          <div className="s-donut-wrap">
-            <svg viewBox="0 0 120 120" aria-hidden="true">
-              {outcomes.map((outcome) => {
-                const value = counts[outcome];
-                if (!value) return null;
-                const dash = (value / total) * circumference;
-                const start = offset;
-                offset += dash;
-                return <Link key={outcome} to={inbox({ outcome })} tabIndex={-1}>
-                  <circle cx="60" cy="60" r={r} fill="none" stroke={outcomeColor[outcome]} strokeWidth="14"
-                    strokeDasharray={`${dash} ${circumference}`} strokeDashoffset={-start}>
-                    <title>{outcomeNames[outcome]} · {formatNumber(value)}</title>
-                  </circle>
-                </Link>;
-              })}
-            </svg>
-            <div className="s-donut-center">
-              <strong>{stoppedPct}%</strong>
-              <span>stopped</span>
-            </div>
+        <div className="s-mix">
+          <div className="s-mix-bar" role="img" aria-label={`${formatNumber(stoppedCount)} of ${formatNumber(total)} attempts stopped`}>
+            {outcomes.map((outcome) => counts[outcome] > 0 && <Link key={outcome} to={inbox({ outcome })} tabIndex={-1}
+              title={`${outcomeNames[outcome]} · ${formatNumber(counts[outcome])} (${Math.round(counts[outcome] / total * 100)}%)`}
+              style={{ width: `${counts[outcome] / total * 100}%`, background: outcomeColor[outcome] }} />)}
           </div>
-
-          <ul className="s-donut-list" aria-label="Outcome counts">
-            {outcomes.map((outcome) => {
-              const label = <><span><i style={{ background: outcomeColor[outcome] }} aria-hidden="true" />
-                {outcomeNames[outcome]}</span><strong>{formatNumber(counts[outcome])}</strong></>;
-              return <li key={outcome}>{counts[outcome] > 0
-                ? <Link to={inbox({ outcome })}>{label}</Link>
-                : <span className="s-donut-legend-row">{label}</span>}</li>;
-            })}
+          <ul className="s-mix-list" aria-label="Outcome counts">
+            {outcomes.map((outcome) => <li key={outcome}>{counts[outcome] > 0
+              ? <Link to={inbox({ outcome })}><i style={{ background: outcomeColor[outcome] }} aria-hidden="true" />{outcomeNames[outcome]} <strong>{formatNumber(counts[outcome])}</strong></Link>
+              : <span><i style={{ background: outcomeColor[outcome] }} aria-hidden="true" />{outcomeNames[outcome]} <strong>0</strong></span>}</li>)}
           </ul>
         </div>
 

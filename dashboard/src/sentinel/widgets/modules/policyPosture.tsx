@@ -9,7 +9,7 @@ import { defineWidget } from '../types';
 import './extraWidgets.css';
 
 export default defineWidget({
-  type: 'policy-posture',
+  type: 'policy-posture', hidden: true,
   title: 'Policy posture',
   order: 4,
   category: 'Coverage',

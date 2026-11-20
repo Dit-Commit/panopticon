@@ -48,6 +48,8 @@ export type WidgetModule<Data = unknown> = {
   /** Optional preset footprints for S/M/L/XL; missing ones derive from min/default/max. */
   presets?: Partial<Record<Size, Box>>;
   settings: SettingField[];
+  /** Kept registered so saved boards still render it, but not offered in the gallery (R4). */
+  hidden?: boolean;
   /** Several instances on one board (analytics with different settings). Summary cards are single. */
   multiple?: boolean;
   /** Gathers what the widget needs. Called as a hook, so it may use React Query hooks. */

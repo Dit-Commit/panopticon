@@ -25,23 +25,22 @@ const board = (rows: Row[]) => ({
 /** Starting templates (R2). Two default boards: Overview (what to look at now) and Analysis (every chart). */
 export const templates = {
   overview: {
-    name: 'Overview', description: 'Four key numbers, the most important incidents beside a calendar, and the live feed.',
+    name: 'Overview', description: 'Four key numbers, the most important incidents, shadow AI tools, the outcome split, the weekly trend, risky people, terminal agents and the live feed.',
     build: () => board([
       ['kpi-strip', 0, 0, 12, 2],
-      ['incident-cards', 0, 2, 8, 7], ['calendar-heat', 8, 2, 4, 7],
-      ['live-feed', 0, 9, 12, 6],
+      ['incident-cards', 0, 2, 6, 6], ['shadow-ai', 6, 2, 6, 6],
+      ['outcome-mix', 0, 8, 12, 3],
+      ['weekly-trend', 0, 11, 6, 6], ['agents', 6, 11, 6, 6],
+      ['people-risk', 0, 17, 6, 6], ['live-feed', 6, 17, 6, 6],
     ]),
   },
   analysis: {
-    name: 'Analysis', description: 'Every analytics chart: volume over time, outcomes, destinations, flow, EDR detections, people and adoption.',
+    name: 'Analysis', description: 'Volume over time, data categories, destinations, departments, hours of the week and EDR detections.',
     build: () => board([
       ['hero-activity', 0, 0, 12, 7],
-      ['daily', 0, 7, 6, 6], ['categories', 6, 7, 6, 6],
-      ['heatmap', 0, 13, 6, 6], ['outcome-mix', 6, 13, 6, 6],
-      ['destinations', 0, 19, 12, 6],
-      ['edr', 0, 25, 6, 6], ['departments', 6, 25, 6, 6],
-      ['sensitive-flow', 0, 31, 12, 9],
-      ['adoption', 0, 40, 12, 6],
+      ['categories', 0, 7, 6, 6], ['destinations', 6, 7, 6, 6],
+      ['departments', 0, 13, 6, 6], ['heatmap', 6, 13, 6, 6],
+      ['edr', 0, 19, 12, 6],
     ]),
   },
 } as const;
@@ -56,6 +55,24 @@ const previousOverview = () => board([
   ['incident-cards', 0, 3, 8, 7], ['calendar-heat', 8, 3, 4, 7],
   ['attention', 0, 10, 6, 7], ['live-feed', 6, 10, 6, 7],
 ]);
+
+/** The default boards of round 3 (before the widget redesign); an untouched saved copy gets the new ones. */
+const r3Defaults = {
+  overview: () => board([
+    ['kpi-strip', 0, 0, 12, 2],
+    ['incident-cards', 0, 2, 8, 7], ['calendar-heat', 8, 2, 4, 7],
+    ['live-feed', 0, 9, 12, 6],
+  ]),
+  analysis: () => board([
+    ['hero-activity', 0, 0, 12, 7],
+    ['daily', 0, 7, 6, 6], ['categories', 6, 7, 6, 6],
+    ['heatmap', 0, 13, 6, 6], ['outcome-mix', 6, 13, 6, 6],
+    ['destinations', 0, 19, 12, 6],
+    ['edr', 0, 25, 6, 6], ['departments', 6, 25, 6, 6],
+    ['sensitive-flow', 0, 31, 12, 9],
+    ['adoption', 0, 40, 12, 6],
+  ]),
+};
 
 /** The R1 default boards, kept only to recognise an untouched saved copy during migration. */
 const legacyDefaults: Record<string, () => ReturnType<typeof board>> = {
@@ -262,8 +279,12 @@ function parseState(text: string): { value: WorkspaceState | null; rejected: boo
       }
       // An untouched copy of the previous default Overview becomes the new default; a customised one is kept.
       for (const entry of entries) {
-        if (entry.workspace.id === 'overview' && entry.workspace.template === 'overview' && sameWidgets(entry.workspace, previousOverview())) {
+        if (entry.workspace.id === 'overview' && entry.workspace.template === 'overview'
+          && (sameWidgets(entry.workspace, previousOverview()) || sameWidgets(entry.workspace, r3Defaults.overview()))) {
           entry.workspace = { ...entry.workspace, ...fromTemplate('overview') };
+        }
+        if (entry.workspace.id === 'analysis' && entry.workspace.template === 'analysis' && sameWidgets(entry.workspace, r3Defaults.analysis())) {
+          entry.workspace = { ...entry.workspace, ...fromTemplate('analysis') };
         }
       }
       const migrated = raw.version === 1 ? migrateV1(entries, raw.active) : { workspaces: entries.map(({ workspace }) => workspace), active: raw.active };

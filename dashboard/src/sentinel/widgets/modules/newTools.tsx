@@ -37,7 +37,7 @@ function NewTools({ data }: { data: ReturnType<typeof useNewTools> }) {
 }
 
 export default defineWidget({
-  type: 'tools', title: 'New AI tools', order: 42, category: 'AI tools', icon: 'tools',
+  type: 'tools', hidden: true, title: 'New AI tools', order: 42, category: 'AI tools', icon: 'tools',
   description: 'The AI tools Sentinel saw for the first time recently, and whether they are approved.',
   sizes: { min: { w: 3, h: 3 }, default: { w: 4, h: 4 }, max: { w: 6, h: 6 } },
   presets: { S: { w: 3, h: 3 }, M: { w: 4, h: 4 }, L: { w: 6, h: 4 }, XL: { w: 6, h: 6 } },

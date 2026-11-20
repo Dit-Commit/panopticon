@@ -53,17 +53,10 @@ const ties = (values: number[]) => {
   return values.filter((value) => value === peak).length;
 };
 const rankRows = (rows: ChartRow[]) => rows.sort((a, b) => sum(b.values) - sum(a.values) || a.label.localeCompare(b.label));
-const nameList = new Intl.ListFormat('en-GB', { type: 'conjunction' });
 const attempts = (value: number) => `${formatNumber(value)} ${value === 1 ? 'attempt' : 'attempts'}`;
 const leaders = (rows: ChartRow[]) => {
   const maximum = Math.max(0, ...rows.map(({ values }) => sum(values)));
   return rows.filter(({ values }) => sum(values) === maximum);
-};
-const tie = (rows: ChartRow[], noun: string) => {
-  const leading = leaders(rows);
-  const namesText = nameList.format(leading.map(({ label }) => label));
-  const names = leading.length <= 3 && namesText.length <= 60 ? namesText : `${leading.length} ${noun}`;
-  return `${names} tied with ${formatNumber(sum(leading[0].values))} each`;
 };
 
 export interface Source {
@@ -100,7 +93,7 @@ export function buildChart(id: AnalyticId, { events, tools, range, now }: Source
     return { ...base, form: 'bars', rows, series: outcomeSeries, total: result.total, unit: 'sensitive attempts',
       sparse: result.total > 0 && result.total < 10,
       metric: 'Sensitive attempts by destination and outcome',
-      finding: !top ? 'Sensitive attempts by destination' : leading.length > 1 ? tie(ranking, 'tools')
+      finding: !top ? 'Sensitive attempts by destination' : leading.length > 1 ? 'Sensitive attempts by destination'
         : top.name === unknownTool ? `Unidentified destinations led with ${attempts(top.total)}` : `${top.name} received ${attempts(top.total)}` };
   }
   if (id === 'daily') {
@@ -115,7 +108,7 @@ export function buildChart(id: AnalyticId, { events, tools, range, now }: Source
     return { ...base, form: 'columns', rows, series: outcomeSeries, total: sum(trend), unit: 'sensitive attempts',
       sparse: sum(trend) > 0 && sum(trend) < 10,
       finding: !trend[peak] ? 'No sensitive attempts in this period'
-        : ties(trend) > 1 ? tie(rows, 'days')
+        : ties(trend) > 1 ? 'Attempts per day'
         : `${dates[peak]} led with ${attempts(trend[peak])}`,
       metric: 'Sensitive attempts by day and outcome' };
   }
@@ -133,8 +126,7 @@ export function buildChart(id: AnalyticId, { events, tools, range, now }: Source
     return { ...base, form: 'heat', rows, series: Array.from({ length: 24 }, (_, index) => ({ label: hourLabel(index) })),
       total, unit: all ? 'events' : 'sensitive attempts', metric: all ? 'Events by weekday and hour' : 'Sensitive attempts by weekday and hour', sparse: !all && total > 0 && total < 10,
       finding: !rows[weekday].values[hour] ? all ? 'No events by hour' : 'No sensitive attempts by hour'
-        : peakSlots > 1 && rows[weekday].values[hour] === 1 && total === peakSlots ? `${peakSlots} hours with one ${all ? 'event' : 'attempt'} each`
-        : peakSlots > 1 ? `${peakSlots} hours shared the peak of ${all ? `${formatNumber(rows[weekday].values[hour])} events` : attempts(rows[weekday].values[hour])}`
+        : peakSlots > 1 ? all ? 'Events by weekday and hour' : 'Attempts by weekday and hour'
         : `${rows[weekday].label} at ${hourLabel(hour)} was busiest · ${all ? `${formatNumber(rows[weekday].values[hour])} events` : attempts(rows[weekday].values[hour])}` };
   }
   if (id === 'departments' || id === 'edr') {
@@ -161,8 +153,8 @@ export function buildChart(id: AnalyticId, { events, tools, range, now }: Source
     return { ...base, form: 'multiples', rows, series: dates.map((label) => ({ label })), total, unit: edr ? 'detections' : 'sensitive attempts',
       metric: edr ? 'EDR detections by type and day' : byTool ? 'Sensitive attempts by AI tool and day' : 'Sensitive attempts by department and day', sparse: !edr && total > 0 && total < 10,
       finding: !total ? edr ? 'No EDR detections in this period' : byTool ? 'No sensitive attempts by tool' : 'No sensitive attempts by department'
-        : tied > 1 ? tie(rows, edr ? 'detection types' : byTool ? 'tools' : 'departments')
-        : edr ? `${leader.label} led with ${formatNumber(sum(leader.values))} detections` : `${leader.label} led with ${formatNumber(sum(leader.values))} sensitive ${sum(leader.values) === 1 ? 'attempt' : 'attempts'}` };
+        : tied > 1 ? edr ? 'Detections by type' : byTool ? 'Attempts by AI tool' : 'Attempts by department'
+        : edr ? `${leader.label}: ${formatNumber(sum(leader.values))} ${sum(leader.values) === 1 ? 'detection' : 'detections'} this period` : `${leader.label} led with ${formatNumber(sum(leader.values))} sensitive ${sum(leader.values) === 1 ? 'attempt' : 'attempts'}` };
   }
   if (id === 'categories') {
     const groups = new Map<string, number[]>();
@@ -180,7 +172,7 @@ export function buildChart(id: AnalyticId, { events, tools, range, now }: Source
     const tied = ties(rows.map((row) => sum(row.values)));
     return { ...base, form: 'bars', rows, series: outcomeSeries, total: scopedSensitive.length, unit: 'sensitive attempts',
       metric: 'Attempts can appear in multiple rows', sparse: scopedSensitive.length > 0 && scopedSensitive.length < 10,
-      finding: !rows.length ? 'No data categories in this period' : tied > 1 ? tie(rows, 'data types') : `${rows[0].label} appeared most often` };
+      finding: !rows.length ? 'No data categories in this period' : tied > 1 ? 'Attempts by data type' : `${rows[0].label} appeared most often` };
   }
   if (id === 'discovery') {
     const resolve = resolveEventTool(tools);
@@ -219,7 +211,7 @@ export function buildChart(id: AnalyticId, { events, tools, range, now }: Source
   const lead = rows[0];
   return { ...base, form: 'bars', rows, series: [{ label: 'Distinct identified people' }], total: lead?.values[0] ?? 0, unit: 'distinct identified people',
     metric: 'Distinct identified people per tool',
-    finding: !rows.length ? 'No identified people used AI tools' : tied > 1 ? tie(rows, 'tools') : `${rows[0].label} led with ${formatNumber(lead.values[0])} identified ${lead.values[0] === 1 ? 'person' : 'people'}` };
+    finding: !rows.length ? 'No identified people used AI tools' : tied > 1 ? 'People per AI tool' : `${rows[0].label} led with ${formatNumber(lead.values[0])} identified ${lead.values[0] === 1 ? 'person' : 'people'}` };
 }
 
 

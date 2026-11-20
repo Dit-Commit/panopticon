@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { ActionTaken, Severity } from '../../../api/schema';
+import type { Severity } from '../../../api/schema';
 import { formatCompact, formatDateTime, formatDay, formatNumber, formatTime, label, toIso, useNow } from '../../../lib/format';
 import { useActivity } from '../../data';
 import { useLiveState } from '../../liveActivity';
@@ -32,12 +32,6 @@ const heroSettings: SettingField[] = [
 ];
 
 const severityRadius: Record<Severity, number> = { critical: 6.5, high: 5.5, medium: 4.5, low: 3.5 };
-const outcomeVar: Record<ActionTaken, string> = {
-  blocked: 'var(--outcome-blocked)',
-  redacted: 'var(--outcome-redacted)',
-  warned: 'var(--outcome-warned)',
-  logged: 'var(--outcome-logged)',
-};
 
 function HeroChartBody({
   events,
@@ -106,18 +100,18 @@ function HeroChartBody({
   const xForTime = (time: number) => xForFrac((time - data.windowStart) / Math.max(1, data.windowEnd - data.windowStart));
   const xForBucket = (index: number) => xForTime((data.buckets[index].start + data.buckets[index].end) / 2);
   const yForFrac = (frac: number) => margin.top + (1 - frac) * innerH;
-  const bands = useMemo(() => outcomeStackOrder.map((outcome, index) => {
-    const edges = data.buckets.flatMap((bucket) => {
-      const lower = outcomeStackOrder.slice(0, index).reduce((total, key) => total + bucket.counts[key], 0);
-      const upper = lower + bucket.counts[outcome];
-      return [bucket.start, bucket.end].map((time) => ({
-        x: xForTime(time), top: yForFrac(data.scale.toFrac(upper)), bottom: yForFrac(data.scale.toFrac(lower)),
-      }));
-    });
-    const upper = edges.map(({ x, top }) => `${x} ${top}`).join(' L');
-    const lower = edges.reverse().map(({ x, bottom }) => `${x} ${bottom}`).join(' L');
-    return { outcome, area: `M${upper} L${lower} Z` };
-  }), [data, innerW, innerH]);
+  // A soft area for all attempts and a thin accent line for the stopped ones (blocked + redacted), straight segments between bucket centres.
+  const trace = useMemo(() => {
+    const base = yForFrac(0);
+    const points = data.buckets.map((bucket, index) => ({
+      x: xForBucket(index), all: yForFrac(data.scale.toFrac(bucket.total)),
+      stopped: yForFrac(data.scale.toFrac(bucket.counts.blocked + bucket.counts.redacted)),
+    }));
+    if (points.length === 1) points.push({ ...points[0], x: points[0].x + 1 });
+    if (!points.length) return { area: '', stopped: '' };
+    const line = (key: 'all' | 'stopped') => points.map((point, index) => `${index ? 'L' : 'M'}${point.x.toFixed(1)} ${point[key].toFixed(1)}`).join(' ');
+    return { area: `${line('all')} L${points.at(-1)!.x.toFixed(1)} ${base} L${points[0].x.toFixed(1)} ${base} Z`, stopped: line('stopped') };
+  }, [data, innerW, innerH]);
   const bucketAnchor = (index: number) => plotWrap.current?.querySelector<SVGRectElement>(`[data-hero-bucket="${index}"]`);
 
   // Position incident dots along the stream (clamped cleanly inside plot area with slight vertical stagger for same-bucket dots).
@@ -369,7 +363,7 @@ function HeroChartBody({
   return (
     <section className="s-hero" data-tour="home-activity" aria-label={title}>
       <ChartHeader title={title}
-        description={`${chartRangeLabel(bounds)} · Sentinel events · ${unit}${data.buckets.at(-1)?.partial ? ' · latest bucket partial' : ''}`}
+        description={<span title={chartRangeLabel(bounds)}>{range === '24h' ? 'Last 24 hours' : range === '7' ? 'Last 7 days' : 'Last 30 days'} · all sensors · {unit}{data.buckets.at(-1)?.partial ? ' · so far' : ''}</span>}
         inbox={inboxBase()} table={table} toggle={events ? () => setTable((current) => !current) : undefined}
         controls={(
         <div className="s-hero-controls">
@@ -444,10 +438,8 @@ function HeroChartBody({
               );
             })}
 
-            {bands.map(({ outcome, area }) => (
-              <path key={outcome} className="s-hero-band" d={area} style={{ d: `path("${area}")` } as CSSProperties}
-                fill={outcomeVar[outcome]} />
-            ))}
+            {trace.area && <path className="s-hero-area" d={trace.area} />}
+            {trace.stopped && <path className="s-hero-stopped-line s-draw" d={trace.stopped} pathLength={1} />}
             {data.buckets.map((bucket) => (
               <rect key={bucket.startIso} className="s-hero-bucket-hit" data-hero-bucket={bucket.index}
                 x={xForTime(bucket.start)} y={margin.top} width={Math.max(1, xForTime(bucket.end) - xForTime(bucket.start))} height={innerH}
@@ -590,21 +582,11 @@ function HeroChartBody({
 
       {!pending && !error && !table && <div className="sr-only">{tableContent}</div>}
       {!!data.totalAttempts && <footer className="s-hero-foot">
-        <div className="s-outcome-key" aria-label="Outcomes">
-          <div>
-            <strong>Stopped</strong>
-            <ul className="s-outcome-legend">
-              <li data-outcome="blocked"><span />Blocked</li>
-              <li data-outcome="redacted"><span />Redacted</li>
-            </ul>
-          </div>
-          <div>
-            <strong>Delivery unconfirmed</strong>
-            <ul className="s-outcome-legend">
-              <li data-outcome="warned"><span />Warned</li>
-              <li data-outcome="logged"><span />Logged</li>
-            </ul>
-          </div>
+        <div className="s-outcome-key" aria-label="Series">
+          <ul className="s-outcome-legend s-tone-legend">
+            <li data-line="stopped"><span />Stopped (blocked or redacted)</li>
+            <li data-line="all"><span />All attempts</li>
+          </ul>
           <span className="s-hero-dot-key"><i aria-hidden="true" />Dots show selected incidents</span>
         </div>
 
