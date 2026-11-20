@@ -9,9 +9,10 @@
 .s-kpi-gear { position: absolute; top: 8px; right: 12px; }
 @media (max-width: 700px) { .s-kpi-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; } }
 
-.s-incident-list { display: flex; flex-direction: column; gap: 8px; list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 0; }
-.s-incident { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px; border-radius: var(--s-radius-control); background: var(--surface-2); color: inherit; text-decoration: none; }
-.s-incident:hover { background: var(--s-selected); }
+.s-incident-list { display: flex; flex-direction: column; gap: 0; list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 0; }
+.s-incident { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 8px; border-radius: var(--s-radius-control); color: inherit; text-decoration: none; }
+.s-incident-list > li + li { border-top: 1px solid var(--border); }
+.s-incident:hover { background: var(--surface-2); }
 .s-incident-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .s-incident-main strong { font-weight: 500; font-size: var(--s-text-body); color: var(--ink); }
 .s-incident-main small, .s-incident-meta small { color: var(--ink-3); font-size: var(--s-text-small); }

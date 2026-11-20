@@ -51,10 +51,15 @@ describe('dock redesign', () => {
     expect(html.slice(menuAt)).not.toContain('Try it');
   });
 
-  it('puts the theme switch in the More menu only', () => {
+  it('puts the theme switch in the bar, next to Search, and not in the More menu', () => {
     const html = dock();
+    const menuAt = html.indexOf('s-dock-menu');
+    const button = html.slice(0, menuAt).match(/<button [^>]*class="[^"]*s-theme-toggle[^"]*"[^>]*>/)?.[0] ?? '';
+    expect(button).toContain('aria-label="Switch to dark theme"');
+    expect(button).toContain('aria-pressed="false"');
     expect(html.match(/Switch to dark theme/g)).toHaveLength(1);
-    expect(html.indexOf('Switch to dark theme')).toBeGreaterThan(html.indexOf('s-dock-menu'));
+    expect(html.indexOf('s-theme-toggle')).toBeGreaterThan(html.indexOf('s-dock-find'));
+    expect(html.indexOf('s-theme-toggle')).toBeLessThan(html.indexOf('s-try-it'));
   });
 
   it('has no logo button in the bar', () => {

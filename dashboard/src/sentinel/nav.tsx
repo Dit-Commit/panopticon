@@ -265,6 +265,11 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
           </ul>
         </nav>
         <SearchTrigger compact={compactFind || position === 'left'} placement={tipPlacement} open={chrome.onFind} warm={chrome.onWarmFind} />
+        <Tooltip content={modeLabel} placement={tipPlacement}>
+          <button type="button" className="s-icon-button s-theme-toggle" aria-label={modeLabel} aria-pressed={chrome.dark} data-tour="theme-toggle" onClick={chrome.onTheme}>
+            <Icon name={chrome.dark ? 'sun' : 'moon'} />
+          </button>
+        </Tooltip>
         {!dockHidden && demoMarker}
         {tryIt}
         <details
@@ -304,9 +309,6 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
             <button type="button" onClick={() => fromOverflow(chrome.onCustomizeDock)}><Icon name="sliders" />Customize dock</button>
             <button type="button" onClick={() => fromOverflow(chrome.onDesign)}><Icon name="design" />Design</button>
             <button type="button" onClick={() => fromOverflow(chrome.onHelp)}><Icon name="help" />Help and shortcuts</button>
-            <button type="button" onClick={() => fromOverflow(chrome.onTheme)}>
-              <Icon name={chrome.dark ? 'sun' : 'moon'} />{modeLabel}
-            </button>
             {session?.login_required && session.username && (
               <div className="s-dock-menu-account">
                 <p className="px-2 py-1 text-xs text-ink-3 break-all">{session.username} · {session.role === 'reviewer' ? 'Reviewer' : 'Analyst'}</p>
