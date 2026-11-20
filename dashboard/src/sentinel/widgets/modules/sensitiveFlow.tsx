@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { formatNumber } from '../../../lib/format';
 import { LoadError } from '../../presentation';
@@ -25,7 +25,6 @@ function SensitiveFlow({ input, width, height, preview }: {
   const [highlight, setHighlight] = useState('');
   const [pinnedKey, setPinnedKey] = useState('');
   const plot = useRef<SVGSVGElement>(null);
-  const id = useId();
   const { source, pending, error, stale, retry, updatedAt } = input;
   const bounds = useMemo(() => chartRange(source.range, source.now), [source.range, source.now]);
   const flow = useMemo(() => buildSensitiveFlow(source.events, source.tools, bounds), [source.events, source.tools, bounds]);
@@ -110,12 +109,6 @@ function SensitiveFlow({ input, width, height, preview }: {
             <svg ref={plot} width={plotWidth} height={plotHeight} viewBox={`0 0 ${plotWidth} ${plotHeight}`} role="group"
               aria-label="Sensitive activity flow. Use arrow keys to inspect paths, then Enter to pin details."
               onPointerLeave={() => { setHover(null); setHighlight(''); }}>
-              <defs>
-                {(['redacted', 'logged'] as const).map((outcome) => <pattern key={outcome} id={`${id}-${outcome}`} width="6" height="6" patternUnits="userSpaceOnUse">
-                  <rect width="6" height="6" fill={outcome === 'redacted' ? 'var(--chart-stopped)' : 'var(--chart-observed)'} />
-                  <path d="M-1 1L1 -1M0 6L6 0M5 7L7 5" stroke="var(--surface)" strokeWidth="1.5" />
-                </pattern>)}
-              </defs>
               <g aria-hidden="true" className="s-flow-headings">
                 <text x={layout.x[0] - 12} textAnchor="end" y="22">{columns[0]}</text>
                 <text x={layout.x[1] + layout.nodeWidth / 2} textAnchor="middle" y="22">{columns[1]}</text>
@@ -142,11 +135,9 @@ function SensitiveFlow({ input, width, height, preview }: {
                   const center = column === 1;
                   const labelX = center ? node.x + layout.nodeWidth / 2 : right ? node.x + layout.nodeWidth + 12 : node.x - 12;
                   const centerY = node.y + node.height / 2;
-                  const patterned = node.outcome === 'redacted' || node.outcome === 'logged';
-                  return <g key={node.id} data-outcome={node.outcome}>
+                                  return <g key={node.id} data-outcome={node.outcome}>
                     <title>{node.label} · {formatNumber(node.total)} attempts</title>
-                    <rect className="s-flow-node" x={node.x} y={node.y} width={layout.nodeWidth} height={node.height}
-                      style={patterned ? { fill: `url(#${id}-${node.outcome})` } : undefined} />
+                    <rect className="s-flow-node" x={node.x} y={node.y} width={layout.nodeWidth} height={node.height} />
                     {!center && <path className="s-flow-leader" d={`M${right ? node.x + layout.nodeWidth : node.x} ${centerY}L${labelX + (right ? -4 : 4)} ${node.labelY}`} />}
                     <text className={center ? 's-flow-tool-label' : undefined} x={labelX} y={node.labelY}
                       dominantBaseline="central" textAnchor={center ? 'middle' : right ? 'start' : 'end'}>

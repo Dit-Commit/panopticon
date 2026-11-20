@@ -132,14 +132,10 @@
 
 .s-chart-freshness { margin: 0; color: var(--ink-2); font-size: var(--s-text-small); }
 .s-chart-stack { transition: width var(--motion-standard) var(--motion-out), height var(--motion-standard) var(--motion-out); }
-:is(.s-analysis, .s-hero, .s-timeline, .s-sensitive-flow, .s-tip-chart, .s-tip-popover) :is([data-outcome="blocked"], [data-outcome="redacted"]) { --chart-mark: var(--chart-stopped); }
-:is(.s-analysis, .s-hero, .s-timeline, .s-sensitive-flow, .s-tip-chart, .s-tip-popover) :is([data-outcome="warned"], [data-outcome="logged"]) { --chart-mark: var(--chart-observed); }
-:is([data-outcome="redacted"], [data-outcome="logged"]) {
-  --chart-stripe: repeating-linear-gradient(135deg, var(--chart-mark) 0 3px, var(--surface) 3px 4px);
-}
+:is(.s-analysis, .s-hero, .s-timeline, .s-sensitive-flow, .s-tip-chart, .s-tip-popover) [data-outcome] { --chart-mark: var(--outcome); }
 :is(.s-analysis, .s-hero, .s-timeline) .s-outcome-legend li > span,
 :is(.s-tip-chart, .s-tip-popover) [data-outcome] .s-tip-marker {
-  background: var(--chart-stripe, var(--chart-mark, var(--outcome)));
+  background: var(--chart-mark, var(--outcome));
 }
 .s-chart-point { transition: cx var(--motion-standard) var(--motion-out), cy var(--motion-standard) var(--motion-out); }
 .s-chart-animated-path { transition: d var(--motion-standard) var(--motion-out); }

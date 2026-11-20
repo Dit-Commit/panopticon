@@ -15,7 +15,7 @@ function download(name: string, data: unknown) {
 }
 
 export function NewWorkspace({ close, open }: { close: () => void; open: (id: string) => void }) {
-  const [template, setTemplate] = useState<TemplateId | 'blank'>('edr');
+  const [template, setTemplate] = useState<TemplateId | 'blank'>('analysis');
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const file = useRef<HTMLInputElement>(null);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { ActionTaken, Severity } from '../../../api/schema';
 import { formatCompact, formatDateTime, formatDay, formatNumber, formatTime, label, toIso, useNow } from '../../../lib/format';
@@ -33,10 +33,10 @@ const heroSettings: SettingField[] = [
 
 const severityRadius: Record<Severity, number> = { critical: 6.5, high: 5.5, medium: 4.5, low: 3.5 };
 const outcomeVar: Record<ActionTaken, string> = {
-  blocked: 'var(--chart-stopped)',
-  redacted: 'var(--chart-stopped)',
-  warned: 'var(--chart-observed)',
-  logged: 'var(--chart-observed)',
+  blocked: 'var(--outcome-blocked)',
+  redacted: 'var(--outcome-redacted)',
+  warned: 'var(--outcome-warned)',
+  logged: 'var(--outcome-logged)',
 };
 
 function HeroChartBody({
@@ -66,7 +66,6 @@ function HeroChartBody({
   updatedAt: number;
   stale: boolean;
 }) {
-  const gradPrefix = useId().replace(/:/g, '');
   const now = useNow(30_000);
   const [table, setTable] = useState(false);
   const plotWrap = useRef<HTMLDivElement>(null);
@@ -431,14 +430,6 @@ function HeroChartBody({
               if (brush?.dragging) setBrush(null);
             }}
           >
-            <defs>
-              {(['redacted', 'logged'] as const).map((outcome) => (
-                <pattern key={outcome} id={`${gradPrefix}-${outcome}`} width="6" height="6" patternUnits="userSpaceOnUse">
-                  <rect width="6" height="6" fill={outcomeVar[outcome]} />
-                  <path d="M-1 1L1 -1M0 6L6 0M5 7L7 5" stroke="var(--surface)" strokeWidth="1.5" />
-                </pattern>
-              ))}
-            </defs>
 
             {/* Horizontal gridlines & y-axis labels */}
             {data.scale.ticks.map((tick) => {
@@ -455,7 +446,7 @@ function HeroChartBody({
 
             {bands.map(({ outcome, area }) => (
               <path key={outcome} className="s-hero-band" d={area} style={{ d: `path("${area}")` } as CSSProperties}
-                fill={outcome === 'redacted' || outcome === 'logged' ? `url(#${gradPrefix}-${outcome})` : outcomeVar[outcome]} />
+                fill={outcomeVar[outcome]} />
             ))}
             {data.buckets.map((bucket) => (
               <rect key={bucket.startIso} className="s-hero-bucket-hit" data-hero-bucket={bucket.index}

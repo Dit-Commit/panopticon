@@ -1,0 +1,130 @@
+import type { AiTool, Severity, StoredEvent } from '../../../api/schema';
+import { athensStartOfDay, formatDay, toIso } from '../../../lib/format';
+import { dataName, eventTitle, incidents, isAgentEvent, isSensitive, resolveEventTool, toolName, toolStatus, unknownTool, wasStopped, type Entry, type Incident } from '../../model';
+import { edrSentence } from '../../edrExplanation';
+import { activityLink } from '../../weekly';
+
+/** Start of a "last N days" range, Athens midnight (N = 7 or 30; 30 is the whole loaded history). */
+export const rangeFrom = (days: number, now = Date.now()) => toIso(athensStartOfDay(now, -(days - 1)));
+const inRange = (events: StoredEvent[], from: string) => events.filter((event) => event.occurred_at >= from);
+
+// ---- KPI strip ---------------------------------------------------------------------------------------------------
+
+export type Kpi = { key: 'stopped' | 'people' | 'tools' | 'agents'; label: string; value: number; to: string; hint: string };
+
+export function kpiStrip(events: StoredEvent[], catalog: AiTool[], days: number, now = Date.now()): Kpi[] {
+  const from = rangeFrom(days, now);
+  const scoped = inRange(events, from);
+  const resolve = resolveEventTool(catalog);
+  const people = new Set<string>();
+  const unapproved = new Set<string>();
+  let stopped = 0;
+  let agents = 0;
+  for (const event of scoped) {
+    if (wasStopped(event)) stopped++;
+    if (event.event_type === 'agent_detected') agents++;
+    if (isSensitive(event)) people.add(event.employee_id ?? event.hostname ?? event.agent_id);
+    const name = toolName(event);
+    if (name !== unknownTool && event.event_type !== 'agent_detected' && toolStatus(resolve(event)) !== 'Approved') unapproved.add(resolve(event)?.name ?? name);
+  }
+  return [
+    { key: 'stopped', label: 'Stopped attempts', value: stopped, to: activityLink({ outcome: 'stopped', from }), hint: 'Blocked or redacted before reaching an AI tool' },
+    { key: 'people', label: 'People involved', value: people.size, to: activityLink({ scope: 'sensitive', from }), hint: 'People with a sensitive attempt' },
+    { key: 'tools', label: 'Unapproved AI tools in use', value: unapproved.size, to: '/ai-tools', hint: 'Tools seen that are not on the approved list' },
+    { key: 'agents', label: 'AI agents detected', value: agents, to: activityLink({ eventType: 'agent_detected', from }), hint: 'Terminal AI agents seen by the Linux sensor' },
+  ];
+}
+
+// ---- Incident cards ----------------------------------------------------------------------------------------------
+
+const severityRank: Record<Severity, number> = { critical: 3, high: 2, medium: 1, low: 0 };
+const nouns: Record<string, string> = {
+  iban: 'IBAN', api_key: 'API key', afm: 'AFM', amka: 'AMKA', credit_card: 'Card number', email: 'Email address',
+  person_name: 'Name', phone: 'Phone number', confidential_doc: 'Confidential document',
+};
+
+/** One plain-English line for an incident: EDR sentences come from edrExplanation, the rest from the data type and tool. */
+export function incidentStory(incident: Incident) {
+  const { event } = incident.lead;
+  const edr = isAgentEvent(event) ? edrSentence(event) : undefined;
+  if (edr) return edr;
+  const first = incident.categories[0];
+  if (event.event_type === 'dlp_match' && first) return `${nouns[first] ?? dataName(first)} pasted into ${toolName(event)}`;
+  if (event.event_type === 'upload') return `File uploaded to ${toolName(event)}`;
+  return eventTitle(event, incident.categories);
+}
+
+/** Fresh first, then severity, then stopped, then recency. */
+export function rankIncidents(groups: Incident[], fresh: ReadonlySet<string> = new Set()) {
+  const isFresh = (group: Incident) => group.entries.some(({ event }) => fresh.has(event.event_id));
+  return [...groups].sort((a, b) => Number(isFresh(b)) - Number(isFresh(a))
+    || severityRank[b.lead.event.severity] - severityRank[a.lead.event.severity]
+    || Number(wasStopped(b.lead.event)) - Number(wasStopped(a.lead.event))
+    || b.last.localeCompare(a.last));
+}
+
+export function topIncidents(events: StoredEvent[], days: number, limit: number, fresh: ReadonlySet<string> = new Set(), now = Date.now()) {
+  const entries: Entry[] = inRange(events, rangeFrom(days, now))
+    .filter((event) => isSensitive(event) || isAgentEvent(event) || wasStopped(event)).map((event) => ({ event }));
+  return rankIncidents(incidents(entries), fresh).slice(0, limit);
+}
+
+// ---- Calendar heat map -------------------------------------------------------------------------------------------
+
+export type Cell = { start: number; end: number; count: number; label: string; state: 'data' | 'future' | 'outside' };
+export const heatLevels = [1, 2, 3, 4] as const;
+
+/**
+ * Weeks as columns, Monday to Sunday as rows, ending with the current week. The loaded history is 30 days,
+ * so days before it are "outside" (drawn empty, not as zero) and the grid shows 5 weeks.
+ */
+export function calendarCells(events: StoredEvent[], now = Date.now(), weeks = 5, historyDays = 30): Cell[] {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Athens', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const dayKey = (ms: number) => fmt.format(ms);
+  const weekday = (new Date(`${dayKey(now)}T12:00:00Z`).getUTCDay() + 6) % 7;
+  const today = athensStartOfDay(now);
+  const firstLoaded = athensStartOfDay(now, -(historyDays - 1));
+  const counts = new Map<string, number>();
+  for (const event of events) if (isSensitive(event)) {
+    const key = dayKey(Date.parse(event.occurred_at));
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from({ length: weeks * 7 }, (_, index) => {
+    const start = athensStartOfDay(now, index - (weeks - 1) * 7 - weekday);
+    const end = athensStartOfDay(now, index - (weeks - 1) * 7 - weekday + 1);
+    const state = start > today ? 'future' : start < firstLoaded ? 'outside' : 'data';
+    return { start, end, count: state === 'data' ? counts.get(dayKey(start + 3_600_000)) ?? 0 : 0, label: formatDay(toIso(start + 3_600_000)), state };
+  });
+}
+
+/** Level 0 is zero; 1-4 are logarithmic steps up to the busiest day, so one flood day does not flatten the rest. */
+export function heatLevel(count: number, max: number) {
+  if (count <= 0 || max <= 0) return 0;
+  if (max === 1) return 4;
+  return Math.min(4, 1 + Math.floor((3 * Math.log(count)) / Math.log(max)));
+}
+
+/** The numeric key: the range of counts that actually fall in each level (empty levels are left out). */
+export function heatKey(cells: Cell[]) {
+  const max = Math.max(0, ...cells.map((cell) => cell.count));
+  const ranges = new Map<number, [number, number]>();
+  for (const { count } of cells) {
+    if (count <= 0) continue;
+    const level = heatLevel(count, max);
+    const range = ranges.get(level);
+    ranges.set(level, range ? [Math.min(range[0], count), Math.max(range[1], count)] : [count, count]);
+  }
+  return [...ranges].sort((a, b) => a[0] - b[0]).map(([level, [low, high]]) => ({ level, text: low === high ? `${low}` : `${low}–${high}` }));
+}
+
+/** The flood day: the busiest day, when it is clearly above the rest (at least 5 and 3x the mean of the other days with data). */
+export function floodDay(cells: Cell[]) {
+  const days = cells.filter((cell) => cell.state === 'data');
+  const top = days.reduce<Cell | undefined>((best, cell) => !best || cell.count > best.count ? cell : best, undefined);
+  if (!top || top.count < 5) return undefined;
+  const others = days.filter((cell) => cell !== top && cell.count > 0);
+  const mean = others.length ? others.reduce((sum, cell) => sum + cell.count, 0) / others.length : 0;
+  return top.count >= 3 * mean ? top : undefined;
+}
+
+export const dayLink = (cell: Pick<Cell, 'start' | 'end'>) => activityLink({ scope: 'sensitive', from: toIso(cell.start), until: toIso(cell.end) });

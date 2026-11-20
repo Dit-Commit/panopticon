@@ -6,6 +6,7 @@ import { SessionGate } from './components/SessionGate';
 import { TourProvider } from './components/Tour';
 import WorkspaceLayout from './sentinel/workspace';
 import Home from './sentinel/workspaces/Home';
+import { HomeRoute } from './sentinel/workspaces/HomeRoute';
 import { LoadingRows } from './sentinel/presentation';
 import './sentinel/workspace.css';
 import './sentinel/motion.css';
@@ -30,9 +31,9 @@ const router = createBrowserRouter(
   createRoutesFromElements(
     <Route element={<TourProvider><WorkspaceLayout /></TourProvider>} errorElement={<PageError bare />}>
       <Route errorElement={<PageError />}>
-        <Route index element={<Home />} />
+        <Route index element={<HomeRoute><Home /></HomeRoute>} />
         <Route path="alerts" element={<Suspense fallback={<LoadingRows label="Loading Inbox" />}><Inbox /></Suspense>} />
-        <Route path="analytics" element={<Navigate to="/?ws=insights" replace />} />
+        <Route path="analytics" element={<Navigate to="/?ws=analysis" replace />} />
         <Route path="ai-tools" element={<Suspense fallback={<LoadingRows label="Loading AI tools" />}><Tools /></Suspense>} />
         <Route path="extension" element={<Suspense fallback={<LoadingRows label="Loading browser extension" />}><Extension /></Suspense>} />
         <Route path="help" element={secondary('Help')} />

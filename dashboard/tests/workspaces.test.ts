@@ -89,18 +89,30 @@ describe('workspaces', () => {
     localStorage.clear();
     workspaceStore.reset(initialState());
   });
-  it('starts with Overview and Insights by default, Overview reserving the full-width top for the hero chart', () => {
+  it('starts with Overview and Analysis by default, Overview opening with the full-width key numbers', () => {
     const state = workspaceStore.get();
-    expect(state.workspaces.map((workspace) => workspace.name)).toEqual(['Overview', 'Insights']);
-    expect(state.workspaces[0].layouts.lg.find((item) => item.i === 'hero-activity')).toEqual({ i: 'hero-activity', x: 0, y: 0, w: 12, h: 7 });
+    expect(state.workspaces.map((workspace) => workspace.name)).toEqual(['Overview', 'Analysis']);
+    expect(state.workspaces[0].layouts.lg.find((item) => item.i === 'kpi-strip')).toMatchObject({ x: 0, y: 0, w: 12 });
     for (const id of templateIds) expect(overlaps(fromTemplate(id).layouts.lg)).toBe(false);
   });
-  it('includes a full-width Sensitive activity flow in the Insights preset', () => {
-    const layout = fromTemplate('insights').layouts.lg;
+  it('moves the hero volume chart from Overview to Analysis', () => {
+    expect(fromTemplate('overview').widgets.map((widget) => widget.type)).not.toContain('hero-activity');
+    expect(fromTemplate('analysis').layouts.lg.find((item) => item.i === 'hero-activity')).toMatchObject({ x: 0, y: 0, w: 12 });
+  });
+  it('places every template widget exactly as designed (no size is clamped on load)', () => {
+    for (const id of templateIds) {
+      const built = fromTemplate(id);
+      const read = readWorkspace({ id: 'x', name: 'x', template: id, ...built });
+      expect(read.ok && read.value.layouts.lg).toEqual(built.layouts.lg);
+    }
+  });
+  it('includes the EDR detections chart and a full-width Sensitive activity flow in Analysis', () => {
+    expect(fromTemplate('analysis').widgets.map((widget) => widget.type)).toContain('edr');
+    const layout = fromTemplate('analysis').layouts.lg;
     expect(layout.find((item) => item.i === 'sensitive-flow')).toMatchObject({ x: 0, w: 12 });
   });
   it('creates, renames, duplicates, reorders and caps at six', () => {
-    const id = workspaceStore.add({ name: 'EDR', template: 'edr', ...fromTemplate('edr') })!;
+    const id = workspaceStore.add({ name: 'EDR', template: 'analysis', ...fromTemplate('analysis') })!;
     expect(workspaceStore.get().active).toBe(id);
     expect(workspaceStore.get().workspaces.find((workspace) => workspace.id === id)!.name).toBe('EDR');
     workspaceStore.rename(id, '  Morning review ');
@@ -114,19 +126,19 @@ describe('workspaces', () => {
     expect(workspaceStore.get().workspaces[0].id).toBe(id);
   });
   it('deletes with an undo that restores the workspace in place', () => {
-    const restore = workspaceStore.remove('insights')!;
+    const restore = workspaceStore.remove('analysis')!;
     expect(workspaceStore.get().workspaces.map((workspace) => workspace.id)).toEqual(['overview']);
     expect(restore()).toBe(true);
-    expect(workspaceStore.get().workspaces.map((workspace) => workspace.id)).toEqual(['overview', 'insights']);
+    expect(workspaceStore.get().workspaces.map((workspace) => workspace.id)).toEqual(['overview', 'analysis']);
   });
   it('undoes and redoes layout changes, and resets to the template', () => {
-    workspaceStore.update('insights', (workspace) => ({ ...workspace, layouts: { lg: nudge(workspace.layouts.lg, 'destinations', 'first', 12) } }));
+    workspaceStore.update('analysis', (workspace) => ({ ...workspace, layouts: { lg: nudge(workspace.layouts.lg, 'destinations', 'first', 12) } }));
     expect(workspaceStore.get().workspaces[1].layouts.lg.find((item) => item.i === 'destinations')!.y).toBe(0);
-    expect(workspaceStore.step('insights', 'undo')).toBe(true);
-    expect(workspaceStore.get().workspaces[1].layouts.lg.find((item) => item.i === 'destinations')!.y).toBe(6);
-    expect(workspaceStore.step('insights', 'redo')).toBe(true);
-    workspaceStore.resetToTemplate('insights');
-    expect(workspaceStore.get().workspaces[1].layouts.lg).toEqual(fromTemplate('insights').layouts.lg);
+    expect(workspaceStore.step('analysis', 'undo')).toBe(true);
+    expect(workspaceStore.get().workspaces[1].layouts.lg.find((item) => item.i === 'destinations')!.y).toBe(19);
+    expect(workspaceStore.step('analysis', 'redo')).toBe(true);
+    workspaceStore.resetToTemplate('analysis');
+    expect(workspaceStore.get().workspaces[1].layouts.lg).toEqual(fromTemplate('analysis').layouts.lg);
   });
   it('round-trips an export and validates imports strictly', () => {
     const exported = JSON.parse(JSON.stringify(exportWorkspace(workspaceStore.get().workspaces[1])));

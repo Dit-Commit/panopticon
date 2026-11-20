@@ -268,7 +268,11 @@
   flex: none;
 }
 
+/* The chart tooltip is one element that glides between marks (R2). Transitions start after the first position. */
+.s-tip-glide[data-glide] { transition: transform var(--motion-quick, 120ms) var(--motion-out, cubic-bezier(.2, .65, .3, 1)); }
+[data-motion="reduce"] .s-tip-glide { transition: none; }
 @media (prefers-reduced-motion: reduce) {
+  .s-tip-glide[data-glide] { transition: none; }
   .s-tip { animation: none; }
 }
 [data-motion="reduce"] .s-tip { animation: none; }

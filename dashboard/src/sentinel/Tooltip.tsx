@@ -234,6 +234,17 @@ function TooltipBody({ model, pinned, onClose }: { model: ChartTooltipModel; pin
   );
 }
 
+/** Keeps the previous hover target alive for `ms` after it goes null, unless the inspector is pinned. */
+export function useLingeringTarget<T>(target: T | null, suspended: boolean, ms = 90) {
+  const [kept, setKept] = useState<T | null>(null);
+  useEffect(() => {
+    if (target && !suspended) { setKept(target); return; }
+    const timer = window.setTimeout(() => setKept(null), suspended ? 0 : ms);
+    return () => window.clearTimeout(timer);
+  }, [target, suspended, ms]);
+  return kept;
+}
+
 export type ChartTooltipTarget = {
   anchor: ReferenceType;
   model: ChartTooltipModel;
@@ -259,13 +270,18 @@ export function ChartFloatingTooltip({
 }) {
   const hoverArrow = useRef<SVGSVGElement | null>(null);
   const pinArrow = useRef<SVGSVGElement | null>(null);
-  const hoverVisible = !!hover && !pinned;
+  // One tooltip element glides between marks. When the pointer leaves one mark and enters the next,
+  // `hover` is briefly null: keep the last target for a moment so the element is not unmounted
+  // (no flicker at mark edges). A pinned inspector hides it at once.
+  const lingering = useLingeringTarget(hover, !!pinned);
+  const shownHover = pinned ? null : (hover ?? lingering);
+  const hoverVisible = !!shownHover;
 
   const hoverFloat = useFloating<ReferenceType>({
     open: hoverVisible,
     strategy: 'fixed',
-    elements: { reference: (hover?.anchor ?? null) as Element | null },
-    placement: hover?.placement ?? 'top',
+    elements: { reference: (shownHover?.anchor ?? null) as Element | null },
+    placement: shownHover?.placement ?? 'top',
     whileElementsMounted: autoUpdate,
     middleware: [
       offset(8),
@@ -276,11 +292,18 @@ export function ChartFloatingTooltip({
   });
 
   useLayoutEffect(() => {
-    if (hoverVisible && hover?.anchor) {
-      hoverFloat.refs.setPositionReference(hover.anchor);
+    if (hoverVisible && shownHover?.anchor) {
+      hoverFloat.refs.setPositionReference(shownHover.anchor);
       hoverFloat.update();
     }
-  }, [hoverVisible, hover?.anchor, hoverFloat.refs, hoverFloat.update]);
+  }, [hoverVisible, shownHover?.anchor, hoverFloat.refs, hoverFloat.update]);
+
+  // Transitions start only after the first position is applied, so the tooltip never flies in from the corner.
+  const [glide, setGlide] = useState(false);
+  useEffect(() => {
+    if (!hoverVisible) setGlide(false);
+    else if (hoverFloat.isPositioned) setGlide(true);
+  }, [hoverVisible, hoverFloat.isPositioned]);
 
   const closePinned = (restoreFocus = false) => {
     const returnTo = pinned?.returnFocusTo;
@@ -323,9 +346,11 @@ export function ChartFloatingTooltip({
 
   return (
     <FloatingPortal>
-      {hoverVisible && hover && (
+      {hoverVisible && shownHover && (
         <div
           ref={hoverFloat.refs.setFloating}
+          className="s-tip-glide"
+          data-glide={glide || undefined}
           style={{
             ...hoverFloat.floatingStyles,
             visibility: hoverFloat.isPositioned ? 'visible' : 'hidden',
@@ -336,10 +361,10 @@ export function ChartFloatingTooltip({
           <div
             role="tooltip"
             className="s-tip s-tip-chart"
-            data-zero={hover.model.zero || undefined}
+            data-zero={shownHover.model.zero || undefined}
             data-side={hoverFloat.placement.split('-')[0]}
           >
-            <TooltipBody model={hover.model} pinned={false} />
+            <TooltipBody model={shownHover.model} pinned={false} />
             <FloatingArrow
               ref={hoverArrow}
               context={hoverFloat.context}
