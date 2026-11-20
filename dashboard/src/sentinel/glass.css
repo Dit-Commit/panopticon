@@ -11,13 +11,16 @@
     radial-gradient(60% 50% at 70% 105%, var(--page-glow), transparent 72%),
     var(--bg);
 }
-/* Cards: slightly translucent over the colour field, no backdrop blur (the field is already soft, and
-   ~10 blurred cards would make dragging slow). Charts stay legible: 84% opaque. */
+/* Cards: frosted over the colour field (Marios: "more blur"). Charts stay legible at ~72% opaque.
+   The blur is switched off on the widget being dragged or resized, so moving widgets stays smooth. */
 .s-shell .s-paper {
   background: var(--card-glass, var(--surface));
+  -webkit-backdrop-filter: var(--card-filter);
+  backdrop-filter: var(--card-filter);
   border-color: var(--glass-border);
   border-top-color: var(--glass-border-top);
 }
+.s-shell :is(.react-draggable-dragging, .resizing) .s-paper { -webkit-backdrop-filter: none; backdrop-filter: none; }
 
 :root :is(.s-toast, .s-dock-menu, .s-more-filters-popover, .s-modal, .s-demo-about, .s-design-panel),
 .s-dock::before {
@@ -56,7 +59,7 @@
   :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 96%); --card-glass: var(--surface); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 98%); --glass-filter: none; --card-glass: var(--surface); }
+  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 98%); --glass-filter: none; --card-filter: none; --card-glass: var(--surface); }
   :root :is(.s-toast, .s-dock-menu, .s-more-filters-popover, .s-modal, .s-demo-about, .s-design-panel, .s-tip),
-  .s-dock::before { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .s-dock::before, .s-shell .s-paper { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
