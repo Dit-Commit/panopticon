@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type Ref } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryParams } from '../lib/queryParams';
 import { useEmployees, useMcpServers, usePolicies, useUpdatePolicy } from '../api/hooks';
@@ -8,20 +8,11 @@ import { FilterChip, Select, TextField } from '../components/Controls';
 import { ScrollBox } from '../components/ScrollBox';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { formatDateTime, formatNumber, timeAgo, useNow } from '../lib/format';
+import { statusOfMcpServer } from '../lib/mcpDiscovery';
 import { draftOf, normalizeMcpEntry } from '../lib/policy';
-
-type ListStatus = 'allowed' | 'not_allowed' | 'no_list';
-
-/**
- * Status against the default policy's allow list, from what the dashboard can see: the
- * server's name and, for http/sse, its host. A package-name entry is matched by the agent on
- * the laptop (the package is in the arguments, which never leave it), so it can't be seen here.
- */
-function statusOf(s: McpServer, list: string[] | null | undefined): ListStatus {
-  if (!list) return 'no_list';
-  const keys = [s.name, s.transport !== 'stdio' ? s.target : ''].filter(Boolean).map(normalizeMcpEntry);
-  return keys.some((k) => list.includes(k)) ? 'allowed' : 'not_allowed';
-}
+import { Icon } from '../sentinel/icons';
+import { Tooltip } from '../sentinel/Tooltip';
+import { mcpKey, useSelectedRow } from '../sentinel/search/selection';
 
 const STATUS_FILTER = [
   { value: 'not_allowed', label: 'Not on the allow list' },
@@ -34,7 +25,8 @@ export default function McpServers() {
   const q = params.get('q') ?? '';
   const client = params.get('client') ?? '';
   const status = params.get('status') ?? '';
-  const employeeId = params.get('employee_id') ?? '';
+  const selectedKey = params.get('server');
+  const employeeId = selectedKey ? '' : params.get('employee_id') ?? '';
 
   const servers = useMcpServers(employeeId ? { employee_id: employeeId } : {});
   const policies = usePolicies();
@@ -44,6 +36,7 @@ export default function McpServers() {
 
   const set = (key: string, value: string) => {
     const next = latest();
+    next.delete('server');
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });
@@ -52,14 +45,17 @@ export default function McpServers() {
   const all = servers.data ?? [];
   const clients = useMemo(() => [...new Set(all.map((s) => s.client))].sort((a, b) => a.localeCompare(b)), [all]);
   const needle = q.trim().toLowerCase();
+  const selected = selectedKey ? all.find((server) => mcpKey(server) === selectedKey) : undefined;
   const rows = all.filter(
-    (s) =>
+    (s) => selectedKey ? s === selected : (
       (!needle || s.name.toLowerCase().includes(needle) || s.target.toLowerCase().includes(needle)) &&
       (!client || s.client === client) &&
-      (!status || statusOf(s, allowList) === status),
+      (!status || statusOfMcpServer(s, allowList) === status)
+    ),
   );
+  const rowRef = useSelectedRow(!!selected);
   const devices = all.reduce((n, s) => n + s.device_count, 0);
-  const flagged = allowList ? all.filter((s) => statusOf(s, allowList) === 'not_allowed').length : 0;
+  const flagged = allowList ? all.filter((s) => statusOfMcpServer(s, allowList) === 'not_allowed').length : 0;
   const remote = all.filter((s) => s.transport !== 'stdio').length;
   const employeeName = employees.data?.find((e) => e.id === employeeId)?.name;
 
@@ -71,13 +67,13 @@ export default function McpServers() {
         howIntro="AI assistants can be given tools (files, databases, GitHub…). These are the ones found on laptops:"
         how={[
           {
-            icon: 'sensor',
+            icon: 'devices',
             title: 'The agent reads the configs',
             text: 'Claude Desktop, Claude Code, Cursor and VS Code list their MCP servers in a config file. The desktop agent reads it on the laptop.',
             example: '~/.cursor/mcp.json',
           },
           {
-            icon: 'eye',
+            icon: 'info',
             title: 'Secrets stay on the laptop',
             text: 'Only the server’s name and how it runs (a local command or a remote host) are sent, and whether the config holds a secret. Never the secret.',
             example: 'github · http · api.githubcopilot.com',
@@ -95,9 +91,9 @@ export default function McpServers() {
 
       {servers.data && (
         <p className="mb-4 text-sm text-ink-2">
-          <span className="font-semibold text-ink">{all.length}</span> distinct servers ·{' '}
-          <span className="font-semibold text-ink">{formatNumber(devices)}</span> installs ·{' '}
-          <span className="font-semibold text-ink">{remote}</span> reach a remote host ·{' '}
+          <span className="font-semibold text-ink">{all.length}</span> distinct {all.length === 1 ? 'server' : 'servers'} ·{' '}
+          <span className="font-semibold text-ink">{formatNumber(devices)}</span> {devices === 1 ? 'install' : 'installs'} ·{' '}
+          <span className="font-semibold text-ink">{remote}</span> {remote === 1 ? 'reaches' : 'reach'} a remote host ·{' '}
           {allowList ? (
             <>
               <span className="font-semibold text-ink">{flagged}</span> not on the allow list
@@ -136,13 +132,16 @@ export default function McpServers() {
             <FilterChip onRemove={() => set('employee_id', '')}>Employee: {employeeName ?? 'selected'}</FilterChip>
           </div>
         )}
+        {selectedKey && <div className="border-b border-line px-4 py-2">
+          <FilterChip onRemove={() => set('server', '')}>Server: {selected?.name ?? 'selected'}</FilterChip>
+        </div>}
+        {selectedKey && !selected && servers.isSuccess && <p role="status" className="px-4 py-2 text-sm text-ink-2">The linked MCP server is unavailable.</p>}
+        {servers.isError && <ErrorState error={servers.error} onRetry={() => servers.refetch()} />}
         {servers.isLoading ? (
           <div className="p-4">
             <SkeletonRows rows={5} />
           </div>
-        ) : servers.isError ? (
-          <ErrorState error={servers.error} onRetry={() => servers.refetch()} />
-        ) : all.length === 0 ? (
+        ) : servers.isError && !selected ? null : all.length === 0 ? (
           <EmptyState title="No MCP servers reported">
             The desktop agent reads Claude Desktop, Cursor and VS Code config files and reports every MCP server it finds.
           </EmptyState>
@@ -170,7 +169,7 @@ export default function McpServers() {
               </thead>
               <tbody className="divide-y divide-line">
                 {rows.map((s) => (
-                  <ServerRow key={`${s.client}|${s.name}|${s.transport}|${s.target}`} server={s} def={def} now={now} />
+                  <ServerRow key={mcpKey(s)} server={s} def={def} now={now} selectedRef={s === selected ? rowRef : undefined} />
                 ))}
               </tbody>
             </table>
@@ -187,10 +186,12 @@ export default function McpServers() {
   );
 }
 
-function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyRecord | undefined; now: number }) {
+function ServerRow({ server: s, def, now, selectedRef }: {
+  server: McpServer; def: PolicyRecord | undefined; now: number; selectedRef?: Ref<HTMLTableRowElement>;
+}) {
   const update = useUpdatePolicy();
   const list = def?.allowed_mcp_servers ?? null;
-  const st = statusOf(s, list);
+  const st = statusOfMcpServer(s, list);
 
   const allow = () => {
     if (!def || !list) return;
@@ -199,7 +200,8 @@ function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyReco
   };
 
   return (
-    <tr className="align-top hover:bg-surface-2/60">
+    <tr ref={selectedRef} tabIndex={selectedRef ? -1 : undefined} aria-current={selectedRef ? true : undefined}
+      className={selectedRef ? 'scroll-mb-24 align-top bg-accent-soft' : 'align-top hover:bg-surface-2/60'}>
       <th scope="row" className="px-4 py-3 text-left font-medium">
         <span className="font-mono text-ink">{s.name}</span>
         <span className="block font-mono text-xs font-normal text-ink-3">
@@ -212,17 +214,13 @@ function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyReco
       <td className="px-4 py-3">
         {st === 'allowed' ? (
           <span className="inline-flex items-center gap-1 text-xs text-ink-2">
-            <span aria-hidden className="text-ok">
-              ✓
-            </span>
+            <Icon name="check" className="h-3.5 w-3.5 text-ok" />
             Allowed
           </span>
         ) : st === 'not_allowed' ? (
           <span className="flex flex-col items-start gap-1">
             <span className="inline-flex items-center gap-1 text-xs text-ink-2">
-              <span aria-hidden className="text-sev-critical">
-                ✕
-              </span>
+              <Icon name="close" className="h-3.5 w-3.5 text-sev-critical" />
               Not on the list
             </span>
             <button
@@ -247,10 +245,12 @@ function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyReco
       <td className="px-4 py-3 text-right text-ink-2 tabular-nums">{formatNumber(s.employee_count)}</td>
       <td className="px-4 py-3 text-right text-ink-2 tabular-nums">{formatNumber(s.device_count)}</td>
       <td className="px-4 py-3 text-xs whitespace-nowrap text-ink-3">
-        <span title={formatDateTime(s.last_seen)}>Last {timeAgo(s.last_seen, now)}</span>
-        <span className="block" title={formatDateTime(s.first_seen)}>
-          First {timeAgo(s.first_seen, now)}
-        </span>
+        <Tooltip content={formatDateTime(s.last_seen)}><span>Last {timeAgo(s.last_seen, now)}</span></Tooltip>
+        <Tooltip content={formatDateTime(s.first_seen)}>
+          <span className="block">
+            First {timeAgo(s.first_seen, now)}
+          </span>
+        </Tooltip>
       </td>
     </tr>
   );

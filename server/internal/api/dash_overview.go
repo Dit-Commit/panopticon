@@ -37,16 +37,24 @@ func (a *API) Overview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now()
 	resp := overviewResp{GeneratedAt: formatTime(now), TopAITools: []topTool{}}
+	demoFilter := ""
+	agentFilter := ""
+	alertFilter := ""
+	if !a.showDemo(ctx) {
+		demoFilter = " AND NOT is_demo"
+		agentFilter = " AND NOT is_demo"
+		alertFilter = " AND EXISTS (SELECT 1 FROM events e2 WHERE e2.event_id = alerts.event_id AND NOT e2.is_demo)"
+	}
 	err := a.DB.QueryRow(ctx, `
 		SELECT
-			(SELECT count(*) FROM agents WHERE last_seen > $2),
-			(SELECT count(*) FROM agents),
+			(SELECT count(*) FROM agents WHERE last_seen > $2`+agentFilter+`),
+			(SELECT count(*) FROM agents WHERE TRUE`+agentFilter+`),
 			count(*),
 			count(*) FILTER (WHERE action_taken = 'blocked'),
 			count(*) FILTER (WHERE action_taken = 'redacted'),
 			count(*) FILTER (WHERE severity IN ('high', 'critical')),
-			(SELECT count(*) FROM alerts WHERE status = 'new')
-		FROM events WHERE occurred_at >= $1`,
+			(SELECT count(*) FROM alerts WHERE status = 'new'`+alertFilter+`)
+		FROM events WHERE occurred_at >= $1`+demoFilter,
 		dashboard.StartOfToday(now), now.Add(-dashboard.OnlineWindow),
 	).Scan(&resp.ActiveAgents, &resp.TotalAgents, &resp.EventsToday, &resp.BlockedToday,
 		&resp.RedactedToday, &resp.HighRiskToday, &resp.OpenAlerts)
@@ -55,10 +63,14 @@ func (a *API) Overview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	evDemo := ""
+	if !a.showDemo(ctx) {
+		evDemo = " AND NOT e.is_demo"
+	}
 	rows, err := a.DB.Query(ctx, `
 		SELECT e.ai_tool, count(*) AS n, t.sanctioned
 		FROM events e LEFT JOIN ai_tools t ON t.name = e.ai_tool
-		WHERE e.occurred_at >= $1 AND e.ai_tool IS NOT NULL
+		WHERE e.occurred_at >= $1 AND e.ai_tool IS NOT NULL`+evDemo+`
 		GROUP BY e.ai_tool, t.sanctioned
 		ORDER BY n DESC, e.ai_tool LIMIT 5`, now.Add(-dashboard.DefaultRange))
 	if err != nil {
@@ -106,11 +118,15 @@ func (a *API) endpoints(ctx context.Context, employeeID string) ([]endpoint, err
 		       a.demo_status IS NOT NULL
 		FROM agents a LEFT JOIN employees emp ON emp.id = a.employee_id`
 	var args []any
+	where := " WHERE TRUE"
 	if employeeID != "" {
-		sql += ` WHERE a.employee_id = $1::uuid`
+		where += " AND a.employee_id = $1::uuid"
 		args = append(args, employeeID)
 	}
-	rows, err := a.DB.Query(ctx, sql+` ORDER BY a.hostname, a.kind`, args...)
+	if !a.showDemo(ctx) {
+		where += " AND NOT a.is_demo"
+	}
+	rows, err := a.DB.Query(ctx, sql+where+` ORDER BY a.hostname, a.kind`, args...)
 	if err != nil {
 		return nil, err
 	}

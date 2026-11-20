@@ -1,36 +1,52 @@
 <!doctype html>
 <!-- "Try it" page (T70, T71): served by demo/try/try.py on 127.0.0.1:3200. One file, no external files.
-     The look follows the dashboard (dashboard/src/index.css: its tokens, mono font stack, 1px borders,
-     8px radius); light and dark follow the system.
+     The look follows the dashboard's Slate scheme (dashboard/src/sentinel/design.css: its tokens, outcome colours,
+     the "cells" logo); light and dark follow the system. No font files are loaded: IBM Plex Sans / JetBrains Mono
+     are used when installed, else a system stack.
      Everything shown from an answer goes through textContent, never innerHTML.
      The history of tries lives only in this page's memory: never stored, never sent anywhere. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Panopticon: try it</title>
+<title>Panopticon Sentinel: try it</title>
 <style>
-  /* Tokens copied from dashboard/src/index.css (light, then .dark). */
+  /* Tokens copied from dashboard/src/sentinel/design.css (Slate; light, then dark). */
   :root {
-    --bg: #f5f5f3; --surface: #fcfcfb; --surface-2: #f0efeb; --border: rgba(11, 11, 11, 0.1);
-    --ink: #1a1a19; --ink-2: #4a4a46; --ink-3: #5e5d57; --accent: #4f46e5; --accent-soft: #e8e7fb;
-    /* Results: the dashboard's status palette (critical, warning, accent, ok, neutral), text-safe shades. */
-    --blocked: #b42318; --redacted: #8a5a00; --passed: #4f46e5; --clean: #067a06; --error: #5e5d57;
+    --bg: #eef1f5; --surface: #ffffff; --surface-2: #f3f5f8; --border: #e4e8ee;
+    --ink: #1e2633; --ink-2: #3b4553; --ink-3: #5b6573; --accent: #2c58b8; --accent-soft: #e6edf9;
+    --shadow: 0 1px 2px rgb(15 23 42 / 6%), 0 1px 1px rgb(15 23 42 / 4%); --edge: transparent;
+    /* Outcomes (filled badges, with their text colours): blocked, redacted, warned, logged. */
+    --outcome-blocked: #1d3f8f; --on-blocked: #ffffff;
+    --outcome-redacted: #7f90ab; --on-redacted: #1e2633;
+    --outcome-warned: #d9773a; --on-warned: #1e2633;
+    --outcome-logged: #d4d9e0; --on-logged: #1e2633;
+    --s-warn: #9a4a14; --s-warn-bg: #fcefe4; --s-protected: #1d3f8f; --s-protected-bg: #e8eef9;
+    --mark: #fcefe4; --btn-ink: #ffffff;
     color-scheme: light;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #121211; --surface: #1a1a19; --surface-2: #232321; --border: rgba(255, 255, 255, 0.1);
-      --ink: #f2f2ef; --ink-2: #c3c2b7; --ink-3: #9a998f; --accent: #8b85f5; --accent-soft: #2a2850;
-      --blocked: #f08a80; --redacted: #fab219; --passed: #8b85f5; --clean: #4cc94c; --error: #9a998f;
+      --bg: #0f1318; --surface: #171c23; --surface-2: #1e252e; --border: #262d37;
+      --ink: #e7ebf0; --ink-2: #c3cad4; --ink-3: #98a2b0; --accent: #7aa2f2; --accent-soft: #1f2d4a;
+      --shadow: 0 2px 3px rgb(0 0 0 / 12%), 0 8px 27px rgb(0 0 0 / 12%); --edge: #262d37;
+      --outcome-blocked: #5b86e6; --on-blocked: #0f1318;
+      --outcome-redacted: #5d6a80; --on-redacted: #e7ebf0;
+      --outcome-warned: #e98c4f; --on-warned: #151a21;
+      --outcome-logged: #353c47; --on-logged: #e7ebf0;
+      --s-warn: #f0a470; --s-warn-bg: #33241b; --s-protected: #8fb0f5; --s-protected-bg: #1c2740;
+      --mark: #33241b; --btn-ink: #0f1318;
       color-scheme: dark;
     }
   }
+  /* Text colours for the status words (applied / waiting / off). */
+  :root { --clean: var(--s-protected); --redacted: var(--s-warn); --error: var(--ink-3); }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink);
-         font: 14px/1.55 ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+         font: 14px/1.55 "IBM Plex Sans Variable", "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
          -webkit-font-smoothing: antialiased; }
   a { color: var(--accent); }
+  code, pre { font-family: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
              clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
@@ -38,7 +54,7 @@
   header.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
                padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-  .brand svg { width: 22px; height: 22px; }
+  .brand svg { width: 24px; height: 24px; color: var(--accent); }
   .brand .sub { color: var(--ink-3); font-weight: 400; }
   header.top nav { display: flex; gap: 6px; flex-wrap: wrap; }
   header.top nav a { text-decoration: none; color: var(--ink-2); padding: 6px 10px; border-radius: 6px;
@@ -52,18 +68,25 @@
   .grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
   @media (min-width: 960px) { .grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; } }
   .col { display: grid; gap: 16px; min-width: 0; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; min-width: 0; }
+  .card { background: var(--surface); border: 1px solid var(--edge); box-shadow: var(--shadow); border-radius: 16px; padding: 16px; min-width: 0; }
 
   textarea, input[type=text] { width: 100%; font: inherit; color: inherit; background: var(--bg);
-    border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
-  textarea { min-height: 120px; resize: vertical; }
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  textarea { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 13px; min-height: 120px; resize: vertical; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
   button { font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--accent);
-           background: var(--accent); color: #fff; cursor: pointer; }
+           background: var(--accent); color: var(--btn-ink); cursor: pointer; }
   button.ghost { background: transparent; color: var(--ink-2); border-color: var(--border); }
   button.ghost:hover { background: var(--surface-2); color: var(--ink); }
   button.chip { padding: 4px 10px; font-size: 12px; border-radius: 999px; }
   button:disabled { opacity: .5; cursor: default; }
+  .spin { display: none; width: 11px; height: 11px; margin-right: 7px; vertical-align: -1px; border-radius: 50%;
+          border: 2px solid currentColor; border-right-color: transparent; }
+  button.sending .spin { display: inline-block; }
+  @media (prefers-reduced-motion: no-preference) { .spin { animation: spin .7s linear infinite; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #more-samples { display: contents; }
+  #more-samples[hidden] { display: none; }
   .samples { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .samples .label { color: var(--ink-3); font-size: 12px; align-self: center; margin-right: 2px; }
 
@@ -73,11 +96,30 @@
   /* The file input itself is hidden: show its focus on the "choose one" label. */
   #drop:has(#file:focus-visible) label { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
-  #verdict { font-weight: 600; font-size: 17px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-  #verdict .time { font-weight: 400; font-size: 12px; color: var(--ink-3); }
-  .blocked { color: var(--blocked); } .redacted { color: var(--redacted); } .passed { color: var(--passed); }
-  .clean { color: var(--clean); } .error { color: var(--error); }
+  #verdict { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  #verdict .time { font-size: 12px; color: var(--ink-3); }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 6px; }
+  .badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 16px; border-radius: 999px;
+           font-weight: 600; font-size: 20px; line-height: 1.3; background: var(--b-bg); color: var(--b-ink); }
+  .badge .dot { margin: 0; background: var(--b-ink); opacity: .8; }
+  .blocked { --b-bg: var(--outcome-blocked); --b-ink: var(--on-blocked); --c: var(--outcome-blocked); }
+  .redacted { --b-bg: var(--outcome-redacted); --b-ink: var(--on-redacted); --c: var(--outcome-redacted); }
+  .warned { --b-bg: var(--outcome-warned); --b-ink: var(--on-warned); --c: var(--outcome-warned); }
+  .passed { --b-bg: var(--outcome-logged); --b-ink: var(--on-logged); --c: var(--ink-3); }
+  .clean { --b-bg: var(--accent-soft); --b-ink: var(--s-protected); --c: var(--accent); }
+  .error { --b-bg: var(--surface-2); --b-ink: var(--ink-2); --c: var(--ink-3); }
+  #history .dot { background: var(--c); }
+  #message { margin-top: 8px; }
+  .compare { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin-top: 6px; }
+  @media (min-width: 640px) { .compare { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .compare .k { margin-top: 4px; }
+  mark { background: var(--mark); color: var(--s-warn); border-radius: 4px; padding: 0 3px; font-weight: 600; }
+  #demo-note { margin-top: 12px; padding: 8px 12px; border-radius: 8px; background: var(--surface-2);
+               color: var(--ink-2); font-size: 13px; }
+  .seedash { margin-top: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .seedash a { text-decoration: none; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--accent);
+               color: var(--accent); font-size: 13px; font-weight: 600; }
+  .seedash a:hover { background: var(--accent-soft); }
   .tags { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; padding: 0; list-style: none; }
   .tags li { background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
   pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--border);
@@ -114,7 +156,7 @@
   dl.status { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
   dl.status dt { color: var(--ink-3); }
   dl.status dd { margin: 0; overflow-wrap: anywhere; }
-  .applied { color: var(--clean); } .waiting { color: var(--redacted); } .off { color: var(--ink-3); }
+  .applied { color: var(--s-protected); } .waiting { color: var(--redacted); } .off { color: var(--ink-3); }
   @media (prefers-reduced-motion: no-preference) { .pulse { animation: pulse 1.4s ease-in-out infinite; } }
   @keyframes pulse { 50% { opacity: .35; } }
 </style>
@@ -122,8 +164,8 @@
 <body>
 <header class="top">
   <span class="brand">
-    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="16" cy="16" r="5" fill="var(--accent)"/></svg>
-    Panopticon <span class="sub">/ try it</span>
+    <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M26.06 9.46A12 12 0 0 1 26.06 22.54M22.54 26.06A12 12 0 0 1 9.46 26.06M5.94 22.54A12 12 0 0 1 5.94 9.46M9.46 5.94A12 12 0 0 1 22.54 5.94" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M12.4 16a3.6 3.6 0 1 0 7.2 0 3.6 3.6 0 1 0 -7.2 0Z" fill="currentColor"/></svg>
+    Panopticon Sentinel <span class="sub">/ try it</span>
   </span>
   <nav aria-label="Dashboard">
     <a id="dash-link" target="_blank" rel="noopener noreferrer">Dashboard ↗<span class="sr-only"> (opens in a new tab)</span></a>
@@ -132,7 +174,7 @@
 </header>
 
 <main>
-  <h1>Try the Panopticon agent</h1>
+  <h1>Try Panopticon Sentinel</h1>
   <p class="lead">Type a prompt or drop a file. It goes through the real desktop agent running in Docker
     (demo-linux-01) to a fake AI site, and you see what the agent did with it. Change the agent's policy
     on the right and watch it pick it up. Use published test values only, e.g. card <code>4111 1111 1111 1111</code>.</p>
@@ -144,25 +186,28 @@
         <label for="text" class="sr-only">Prompt text</label>
         <textarea id="text" placeholder="e.g. Please charge card 4111 1111 1111 1111 for the order"></textarea>
         <div class="row">
-          <button id="send" type="button">Send to the AI</button>
+          <button id="send" type="button"><span class="spin" aria-hidden="true"></span>Send to the AI</button>
           <span class="muted"><small>Ctrl+Enter sends</small></span>
         </div>
         <div class="samples" role="group" aria-label="Sample prompts">
           <span class="label">Samples:</span>
+          <button type="button" class="ghost chip" data-sample="Refund card 4111111111111111, send the receipt to nikos.georgiou@example.com and call John Smith on +1 212 555 0100.">Mixed</button>
           <button type="button" class="ghost chip" data-sample="The customer paid with card 4111 1111 1111 1111, can you draft the refund note?">Card</button>
-          <button type="button" class="ghost chip" data-sample="Please check this transfer to IBAN GR16 0110 1250 0000 0001 2300 695 and write a short confirmation.">IBAN</button>
           <button type="button" class="ghost chip" data-sample="Συμπλήρωσε το έντυπο για τον πελάτη με ΑΦΜ 123456783.">ΑΦΜ</button>
-          <button type="button" class="ghost chip" data-sample="Ο ασθενής έχει ΑΜΚΑ 15038500003, γράψε μια σύντομη σημείωση για το ραντεβού.">ΑΜΚΑ</button>
           <button type="button" class="ghost chip" data-sample="Why does this call fail? client = Client(api_key=&quot;sk-test0000000000000000000000000000FAKE&quot;)">API key</button>
           <button type="button" class="ghost chip" data-sample="Reply to maria.papadopoulou@example.com and tell her the invoice is ready.">Email</button>
-          <button type="button" class="ghost chip" data-sample="Write a thank-you note to John Smith for leading the project review.">Person name</button>
-          <button type="button" class="ghost chip" data-sample="Call the supplier on +1 212 555 0100 and confirm the delivery date.">Phone</button>
-          <button type="button" class="ghost chip" data-sample="Στείλε το δέμα στη διεύθυνση Λεωφ. Κηφισίας 12, 11526 Αθήνα.">Address</button>
-          <button type="button" class="ghost chip" data-sample="Summarise the status of Project Bluefin for the board: launch moves to March.">Project name</button>
-          <button type="button" class="ghost chip" data-sample="Γράψε περίληψη για το εσωτερικό έργο Ωκεανός για τη διοίκηση.">Έργο (project)</button>
-          <button type="button" class="ghost chip" data-sample="Γράψε μια σύντομη περίληψη για την ιστορία της Θεσσαλονίκης.">Greek sentence</button>
           <button type="button" class="ghost chip" data-sample="Explain the difference between a list and a tuple in Python.">Clean prompt</button>
-          <button type="button" class="ghost chip" data-sample="Refund card 4111111111111111, send the receipt to nikos.georgiou@example.com and call John Smith on +1 212 555 0100.">Mixed</button>
+          <button type="button" class="ghost chip" id="more-btn" aria-expanded="false" aria-controls="more-samples">More</button>
+          <span id="more-samples" hidden>
+            <button type="button" class="ghost chip" data-sample="Please check this transfer to IBAN GR16 0110 1250 0000 0001 2300 695 and write a short confirmation.">IBAN</button>
+            <button type="button" class="ghost chip" data-sample="Ο ασθενής έχει ΑΜΚΑ 15038500003, γράψε μια σύντομη σημείωση για το ραντεβού.">ΑΜΚΑ</button>
+            <button type="button" class="ghost chip" data-sample="Write a thank-you note to John Smith for leading the project review.">Person name</button>
+            <button type="button" class="ghost chip" data-sample="Call the supplier on +1 212 555 0100 and confirm the delivery date.">Phone</button>
+            <button type="button" class="ghost chip" data-sample="Στείλε το δέμα στη διεύθυνση Λεωφ. Κηφισίας 12, 11526 Αθήνα.">Address</button>
+            <button type="button" class="ghost chip" data-sample="Summarise the status of Project Bluefin for the board: launch moves to March.">Project name</button>
+            <button type="button" class="ghost chip" data-sample="Γράψε περίληψη για το εσωτερικό έργο Ωκεανός για τη διοίκηση.">Έργο (project)</button>
+            <button type="button" class="ghost chip" data-sample="Γράψε μια σύντομη περίληψη για την ιστορία της Θεσσαλονίκης.">Greek sentence</button>
+          </span>
         </div>
       </section>
 
@@ -170,6 +215,8 @@
         <div id="drop">Drop a file here or <label for="file">choose one</label>
           <input id="file" type="file" class="sr-only">
           <br><small>Text, PDF, Office documents or images, up to 10 MB.</small></div>
+        <div class="row"><button type="button" class="ghost" id="sample-file"><span class="spin" aria-hidden="true"></span>Try a sample file</button>
+          <small class="muted">A fake customer list (CSV) with published test values.</small></div>
       </section>
 
       <section class="card" aria-labelledby="h-result">
@@ -179,11 +226,15 @@
           <div id="verdict"></div>
           <div id="message"></div>
           <div id="cats"></div>
+          <div id="compare"></div>
           <div id="masked"></div>
           <div id="received"></div>
         </div>
-        <p class="k">The event reaches the dashboard in a few seconds:
-          <a id="logs" target="_blank" rel="noopener noreferrer">Logs for demo-linux-01<span class="sr-only"> (opens in a new tab)</span></a>.</p>
+        <div id="demo-note" hidden></div>
+        <div class="seedash">
+          <a id="logs" target="_blank" rel="noopener noreferrer">See it in the dashboard ↗<span class="sr-only"> (opens in a new tab)</span></a>
+          <span class="k" style="margin:0">The event shows up in Logs for demo-linux-01 within a few seconds.</span>
+        </div>
       </section>
 
       <section class="card" aria-labelledby="h-history">
@@ -272,7 +323,7 @@
 <script>
 "use strict";
 const LABELS = {
-  blocked: "Blocked", redacted: "Redacted", passed: "Sent, with findings",
+  blocked: "Blocked", redacted: "Redacted", warned: "Warned", passed: "Passed",
   clean: "Clean", error: "No answer"
 };
 const CAT_NAMES = {
@@ -283,6 +334,8 @@ const CAT_NAMES = {
 const MAX_HISTORY = 20;
 const POLL_MS = 3000;
 const $ = (id) => document.getElementById(id);
+// The policy mode the form last loaded or saved: a "passed" try under "warn" is a warned one.
+let policyMode = null;
 const dashboard = location.protocol + "//" + location.hostname + ":3000";
 $("dash-link").href = dashboard + "/";
 $("logs-link").href = $("logs").href = dashboard + "/logs?q=demo-linux-01";
@@ -298,14 +351,32 @@ function el(tag, text, cls) {
 
 const tries = [];  // this tab only: never stored, never sent
 
-function show(answer) {
-  $("result-empty").hidden = true;
+// The outcome word the page uses: the agent's "passed" is "warned" when the policy mode is warn.
+function outcome(answer) {
   const result = answer.result || "error";
+  return result === "passed" && policyMode === "warn" ? "warned" : result;
+}
+
+// Text with the [REDACTED:...] placeholders shown as marks (built with text nodes only).
+function marked(text) {
+  const pre = el("pre");
+  let last = 0;
+  for (const m of text.matchAll(/\[REDACTED:[A-Za-z0-9_]+\]/g)) {
+    pre.append(document.createTextNode(text.slice(last, m.index)), el("mark", m[0]));
+    last = m.index + m[0].length;
+  }
+  pre.append(document.createTextNode(text.slice(last)));
+  return pre;
+}
+
+function show(answer, typed) {
+  $("result-empty").hidden = true;
+  const result = outcome(answer);
   const verdict = $("verdict"); verdict.replaceChildren();
-  const label = el("span", LABELS[result] || result, result);
-  label.prepend(el("span", undefined, "dot"));
-  verdict.append(label);
-  if (Number.isInteger(answer.elapsed_ms)) verdict.append(el("span", answer.elapsed_ms + " ms", "time"));
+  const badge = el("span", LABELS[result] || result, "badge " + result);
+  badge.prepend(el("span", undefined, "dot"));
+  verdict.append(badge);
+  if (Number.isInteger(answer.elapsed_ms)) verdict.append(el("span", "checked in " + answer.elapsed_ms + " ms", "time"));
   $("message").textContent = answer.message || answer.error || "";
   const cats = $("cats"); cats.replaceChildren();
   const list = answer.categories || [];
@@ -317,14 +388,26 @@ function show(answer) {
   } else if (result !== "error") {
     cats.append(el("div", "No sensitive categories found.", "muted"));
   }
+  const compare = $("compare"); compare.replaceChildren();
   const masked = $("masked"); masked.replaceChildren();
-  if (answer.masked_text && list.length) {
-    masked.append(el("div", "What the agent found, masked:", "k"), el("pre", answer.masked_text));
-  }
   const rec = $("received"); rec.replaceChildren();
-  if (answer.ai_received) {
-    // T72: placeholders, as the AI saw them (mock-ai's base64 copy, untouched by the agent).
-    rec.append(el("div", "What the AI saw:", "k"), el("pre", answer.ai_received));
+  // A text try: what you typed next to what the AI received (masked parts marked).
+  const sideBySide = typeof typed === "string" && !!answer.ai_received;
+  if (sideBySide) {
+    const left = el("div"), right = el("div");
+    left.append(el("div", "What you typed", "k"), el("pre", typed));
+    right.append(el("div", "What the AI received", "k"), marked(answer.ai_received));
+    compare.className = "compare";
+    compare.append(left, right);
+  } else {
+    compare.className = "";
+    if (answer.masked_text && list.length) {
+      masked.append(el("div", "What the agent found, masked:", "k"), el("pre", answer.masked_text));
+    }
+    if (answer.ai_received) {
+      // T72: placeholders, as the AI saw them (mock-ai's base64 copy, untouched by the agent).
+      rec.append(el("div", "What the AI saw:", "k"), marked(answer.ai_received));
+    }
   }
   if (answer.answer) {
     // T72: the AI's answer after the agent put the real values back.
@@ -332,14 +415,26 @@ function show(answer) {
   }
 }
 
+// Whether the dashboard shows demo data. Our tries count as demo data, so with it off they stay
+// out of the dashboard. A failed call shows nothing.
+async function demoNote() {
+  const note = $("demo-note");
+  try {
+    const data = await (await fetch("/api/demo-mode")).json();
+    note.hidden = data.show_demo !== false;
+    note.textContent = note.hidden ? "" :
+      "Demo data is hidden in the dashboard, so this try won't show there. Turn on Show demo data to see it.";
+  } catch (e) { note.hidden = true; }
+}
+
 function remember(what, answer) {
-  tries.unshift({ what, answer, at: new Date() });
+  tries.unshift({ what, answer, outcome: outcome(answer), at: new Date() });
   if (tries.length > MAX_HISTORY) tries.length = MAX_HISTORY;
   const ol = $("history"); ol.replaceChildren();
   $("history-empty").hidden = true;
   for (const h of tries) {
     const li = el("li");
-    const result = h.answer.result || "error";
+    const result = h.outcome;
     const verdict = el("span", LABELS[result] || result, result);
     verdict.prepend(el("span", undefined, "dot"));
     const cats = (h.answer.categories || []).map((c) => CAT_NAMES[c.category] || c.category).join(", ");
@@ -349,11 +444,22 @@ function remember(what, answer) {
   }
 }
 
-async function call(url, options, what) {
-  for (const b of document.querySelectorAll("#send, [data-sample]")) b.disabled = true;
+let sending = false;  // one try at a time: a double click must not send twice
+const BUSY = "#send, #sample-file, [data-sample]";
+
+function setSending(on) {
+  sending = on;
+  for (const b of document.querySelectorAll(BUSY)) b.disabled = on;
+  $("send").classList.toggle("sending", on);
+  $("sample-file").classList.toggle("sending", on);
+}
+
+async function call(url, options, what, typed) {
+  if (sending) return;
+  setSending(true);
   $("result-empty").hidden = true;
   $("verdict").replaceChildren(el("span", "Sending…", "muted pulse"));
-  for (const id of ["message", "cats", "masked", "received"]) $(id).replaceChildren();
+  for (const id of ["message", "cats", "compare", "masked", "received"]) $(id).replaceChildren();
   let answer;
   try {
     const response = await fetch(url, options);
@@ -361,10 +467,11 @@ async function call(url, options, what) {
   } catch (e) {
     answer = { result: "error", message: "The try service did not answer. Is the try container running?" };
   } finally {
-    for (const b of document.querySelectorAll("#send, [data-sample]")) b.disabled = false;
+    setSending(false);
   }
-  show(answer);
+  show(answer, typed);
   remember(what, answer);
+  demoNote();
 }
 
 function sendText() {
@@ -373,7 +480,7 @@ function sendText() {
   const short = text.trim().replace(/\s+/g, " ");
   call("/api/try", { method: "POST", headers: { "Content-Type": "application/json" },
                      body: JSON.stringify({ text }) },
-       short.length > 60 ? short.slice(0, 60) + "…" : short);
+       short.length > 60 ? short.slice(0, 60) + "…" : short, text);
 }
 $("send").addEventListener("click", sendText);
 $("text").addEventListener("keydown", (e) => {
@@ -382,6 +489,23 @@ $("text").addEventListener("keydown", (e) => {
 for (const b of document.querySelectorAll("[data-sample]")) {
   b.addEventListener("click", () => { $("text").value = b.dataset.sample; $("text").focus(); });
 }
+
+// A small fake customer list, built here from published test values only.
+function sampleFile() {
+  const csv = [
+    "name,email,card,iban,afm",
+    "Maria Example,maria.example@example.com,4111 1111 1111 1111,GR16 0110 1250 0000 0001 2300 695,123456783",
+    "Nikos Example,nikos.example@example.com,5555 5555 5555 4444,GR16 0110 1250 0000 0001 2300 695,123456783",
+  ].join("\n") + "\n";
+  return new File([csv], "customers-sample.csv", { type: "text/csv" });
+}
+$("sample-file").addEventListener("click", () => sendFile(sampleFile()));
+$("more-btn").addEventListener("click", () => {
+  const more = $("more-samples");
+  more.hidden = !more.hidden;
+  $("more-btn").textContent = more.hidden ? "More" : "Fewer";
+  $("more-btn").setAttribute("aria-expanded", String(!more.hidden));
+});
 
 function sendFile(file) {
   if (!file) return;
@@ -420,6 +544,7 @@ function fill(policy) {
   $("coach").value = policy.coach_message || "";
   coachCount();
   formVersion = policy.version;
+  policyMode = policy.mode || null;
 }
 
 function showStatus(data) {

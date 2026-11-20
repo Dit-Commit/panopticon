@@ -497,6 +497,55 @@ def test_random_count_bad_or_negative_uses_default(
             assert bad_value not in record.getMessage()
 
 
+# --- pacing: random gaps (TRAFFIC_GEN_EVERY_S) ---
+
+
+def test_next_gap_stays_in_clamp_range() -> None:
+    gen = _load_gen()
+    rng = random.Random(1)
+    for mean in (1.0, 40.0, 1000.0):
+        gaps = [gen.next_gap(rng, mean) for _ in range(2000)]
+        assert min(gaps) >= 15.0
+        assert max(gaps) <= 90.0
+
+
+def test_next_gap_mean_is_near_configured() -> None:
+    # Exponential clamped to [15, 90]: with mean 40 the clamped mean is about 40 (computed
+    # by integrating: E = 15 + 40*(exp(-15/40) - exp(-90/40)) = 15 + 40*(0.687-0.105) = 38.3).
+    gen = _load_gen()
+    rng = random.Random(2)
+    gaps = [gen.next_gap(rng, 40.0) for _ in range(20000)]
+    assert 36.0 < sum(gaps) / len(gaps) < 41.0
+
+
+def test_next_gap_repeatable_with_seed() -> None:
+    gen = _load_gen()
+    a = [gen.next_gap(random.Random(7), 40.0) for _ in range(3)]
+    assert a == [gen.next_gap(random.Random(7), 40.0) for _ in range(3)]
+
+
+def test_every_seconds_default_and_valid() -> None:
+    gen = _load_gen()
+    assert gen.every_seconds(None) == 40.0
+    assert gen.every_seconds("  ") == 40.0
+    assert gen.every_seconds("5") == 5.0
+    assert gen.every_seconds("12.5") == 12.5
+
+
+def test_every_seconds_invalid_uses_default_with_one_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gen = _load_gen()
+    for bad in ("abc", "-5", "0", "nan", "inf"):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert gen.every_seconds(bad) == 40.0
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "TRAFFIC_GEN_EVERY_S" in warnings[0].getMessage()
+        if bad.isalpha():  # digits like "0" appear in "(40)" by chance
+            assert bad not in warnings[0].getMessage()
+
 # --- T75 ---
 
 

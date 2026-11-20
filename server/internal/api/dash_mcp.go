@@ -32,6 +32,9 @@ func (a *API) ListMCPServers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var args dashboard.Args
 	where := "e.event_type = 'mcp_server'"
+	if !a.showDemo(r.Context()) {
+		where += " AND NOT e.is_demo"
+	}
 	if id := q.Get("employee_id"); id != "" {
 		if !contract.IsUUID(id) {
 			writeError(w, http.StatusBadRequest, "employee_id must be a UUID")

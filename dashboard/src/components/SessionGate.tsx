@@ -2,13 +2,16 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'reac
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, UNAUTHORIZED_EVENT } from '../api/client';
 import { keys, useLogin, useSession } from '../api/hooks';
-import { btnPrimary, input } from './Controls';
+import { warmFor } from '../sentinel/data';
+import { Logo } from '../sentinel/logo';
+import { btn, btnPrimary, input } from './Controls';
+import { LifeBackground } from './LifeBackground';
 
 /**
  * Dashboard login (decision D4). The server runs with or without it (DASHBOARD_LOGIN); GET
  * /api/session tells which, so the same build works both ways:
  *   - off (the demo default): the app shows at once, nothing changes;
- *   - on, signed in: the app, with the user and Sign out in the sidebar;
+ *   - on, signed in: the app, with the user and Sign out in the dock menu;
  *   - on, not signed in (401): the sign-in page.
  * Any 401 later (session expired, signed out in another tab, server restarted) re-asks the
  * server and lands back on the sign-in page.
@@ -19,6 +22,10 @@ import { btnPrimary, input } from './Controls';
 export function SessionGate({ children }: { children: ReactNode }) {
   const session = useSession();
   const qc = useQueryClient();
+
+  // No waterfall: the first data requests start now, beside /api/session. With login off (the
+  // default) they are the page's data; with login on they 401 and are discarded at sign-in.
+  useEffect(() => { warmFor(qc, window.location.pathname); }, [qc]);
 
   useEffect(() => {
     const onUnauthorized = () => qc.invalidateQueries({ queryKey: keys.session });
@@ -36,11 +43,42 @@ export function SessionGate({ children }: { children: ReactNode }) {
     );
   }
   const signedOut = session.error instanceof ApiError && session.error.status === 401;
-  if (signedOut) return <LoginPage expired={session.data !== undefined} />;
+  if (signedOut || (session.data?.login_required && !session.data.username)) {
+    return <LoginPage expired={signedOut && !!session.data?.username} />;
+  }
   return <>{children}</>;
 }
 
-function LoginPage({ expired }: { expired: boolean }) {
+/** The public demo accounts (documented in .env.example). They go through the normal sign-in. */
+export const DEMO_ACCOUNTS = {
+  analyst: { username: 'analyst', password: 'analyst-demo', label: 'Explore as analyst' },
+  reviewer: { username: 'reviewer', password: 'reviewer-demo', label: 'Explore as reviewer' },
+} as const;
+
+/** Build-time switch: on unless VITE_DEMO_LOGIN=off (read when rendered, so tests can set it). */
+export const demoLoginEnabled = () => import.meta.env.VITE_DEMO_LOGIN !== 'off';
+
+function Spinner() {
+  return (
+    <svg aria-hidden viewBox="0 0 24 24" className="mr-2 inline h-4 w-4 animate-spin" fill="none" stroke="currentColor" strokeWidth="3">
+      <circle cx="12" cy="12" r="9" opacity="0.25" />
+      <path d="M21 12a9 9 0 0 0-9-9" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** What the error area says. A refused demo account means the deployment changed its users. */
+export function loginErrorMessage(err: Error, tried?: { username: string; password: string }): string {
+  const status = err instanceof ApiError ? err.status : 0;
+  const triedDemo = Object.values(DEMO_ACCOUNTS).some((a) => a.username === tried?.username && a.password === tried?.password);
+  if (triedDemo && (status === 401 || status === 404)) return 'Demo account not available on this deployment';
+  if (status === 401) return 'Wrong username or password.';
+  if (status === 429) return 'Too many failed attempts for this user. Wait a minute and try again.';
+  if (status === 404) return 'This server has dashboard login switched off. Reload the page.';
+  return err.message;
+}
+
+export function LoginPage({ expired }: { expired: boolean }) {
   const login = useLogin();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -52,30 +90,26 @@ function LoginPage({ expired }: { expired: boolean }) {
     login.mutate({ username: username.trim(), password });
   };
 
-  const err = login.error;
-  const message = !err
-    ? null
-    : err instanceof ApiError && err.status === 401
-      ? 'Wrong username or password.'
-      : err instanceof ApiError && err.status === 429
-        ? 'Too many failed attempts for this user. Wait a minute and try again.'
-        : err instanceof ApiError && err.status === 404
-          ? 'This server has dashboard login switched off. Reload the page.'
-          : err.message;
+  const demo = demoLoginEnabled();
+  const signInAs = (kind: keyof typeof DEMO_ACCOUNTS) => {
+    const { username, password } = DEMO_ACCOUNTS[kind];
+    login.mutate({ username, password });
+  };
+  const message = login.error ? loginErrorMessage(login.error, login.variables) : null;
 
   return (
-    <main className="grid min-h-screen place-items-center bg-bg px-4 py-10">
-      <div className="w-full max-w-sm">
-        <h1 className="mb-6 flex items-center justify-center gap-2 text-xl font-semibold text-ink">
-          <img src="/favicon.svg" alt="" className="h-7 w-7" />
-          Panopticon
+    // Always dark (the `dark` class), whatever the app theme: this is the cinematic moment 1.
+    <main className="dark relative grid min-h-screen place-items-center overflow-hidden bg-bg px-4 py-10">
+      <LifeBackground />
+      <div className="login-card appear relative w-full max-w-sm rounded-2xl border border-line p-6">
+        <h1 className="flex items-center justify-center gap-2 text-xl font-semibold text-ink">
+          <Logo size={28} className="text-accent" />
+          Panopticon Sentinel
         </h1>
-        <form onSubmit={submit} className="rounded-xl border border-line bg-surface p-5 shadow-sm" aria-describedby={message ? errId : undefined}>
-          <h2 className="text-base font-semibold text-ink">Sign in</h2>
-          <p className="mt-1 text-xs text-ink-3">
-            {expired ? 'Your session ended. Sign in again to continue.' : 'This dashboard needs a sign-in. Accounts are set by your administrator.'}
-          </p>
-          <label htmlFor="login-user" className="mt-4 mb-1 block text-xs font-medium text-ink-2">
+        <h2 className="mt-1 mb-5 text-center text-sm font-normal text-ink-2">Sign in to the analyst console</h2>
+        <form onSubmit={submit} aria-describedby={message ? errId : undefined}>
+          {expired && <p className="mb-3 text-xs text-ink-2">Your session ended. Sign in again to continue.</p>}
+          <label htmlFor="login-user" className="mb-1 block text-xs font-medium text-ink-2">
             Username
           </label>
           <input
@@ -113,7 +147,30 @@ function LoginPage({ expired }: { expired: boolean }) {
             {login.isPending ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
-        <p className="mt-4 text-center text-xs text-ink-3">Employee names are shown as pseudonyms. Reviewers can reveal one; every reveal is logged.</p>
+        {demo && (
+          <div className="mt-4">
+            <p className="mb-3 flex items-center gap-3 text-xs text-ink-3">
+              <span aria-hidden className="h-px flex-1 bg-line" />
+              or sign in with a demo account
+              <span aria-hidden className="h-px flex-1 bg-line" />
+            </p>
+            <div className="grid gap-2">
+              {(['analyst', 'reviewer'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  disabled={login.isPending}
+                  onClick={() => signInAs(kind)}
+                  className={`${kind === 'analyst' ? btnPrimary : btn} w-full py-2 text-sm`}
+                >
+                  {login.isPending && login.variables?.username === kind && <Spinner />}
+                  {DEMO_ACCOUNTS[kind].label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <p className="mt-3 text-center text-xs text-ink-3">Analysts see pseudonyms; reviewers can reveal a name, and every reveal is logged.</p>
       </div>
     </main>
   );

@@ -34,10 +34,14 @@ type employee struct {
 }
 
 func (a *API) queryEmployees(ctx context.Context, where string, args []any) ([]employee, error) {
+	subDemo := ""
+	if !a.showDemo(ctx) {
+		subDemo = " AND NOT is_demo"
+	}
 	rows, err := a.DB.Query(ctx, `
 		SELECT emp.id::text, emp.name, emp.email, emp.department, emp.os_username, emp.risk_score,
-		       (SELECT count(*) FROM agents WHERE employee_id = emp.id),
-		       (SELECT max(occurred_at) FROM events WHERE employee_id = emp.id)
+		       (SELECT count(*) FROM agents WHERE employee_id = emp.id`+subDemo+`),
+		       (SELECT max(occurred_at) FROM events WHERE employee_id = emp.id`+subDemo+`)
 		FROM employees emp `+where+` ORDER BY emp.risk_score DESC, emp.name`, args...)
 	if err != nil {
 		return nil, err
@@ -69,6 +73,9 @@ func (a *API) ListEmployees(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var args dashboard.Args
 	where := "WHERE TRUE"
+	if !a.showDemo(r.Context()) {
+		where += " AND NOT emp.is_demo"
+	}
 	if d := q.Get("department"); d != "" {
 		where += " AND emp.department = " + args.Add(d)
 	}
@@ -148,8 +155,12 @@ type department struct {
 
 // ListDepartments is GET /api/departments, for the policy scope picker.
 func (a *API) ListDepartments(w http.ResponseWriter, r *http.Request) {
+	where := ""
+	if !a.showDemo(r.Context()) {
+		where = "WHERE NOT is_demo "
+	}
 	rows, err := a.DB.Query(r.Context(),
-		`SELECT department, count(*) FROM employees GROUP BY department ORDER BY department`)
+		`SELECT department, count(*) FROM employees `+where+`GROUP BY department ORDER BY department`)
 	if err != nil {
 		log.Printf("departments: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -188,12 +199,19 @@ type aiTool struct {
 }
 
 func (a *API) queryTools(ctx context.Context, where string, args ...any) ([]aiTool, error) {
+	evDemo := ""
+	if !a.showDemo(ctx) {
+		evDemo = " AND NOT is_demo"
+		if where == "" {
+			where = "WHERE NOT t.is_demo"
+		}
+	}
 	rows, err := a.DB.Query(ctx, `
 		SELECT t.name, t.domains, t.sanctioned, t.trains_on_data, t.data_region, t.retention_days,
-		       (SELECT min(occurred_at) FROM events WHERE ai_tool = t.name),
-		       (SELECT count(*) FROM events WHERE ai_tool = t.name AND occurred_at > now() - interval '30 days') AS n,
+		       (SELECT min(occurred_at) FROM events WHERE ai_tool = t.name`+evDemo+`),
+		       (SELECT count(*) FROM events WHERE ai_tool = t.name AND occurred_at > now() - interval '30 days'`+evDemo+`) AS n,
 		       (SELECT count(DISTINCT employee_id) FROM events
-		         WHERE ai_tool = t.name AND occurred_at > now() - interval '30 days')
+		         WHERE ai_tool = t.name AND occurred_at > now() - interval '30 days'`+evDemo+`)
 		FROM ai_tools t `+where+` ORDER BY n DESC, t.name`, args...)
 	if err != nil {
 		return nil, err
@@ -224,6 +242,10 @@ func (a *API) queryTools(ctx context.Context, where string, args ...any) ([]aiTo
 // (the same rule as scoring.Lookup): shadow AI. Nothing is known about them, so they rate like
 // a tool with every attribute unknown.
 func (a *API) shadowTools(ctx context.Context) ([]aiTool, error) {
+	evDemo := ""
+	if !a.showDemo(ctx) {
+		evDemo = " AND NOT e.is_demo"
+	}
 	rows, err := a.DB.Query(ctx, `
 		SELECT e.ai_tool,
 		       coalesce(array_agg(DISTINCT e.domain) FILTER (WHERE e.domain IS NOT NULL), '{}'),
@@ -231,7 +253,7 @@ func (a *API) shadowTools(ctx context.Context) ([]aiTool, error) {
 		       count(*) FILTER (WHERE e.occurred_at > now() - interval '30 days') AS n,
 		       count(DISTINCT e.employee_id) FILTER (WHERE e.occurred_at > now() - interval '30 days')
 		FROM events e
-		WHERE e.ai_tool IS NOT NULL
+		WHERE e.ai_tool IS NOT NULL`+evDemo+`
 		  AND NOT EXISTS (SELECT 1 FROM ai_tools t WHERE t.name = e.ai_tool)
 		  AND NOT EXISTS (SELECT 1 FROM ai_tools t, unnest(t.domains) d
 		                  WHERE e.domain = d OR e.domain LIKE '%.' || d)

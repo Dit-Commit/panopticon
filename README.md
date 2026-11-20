@@ -30,13 +30,17 @@ git clone <this repo> && cd panopticon
 docker compose up --build
 ```
 
-Then open **http://127.0.0.1:3000** (no login by default). Use `127.0.0.1`, not `localhost`:
+Then open **http://127.0.0.1:3000** and click **Explore as analyst** on the sign-in screen (or sign in
+as `analyst` / `analyst-demo`; `reviewer` / `reviewer-demo` can also reveal names). These are public demo
+accounts. Analysts see employees as pseudonyms; a reviewer can reveal one, and every reveal is logged.
+For a real deployment set your own `DASHBOARD_USERS` and build the dashboard with `VITE_DEMO_LOGIN=off`;
+`DASHBOARD_LOGIN=off` in `.env` turns the login off. Use `127.0.0.1`, not `localhost`:
 some Docker setups on macOS publish ports on IPv4 only.
 
 ### A 5-minute tour
 
-1. **Dashboard, http://127.0.0.1:3000.** Overview shows live events: `traffic-gen` sends clean and
-   sensitive prompts through the real desktop agent every few seconds, and the EDR watches a
+1. **Dashboard, http://127.0.0.1:3000** (sign in with **Explore as analyst**). Overview shows live events: `traffic-gen` sends clean and
+   sensitive prompts through the real desktop agent about once every 40 s, and the EDR watches a
    scripted AI coding agent. A first-visit tour and the **How it works** buttons explain each page.
 2. **Try page, http://127.0.0.1:3200.** Click a sample (card, IBAN, ΑΦΜ, Greek name, ...) or type
    your own text, or drop a PDF / Word / image file, and **Send to the AI**. It goes through the real desktop

@@ -1,5 +1,5 @@
 import { useId, useState, type CSSProperties, type ReactNode } from 'react';
-import { Icon, type IconName } from './Icons';
+import { Icon, type IconName } from '../sentinel/icons';
 
 export function Card({
   title,
@@ -17,12 +17,12 @@ export function Card({
   'data-tour'?: string;
 }) {
   return (
-    <section className={`min-w-0 rounded-xl border border-line bg-surface shadow-sm ${className}`} {...rest}>
+    <section className={`s-paper min-w-0 ${className}`} {...rest}>
       {(title || action) && (
         // Wraps instead of squeezing: a short action ("Alert queue →") moves under the title whole
         // rather than breaking in two; a wide one (a filter row) gets the full width and wraps itself.
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
-          {title && <h2 className="min-w-0 text-sm font-semibold text-ink">{title}</h2>}
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-4">
+          {title && <h2 className="min-w-0 text-base font-semibold text-ink">{title}</h2>}
           {action && <div className="min-w-0 max-w-full">{action}</div>}
         </header>
       )}
@@ -46,7 +46,7 @@ export function KpiCard({
   style?: CSSProperties;
 }) {
   return (
-    <div className="appear min-w-0 rounded-xl border border-line bg-surface p-4 shadow-sm" style={style}>
+    <div className="appear s-paper min-w-0 p-4" style={style}>
       <div className="flex items-center gap-1.5 text-xs font-medium text-ink-3">
         {tone === 'alert' && <span aria-hidden className="h-2 w-2 rotate-45 rounded-[2px] bg-sev-critical" />}
         {label}
@@ -66,7 +66,7 @@ const HOW_COLS: Record<number, string> = { 2: 'lg:grid-cols-2', 3: 'lg:grid-cols
  * Steps as a flow: top to bottom on narrow screens, left to right from 1024 px, joined by a line
  * from each step's icon to the next.
  */
-function HowFlow({ steps }: { steps: HowStep[] }) {
+export function HowFlow({ steps }: { steps: HowStep[] }) {
   return (
     <ol className={`grid gap-5 ${HOW_COLS[steps.length] ?? 'lg:grid-cols-4'}`}>
       {steps.map((s, i) => (
@@ -84,7 +84,6 @@ function HowFlow({ steps }: { steps: HowStep[] }) {
             <Icon name={s.icon ?? 'info'} className="h-5 w-5" />
           </span>
           <div className="min-w-0 pb-1">
-            <p className="text-[11px] font-semibold tracking-wider text-ink-3 uppercase">Step {i + 1}</p>
             <p className="mt-0.5 text-sm font-semibold text-ink">{s.title}</p>
             <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{s.text}</p>
             {s.example && (
@@ -150,9 +149,9 @@ export function PageHeader({
   const [open, setOpen] = useRemembered(`panopticon.how.${title}`, howDefaultOpen);
   return (
     <div className="mb-5" data-tour="page">
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+      <header className="s-page-heading">
         <div className="min-w-0 max-w-3xl">
-          <h1 className="text-xl font-semibold tracking-tight text-ink sm:text-2xl">{title}</h1>
+          <h1>{title}</h1>
           {description && <p className="mt-1 text-sm leading-relaxed text-ink-2">{description}</p>}
         </div>
         {(children || how) && (
@@ -178,13 +177,13 @@ export function PageHeader({
             )}
           </div>
         )}
-      </div>
+      </header>
       {how && open && (
         <section
           id={`${id}-how`}
           aria-labelledby={`${id}-how-title`}
           data-tour="how"
-          className="appear mt-4 rounded-xl border border-line bg-surface p-4 shadow-sm sm:p-5"
+          className="appear s-paper mt-4 p-4 sm:p-5"
         >
           <div className="mb-5 flex items-start justify-between gap-3">
             <div className="min-w-0">

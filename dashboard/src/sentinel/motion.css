@@ -1,0 +1,107 @@
+:root { --motion-layout: var(--motion-standard); }
+
+:root[data-motion-view] { view-transition-name: none; }
+:root[data-motion-view] .s-main h1 { view-transition-name: page-title; width: fit-content; }
+:root[data-motion-view="design"] .s-dock { view-transition-name: dock-design; }
+:root[data-motion-view="route"] .s-dock-current { view-transition-name: dock-current; }
+::view-transition { pointer-events: none; }
+::view-transition-group(*) { animation-duration: var(--motion-standard); animation-timing-function: var(--motion-out); }
+::view-transition-old(page-title) { animation: s-title-out var(--motion-quick) var(--motion-out) both; }
+::view-transition-new(page-title) { animation: s-title-in var(--motion-standard) var(--motion-out) both; }
+::view-transition-old(dock-current), ::view-transition-new(dock-current) { animation: none; mix-blend-mode: normal; }
+::view-transition-old(dock-current):only-child { animation: s-fade-out var(--motion-quick) var(--motion-out) both; }
+::view-transition-new(dock-current):only-child { animation: s-fade-out var(--motion-quick) var(--motion-out) reverse both; }
+::view-transition-old(dock-design) { animation: s-fade-out var(--motion-quick) both; }
+::view-transition-new(dock-design) { animation: none; }
+
+.s-dock-wrap { transition: transform var(--motion-standard) var(--motion-out); }
+.s-dock-wrap:focus-within { transition-duration: var(--motion-quick); }
+.s-dock-link > :is(svg, .s-nav-text) { position: relative; transition: transform var(--motion-quick) var(--motion-out); }
+.s-dock-link:is(:hover, :focus-visible) > :is(svg, .s-nav-text) { transform: translateY(-2px); }
+.s-dock-current { position: absolute; pointer-events: none; inset: auto 21% 1px; height: 2px; border-radius: 3px; background: var(--accent); }
+
+.s-toast { animation: s-toast-in 200ms var(--motion-out) both; }
+.s-toast[data-leaving] { animation: s-toast-out 150ms linear forwards; pointer-events: none; }
+.s-motion-exit { position: fixed; z-index: 12; pointer-events: none; transform-origin: top center; }
+.s-motion-exit:not(.s-toast) {
+  display: flex; align-items: center; justify-content: space-between; gap: 9px;
+  padding: 9px 14px 9px 17px; text-align: left; background: var(--s-selected); color: var(--ink);
+}
+.s-motion-exit.s-toast { z-index: 24; animation: none; }
+.s-inbox-rows button { isolation: isolate; }
+.s-row-highlight { position: absolute; z-index: -1; pointer-events: none; inset: 0; opacity: 0; background: var(--accent-soft); }
+.s-metric { display: inline-grid; position: relative; isolation: isolate; overflow: hidden; vertical-align: bottom; font-variant-numeric: tabular-nums; }
+.s-metric-ticks { position: absolute; inset: 0; pointer-events: none; text-align: end; }
+.s-metric-ticks > span { display: block; height: 100%; }
+.s-metric-flash { position: absolute; z-index: -1; inset: 0; opacity: 0; border-radius: 4px; background: var(--accent-soft); pointer-events: none; }
+
+.s-skeleton-ink, .s-skeleton-row i, .s-digest-skeleton i, .s-chart-placeholder i {
+  position: relative; overflow: hidden;
+}
+:is(.s-skeleton-ink, .s-skeleton-row i, .s-digest-skeleton i, .s-chart-placeholder i)::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink-3) 15%, transparent), transparent);
+  animation: s-shimmer var(--motion-slow) var(--motion-even) 2 both;
+}
+
+.s-analysis-plot[data-enter] .s-heat-row { animation: s-heat-in var(--motion-standard) var(--motion-out) calc(var(--heat-order, 0) * var(--motion-stagger)) backwards; }
+.s-column-stack { transform-origin: center bottom; }
+.s-analysis-bar-stack { transform-origin: left center; }
+
+@keyframes s-fade-out { to { opacity: 0; } }
+@keyframes s-title-out { to { opacity: 0; transform: translateY(-3px); } }
+@keyframes s-title-in { from { opacity: .45; transform: translateY(4px); } }
+@keyframes s-toast-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes s-toast-out { to { opacity: 0; } }
+@keyframes s-rise { from { opacity: .58; transform: translateY(7px); } }
+@keyframes s-heat-in { from { opacity: .35; } }
+@keyframes s-draw { to { transform: translateX(100%); } }
+@keyframes s-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) {
+    animation-duration: 0s !important; animation-delay: 0s !important; transition-duration: 0s !important; scroll-behavior: auto !important;
+  }
+}
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation-duration: 0s !important; animation-delay: 0s !important; transition-duration: 0s !important; scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .s-dock-link:is(:hover, :focus-visible) > :is(svg, .s-nav-text) { transform: none; }
+}
+[data-motion="reduce"] .s-dock-link:is(:hover, :focus-visible) > :is(svg, .s-nav-text) { transform: none; }
+
+/* Reduced motion keeps a plain fade for toasts: opacity only, no slide. */
+@media (prefers-reduced-motion: reduce) {
+  .s-toast { animation: s-toast-fade 150ms linear both !important; }
+  .s-toast[data-leaving] { animation: s-toast-out 150ms linear forwards !important; }
+}
+:root[data-motion="reduce"] .s-toast { animation: s-toast-fade 150ms linear both !important; }
+:root[data-motion="reduce"] .s-toast[data-leaving] { animation: s-toast-out 150ms linear forwards !important; }
+@keyframes s-toast-fade { from { opacity: 0; } }
+
+/* ---- R4 motion pass: every rule below is inside no-preference and off when the app reduces motion ---- */
+@media (prefers-reduced-motion: no-preference) {
+  /* 1. Page crossfade + 6 px rise on every route change (enter only; keyed by pathname in workspace.tsx). */
+  :root:not([data-motion="reduce"]) .s-route { animation: s-route-in 140ms var(--motion-out) backwards; }
+
+  /* 2. Bars and proportion segments tween when their values change. */
+  :root:not([data-motion="reduce"]) .s-analysis-bar-stack i, :root:not([data-motion="reduce"]) .s-column-stack i { transition: flex-grow 240ms var(--motion-out); }
+  :root:not([data-motion="reduce"]) .s-mix-bar a { transition: width 240ms var(--motion-out); }
+
+  /* 4. Sliding active pill in the dock. */
+  :root:not([data-motion="reduce"]) .s-dock-pill { transition: transform 200ms var(--motion-out), width 200ms var(--motion-out), opacity 120ms linear; }
+
+  /* 5. Lift on clickable cards only, and press feedback. */
+  :root:not([data-motion="reduce"]) :is(.s-incident, .s-xlist-row) { transition: background-color 120ms linear, transform 120ms var(--motion-out), box-shadow 120ms var(--motion-out); }
+  :root:not([data-motion="reduce"]) :is(.s-incident, .s-xlist-row):hover { transform: translateY(-1px); box-shadow: 0 2px 6px color-mix(in srgb, var(--ink) 10%, transparent); }
+  :root:not([data-motion="reduce"]) :is(.s-button, .s-icon-button, .s-inline-link, .s-dock-link):active { transform: scale(.98); }
+  :root:not([data-motion="reduce"]) :is(.s-button, .s-icon-button, .s-inline-link) { transition: transform 120ms var(--motion-out), background-color 120ms linear, color 120ms linear; }
+
+}
+.s-dock-nav { position: relative; }
+.s-dock-pill { position: absolute; z-index: 0; left: 0; top: 50%; height: 36px; margin-top: -18px; width: var(--pill-w, 0); transform: translateX(var(--pill-x, 0)); border-radius: var(--s-radius-control); background: var(--accent-soft); pointer-events: none; }
+.s-dock-nav .s-dock-items { position: relative; z-index: 1; }
+.s-dock-link.active, .s-dock-link.active:hover { background: transparent; }
+/* Opacity only: a rise moved the page headers on every page change (R4f). */
+@keyframes s-route-in { from { opacity: 0; } }

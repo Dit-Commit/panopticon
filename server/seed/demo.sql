@@ -59,13 +59,13 @@ BEGIN
                        ELSE depts[1 + i % 5] END;
         os_name := oses[1 + i % 4];
 
-        INSERT INTO employees (name, email, department, os_username)
-        VALUES (full_name, 'netemployee' || i || '@example.com', dept, 'netemployee' || i)
+        INSERT INTO employees (name, email, department, os_username, is_demo)
+        VALUES (full_name, 'netemployee' || i || '@example.com', dept, 'netemployee' || i, TRUE)
         RETURNING id INTO emp;
 
         INSERT INTO agents (kind, employee_id, hostname, os, os_version, agent_version, os_user,
                             token_hash, status, last_seen, registered_at, policy_version,
-                            demo_status, detail)
+                            demo_status, detail, is_demo)
         VALUES ('agent', emp,
                 'NET-' || upper(left(os_name, 3)) || '-' || lpad(i::TEXT, 3, '0'),
                 os_name,
@@ -81,7 +81,8 @@ BEGIN
                 -- version), so the Endpoints page shows a version instead of "—"
                 (SELECT version FROM policies WHERE scope = 'default'),
                 CASE WHEN i % 10 = 0 THEN 'offline' ELSE 'online' END,
-                CASE WHEN i % 10 = 0 THEN 'demo seed: offline on purpose' ELSE 'demo seed: status simulated' END)
+                CASE WHEN i % 10 = 0 THEN 'demo seed: offline on purpose' ELSE 'demo seed: status simulated' END,
+                TRUE)
         RETURNING id INTO ag;
 
         -- normal, safe use: 3 to 12 visits to sanctioned Copilot over 14 days
@@ -89,11 +90,11 @@ BEGIN
             t := now() - random() * interval '14 days';
             INSERT INTO events (event_id, agent_id, employee_id, occurred_at, received_at,
                                 event_type, ai_tool, domain, process, action_taken,
-                                policy_version, severity, risk_score)
+                                policy_version, severity, risk_score, is_demo)
             VALUES (gen_random_uuid(), ag, emp, t, t + interval '3 seconds',
                     'ai_access', 'Microsoft Copilot', 'copilot.microsoft.com',
                     CASE os_name WHEN 'windows' THEN 'msedge.exe' WHEN 'macos' THEN 'Safari' ELSE 'firefox' END,
-                    'logged', 1, 'low', 10);
+                    'logged', 1, 'low', 10, TRUE);
         END LOOP;
     END LOOP;
 
@@ -101,7 +102,7 @@ BEGIN
     -- base(event_type) + tool_risk + max(data weight) + 5 x extra categories.
     INSERT INTO events (event_id, agent_id, employee_id, occurred_at, received_at, event_type,
                         ai_tool, domain, process, action_taken, dlp_matches, redacted_snippet,
-                        content_hash, policy_version, upload, severity, risk_score)
+                        content_hash, policy_version, upload, severity, risk_score, is_demo)
     SELECT gen_random_uuid(), a.id, e.id,
            now() - v.ago::INTERVAL, now() - v.ago::INTERVAL + interval '2 seconds',
            v.etype, v.tool, tl.domains[1],
@@ -114,7 +115,7 @@ BEGIN
            1,
            CASE WHEN v.etype = 'upload'
                 THEN '{"file_name": "payments_service.zip", "size_bytes": 482113, "scanned": false}'::JSONB END,
-           v.sev, v.score
+           v.sev, v.score, TRUE
     FROM (VALUES
         -- netemployee7 Finance  IBAN
         (7,  '6 days',   'ai_access', 'ChatGPT',    '[]', NULL, 'medium', 40),
@@ -165,8 +166,8 @@ BEGIN
     -- os_user "demo" (set USER=demo on it) and lands here. A105: traffic-gen counts a prompt as
     -- caught only on a 403, so this one employee gets mode block for all six tier-1 categories.
     -- Everyone else keeps the default policy.
-    INSERT INTO employees (name, email, department, os_username)
-    VALUES ('Demo Workstation', 'demo@demo.panopticon', 'Demo', 'demo')
+    INSERT INTO employees (name, email, department, os_username, is_demo)
+    VALUES ('Demo Workstation', 'demo@demo.panopticon', 'Demo', 'demo', TRUE)
     RETURNING id INTO emp;
     INSERT INTO policies (scope, scope_id, mode, dlp_categories, coach_message)
     VALUES ('employee', emp::text, 'block',

@@ -557,17 +557,35 @@ class _FakeServer:
         self.put_status = put_status
         self.put_error = put_error
         self.calls: list[tuple[str, str, Any]] = []
+        self.demo_mode: Any = None  # None: the route answers 404 like an old server
+        self.login_required = False  # True: every route but /api/login needs the cookie
+        self.login_ok = True
+        self.logins = 0
+        self.cookies: list[str | None] = []  # the Cookie header of each non-login call
+        self.last_body: Any = None
+        self.cookie_header: str | None = None
 
     def handle_http(self, method: str, url: str, body_bytes: bytes | None) -> tuple[int, bytes]:
         assert url.startswith("http://server:8080"), f"Unexpected URL: {url}"
         path = urllib.parse.urlparse(url).path
         parsed_body = json.loads(body_bytes.decode("utf-8")) if body_bytes else None
         self.calls.append((method, path, parsed_body))
+        self.last_body = parsed_body
+        if path == "/api/login":
+            self.logins += 1
+            if not self.login_ok:
+                return 401, json.dumps({"error": "bad login"}).encode("utf-8")
+            return 200, b"{}"
+        self.cookies.append(self.cookie_header)
+        if self.login_required and self.cookie_header != "panopticon_session=tok":
+            return 401, json.dumps({"error": "login required"}).encode("utf-8")
 
         if method == "GET" and path == "/api/policies":
             return 200, json.dumps(self.policies).encode("utf-8")
         if method == "GET" and path == "/api/agents":
             return 200, json.dumps(self.agents).encode("utf-8")
+        if method == "GET" and path == "/api/demo-mode" and self.demo_mode is not None:
+            return 200, json.dumps(self.demo_mode).encode("utf-8")
         if method == "PUT" and path.startswith("/api/policies/"):
             policy_id = path.removeprefix("/api/policies/")
             if self.put_status is not None:
@@ -612,12 +630,18 @@ def _install_fake_server(
             url = str(fullurl)
             method = "POST" if data is not None else "GET"
             req_data = data
+        server.cookie_header = (
+            fullurl.get_header("Cookie") if isinstance(fullurl, urllib.request.Request) else None
+        )
         status, resp_bytes = server.handle_http(method, url, req_data)
         if status >= 400:
             raise urllib.error.HTTPError(
                 url, status, f"HTTP {status}", Message(), io.BytesIO(resp_bytes)
             )
-        return _FakeHTTPResponse(status, resp_bytes)
+        response = _FakeHTTPResponse(status, resp_bytes)
+        if url.endswith("/api/login"):
+            response.headers["Set-Cookie"] = "panopticon_session=tok; Path=/api; HttpOnly"
+        return response
 
     def fake_urlopen(
         fullurl: Any, data: bytes | None = None, timeout: object = None
@@ -795,9 +819,6 @@ def test_settings_put_login_on(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     assert status in (401, 403)
-    data = json.loads(resp_body)
-    msg = data.get("error") or data.get("message") or ""
-    assert "DASHBOARD_LOGIN=off" in msg
 
 
 def test_settings_block_mock_ai_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1389,6 +1410,99 @@ def test_settings_view_has_no_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "keywords" not in data["policy"]
     assert "keywords" not in data
 
+
+# --- try polish: demo-mode notice ---
+
+
+@pytest.mark.parametrize(
+    ("server_answer", "expected"),
+    [({"show_demo": False}, False), ({"show_demo": True}, True), (None, None),
+     ({"show_demo": "yes"}, None), ({"other": 1}, None)],
+)
+def test_demo_mode_route(
+    monkeypatch: pytest.MonkeyPatch, server_answer: Any, expected: bool | None
+) -> None:
+    # The page asks try.py, which asks the server; any failure or odd answer is null.
+    try_mod = _load_try()
+    server = _FakeServer([], [])
+    server.demo_mode = server_answer
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, resp_body = _call_handle(try_mod, "GET", "/api/demo-mode", {}, b"")
+
+    assert status == 200
+    assert json.loads(resp_body) == {"show_demo": expected}
+    assert [c[0] for c in server.calls] == ["GET"]
+
+
+def test_page_polish_features() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    for needle in ("/api/demo-mode", "Try a sample file", "What you typed", "See it in the dashboard",
+                   "Demo data is hidden in the dashboard", "prefers-color-scheme"):
+        assert needle in html, needle
+
+
+def _login_setup(monkeypatch: pytest.MonkeyPatch, *, login_ok: bool = True) -> tuple[ModuleType, "_FakeServer"]:
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    server.login_required = True
+    server.login_ok = login_ok
+    _install_fake_server(monkeypatch, try_mod, server)
+    monkeypatch.setattr(try_mod, "_session_cookie", None)
+    monkeypatch.setenv("TRY_DASHBOARD_PASSWORD", "s3cret-pw-xyz")
+    return try_mod, server
+
+
+def test_login_on_401_then_retry_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    try_mod, server = _login_setup(monkeypatch)
+    status, _, body = _call_handle(try_mod, "GET", "/api/settings", {}, None)
+    assert status == 200, body
+    assert server.logins == 1
+    assert server.cookies[0] is None
+    assert set(server.cookies[1:]) == {"panopticon_session=tok"}
+
+
+def test_login_body_uses_env_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    try_mod, server = _login_setup(monkeypatch)
+    monkeypatch.setenv("TRY_DASHBOARD_USER", "someone")
+    _call_handle(try_mod, "GET", "/api/settings", {}, None)
+    login = [c for c in server.calls if c[1] == "/api/login"][0]
+    assert login[2] == {"username": "someone", "password": "s3cret-pw-xyz"}
+
+
+def test_login_failure_gives_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    try_mod, server = _login_setup(monkeypatch, login_ok=False)
+    status, _, body = _call_handle(try_mod, "GET", "/api/settings", {}, None)
+    assert status == 401
+    assert "TRY_DASHBOARD_USER" in json.loads(body)["error"]
+    assert server.logins == 1
+
+
+def test_no_login_when_first_call_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    try_mod, server = _login_setup(monkeypatch)
+    server.login_required = False
+    status, _, _ = _call_handle(try_mod, "GET", "/api/settings", {}, None)
+    assert status == 200
+    assert server.logins == 0
+
+
+def test_login_cookie_reused_for_next_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    try_mod, server = _login_setup(monkeypatch)
+    _call_handle(try_mod, "GET", "/api/settings", {}, None)
+    status, _, _ = _call_handle(try_mod, "GET", "/api/settings", {}, None)
+    assert status == 200
+    assert server.logins == 1
+
+
+def test_login_password_never_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    for ok in (True, False):
+        try_mod, _ = _login_setup(monkeypatch, login_ok=ok)
+        _call_handle(try_mod, "GET", "/api/settings", {}, None)
+    assert caplog.records
+    assert "s3cret-pw-xyz" not in caplog.text
 
 # --- T75 ---
 

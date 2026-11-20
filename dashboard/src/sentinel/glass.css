@@ -1,0 +1,84 @@
+/* Floating layers: frosted glass. Cards, widgets and page panels stay solid (legible charts, cheap dragging).
+   Tokens live in design.css. Solid fallbacks at the end. */
+
+/* A faint, static tint behind the page so the glass has something to show. */
+/* R4b (Marios: "the glass isn't working"): a visible but calm colour field, so frosting shows.
+   The page colour sits on .s-shell::after (still); the glows sit on ::before, which is larger than the
+   screen so it can drift without showing an edge. */
+.s-shell::after {
+  content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none; background: var(--bg);
+}
+.s-shell::before {
+  content: ""; position: fixed; inset: -15%; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(40% 34% at 18% 12%, var(--page-glow), transparent 72%),
+    radial-gradient(32% 30% at 84% 34%, var(--page-glow-2), transparent 70%),
+    radial-gradient(44% 38% at 62% 92%, var(--page-glow), transparent 72%);
+}
+/* R4c (Marios: "make the hue in the background wave, subtly"; R4e: "a bit more obvious but still lowkey"):
+   the glows drift and shift hue (blue -> violet -> teal) on a 48 s loop, back and forth. The one exception
+   to VISUAL.md's "nothing moves on its own" (owner's call).
+   steps(240) = 5 updates a second instead of 60: each step is a ~2 px / 0.6° change (not visible as a jump),
+   and the frosted cards and dock only have to re-blur 4 times a second, which keeps the GPU cost low.
+   Off under reduced motion (OS setting or the app's setting); browsers pause it in hidden tabs. */
+@keyframes s-field-drift {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg) scale(1);        filter: hue-rotate(0deg) saturate(1); }
+  33%  { transform: translate3d(7%, -5%, 0) rotate(8deg) scale(1.12);  filter: hue-rotate(50deg) saturate(1.25); }
+  66%  { transform: translate3d(-4%, 6%, 0) rotate(-6deg) scale(1.05); filter: hue-rotate(-35deg) saturate(1.1); }
+  100% { transform: translate3d(-7%, -3%, 0) rotate(4deg) scale(1.1);  filter: hue-rotate(25deg) saturate(1.2); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .s-shell::before { animation: s-field-drift 48s steps(240) infinite alternate; will-change: transform, filter; }
+}
+/* Cards: frosted over the colour field (Marios: "more blur"). Charts stay legible at ~72% opaque.
+   The blur is switched off on the widget being dragged or resized, so moving widgets stays smooth. */
+.s-shell .s-paper {
+  background: var(--card-glass, var(--surface));
+  -webkit-backdrop-filter: var(--card-filter);
+  backdrop-filter: var(--card-filter);
+  border-color: var(--glass-border);
+  border-top-color: var(--glass-border-top);
+}
+.s-shell :is(.react-draggable-dragging, .resizing) .s-paper { -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+:root :is(.s-toast, .s-dock-menu, .s-more-filters-popover, .s-modal, .s-demo-about, .s-design-panel),
+.s-dock::before {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--glass-border);
+  border-top-color: var(--glass-border-top);
+  box-shadow: var(--glass-shadow);
+}
+:root dialog.s-search.s-modal { box-shadow: var(--glass-shadow); }
+/* Dialogs sit on a dimming scrim, so they are frostier than the dock to stay clear and light. */
+:root :is(.s-modal, .s-design-panel, .s-demo-about) { background: var(--glass-bg-modal); }
+
+/* The dock keeps its glass on a pseudo-element, so the More menu inside it can blur the page itself
+   (a backdrop-filter on the dock would make the dock the menu's backdrop root). */
+.s-dock { position: relative; isolation: isolate; background: none; border: 0; box-shadow: none; }
+.s-dock::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--s-radius-panel); pointer-events: none; }
+
+/* Simple tooltips stay dark in both themes. Chart tooltips and pinned inspectors use the theme's surface
+   (analytics.css sets --tip-bg/--tip-ink); glass must keep their own background, or light mode shows
+   dark text on dark glass (R4b bug). */
+:root .s-tip:is(.s-tip-chart, .s-tip-popover) {
+  background: color-mix(in srgb, var(--tip-bg) 88%, transparent);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+:root .s-tip:not(.s-tip-chart, .s-tip-popover) {
+  background: var(--glass-tip-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border-top-color: rgb(255 255 255 / 20%);
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 96%); --card-glass: var(--surface); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 98%); --glass-filter: none; --card-filter: none; --card-glass: var(--surface); }
+  :root :is(.s-toast, .s-dock-menu, .s-more-filters-popover, .s-modal, .s-demo-about, .s-design-panel, .s-tip),
+  .s-dock::before, .s-shell .s-paper { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}

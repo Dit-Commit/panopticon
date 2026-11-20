@@ -47,7 +47,7 @@ function Step({ n, title, done = false, children }: { n: number; title: string; 
     <li className="grid grid-cols-[2rem_1fr] gap-3 py-4 first:pt-0 last:pb-0">
       <span
         aria-hidden
-        className={`grid h-7 w-7 place-items-center rounded-full text-xs font-semibold ${done ? 'bg-ok text-white dark:text-[#121211]' : 'bg-accent text-white dark:text-[#121211]'}`}
+        className={`grid h-7 w-7 place-items-center rounded-full text-xs font-semibold ${done ? 'bg-ok text-on-accent' : 'bg-accent text-on-accent'}`}
       >
         {done ? '✓' : n}
       </span>

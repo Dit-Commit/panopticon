@@ -10,6 +10,8 @@ import { btn, FilterChip, Select, TextField } from '../components/Controls';
 import { EventDrawer } from '../components/EventDetail';
 import { EventTable } from '../components/EventTable';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
+import { Icon } from '../sentinel/icons';
+import { Tooltip } from '../sentinel/Tooltip';
 import {
   athensDateInputToUtc,
   athensStartOfDay,
@@ -126,19 +128,19 @@ export default function Logs() {
         howIntro="The full record of what every sensor saw:"
         how={[
           {
-            icon: 'sensor',
+            icon: 'devices',
             title: 'One record per event',
             text: 'Opening an AI tool, sensitive data in a prompt, a file upload, an exposed local model, an MCP server, a process the Linux EDR caught.',
             example: 'IBAN → ChatGPT · Warned · browser-k3f9a2',
           },
           {
-            icon: 'eye',
+            icon: 'info',
             title: 'Nothing raw is stored',
             text: 'Only the kind of data, how many, a masked snippet and a keyed one-way hash. The same value always gives the same hash, so repeats can be matched without keeping the value.',
             example: 'hmac:3f9a… (same IBAN, same hash)',
           },
           {
-            icon: 'logs',
+            icon: 'activity',
             title: 'Find anything',
             text: 'Search devices, employees and snippets, combine filters, export as CSV. The address keeps the filters, so a view can be shared as a link.',
             example: '/logs?severity=critical&ai_tool=ChatGPT',
@@ -157,7 +159,7 @@ export default function Logs() {
             placeholder="Device, employee or snippet"
             value={search}
             onChange={setSearch}
-            className="col-span-2"
+            className="col-span-2 xl:col-span-3"
           />
           {params.get('from') ? (
             <div className="flex flex-col gap-1 text-xs text-ink-3">
@@ -304,8 +306,11 @@ function ExportButton({ params, disabled }: { params: Query; disabled: boolean }
   };
 
   return (
-    <button type="button" className={btn} onClick={run} disabled={disabled || state === 'busy'} title="Download these events as CSV (max 50,000 rows)">
-      {state === 'busy' ? 'Exporting…' : state === 'error' ? '⚠ Export failed, retry' : '⤓ Export CSV'}
-    </button>
+    <Tooltip content="Download these events as CSV (max 50,000 rows)">
+      <button type="button" className={`${btn} inline-flex items-center gap-1.5`} onClick={run} disabled={disabled || state === 'busy'}>
+        <Icon name="download" className="h-3.5 w-3.5" />
+        {state === 'busy' ? 'Exporting…' : state === 'error' ? 'Export failed, retry' : 'Export CSV'}
+      </button>
+    </Tooltip>
   );
 }

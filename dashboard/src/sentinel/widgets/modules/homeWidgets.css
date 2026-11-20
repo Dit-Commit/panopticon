@@ -1,0 +1,70 @@
+/* Overview widgets (R2): key numbers, incident cards, calendar. Colours come from design.css tokens only. */
+.s-kpi { position: relative; display: flex; flex-direction: column; gap: 4px; height: 100%; padding: 8px 24px; justify-content: center; }
+.s-kpi-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; }
+.s-kpi-tile { display: flex; flex-direction: column; gap: 0; padding: 0; color: inherit; text-decoration: none; border-radius: var(--s-radius-control); }
+.s-kpi-tile strong { font-size: 2rem; line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+.s-kpi-tile > span { color: var(--ink-2); font-size: var(--s-text-body); }
+.s-kpi-tile:hover > span { color: var(--accent); }
+.s-kpi-range { margin: 0; color: var(--ink-3); font-size: var(--s-text-small); }
+.s-kpi-gear { position: absolute; top: 8px; right: 12px; }
+@media (max-width: 700px) { .s-kpi-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; } }
+
+.s-incident-list { display: flex; flex-direction: column; gap: 0; list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 0; }
+.s-incident { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 8px; border-radius: var(--s-radius-control); color: inherit; text-decoration: none; }
+.s-incident-list > li + li { border-top: 1px solid var(--border); }
+.s-incident:hover { background: var(--surface-2); }
+.s-incident-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.s-incident-main strong { font-weight: 500; font-size: var(--s-text-body); color: var(--ink); }
+.s-incident-main small, .s-incident-meta small { color: var(--ink-3); font-size: var(--s-text-small); }
+.s-incident-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
+.s-times { margin-left: 8px; color: var(--ink-3); font-variant-numeric: tabular-nums; font-weight: 400; }
+.s-crit-dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--sev-critical); vertical-align: 1px; }
+
+/* Cinematic moment 2: a live arrival slides in and its ring fades. At most 1.2 s. */
+.s-incident-fresh { animation: s-incident-in 320ms var(--motion-out) both, s-incident-ring 1200ms ease-out both; border-radius: var(--s-radius-control); }
+@keyframes s-incident-in { from { opacity: 0; transform: translateY(-12px); } to { opacity: 1; transform: none; } }
+@keyframes s-incident-ring { 0% { box-shadow: 0 0 0 2px var(--accent); } 100% { box-shadow: 0 0 0 2px transparent; } }
+html[data-motion="reduce"] .s-incident-fresh { animation: none; }
+@media (prefers-reduced-motion: reduce) { .s-incident-fresh { animation: none; } }
+
+/* R4d calendar, GitHub style (Marios): square rounded cells, weeks as columns, month labels on top,
+   Mon/Wed/Fri on the left, "Less ... More" key. Cells size to the card's width (container units), 14-28 px. */
+.s-calendar { container-type: inline-size; }
+.s-cal { --gap: 4px; --cell: clamp(14px, calc((100cqw - 48px) / var(--weeks, 9) - var(--gap)), 28px);
+  display: grid; grid-template-columns: auto max-content; grid-template-rows: auto auto; column-gap: 6px; row-gap: 4px; justify-content: center; margin-top: 4px; }
+.s-cal-months { grid-column: 2; grid-row: 1; display: grid; grid-template-columns: repeat(var(--weeks, 9), var(--cell)); gap: var(--gap); font-size: 10.5px; color: var(--ink-3); }
+.s-cal-months span { white-space: nowrap; overflow: visible; }
+.s-cal-rows { grid-column: 1; grid-row: 2; display: grid; grid-template-rows: repeat(7, var(--cell)); gap: var(--gap); font-size: 10.5px; color: var(--ink-3); }
+.s-cal-rows span { display: flex; align-items: center; height: 100%; }
+.s-cal-grid { grid-column: 2; grid-row: 2; display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, var(--cell)); grid-template-columns: repeat(var(--weeks, 9), var(--cell)); gap: var(--gap); }
+.s-cal-cell { display: block; width: var(--cell); height: var(--cell); border-radius: max(3px, calc(var(--cell) * .2)); background: var(--chart-heat-0); box-shadow: inset 0 0 0 1px var(--grid); transition: transform 120ms var(--motion-out, ease-out); }
+.s-cal-cell[data-state] { background: transparent; box-shadow: none; }
+.s-cal-cell[data-level="1"], .s-cal-key i[data-level="1"] { background: var(--chart-heat-1); box-shadow: none; }
+.s-cal-cell[data-level="2"], .s-cal-key i[data-level="2"] { background: var(--chart-heat-2); box-shadow: none; }
+.s-cal-cell[data-level="3"], .s-cal-key i[data-level="3"] { background: var(--chart-heat-3); box-shadow: none; }
+.s-cal-cell[data-level="4"], .s-cal-key i[data-level="4"] { background: var(--chart-heat-4); box-shadow: none; }
+a.s-cal-cell:hover, a.s-cal-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.s-cal-cell[data-today] { outline: 1.5px solid var(--ink-2); outline-offset: 1px; }
+.s-cal-key { display: flex; justify-content: flex-end; align-items: center; gap: 3px; margin-top: 10px; font-size: var(--s-text-small); color: var(--ink-3); }
+.s-cal-key i { width: 12px; height: 12px; border-radius: 3px; background: var(--chart-heat-0); box-shadow: inset 0 0 0 1px var(--grid); }
+.s-cal-key small:first-child { margin-right: 3px; }
+.s-cal-key small:last-child { margin-left: 3px; }
+/* First show: cells fade and scale in along the diagonal (week + weekday), <= ~400 ms in all. */
+@keyframes s-cal-in { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .s-cal-cell { animation: s-cal-in 220ms var(--motion-out, ease-out) both; animation-delay: calc(var(--cal-i, 0) * 12ms); }
+}
+.s-cal-flood { margin: 0; font-size: var(--s-text-small); color: var(--ink-2); }
+
+/* R4: weekly trend, thin line, soft area, dashed current week */
+.s-trend-plot { position: relative; margin: 4px 16px 0; }
+.s-trend-grid { stroke: var(--grid, rgba(128,128,128,.25)); stroke-width: 1; }
+.s-trend-area { fill: color-mix(in srgb, var(--accent) 12%, transparent); }
+.s-trend-line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.s-trend-dash { stroke-dasharray: 4 4; }
+.s-trend-dot { fill: var(--accent); }
+.s-trend-dot.is-current { fill: var(--surface, #fff); stroke: var(--accent); stroke-width: 1.5; }
+.s-trend-label { font-size: 11px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+.s-trend-axis { font-size: 11px; fill: var(--ink-3, var(--ink-2)); }
+.s-trend-hit { position: absolute; width: 28px; height: 28px; border-radius: 50%; }
+.s-trend-hit:focus-visible { outline: 2px solid var(--accent); }

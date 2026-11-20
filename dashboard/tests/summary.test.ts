@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StoredEvent } from '../src/api/schema';
-import { eventSummary } from '../src/components/EventRow';
+import { eventSentence } from '../src/sentinel/model';
 import page from '../src/mocks/data/events-page.json';
 import { ApiError, qs } from '../src/api/client';
 
@@ -9,37 +9,37 @@ const byType = (t: string) => events.find((e) => e.event_type === t)!;
 
 describe('event summaries (one line per event type, never raw content)', () => {
   it('dlp_match lists the categories and the tool', () => {
-    expect(eventSummary(byType('dlp_match'))).toBe('IBAN → ChatGPT');
+    expect(eventSentence(byType('dlp_match'))).toBe('Maria Papadopoulou tried to share bank account numbers with ChatGPT. Sentinel masked the sensitive values before sending.');
   });
-  it('several categories and counts', () => {
+  it('names multiple data categories in plain language', () => {
     const e = { ...byType('dlp_match'), dlp_matches: [{ category: 'afm', count: 2 }, { category: 'amka', count: 1 }] } as StoredEvent;
-    expect(eventSummary(e)).toBe('2× AFM, AMKA → ChatGPT');
+    expect(eventSentence(e)).toBe('Maria Papadopoulou tried to share Greek tax IDs and Greek social security IDs with ChatGPT. Sentinel masked the sensitive values before sending.');
   });
-  it('upload shows the file name and size', () => {
-    expect(eventSummary(byType('upload'))).toBe('Uploaded q3-clients.csv (47.1 KB) → ChatGPT');
+  it('describes an upload and the outcome', () => {
+    expect(eventSentence(byType('upload'))).toBe('Nikos Georgiou tried to upload a file to ChatGPT. Sentinel logged it.');
   });
-  it('local_ai_exposed shows where the model server listens', () => {
-    expect(eventSummary(byType('local_ai_exposed'))).toBe('Ollama listening on 0.0.0.0:11434');
+  it('describes the network exposure in plain language', () => {
+    expect(eventSentence(byType('local_ai_exposed'))).toBe('An AI service running on Nikos Georgiou was reachable by other devices on the network. Sentinel logged it.');
   });
   it('ai_access names the tool', () => {
-    expect(eventSummary(byType('ai_access'))).toBe('Opened Claude');
+    expect(eventSentence(byType('ai_access'))).toBe('Dimitris Lamprou tried to access Claude. Sentinel logged it.');
   });
-  it('mcp_server (contract branch mcp-and-pii) names the server and the client', () => {
+  it('describes the AI client connection without protocol jargon', () => {
     const e = {
       ...byType('ai_access'),
       event_type: 'mcp_server',
       mcp: { client: 'Claude Desktop', name: 'filesystem', transport: 'stdio', target: 'npx' },
     } as unknown as StoredEvent;
-    expect(eventSummary(e)).toBe('MCP server “filesystem” in Claude Desktop (stdio → npx)');
+    expect(eventSentence(e)).toBe('Claude Desktop on Dimitris Lamprou was configured to connect to an external tool or data source. Sentinel logged it.');
   });
-  it('EDR events show the process chain and the strongest evidence', () => {
+  it('describes terminal activity without process-chain jargon', () => {
     const e = {
       ...byType('ai_access'),
       event_type: 'taint_flow',
       process_chain: ['bash', 'node:claude', 'python3'],
       evidence: [{ detector: 'taint', bits: 5, detail: 'Read label:customer-export' }],
     } as StoredEvent;
-    expect(eventSummary(e)).toBe('Taint flow (bash › node:claude › python3): Read label:customer-export');
+    expect(eventSentence(e)).toBe('A terminal AI agent on Dimitris Lamprou read a sensitive file and then contacted Claude. Sentinel logged it.');
   });
 });
 

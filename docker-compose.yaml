@@ -157,6 +157,7 @@ services:
       MITM_CA_FILE: /mitm/mitmproxy-ca-cert.pem
       PANOPTICON_MODE: block
       TARGET_HOSTS: "mock-ai demo-writer demo-translate"   # T77 / E174: one host per prompt, in turn
+      TRAFFIC_GEN_EVERY_S: "40"   # mean seconds between prompts (random 15-90 s); lower it, e.g. 5, for a busier live demo
     volumes:
       - demo-mitm-ca:/mitm:ro
     depends_on:
@@ -175,6 +176,10 @@ services:
       # The dashboard API, for the page's policy settings (T71). Compose's DNS works in
       # agent-headless's namespace, which is on panopticon-net.
       SERVER_URL: http://server:8080
+      # Sign-in for the settings panel when DASHBOARD_LOGIN=on. Defaults: the PUBLIC demo
+      # reviewer account (see .env.example); used only after a 401.
+      TRY_DASHBOARD_USER: ${TRY_DASHBOARD_USER:-reviewer}
+      TRY_DASHBOARD_PASSWORD: ${TRY_DASHBOARD_PASSWORD:-reviewer-demo}
     volumes:
       - demo-mitm-ca:/mitm:ro
     depends_on:

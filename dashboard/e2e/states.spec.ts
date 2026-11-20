@@ -15,11 +15,11 @@ for (const p of PAGES) {
 }
 
 const EMPTY: Record<string, RegExp> = {
-  '/': /No events yet/,
+  '/': /No incidents in this range/,
   '/alerts': /The queue is empty/,
   '/logs': /No events in the last 7 days/,
   '/endpoints': /No sensors enrolled yet/,
-  '/analytics': /None so far this week/,
+  '/?ws=analysis': /No data in this range/,
   '/ai-tools': /The catalog is empty/,
   '/mcp-servers': /No MCP servers reported/,
   '/employees': /No employees yet/,
@@ -27,7 +27,7 @@ const EMPTY: Record<string, RegExp> = {
 
 for (const [path, text] of Object.entries(EMPTY)) {
   test(`${path}: empty data shows an empty state`, async ({ page }) => {
-    await open(page, `${path}?mock=empty`);
+    await open(page, `${path}${path.includes('?') ? '&' : '?'}mock=empty`);
     await expect(page.getByText(text).first()).toBeVisible();
     await expect(page.getByText('Couldn’t load this')).toHaveCount(0);
   });

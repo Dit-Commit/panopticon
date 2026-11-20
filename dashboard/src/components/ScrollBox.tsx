@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
  */
 export function ScrollBox({ label, children, className = 'overflow-x-auto' }: { label: string; children: ReactNode; className?: string }) {
   return (
-    <div role="region" aria-label={label} tabIndex={0} className={className}>
+    <div role="region" aria-label={label} tabIndex={0} className={`relative ${className}`}>
       {children}
     </div>
   );

@@ -88,8 +88,12 @@ func (a *API) Timeseries(w http.ResponseWriter, r *http.Request) {
 		trunc = `date_trunc('day', e.occurred_at AT TIME ZONE 'Europe/Athens') AT TIME ZONE 'Europe/Athens'`
 	}
 	var args dashboard.Args
+	where := f.Where(&args)
+	if !a.showDemo(r.Context()) {
+		where += " AND NOT e.is_demo"
+	}
 	rows, err := a.DB.Query(r.Context(), `SELECT `+trunc+` AS b, e.severity, count(*)`+
-		dashboard.EventsFrom+` WHERE `+f.Where(&args)+` GROUP BY 1, 2`, args.Values...)
+		dashboard.EventsFrom+` WHERE `+where+` GROUP BY 1, 2`, args.Values...)
 	if err != nil {
 		log.Printf("timeseries: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -191,8 +195,12 @@ func (a *API) Breakdown(w http.ResponseWriter, r *http.Request) {
 	f.From, f.To = &from, &to
 
 	var args dashboard.Args
+	where := f.Where(&args)
+	if !a.showDemo(r.Context()) {
+		where += " AND NOT e.is_demo"
+	}
 	sql := `SELECT ` + dim.key + `, coalesce(` + dim.label + `, ` + dim.key + `), count(DISTINCT e.event_id) AS n` +
-		dashboard.EventsFrom + dim.join + ` WHERE ` + f.Where(&args) + ` AND ` + dim.notNull +
+		dashboard.EventsFrom + dim.join + ` WHERE ` + where + ` AND ` + dim.notNull +
 		` GROUP BY 1, 2 ORDER BY n DESC, 2 LIMIT ` + strconv.Itoa(limit)
 	rows, err := a.DB.Query(r.Context(), sql, args.Values...)
 	if err != nil {

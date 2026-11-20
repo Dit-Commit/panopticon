@@ -3,22 +3,21 @@
  *
  * - Starts by itself on the first visit (nothing stored under KEY), or with ?tour=1 in the address.
  *   Not in automated browsers (navigator.webdriver), so tests see the plain app.
- * - Next / Back / Skip; Escape or ✕ closes; ← → move. Closing early makes the sidebar's
- *   "Take the tour" button pulse and says where it went, so it's easy to find again.
- * - Targets are elements with data-tour="…". A step whose target isn't on screen (a sidebar item
- *   on a phone, where the menu is closed) shows the card alone.
+ * - Next / Back / Skip; Escape or ✕ closes; ← → move. Closing early makes the dock menu
+ *   pulse and says where it went, so it's easy to find again.
+ * - Targets are elements with data-tour="…". A step whose target isn't on screen (a menu item when the dock menu is closed) shows the card alone.
  * - The highlight is a ring and a dimmed page around the target; the page stays usable.
  */
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { allowsMotion } from '../sentinel/motion';
 import { btn, btnPrimary } from './Controls';
 
 const KEY = 'panopticon.tour';
-const DESKTOP = '(min-width: 1024px)';
 
 type Step = {
   title: string;
-  body: (where: string) => ReactNode;
+  body: () => ReactNode;
   /** Go to this page first. */
   path?: string;
   /** data-tour values to point at, first one on screen wins. */
@@ -28,10 +27,10 @@ type Step = {
 const STEPS: Step[] = [
   {
     path: '/',
-    title: 'Welcome to Panopticon',
+    title: 'Welcome to Panopticon Sentinel',
     body: () => (
       <>
-        Employees paste company data (card numbers, IBANs, tax IDs, API keys) into AI chats. Panopticon catches it{' '}
+        Employees paste company data (card numbers, IBANs, tax IDs, API keys) into AI chats. Sentinel catches it{' '}
         <b>on the laptop, before it leaves</b>, and shows the security team what happened. This takes about a minute.
       </>
     ),
@@ -43,37 +42,36 @@ const STEPS: Step[] = [
     body: () => (
       <>
         Sensors check what goes to AI tools and act on the spot (warn, mask or block). They send the server only{' '}
-        <b>masked</b> events; the server scores them. Every page has a <b>How it works</b> button like this one.
+        <b>masked</b> events; the server scores them. Open <b>How it works</b> here or from the dock menu for a step-by-step guide.
       </>
     ),
   },
   {
     path: '/',
-    target: ['kpis'],
+    target: ['home-activity', 'home-heading'],
     title: 'Today at a glance',
-    body: () => 'Live sensors, today’s events, what was blocked or masked, and open alerts that need a person. Refreshed every 15 seconds.',
+    body: () => 'Home workspaces show activity, what was blocked or masked, and incidents that need review. Switch workspaces to see the views you use most.',
   },
   {
     path: '/',
-    target: ['feed'],
+    target: ['feed', 'home-heading'],
     title: 'The live feed',
     body: () => (
       <>
-        Each event as it arrives. The grey line is the text <b>as the sensor masked it</b> (<code className="font-mono text-xs">GR16 **** … 695</code>):
-        the original never reaches the server.
+        The live activity widget shows recent sensitive detections. Open an event to see the <b>masked evidence</b> recorded by the sensor.
       </>
     ),
   },
   {
     path: '/alerts',
     target: ['page'],
-    title: 'Alerts',
+    title: 'Inbox',
     body: () => 'Every high or critical event becomes an alert. Open one, add a note, mark it reviewed; who did it is recorded.',
   },
   {
     path: '/logs',
     target: ['page'],
-    title: 'Logs',
+    title: 'Event logs',
     body: () => 'Every event, with filters (AI tool, data type, department, sensor, …) and CSV export. Click a row for all its details.',
   },
   {
@@ -90,38 +88,39 @@ const STEPS: Step[] = [
   {
     path: '/endpoints',
     target: ['page'],
-    title: 'Endpoints: the sensors',
+    title: 'Devices',
     body: () => 'Desktop agents, browser extensions and Linux EDR sensors, each with its live status. They check in every 30 seconds.',
   },
   {
     target: ['nav'],
     title: 'Everything else',
-    body: (where) => (
+    body: () => (
       <>
-        Also in the {where}: <b>Analytics</b> (trends), <b>AI tools</b> (which services are allowed and how risky they are),{' '}
-        <b>MCP servers</b> (tools that AI assistants on laptops can reach) and <b>Employees</b> (who is most at risk).
+        Open <b>Insights</b> from Home for trends. The dock has <b>AI tools</b> and <b>People</b>.
+        Find <b>MCP servers</b> in the dock menu.
       </>
     ),
   },
   {
-    target: ['nav-extension'],
+    path: '/extension',
+    target: ['nav-try'],
     title: 'Try it yourself',
     body: () => (
       <>
-        Install the <b>browser extension</b>, connect it with one click, paste a test card number into ChatGPT or Claude, and
-        watch the event arrive here.
+        The <b>Try it</b> button in the dock launches the interactive demo. To test for real, install the <b>browser extension</b>,
+        paste a test card number into ChatGPT or Claude, and watch the event arrive here.
       </>
     ),
   },
   {
     target: ['demo-data'],
     title: 'Real or simulated?',
-    body: () => 'Part of what you see is demo data, so the dashboard isn’t empty. This button shows what is simulated and how to run with real sensors only.',
+    body: () => 'Use the Demo environment marker to show or hide the sample organisation, demo sensors and their events.',
   },
   {
-    target: ['tour-button'],
+    target: ['tour-button', 'dock-menu'],
     title: 'That’s it',
-    body: (where) => <>Open this tour again any time from the bottom of the {where}.</>,
+    body: () => <>Open <b>Take the tour</b> again any time from the dock menu.</>,
   },
 ];
 
@@ -175,7 +174,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const asked = new URLSearchParams(window.location.search).get('tour') === '1';
     if (!asked && (navigator.webdriver || stored() !== null)) return;
-    const t = window.setTimeout(start, asked ? 0 : 700);
+    // 1.5 s on a first visit (R4g): let the first screen's data and entrance animations settle.
+    const t = window.setTimeout(start, asked ? 0 : 1500);
     return () => window.clearTimeout(t);
   }, [start]);
 
@@ -216,15 +216,13 @@ export function TourProvider({ children }: { children: ReactNode }) {
 }
 
 function ClosedToast({ onDone }: { onDone: () => void }) {
-  const desktop = useMedia(DESKTOP);
-  // Phones: at the top, so it doesn't cover the menu's "Take the tour" it points to (bottom of the menu).
   return (
     <div
       role="status"
-      className="appear fixed top-16 left-4 z-[70] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-line bg-surface px-4 py-3 text-sm text-ink shadow-xl lg:top-auto lg:bottom-4 lg:left-64"
+      className="appear fixed top-16 left-4 z-[70] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-line bg-surface px-4 py-3 text-sm text-ink shadow-xl"
     >
       <span>
-        Tour closed. Open it again from <b>Take the tour</b> at the bottom of the {desktop ? 'sidebar' : 'menu'}.
+        Tour closed. Open it again from <b>Take the tour</b> in the dock menu.
       </span>
       <button type="button" onClick={onDone} className="rounded px-1.5 text-ink-3 hover:text-ink" aria-label="Dismiss">
         ✕
@@ -242,16 +240,17 @@ const CARD_W = 360;
 function useTarget(names: string[] | undefined, ready: boolean, key: number) {
   const [box, setBox] = useState<Box | null>(null);
   useEffect(() => {
-    setBox(null);
-    if (!names || !ready) return;
+    // R4h: keep the previous box while the next target loads (a new route's code and data take a
+    // moment). Clearing it here put the card in its no-target spot by the dock for a few frames.
+    if (!names) { setBox(null); return; }
+    if (!ready) return;
     let el: HTMLElement | null = null;
     let tries = 0;
     let timer = 0;
     const find = () => {
-      // Every match, not just the first: the sidebar exists twice (phone menu first, desktop after).
       for (const n of names) {
         for (const found of document.querySelectorAll<HTMLElement>(`[data-tour="${n}"]`)) {
-          // Shown, not visibility:hidden (the phone menu while closed), and not slid off screen.
+          // Ignore targets inside a closed dock menu.
           if (found.getClientRects().length === 0 || !(found.checkVisibility?.({ visibilityProperty: true }) ?? true)) continue;
           const r = found.getBoundingClientRect();
           if (r.width > 0 && r.height > 0 && r.right > 0 && r.left < window.innerWidth) return found;
@@ -259,30 +258,47 @@ function useTarget(names: string[] | undefined, ready: boolean, key: number) {
       }
       return null;
     };
+    // R4g (Marios: the first tour run was glitchy, the second fine): on a first visit the page is
+    // still settling when the tour starts: data arrives in stages, widgets rise in (a transform the
+    // rect includes), the next route's code loads, and a skeleton is swapped for the real element
+    // (the one we measured is detached). Two measurements (now and +450 ms) locked onto stale
+    // positions. So follow the target every frame while the step is open, find it again if it was
+    // replaced, and only re-render when the box really moved.
+    let raf = 0;
+    let last = '';
     const measure = () => {
       if (!el) return;
       const r = el.getBoundingClientRect();
+      const next = `${Math.round(r.top)},${Math.round(r.left)},${Math.round(r.width)},${Math.round(r.height)}`;
+      if (next === last) return;
+      last = next;
       setBox({ top: r.top, left: r.left, width: r.width, height: r.height });
+    };
+    const follow = () => {
+      // Every frame: the first target on screen wins, so the step's main target takes over from a
+      // fallback (e.g. 'feed' over 'home-heading') once it appears, and a re-rendered element is found again.
+      const best = find();
+      if (best && best !== el) el = best;
+      measure();
+      raf = window.requestAnimationFrame(follow);
     };
     const look = () => {
       el = find();
       if (el) {
         const tall = el.getBoundingClientRect().height > window.innerHeight * 0.6;
-        const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const smooth = allowsMotion();
         el.scrollIntoView({ block: tall ? 'start' : 'center', behavior: smooth ? 'smooth' : 'auto' });
-        measure();
-        timer = window.setTimeout(measure, 450); // after a smooth scroll
+        follow();
       } else if (tries++ < 30) {
         timer = window.setTimeout(look, 100); // the page may still be loading
+      } else {
+        setBox(null); // gave up after ~3 s: show the card alone
       }
     };
     look();
-    window.addEventListener('scroll', measure, true);
-    window.addEventListener('resize', measure);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('scroll', measure, true);
-      window.removeEventListener('resize', measure);
+      window.cancelAnimationFrame(raf);
     };
   }, [key, ready]); // `names` belongs to the step, and `key` is the step
   return box;
@@ -307,7 +323,6 @@ function TourCard({
 }) {
   const id = useId();
   const card = useRef<HTMLDivElement>(null);
-  const desktop = useMedia(DESKTOP);
   const wide = useMedia('(min-width: 640px)');
   const box = useTarget(item.target, ready, step);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -350,7 +365,6 @@ function TourCard({
     setPos({ top: vh - h - 16, left: vw - CARD_W - 16 });
   }, [box, wide, step]);
 
-  const where = desktop ? 'sidebar' : 'menu';
   const placed = wide && pos ? { top: pos.top, left: pos.left, width: CARD_W } : undefined;
 
   return (
@@ -380,7 +394,7 @@ function TourCard({
         tabIndex={-1}
         data-testid="tour"
         className={`fixed z-[60] rounded-xl border border-line bg-surface p-4 text-ink shadow-2xl outline-none transition-[top,left] duration-300 ease-out ${
-          placed ? '' : wide ? 'bottom-6 left-1/2 w-[380px] -translate-x-1/2 lg:left-[calc(50%+7.5rem)]' : 'inset-x-3 bottom-3'
+          placed ? '' : wide ? 'bottom-6 left-1/2 w-[380px] -translate-x-1/2 ' : 'inset-x-3 bottom-16'
         }`}
         style={placed}
       >
@@ -402,7 +416,7 @@ function TourCard({
               {item.title}
             </h2>
             <p id={`${id}-b`} className="mt-1 text-sm leading-relaxed text-ink-2">
-              {item.body(where)}
+              {item.body()}
             </p>
           </div>
         </div>

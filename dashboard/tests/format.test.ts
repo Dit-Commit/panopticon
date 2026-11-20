@@ -75,10 +75,10 @@ describe('relative time', () => {
   const now = at('2026-11-16T10:00:00Z');
   it.each([
     ['2026-11-16T09:59:55Z', 'just now'],
-    ['2026-11-16T09:59:30Z', '30 s ago'],
-    ['2026-11-16T09:58:00Z', '2 min ago'],
-    ['2026-11-16T07:00:00Z', '3 h ago'],
-    ['2026-11-12T10:00:00Z', '4 d ago'],
+    ['2026-11-16T09:59:30Z', '30 s ago'],
+    ['2026-11-16T09:58:00Z', '2 min ago'],
+    ['2026-11-16T07:00:00Z', '3 h ago'],
+    ['2026-11-12T10:00:00Z', '4 d ago'],
   ])('%s → %s', (iso, text) => expect(timeAgo(iso, now)).toBe(text));
 
   it('never shows a negative time for a sensor clock running fast', () => {
@@ -108,8 +108,8 @@ describe('labels and numbers', () => {
   });
 
   it('formats sizes and counts', () => {
-    expect(formatBytes(512)).toBe('512 B');
-    expect(formatBytes(48_213)).toBe('47.1 KB');
+    expect(formatBytes(512)).toBe('512 B');
+    expect(formatBytes(48_213)).toBe('47.1 KB');
     expect(formatCompact(1_284)).toBe('1,284');
     expect(formatCompact(12_900)).toBe('12.9K');
   });

@@ -92,6 +92,9 @@ func (a *API) ListAlerts(w http.ResponseWriter, r *http.Request) {
 	}
 	var args dashboard.Args
 	where := "x.status = " + args.Add(status)
+	if !a.showDemo(r.Context()) {
+		where += " AND NOT e.is_demo"
+	}
 	if len(sevs) > 0 {
 		where += " AND x.severity = ANY(" + args.Add(sevs) + "::text[])"
 	}

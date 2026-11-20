@@ -29,6 +29,9 @@ var migrations embed.FS
 //go:embed seed/demo.sql
 var demoSeed string
 
+//go:embed seed/demo_history.sql
+var demoHistorySeed string
+
 const version = "0.1.0"
 
 func main() {
@@ -69,6 +72,11 @@ func main() {
 			log.Fatalf("db: demo seed: %v", err)
 		}
 		log.Print("db: demo seed checked")
+		// About 60 days of older sample history (E176, T78); skips itself on a second start.
+		if err := db.Seed(ctx, pool, demoHistorySeed); err != nil {
+			log.Fatalf("db: demo history seed: %v", err)
+		}
+		log.Print("db: demo history seed checked")
 		// DEMO ONLY: keep the seed's fake laptops looking online (see internal/jobs/demo.go).
 		go jobs.RunDemoKeepalive(ctx, pool)
 	}

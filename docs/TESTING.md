@@ -61,7 +61,7 @@ curl -s http://127.0.0.1:3000/api/health
 ```
 
 No `.env` is needed; `.env.example` holds the demo defaults. The dashboard is at
-**http://127.0.0.1:3000**. Login is off by default (`DASHBOARD_LOGIN=off`).
+**http://127.0.0.1:3000**. Login is on by default: click **Explore as analyst** (or sign in as `analyst` / `analyst-demo`; `reviewer` / `reviewer-demo` can reveal names). `DASHBOARD_LOGIN=off` in `.env` turns it off.
 
 What you should see within a minute:
 
@@ -99,7 +99,7 @@ categories, plus names and phone numbers found by Presidio), blocking Mock AI en
 and the coach message; **Reset** puts back the demo default. After **Save** the status line says
 "waiting for the agent" until the agent has pulled the new policy (up to about 30 seconds), then
 "applied". The same policy is also editable on the dashboard's **Policies** page (Demo
-Workstation). Settings need `DASHBOARD_LOGIN=off` (the default). Use published test values (card `4111 1111 1111 1111`, IBAN
+Workstation). With login on, the try page signs in to the dashboard API itself with the demo reviewer account (`TRY_DASHBOARD_USER` / `TRY_DASHBOARD_PASSWORD`). Use published test values (card `4111 1111 1111 1111`, IBAN
 `GR16 0110 1250 0000 0001 2300 695`) or made-up ones, never real data.
 
 ### One-shot check (what a judge sees)

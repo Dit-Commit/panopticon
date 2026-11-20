@@ -10,7 +10,7 @@ export default function NotFound() {
         <EmptyState title="Nothing at this address">
           The link may be mistyped or out of date.{' '}
           <Link to="/" className="font-medium text-accent hover:underline">
-            Go to Overview
+            Go to Home
           </Link>
         </EmptyState>
       </Card>
