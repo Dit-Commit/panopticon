@@ -25,11 +25,11 @@ const board = (rows: Row[]) => ({
 /** Starting templates (R2). Two default boards: Overview (what to look at now) and Analysis (every chart). */
 export const templates = {
   overview: {
-    name: 'Overview', description: 'Four key numbers, the most important incidents, a 9-week calendar, the triage queue and the live feed.',
+    name: 'Overview', description: 'Four key numbers, the most important incidents beside a calendar, and the live feed.',
     build: () => board([
-      ['kpi-strip', 0, 0, 12, 3],
-      ['incident-cards', 0, 3, 8, 7], ['calendar-heat', 8, 3, 4, 7],
-      ['attention', 0, 10, 6, 7], ['live-feed', 6, 10, 6, 7],
+      ['kpi-strip', 0, 0, 12, 2],
+      ['incident-cards', 0, 2, 8, 7], ['calendar-heat', 8, 2, 4, 7],
+      ['live-feed', 0, 9, 12, 6],
     ]),
   },
   analysis: {
@@ -49,6 +49,13 @@ export type TemplateId = keyof typeof templates;
 export const templateIds = Object.keys(templates) as TemplateId[];
 export const defaultWorkspaceIds: TemplateId[] = ['overview', 'analysis'];
 export const isTemplate = (value: unknown): value is TemplateId => typeof value === 'string' && Object.hasOwn(templates, value);
+
+/** The Overview before round 3 (it had the triage widget and a taller key-numbers strip); an untouched saved copy gets the new one. */
+const previousOverview = () => board([
+  ['kpi-strip', 0, 0, 12, 3],
+  ['incident-cards', 0, 3, 8, 7], ['calendar-heat', 8, 3, 4, 7],
+  ['attention', 0, 10, 6, 7], ['live-feed', 6, 10, 6, 7],
+]);
 
 /** The R1 default boards, kept only to recognise an untouched saved copy during migration. */
 const legacyDefaults: Record<string, () => ReturnType<typeof board>> = {
@@ -72,12 +79,26 @@ const legacyDefaults: Record<string, () => ReturnType<typeof board>> = {
 };
 const isLegacyTemplate = (value: unknown): value is string => typeof value === 'string' && Object.hasOwn(legacyDefaults, value);
 
+/** One column in reading order; the key-numbers strip gets three rows so its 2 x 2 tiles are not clipped. */
+export function phoneLayout(lg: Item[]): Item[] {
+  let y = 0;
+  return [...lg].sort((a, b) => a.y - b.y || a.x - b.x).map((item) => {
+    const h = item.i === 'kpi-strip' ? 3 : item.h;
+    const placed = { i: item.i, x: 0, y, w: 1, h };
+    y += h;
+    return placed;
+  });
+}
+
 /** A template's widgets, keeping only types the registry knows (a removed module never breaks a board). */
 export function fromTemplate(template: TemplateId | null) {
   if (!template) return { widgets: [], layouts: { lg: [] } };
   const built = templates[template].build();
   const known = new Set(built.widgets.filter((widget) => getWidget(widget.type)).map((widget) => widget.i));
-  return { widgets: built.widgets.filter((widget) => known.has(widget.i)), layouts: { lg: built.layouts.lg.filter((item) => known.has(item.i)) } };
+  const lg = built.layouts.lg.filter((item) => known.has(item.i));
+  const widgets = built.widgets.filter((widget) => known.has(widget.i));
+  // On a phone the key numbers stack two by two and need one more row than on a desktop; the rest keeps its height, one column.
+  return { widgets, layouts: template === 'overview' ? { lg, sm: phoneLayout(lg) } : { lg } };
 }
 
 export function initialState(): WorkspaceState {
@@ -237,6 +258,12 @@ function parseState(text: string): { value: WorkspaceState | null; rejected: boo
         const result = readWorkspace(entry);
         if (result.ok && result.value.id && !entries.some(({ workspace }) => workspace.id === result.value.id)) {
           entries.push({ workspace: result.value as Workspace, legacy: isRecord(entry) && typeof entry.template === 'string' ? entry.template : null });
+        }
+      }
+      // An untouched copy of the previous default Overview becomes the new default; a customised one is kept.
+      for (const entry of entries) {
+        if (entry.workspace.id === 'overview' && entry.workspace.template === 'overview' && sameWidgets(entry.workspace, previousOverview())) {
+          entry.workspace = { ...entry.workspace, ...fromTemplate('overview') };
         }
       }
       const migrated = raw.version === 1 ? migrateV1(entries, raw.active) : { workspaces: entries.map(({ workspace }) => workspace), active: raw.active };

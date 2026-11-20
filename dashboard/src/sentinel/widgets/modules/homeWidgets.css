@@ -1,8 +1,8 @@
 /* Overview widgets (R2): key numbers, incident cards, calendar. Colours come from design.css tokens only. */
-.s-kpi { position: relative; display: flex; flex-direction: column; gap: 8px; height: 100%; padding: 16px 24px 12px; justify-content: center; }
+.s-kpi { position: relative; display: flex; flex-direction: column; gap: 4px; height: 100%; padding: 8px 24px; justify-content: center; }
 .s-kpi-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; }
-.s-kpi-tile { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; color: inherit; text-decoration: none; border-radius: var(--s-radius-control); }
-.s-kpi-tile strong { font-size: 2.25rem; line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+.s-kpi-tile { display: flex; flex-direction: column; gap: 0; padding: 0; color: inherit; text-decoration: none; border-radius: var(--s-radius-control); }
+.s-kpi-tile strong { font-size: 2rem; line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
 .s-kpi-tile > span { color: var(--ink-2); font-size: var(--s-text-body); }
 .s-kpi-tile:hover > span { color: var(--accent); }
 .s-kpi-range { margin: 0; color: var(--ink-3); font-size: var(--s-text-small); }

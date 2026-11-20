@@ -15,11 +15,11 @@ for (const p of PAGES) {
 }
 
 const EMPTY: Record<string, RegExp> = {
-  '/': /All clear/,
+  '/': /No incidents in this range/,
   '/alerts': /The queue is empty/,
   '/logs': /No events in the last 7 days/,
   '/endpoints': /No sensors enrolled yet/,
-  '/?ws=insights': /No activity in this period/,
+  '/?ws=analysis': /No data in this range/,
   '/ai-tools': /The catalog is empty/,
   '/mcp-servers': /No MCP servers reported/,
   '/employees': /No employees yet/,

@@ -152,7 +152,7 @@ export default function Help() {
 
   return (
     <>
-      <PageHeader title="How Panopticon works">
+      <PageHeader title="How Panopticon Sentinel works">
         Sensors check company data where it’s typed, before it reaches an AI tool.
       </PageHeader>
       <div className="space-y-4">

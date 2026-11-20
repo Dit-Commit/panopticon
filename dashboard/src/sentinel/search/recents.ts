@@ -36,6 +36,27 @@ export function emptyResults<T extends object>(ids: string[], byId: Map<string, 
   return [...recent, ...pages.filter((page) => !shown.has(page))].slice(0, 12);
 }
 
+export const maxRecentShown = 5;
+
+/** The empty-query list in three sections. Anything under Recent is left out of the defaults, so nothing appears twice. */
+export function emptySections<T extends object>(ids: string[], byId: Map<string, T>, pages: T[], actions: T[]) {
+  const recent = [...new Set(ids.flatMap((id) => byId.get(id) ?? []))].slice(0, maxRecentShown);
+  const shown = new Set<T>(recent);
+  return {
+    Recent: recent,
+    'Go to': pages.filter((item) => !shown.has(item)),
+    Actions: actions.filter((item) => !shown.has(item)),
+  };
+}
+
+/** Which heading each item sits under. A typed query shows ranked results with no headings, so no Recent section. */
+export function sectionMap<T extends { id: string }>(sections: Record<string, T[]>, hasQuery: boolean) {
+  const names = new Map<string, string>();
+  if (hasQuery) return names;
+  for (const [name, items] of Object.entries(sections)) for (const item of items) names.set(item.id, name);
+  return names;
+}
+
 export function selectedIndex<T extends { id: string }>(results: T[], id: string | null) {
   return Math.max(0, results.findIndex((result) => result.id === id));
 }

@@ -1,3 +1,4 @@
+import { uniqueEvents } from './uniqueEvents';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
@@ -68,7 +69,7 @@ function AttemptStepper({ entries, alertId, onStep }: { entries: Entry[]; alertI
 // A traffic flood can group over a thousand alerts. One text node per option keeps a review of such a group fast.
 const AttemptOptions = memo(function AttemptOptions({ entries }: { entries: Entry[] }) {
   const total = formatNumber(entries.length);
-  return entries.map((entry, index) => <option value={entry.alert?.id} key={entry.event.event_id}>
+  return entries.map((entry, index) => <option value={entry.alert?.id} key={entry.alert?.id ?? entry.event.event_id}>
     {`${formatNumber(index + 1)} of ${total} · ${dataName(dataCategories(entry.event)[0] ?? 'sensitive_file')}`}
   </option>);
 });
@@ -132,7 +133,8 @@ export default function Inbox() {
   const newIncidents = useMemo(() => incidents((open.data ?? []).map((alert) => ({ alert, event: alert.event }))), [open.data]);
   const resolvedIncidents = useMemo(() => incidents((resolved.data ?? []).map((alert) => ({ alert, event: alert.event }))), [resolved.data]);
   const dismissedIncidents = useMemo(() => incidents((dismissed.data ?? []).map((alert) => ({ alert, event: alert.event }))), [dismissed.data]);
-  const activityEvents = useMemo(() => (activity.data ?? []).filter((event) => event.occurred_at >= rangeStart), [activity.data, rangeStart]);
+  // The paged activity feed can list one event twice (a page boundary moves while new events arrive); show it once.
+  const activityEvents = useMemo(() => uniqueEvents((activity.data ?? []).filter((event) => event.occurred_at >= rangeStart)), [activity.data, rangeStart]);
   const activityIncidents = useMemo(() => incidents(activityEvents.map((event) => ({ event }))), [activityEvents]);
   const stopped = useMemo(() => activityIncidents.filter((incident) => incident.last >= today && wasStopped(incident.lead.event)), [activityIncidents, today]);
   const otherNames = useMemo(() => otherDestinations

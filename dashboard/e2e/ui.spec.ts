@@ -24,7 +24,7 @@ test.describe('first-visit tour', () => {
     await page.goto('/');
     const tour = page.getByTestId('tour');
     await expect(tour.getByText('Step 1 of 12')).toBeVisible();
-    await expect(tour.getByRole('heading', { name: 'Welcome to Panopticon' })).toBeVisible();
+    await expect(tour.getByRole('heading', { name: 'Welcome to Panopticon Sentinel' })).toBeVisible();
     await expect(tour.getByRole('button', { name: '← Back' })).toBeDisabled();
     await expectAccessibleIn(page, '[data-testid="tour"]');
 
@@ -168,13 +168,13 @@ test('"How it works" opens on any page and stays open after a reload', async ({ 
 test('"How it works" panels are accessible, light and dark', async ({ page }) => {
   for (const theme of ['light', 'dark']) {
     await page.addInitScript((t) => localStorage.setItem('theme', t), theme);
-    await open(page, '/help', 'How Panopticon works');
+    await open(page, '/help', 'How Panopticon Sentinel works');
     await expectAccessibleIn(page, '[data-tour="how"]');
   }
 });
 
 test('"How it works" explains itself, with the way to the extension and the tour', async ({ page }) => {
-  await open(page, '/help', 'How Panopticon works');
+  await open(page, '/help', 'How Panopticon Sentinel works');
   const how = page.locator('[data-tour="how"]');
   await expect(how.getByRole('listitem')).toHaveCount(5);
   await expect(how.getByText('IBAN 35 + ChatGPT 30 = 65 → High → alert')).toBeVisible();

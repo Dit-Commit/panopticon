@@ -47,7 +47,7 @@ export function PreviewChangesModal({
         </button>
       </div>
 
-      <div className="p-modal-body">
+      <div className="p-modal-body" tabIndex={0} role="region" aria-label="Changes to review">
         {isDefault && (
           <div className="p-callout p-callout-warn" role="note">
             <Icon name="warning" />
@@ -168,7 +168,7 @@ export function ConflictModal({
         </button>
       </div>
 
-      <div className="p-modal-body">
+      <div className="p-modal-body" tabIndex={0} role="region" aria-label="Conflict details">
         <div className="p-callout p-callout-warn" role="alert">
           <Icon name="warning" />
           <div>
