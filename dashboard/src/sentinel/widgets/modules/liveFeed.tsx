@@ -85,7 +85,7 @@ export default defineWidget({
     },
   ],
   useData: () => {
-    const activity = useActivity();
+    const activity = useActivity(true, 7);
     const { freshIds } = useLiveState();
     return { activity, feed: { fresh: freshIds } };
   },

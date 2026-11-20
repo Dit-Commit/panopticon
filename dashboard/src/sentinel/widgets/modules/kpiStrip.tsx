@@ -14,17 +14,19 @@ export default defineWidget({
   description: 'Stopped attempts, people involved, unapproved AI tools and AI agents for the chosen range. Each number opens its evidence.',
   sizes: { min: { w: 6, h: 2 }, default: { w: 12, h: 3 }, max: { w: 12, h: 4 } },
   settings: [{ key: 'range', label: 'Time range', default: '7', options: [{ value: '7', label: 'Last 7 days' }, { value: '30', label: 'Last 30 days' }] }],
-  useData: () => ({ activity: useActivity(), tools: useAiTools() }),
+  useData: (settings) => ({ activity: useActivity(true, Number(settings.range) === 30 ? 30 : 7), tools: useAiTools() }),
   render: ({ activity, tools }, { settings }) => {
     const days = Number(settings.range) || 7;
     // eslint-disable-next-line react-hooks/rules-of-hooks -- render runs as a component body
-    const tiles = useMemo(() => (activity.data && tools.data ? kpiStrip(activity.data, tools.data, days) : []), [activity.data, tools.data, days]);
+    const tiles = useMemo(() => (activity.data ? kpiStrip(activity.data, tools.data ?? [], days) : []), [activity.data, tools.data, days]);
+    // The tool catalog is a slower call: the other three numbers show first, this one says "…" until it arrives.
+    const toolsKnown = !!tools.data;
     return <section className="s-kpi" aria-label="Key numbers">
-      <WidgetState sources={[activity, tools]} error="Key numbers unavailable">
+      <WidgetState sources={tools.isError ? [activity, tools] : [activity]} error="Key numbers unavailable">
         <ul className="s-kpi-list">
           {tiles.map((tile) => <li key={tile.key}>
             <Link className="s-kpi-tile" to={tile.to} title={tile.hint}>
-              <strong><Metric name={`kpi-${tile.key}-${days}`} value={tile.value} /></strong>
+              <strong>{tile.key === 'tools' && !toolsKnown ? <span aria-label="Loading">…</span> : <Metric name={`kpi-${tile.key}-${days}`} value={tile.value} />}</strong>
               <span>{tile.label}</span>
             </Link>
           </li>)}

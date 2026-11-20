@@ -23,7 +23,7 @@ export function tellingLatest(events: StoredEvent[]) {
 }
 
 function useAgents() {
-  const activity = useActivity();
+  const activity = useActivity(true, 7);
   const week = weekStart();
   const summary = useMemo(() => {
     const detections = (activity.data ?? []).filter((event) => event.occurred_at >= week && isAgentEvent(event));

@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'reac
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, UNAUTHORIZED_EVENT } from '../api/client';
 import { keys, useLogin, useSession } from '../api/hooks';
+import { warmFor } from '../sentinel/data';
 import { Logo } from '../sentinel/logo';
 import { btnPrimary, input } from './Controls';
 
@@ -20,6 +21,10 @@ import { btnPrimary, input } from './Controls';
 export function SessionGate({ children }: { children: ReactNode }) {
   const session = useSession();
   const qc = useQueryClient();
+
+  // No waterfall: the first data requests start now, beside /api/session. With login off (the
+  // default) they are the page's data; with login on they 401 and are discarded at sign-in.
+  useEffect(() => { warmFor(qc, window.location.pathname); }, [qc]);
 
   useEffect(() => {
     const onUnauthorized = () => qc.invalidateQueries({ queryKey: keys.session });

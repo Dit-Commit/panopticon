@@ -40,7 +40,7 @@ export default defineWidget({
       ],
     },
   ],
-  useData: () => useActivity(),
+  useData: (settings) => useActivity(true, Number(settings.range) === 30 ? 30 : 7),
   render: (activity, { settings }) => <OutcomeMix activity={activity} days={Number(settings.range) || 7} />,
 });
 
