@@ -89,8 +89,8 @@ const guides: { id: string; title: string; intro: string; steps: HowStep[] }[] =
     ],
   },
   {
-    id: 'insights',
-    title: 'Insights',
+    id: 'insights', // kept: old links point at #insights
+    title: 'Analysis',
     intro: 'From one question to where to act first:',
     steps: [
       {

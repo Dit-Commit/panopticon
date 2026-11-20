@@ -15,9 +15,9 @@ import type { SearchOpening } from './search/Palette';
 
 export type NavRoute = DockItemMeta;
 export const routes = dockCatalog;
-/** Destinations without a dock item that keep a G shortcut: Insights is a Home workspace now; T is the old Today key. */
+/** Destinations without a dock item that keep a G shortcut: S opens the Analysis workspace (it was Insights); T is the old Today key. */
 export const shortcutOnly: { label: string; to: string; key: string }[] = [
-  { label: 'Insights', to: '/?ws=insights', key: 's' },
+  { label: 'Analysis', to: '/?ws=analysis', key: 's' },
   { label: 'Home', to: '/', key: 't' },
 ];
 export const moreRoutes = dockCatalog.filter((item) => !item.defaultVisible);

@@ -218,7 +218,9 @@ test('login on: a reviewer reveals a name (asked first); a lost session goes bac
 
   // The session ends elsewhere (another tab signed out, expiry): the next request is a 401.
   await page.evaluate(() => sessionStorage.removeItem('panopticon-mock-user'));
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Inbox/ }).click();
+  // Clicking makes a request; a background refresh may hit the 401 first and leave the page, so the
+  // click is allowed to miss. Either way the result must be the sign-in page.
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Inbox/ }).click({ timeout: 3_000 }).catch(() => {});
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await expect(page.getByText('Your session ended')).toBeVisible();
 });

@@ -6,7 +6,9 @@ test.skip(!usingMocks, 'writes data; needs the mock backend');
 
 test('Home opens the weekly activity in Inbox', async ({ page }) => {
   await open(page, '/?ws=insights', 'Home');
-  await page.getByRole('link', { name: 'All weekly activity' }).click();
+  // The first chart's "More chart actions" menu links to the Inbox activity view.
+  await page.getByLabel('More chart actions').first().click();
+  await page.getByRole('link', { name: 'View in Inbox' }).first().click();
   await expect(page).toHaveURL(/view=activity/);
   await expect(page.getByRole('list', { name: 'Incidents' }).getByRole('listitem').first()).toBeVisible();
 });
@@ -55,12 +57,12 @@ test('logs: filter by severity, open details, close with Escape, export CSV', as
 
 test('logs: search narrows results and the URL keeps the filters', async ({ page }) => {
   await open(page, '/logs', 'Logs');
-  await page.getByLabel('Search').fill('ΑΦΜ');
+  await page.getByLabel('Search', { exact: true }).fill('ΑΦΜ'); // not the global "Search Sentinel" box
   await expect(page).toHaveURL(/q=/, { timeout: 5_000 });
   await expect(page.locator('[role="status"][aria-label^="Loading"]')).toHaveCount(0);
   await expect(page.getByText(/ΑΦΜ \*+/).first()).toBeVisible(); // Greek renders
   await page.reload();
-  await expect(page.getByLabel('Search')).toHaveValue('ΑΦΜ');
+  await expect(page.getByLabel('Search', { exact: true })).toHaveValue('ΑΦΜ');
 });
 
 const scope = (page: Page, name: RegExp) =>
@@ -124,7 +126,7 @@ test('MCP servers: allow a flagged server, it moves onto the allow list', async 
   await expect(page.getByRole('button', { name: `Allow ${name}`, exact: true })).toHaveCount(0);
   // Mock data lives in the page, so stay in the app (no reload) to see the change.
   await page.getByLabel('Allow list').selectOption('allowed');
-  await page.getByLabel('Search').fill(name);
+  await page.getByLabel('Search', { exact: true }).fill(name);
   await expect(page.getByRole('rowheader', { name: new RegExp(name) }).first()).toBeVisible();
 });
 
@@ -199,14 +201,15 @@ test('G then D in the Inbox goes to Devices and never dismisses', async ({ page 
 });
 
 test('design URL choices persist, and workspaces stay independent', async ({ page }, info) => {
+  // Colour themes were removed (Slate only); an old ?theme= link must not break anything.
   await open(page, '/?theme=graphite&dock=left&density=compact', 'Home');
-  await expect(page.locator('html')).toHaveAttribute('data-sentinel-theme', 'graphite');
+  await expect(page.locator('html')).toHaveAttribute('data-sentinel-theme', 'slate');
   await expect(page.locator('.s-shell')).toHaveAttribute('data-dock', info.project.name === 'phone' ? 'bottom' : 'left');
   await expect(page.locator('.s-shell')).toHaveAttribute('data-density', 'compact');
-  await page.getByRole('tab', { name: 'Insights' }).click();
+  await page.getByRole('tab', { name: 'Analysis' }).click();
   await expect(page).toHaveURL(/\?ws=analysis/);
   await page.reload();
-  await expect(page.getByRole('tab', { name: 'Insights', selected: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Analysis', selected: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Overview' }).click();
   await expect(page.getByRole('tab', { name: 'Overview', selected: true })).toBeVisible();
   await page.getByLabel('More Sentinel options').click();

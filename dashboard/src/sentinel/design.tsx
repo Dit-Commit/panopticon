@@ -57,9 +57,11 @@ export function useDesign() {
   });
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (!names.some((name) => params.has(name))) return;
+    // `theme` is the removed colour-theme choice: old links still carry it, so drop it from the URL too.
+    const strip = [...names, 'theme'];
+    if (!strip.some((name) => params.has(name))) return;
     setDesign((current) => ({ ...current, ...fromUrl(params) }));
-    names.forEach((name) => params.delete(name));
+    strip.forEach((name) => params.delete(name));
     const search = params.toString();
     navigate({ pathname: location.pathname, search: search ? `?${search}` : '', hash: location.hash }, { replace: true });
   }, [location.pathname, location.search, location.hash, navigate]);
