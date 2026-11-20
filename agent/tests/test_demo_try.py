@@ -1059,7 +1059,7 @@ def test_settings_put_only_server_fields(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_settings_put_rejects_server_unknown_categories(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # T71 fix round: PUT /api/settings rejects codename, confidential_doc, and address with 400 each and sends nothing.
+    # T77 row 5 (updated from T71): PUT /api/settings accepts codename, confidential_doc, and address (200, sent) while source_code stays refused (400).
     try_mod = _load_try()
     server = _FakeServer(_three_policy_records(), _demo_agents())
     _install_fake_server(monkeypatch, try_mod, server)
@@ -1072,9 +1072,23 @@ def test_settings_put_rejects_server_unknown_categories(
             {"Content-Type": "application/json"},
             json.dumps({"dlp_categories": [category]}).encode("utf-8"),
         )
-        assert status == 400
+        assert status == 200
 
-    assert not any(method in ("PUT", "POST", "DELETE") for method, _, _ in server.calls)
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 3
+    for category, put_body in zip(("codename", "confidential_doc", "address"), put_bodies):
+        POLICY_UPDATE_VALIDATOR.validate(put_body)
+        assert put_body["dlp_categories"] == [category]
+
+    bad_status, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"dlp_categories": ["source_code"]}).encode("utf-8"),
+    )
+    assert bad_status == 400
+    assert len([1 for method, _, _ in server.calls if method == "PUT"]) == 3
 
 
 def test_settings_put_dedupes_categories(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1398,3 +1412,153 @@ def test_try_sends_plain_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(sent_bodies) == 1
     assert greek.encode("utf-8") in sent_bodies[0]
     assert rb"\u03" not in sent_bodies[0]
+
+
+# --- T77 ---
+
+
+def test_settings_put_accepts_agent_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T77: PUT /api/settings accepts codename, address, and confidential_doc (200) and sends all three in dlp_categories.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    new_categories = ["codename", "address", "confidential_doc"]
+    status, _, _ = _call_handle(
+        try_mod,
+        "PUT",
+        "/api/settings",
+        {"Content-Type": "application/json"},
+        json.dumps({"dlp_categories": new_categories}).encode("utf-8"),
+    )
+
+    assert status == 200
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 1
+    POLICY_UPDATE_VALIDATOR.validate(put_bodies[0])
+    for category in new_categories:
+        assert category in put_bodies[0]["dlp_categories"]
+
+
+def test_settings_put_still_rejects_unknown_category(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # T77: PUT /api/settings still rejects source_code and unknown categories like national_id with 400 and sends nothing.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    for category in ("source_code", "national_id"):
+        status, _, _ = _call_handle(
+            try_mod,
+            "PUT",
+            "/api/settings",
+            {"Content-Type": "application/json"},
+            json.dumps({"dlp_categories": [category]}).encode("utf-8"),
+        )
+        assert status == 400
+
+    assert not any(method in ("PUT", "POST", "DELETE") for method, _, _ in server.calls)
+
+
+def test_reset_does_not_add_new_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T77: POST /api/settings/reset sends only the six tier-1 categories, leaving codename, address, and confidential_doc opt-in.
+    try_mod = _load_try()
+    modified = _three_policy_records(
+        demo_overrides={
+            "dlp_categories": [
+                *TIER1_CATEGORIES,
+                "codename",
+                "address",
+                "confidential_doc",
+            ]
+        }
+    )
+    server = _FakeServer(modified, _demo_agents())
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    status, _, _ = _call_handle(try_mod, "POST", "/api/settings/reset", {}, b"")
+
+    assert status == 200
+    put_bodies = [body for method, _, body in server.calls if method == "PUT"]
+    assert len(put_bodies) == 1
+    POLICY_UPDATE_VALIDATOR.validate(put_bodies[0])
+    assert set(put_bodies[0]["dlp_categories"]) == set(TIER1_CATEGORIES)
+    assert len(put_bodies[0]["dlp_categories"]) == len(TIER1_CATEGORIES)
+
+
+class _CategoryCheckboxInspector(HTMLParser):
+    """Finds checkboxes and their associated visible labels (wrapping or via `for`) in index.html."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.checkboxes: dict[str, dict[str, str | None]] = {}
+        self.labels: list[tuple[dict[str, str | None], str, list[str]]] = []
+        self._label_stack: list[tuple[dict[str, str | None], list[str], list[str]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        if tag == "label":
+            self._label_stack.append((attr_map, [], []))
+        elif tag == "input" and attr_map.get("type") == "checkbox":
+            value = attr_map.get("value")
+            if value is not None:
+                self.checkboxes[value] = attr_map
+                if self._label_stack:
+                    self._label_stack[-1][2].append(value)
+
+    def handle_data(self, data: str) -> None:
+        if self._label_stack:
+            self._label_stack[-1][1].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "label" and self._label_stack:
+            attr_map, text_parts, wrapped_values = self._label_stack.pop()
+            self.labels.append((attr_map, "".join(text_parts).strip(), wrapped_values))
+
+
+def test_page_has_new_category_checkboxes() -> None:
+    # T77: index.html has checkboxes for codename, address, and confidential_doc, each with a visible label.
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    inspector = _CategoryCheckboxInspector()
+    inspector.feed(html)
+
+    for category in ("codename", "address", "confidential_doc"):
+        assert category in inspector.checkboxes, f"Missing checkbox for {category}"
+        checkbox_id = inspector.checkboxes[category].get("id")
+        matching_labels = [
+            (attrs, text)
+            for attrs, text, wrapped_values in inspector.labels
+            if category in wrapped_values or (checkbox_id is not None and attrs.get("for") == checkbox_id)
+        ]
+        assert matching_labels, f"Missing <label> for {category}"
+        visible_labels = [
+            text
+            for attrs, text in matching_labels
+            if text
+            and "hidden" not in attrs
+            and "sr-only" not in (attrs.get("class") or "").split()
+        ]
+        assert visible_labels, f"Checkbox {category} has no visible label text"
+
+
+def test_page_has_project_samples() -> None:
+    # T77: index.html has a sample button whose text contains "Project Bluefin" and one with "έργο Ωκεανός".
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    inspector = _PageInspector()
+    inspector.feed(html)
+
+    sample_texts = [
+        attrs.get("data-sample") or ""
+        for attrs, _ in inspector.buttons
+        if "data-sample" in attrs
+    ]
+    assert any("Project Bluefin" in sample for sample in sample_texts)
+    assert any("έργο Ωκεανός" in sample for sample in sample_texts)
+
+
+def test_try_all_has_project_samples() -> None:
+    # T77: scripts/try-all.sh includes both English and Greek project name samples.
+    script_text = (REPO / "scripts" / "try-all.sh").read_text(encoding="utf-8")
+    assert "Summarise the status of Project Bluefin for the board: launch moves to March" in script_text
+    assert "Γράψε περίληψη για το εσωτερικό έργο Ωκεανός για τη διοίκηση" in script_text

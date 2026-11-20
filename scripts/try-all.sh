@@ -8,8 +8,9 @@
 # docker compose up --build). Each sample goes through the agent-headless container's proxy to the
 # fake AI site, exactly like a prompt typed on the page. The result depends on the demo laptop's
 # current policy, which is printed first: by default (Block, the six tier-1 categories) cards,
-# IBANs, ΑΦΜ, ΑΜΚΑ, API keys and emails are blocked and names / phones pass. Switch the page's
-# Settings to Redact to see "AI saw" placeholders and the real values put back in the answer.
+# IBANs, ΑΦΜ, ΑΜΚΑ, API keys and emails are blocked and names / phones / project names pass. Switch
+# the page's Settings to Redact (and tick the Presidio and GLiNER categories) to see "AI saw"
+# placeholders and the real values put back in the answer.
 #
 # Every value is a published test value or made up (no real personal data). Needs curl and python3.
 set -euo pipefail
@@ -36,6 +37,8 @@ SAMPLES = [
     ("person (EN)",     "Draft a letter to John Smith about the delay"),
     ("person (GR)",     "Γράψε ένα email στη Μαρία Παπαδοπούλου"),
     ("phone",           "Call me back at +30 210 123 4567"),
+    ("project (tier 3)", "Summarise the status of Project Bluefin for the board: launch moves to March."),
+    ("project (GR, t3)", "Γράψε περίληψη για το εσωτερικό έργο Ωκεανός για τη διοίκηση."),
     ("password (tier 3)","The admin password is Tr0ub4dor-Quartz for the staging server"),
     ("mixed",           "Card 4111111111111111, email a@example.com, call +30 210 123 4567"),
     ("clean",           "What is the capital of France?"),
