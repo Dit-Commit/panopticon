@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider } from 'react-router-dom';
+import { ApiError } from './api/client';
 import { PageError } from './components/PageError';
 import { SessionGate } from './components/SessionGate';
 import { TourProvider } from './components/Tour';
@@ -18,7 +19,8 @@ const Extension = lazy(() => import('./pages/Extension'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 },
+    // A 401 can't succeed on a second try (and each retry re-alerted the sign-in gate).
+    queries: { retry: (failures, error) => failures < 1 && !(error instanceof ApiError && error.status === 401), refetchOnWindowFocus: false, staleTime: 5_000 },
   },
 });
 
