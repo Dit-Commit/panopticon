@@ -25,7 +25,7 @@ Decided by the owner (Fri 20 Nov): **calm everywhere, cinematic in exactly three
 - **Exception:** a small figure that explains a decision (EDR "Why was this flagged?": process chain, evidence bits, taint flow) is evidence, not decoration, and stays in the detail view.
 
 ## Motion (calm)
-Feedback ~120 ms, layout settles 160-200 ms, entrances ≤ 320 ms, easing `cubic-bezier(.2,.65,.3,1)`. Nothing loops or moves on its own on a normal screen. `prefers-reduced-motion` and the app's reduced-motion setting turn off all non-essential motion.
+Feedback ~120 ms, layout settles 160-200 ms, entrances ≤ 320 ms, easing `cubic-bezier(.2,.65,.3,1)`. Nothing loops or moves on its own on a normal screen, with one exception (owner, Fri 20 Nov): the page's background glows drift and shift hue very slowly (80 s, 4 updates a second, `glass.css`). `prefers-reduced-motion` and the app's reduced-motion setting turn off all non-essential motion.
 
 ## The three cinematic moments (the ONLY places where richer visuals are allowed)
 1. **Login screen:** dark, Conway's Game of Life in the background on a canvas at low contrast (~10 fps, paused when the tab is hidden, off under reduced motion). Live events seed gliders when the server is reachable; blocked ones leave a cell that dies.
