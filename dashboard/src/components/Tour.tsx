@@ -240,8 +240,10 @@ const CARD_W = 360;
 function useTarget(names: string[] | undefined, ready: boolean, key: number) {
   const [box, setBox] = useState<Box | null>(null);
   useEffect(() => {
-    setBox(null);
-    if (!names || !ready) return;
+    // R4h: keep the previous box while the next target loads (a new route's code and data take a
+    // moment). Clearing it here put the card in its no-target spot by the dock for a few frames.
+    if (!names) { setBox(null); return; }
+    if (!ready) return;
     let el: HTMLElement | null = null;
     let tries = 0;
     let timer = 0;
@@ -273,7 +275,10 @@ function useTarget(names: string[] | undefined, ready: boolean, key: number) {
       setBox({ top: r.top, left: r.left, width: r.width, height: r.height });
     };
     const follow = () => {
-      if (el && !el.isConnected) el = find(); // replaced by a re-render: look it up again
+      // Every frame: the first target on screen wins, so the step's main target takes over from a
+      // fallback (e.g. 'feed' over 'home-heading') once it appears, and a re-rendered element is found again.
+      const best = find();
+      if (best && best !== el) el = best;
       measure();
       raf = window.requestAnimationFrame(follow);
     };
@@ -286,6 +291,8 @@ function useTarget(names: string[] | undefined, ready: boolean, key: number) {
         follow();
       } else if (tries++ < 30) {
         timer = window.setTimeout(look, 100); // the page may still be loading
+      } else {
+        setBox(null); // gave up after ~3 s: show the card alone
       }
     };
     look();
