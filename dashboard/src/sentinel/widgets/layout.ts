@@ -10,8 +10,8 @@ export const rowHeight = 40;
 export const gap = 16;
 export const maxRows = 14;
 const minCardHeight = 180;
-const cardRowHeight = 46;
-const cardRowGap = 12;
+export const cardRowHeight = 52;
+export const cardRowGap = 12;
 
 export type Item = { i: string; x: number; y: number; w: number; h: number };
 export type Layouts = { lg: Item[]; md?: Item[]; sm?: Item[] };
@@ -66,21 +66,30 @@ export const cardHeight = (h: number) => Math.max(minCardHeight, (cardRowHeight 
 
 export const columnPitch = (width: number, cols: number) => (width + gap) / cols;
 
-/** Use the same row wrapping as the rendered grid, keeping every preceding card ahead of this one. */
-function packInOrder(items: Item[], cols: number): Item[] {
-  let x = 0;
-  let y = 0;
-  let rowHeight = 0;
+/**
+ * Dense packing that keeps the reading order. Each card goes to the first free spot that is not before the previous card, so no hole
+ * is left that a later card could fill, and the visual order, the DOM order and the keyboard order are always the same list.
+ * The input positions are ignored; only the order and the sizes count. Packing its own output returns the same thing.
+ */
+export function pack<T extends Item>(items: T[], cols: number): T[] {
+  const taken: boolean[][] = [];
+  const free = (x: number, y: number, w: number, h: number) => {
+    for (let row = y; row < y + h; row++) for (let col = x; col < x + w; col++) if (taken[row]?.[col]) return false;
+    return true;
+  };
+  let fromY = 0;
+  let fromX = 0;
   return items.map((item) => {
-    if (x + item.w > cols) {
-      x = 0;
-      y += rowHeight;
-      rowHeight = 0;
+    const w = Math.min(item.w, cols);
+    for (let y = fromY; ; y++) {
+      for (let x = y === fromY ? fromX : 0; x + w <= cols; x++) {
+        if (!free(x, y, w, item.h)) continue;
+        for (let row = y; row < y + item.h; row++) for (let col = x; col < x + w; col++) (taken[row] ??= [])[col] = true;
+        fromY = y;
+        fromX = x;
+        return { ...item, x, y, w };
+      }
     }
-    const placed = { i: item.i, x, y, w: item.w, h: item.h };
-    x += item.w;
-    rowHeight = Math.max(rowHeight, item.h);
-    return placed;
   });
 }
 
@@ -115,7 +124,8 @@ export function commitLayout(layouts: Layouts, breakpoint: Breakpoint, start: It
     const item = byId.get(id)!;
     return resize?.id === id ? { ...item, ...resize.box } : item;
   });
-  return { ...layouts, [breakpoint]: packInOrder(items, columns[breakpoint]) };
+  const packed = pack(items, columns[breakpoint]).map(({ i, x, y, w, h }) => ({ i, x, y, w, h }));
+  return { ...layouts, [breakpoint]: packed };
 }
 
 export type ResizeAxis = 'corner' | 'right' | 'bottom';
@@ -165,23 +175,31 @@ export function compact(items: Item[], cols: number): Item[] {
   return (verticalCompactor.compact(items.map((item) => ({ ...item })), cols) as Item[]).map(({ i, x, y, w, h }) => ({ i, x, y, w, h }));
 }
 
-/** First-fit packing in reading order: fills the holes beside short widgets that compaction alone leaves. */
-export function tidy(items: Item[], cols: number): Item[] {
-  const taken: boolean[][] = [];
-  const free = (x: number, y: number, w: number, h: number) => {
-    for (let row = y; row < y + h; row++) for (let col = x; col < x + w; col++) if (taken[row]?.[col]) return false;
-    return true;
-  };
-  return [...items].sort(readingOrder).map((item) => {
-    const w = Math.min(item.w, cols);
-    for (let y = 0; ; y++) {
-      for (let x = 0; x + w <= cols; x++) {
-        if (!free(x, y, w, item.h)) continue;
-        for (let row = y; row < y + item.h; row++) for (let col = x; col < x + w; col++) (taken[row] ??= [])[col] = true;
-        return { ...item, x, y, w };
-      }
-    }
-  });
+/**
+ * Pack the board with no holes, then use the leftover space: a card grows sideways into free columns beside it and the shorter
+ * cards of a row grow to the row's height, each within its own maximum. Growing can move cards, so it repeats until nothing
+ * changes; sizes only grow, so it ends. Tidy twice is tidy once.
+ */
+export function tidy(items: Item[], cols: number, maxBox: (id: string) => Box = () => ({ w: cols, h: Number.MAX_SAFE_INTEGER })): Item[] {
+  let board = pack([...items].sort(readingOrder), cols);
+  for (let pass = 0; pass < 40; pass++) {
+    const covered = (x: number, y: number, self: Item) => board.some((other) => other !== self && x >= other.x && x < other.x + other.w && y >= other.y && y < other.y + other.h);
+    const rowHeights = new Map<number, number>();
+    for (const item of board) rowHeights.set(item.y, Math.max(rowHeights.get(item.y) ?? 0, item.h));
+    let grew = false;
+    const grown = board.map((item) => {
+      const limit = maxBox(item.i);
+      let w = item.w;
+      while (w < limit.w && item.x + w < cols && ![...Array(item.h).keys()].some((row) => covered(item.x + w, item.y + row, item))) w++;
+      const h = Math.min(rowHeights.get(item.y)!, Math.max(item.h, limit.h));
+      if (w === item.w && h === item.h) return item;
+      grew = true;
+      return { ...item, w, h };
+    });
+    if (!grew) break;
+    board = pack(grown, cols);
+  }
+  return board;
 }
 
 /** Where a new widget goes: the first gap that fits it, else the bottom. */
@@ -201,7 +219,7 @@ export function derive(items: Item[], cols: number, specs: (id: string) => SizeS
     const w = cols === 1 ? 1 : clamp(Math.round(item.w * cols / 12), Math.min(cols, Math.ceil(spec.min.w * cols / 12)), cols);
     return { ...item, w, x: Math.min(Math.round(item.x * cols / 12), cols - w) };
   });
-  return tidy(scaled, cols);
+  return tidy(scaled, cols, () => ({ w: 0, h: 0 }));
 }
 
 export type Direction = 'up' | 'down' | 'left' | 'right' | 'first' | 'last';

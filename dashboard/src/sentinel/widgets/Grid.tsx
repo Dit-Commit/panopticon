@@ -1,9 +1,9 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import type { Instance, Workspace } from '../workspaces/store';
 import { cancelLayout, captureLayout, pauseLayoutMeasurements, settleLayout } from '../motion';
 import {
-  boardLayout, breakpoints, cardHeight, columnPitch, columns, commitLayout, distinctPresets, footprint, gap, moveInOrder,
-  presetBox, resizePreview, snapFootprint, specFor, stepPreset, type Breakpoint, type Item, type Layouts, type ResizeAxis,
+  boardLayout, breakpoints, cardRowGap, cardRowHeight, columnPitch, columns, commitLayout, distinctPresets, footprint, gap, moveInOrder, pack,
+  presetBox, sameLayout, tidy, resizePreview, snapFootprint, specFor, stepPreset, type Breakpoint, type Item, type Layouts, type ResizeAxis,
 } from './layout';
 import { captureGesture, type Point } from './gesture';
 import { changedSettings, getWidget, settingsFor, specOf } from './registry';
@@ -53,10 +53,13 @@ function presetFootprints(type: string, breakpoint: Breakpoint): Record<Size, Bo
   return Object.fromEntries(sizes.map((size) => [size, footprint(presetBox(spec, module?.presets, size), spec, breakpoint, true)])) as Record<Size, Box>;
 }
 
-export function Grid({ workspace, editing, onChange }: {
+export type TidyState = { canTidy: boolean; tidy: () => void };
+
+export function Grid({ workspace, editing, onChange, onTidyState }: {
   workspace: Workspace;
   editing: boolean;
   onChange: (change: GridChange) => void;
+  onTidyState?: (state: TidyState) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const outlineRef = useRef<HTMLDivElement>(null);
@@ -95,11 +98,14 @@ export function Grid({ workspace, editing, onChange }: {
     for (const widget of byId.values()) {
       items.push({ i: widget.i, x: 0, y: 0, ...specFor(specOf(widget.type), breakpoint).default, widget });
     }
-    return items;
-  }, [workspace.id, workspace.widgets, workspace.layouts, breakpoint]);
+    return pack(items, cols);
+  }, [workspace.id, workspace.widgets, workspace.layouts, breakpoint, cols]);
   const boardById = useMemo(() => new Map(board.map((item) => [item.i, item])), [board]);
   const dragOrder = previewOrder?.board === board ? previewOrder.order : null;
-  const visibleBoard = dragOrder ? dragOrder.map((id) => boardById.get(id)).filter((item) => item !== undefined) : board;
+  const visibleBoard = useMemo(
+    () => dragOrder ? pack(dragOrder.map((id) => boardById.get(id)).filter((item) => item !== undefined), cols) : board,
+    [dragOrder, boardById, board, cols],
+  );
   const presets = useMemo(() => new Map(workspace.widgets.map(({ type }) => [type, presetFootprints(type, breakpoint)])), [workspace.widgets, breakpoint]);
   const latest = useRef({ workspace, breakpoint, board, boardById, presets, onChange });
   latest.current = { workspace, breakpoint, board, boardById, presets, onChange };
@@ -361,13 +367,26 @@ export function Grid({ workspace, editing, onChange }: {
     };
   }, [gripFor, persist]);
 
+  const tidied = useMemo(
+    () => tidy(board.map(({ i, x, y, w, h }) => ({ i, x, y, w, h })), cols, (id) => specFor(specOf(boardById.get(id)!.widget.type), breakpoint).max),
+    [board, boardById, cols, breakpoint],
+  );
+  const canTidy = !sameLayout(tidied, board);
+  const runTidy = useCallback(() => {
+    if (gestureRef.current) return;
+    const { workspace, breakpoint } = latest.current;
+    previousRects.current = snapshot(cards(containerRef.current!));
+    persist({ ...workspace.layouts, [breakpoint]: tidied }, 'Layout tidied: gaps filled and rows evened.');
+  }, [persist, tidied]);
+  useEffect(() => { onTidyState?.({ canTidy, tidy: runTidy }); }, [canTidy, runTidy, onTidyState]);
+
   return (
     <GridCommandsContext.Provider value={commands}>
       <div ref={containerRef} className="s-grid s-bento-grid" data-editing={editing || undefined} data-breakpoint={breakpoint}
-        style={{ '--bento-cols': cols, '--bento-gap': `${gap}px` } as CSSProperties}
+        style={{ '--bento-cols': cols, '--bento-gap': `${gap}px`, '--bento-row': `${cardRowHeight}px`, '--bento-row-gap': `${cardRowGap}px` } as CSSProperties}
         onPointerDown={pointerDown}>
-        {visibleBoard.map(({ i, widget, w, h }) => (
-          <div key={i} data-bento-slot={i} className="s-bento-slot" style={{ gridColumn: `span ${w}`, '--bento-height': `${cardHeight(h)}px` } as CSSProperties}>
+        {visibleBoard.map(({ i, widget, x, y, w, h }) => (
+          <div key={i} data-bento-slot={i} className="s-bento-slot" style={{ gridColumn: `${x + 1} / span ${w}`, gridRow: `${y + 1} / span ${h}` } as CSSProperties}>
             <div className="s-widget s-bento-item" data-bento-item={i} data-widget={widget.type} data-instance={i}
               aria-label={getWidget(widget.type)!.title} role="article">
               <div className="s-paper s-bento-surface" aria-hidden="true" />
