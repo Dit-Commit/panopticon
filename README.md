@@ -266,36 +266,21 @@ See `redteam/README.md` for the fix loop.
 Details, the models we tested and rejected, and the full workflow:
 [`docs/AI_AND_WORKFLOW.md`](docs/AI_AND_WORKFLOW.md).
 
+
 ## Documentation map
 
-**Start here**
-
-| Document | For |
+| Document | What's in it |
 |---|---|
-| This README | What Panopticon is, the 5-minute tour, architecture, results |
-| [`docs/TESTING.md`](docs/TESTING.md) | Step-by-step testing on macOS and Linux: the stack, the agent on a real laptop, the extension, real AI sites, troubleshooting |
+| This README | What Panopticon is, the 5-minute tour, architecture, how well it works |
+| [`docs/TESTING.md`](docs/TESTING.md) | Step-by-step testing on macOS and Linux: the stack, the agent on a real laptop, the extension, troubleshooting |
+| [`agent/README.md`](agent/README.md) | Desktop agent (network DLP): features, architecture, run, results, resource use |
+| [`extension/README.md`](extension/README.md) | Browser extension: how it works, privacy, tests |
+| [`edr/README.md`](edr/README.md) | EDR sensor: what it detects, architecture, held-out results, limits |
+| [`server/README.md`](server/README.md) | Server: architecture, run, API, scoring, privacy and retention |
+| [`dashboard/README.md`](dashboard/README.md) | Dashboard: pages, architecture, run |
+| [`contract/README.md`](contract/README.md) | The API and event contract every part follows |
+| [`clipctl/README.md`](clipctl/README.md), [`redteam/README.md`](redteam/README.md) | Clipboard checker; red-team harness and its results |
+| [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | GDPR and EU AI Act |
+| [`docs/AI_AND_WORKFLOW.md`](docs/AI_AND_WORKFLOW.md) | The AI inside the product, and how we built it |
+| [`docs/proposals/server-side-ml.md`](docs/proposals/server-side-ml.md) | Proposal: run the ML tiers on a company server so laptops stay light |
 | [`docs/Panopticon_Architecture.html`](docs/Panopticon_Architecture.html) | The full design document |
-| [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | GDPR and EU AI Act: where Panopticon stands and what a company must do |
-| [`docs/AI_AND_WORKFLOW.md`](docs/AI_AND_WORKFLOW.md) | The AI inside the product, the models we tested, the AI-assisted workflow we built it with |
-
-**Components**
-
-| Component | README | Deeper docs |
-|---|---|---|
-| Desktop agent (network DLP) | [`agent/README.md`](agent/README.md): features, architecture, run, options, results, resource use | [`agent/AGENTS.md`](agent/AGENTS.md) (rules), [`agent/docs/DECISIONS.md`](agent/docs/DECISIONS.md), [`agent/docs/TASKS.md`](agent/docs/TASKS.md), [`agent/docs/BACKLOG.md`](agent/docs/BACKLOG.md) |
-| Browser extension | [`extension/README.md`](extension/README.md): how it works, privacy, tests, company deployment | [`extension/store/README.md`](extension/store/README.md) (Chrome Web Store) |
-| EDR sensor | [`edr/README.md`](edr/README.md): what it detects, Compose modes, held-out results, limits | [`edr/docs/CODEMAP.md`](edr/docs/CODEMAP.md) (code map), [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md), [`edr/docs/RATIONALE.md`](edr/docs/RATIONALE.md) |
-| Server | [`server/README.md`](server/README.md): run, settings, API, scoring, privacy and retention | [`server/CLAUDE.md`](server/CLAUDE.md) (layout and rules), [`server/TODO.md`](server/TODO.md) |
-| Dashboard | [`dashboard/README.md`](dashboard/README.md): pages, run with mock or real data, tests | [`contract/FRONTEND.md`](contract/FRONTEND.md) (spec) |
-| Contract | [`contract/README.md`](contract/README.md): rules, files, how each team uses it | [`contract/openapi.yaml`](contract/openapi.yaml), [`contract/schemas/`](contract/schemas/), [`contract/examples/`](contract/examples/) |
-| Clipboard checker | [`clipctl/README.md`](clipctl/README.md) | |
-| Red team | [`redteam/README.md`](redteam/README.md) | `redteam/report.md`, `redteam/rounds.md` |
-| Demo services | [`agent/README.md`](agent/README.md#in-docker-the-demo) (mock-ai, traffic-gen, try page) | `demo/` |
-
-**Development**
-
-| Document | For |
-|---|---|
-| [`dev/vm/README.md`](dev/vm/README.md) | Linux VMs for EDR development |
-| [`dev/record/README.md`](dev/record/README.md) | Recording a desktop session for EDR evaluation |
-| [`dev/test-chat/README.md`](dev/test-chat/README.md) | A stand-in AI site on `localhost:3100` for testing the extension without an AI account |

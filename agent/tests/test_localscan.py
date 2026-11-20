@@ -806,3 +806,71 @@ def test_localscan_finds_codename():
     assert "Atlas" not in data["masked_text"]
 
 
+# --- T79 ---
+
+
+def test_localscan_refresh_policy_calls_sync() -> None:
+    # T79: POST /refresh-policy from a local client (--local-clients, loopback Host, no Origin) returns 202 and calls refresh_now once.
+    calls = 0
+
+    def fake_refresh() -> None:
+        nonlocal calls
+        calls += 1
+
+    status, resp_headers, _ = localscan.handle(
+        "POST",
+        "/refresh-policy",
+        {"Host": "127.0.0.1:8897"},
+        b"",
+        extension_ids=set(),
+        get_policy=lambda: POLICY,
+        file_text=_unused_file_text,
+        local_clients=True,
+        refresh_now=fake_refresh,
+    )
+    assert status == 202
+    assert calls == 1
+    assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+
+
+def test_localscan_refresh_policy_same_rules_as_scan() -> None:
+    # T79: POST /refresh-policy refuses foreign Origins, non-local Hosts, and Origin-less callers without --local-clients like /scan, without calling refresh_now.
+    calls = 0
+
+    def fake_refresh() -> None:
+        nonlocal calls
+        calls += 1
+
+    cases = [
+        ({"Host": "127.0.0.1:8897", "Origin": "https://evil.example"}, True),
+        ({"Host": "127.0.0.1:8897", "Origin": "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}, False),
+        ({"Host": "127.0.0.1:8897"}, False),
+        ({"Host": "evil.example:8897"}, True),
+    ]
+    for headers, local_clients in cases:
+        scan_status, _, _ = localscan.handle(
+            "POST",
+            "/scan",
+            {**headers, "Content-Type": "application/json"},
+            b'{"text": "hello"}',
+            extension_ids={ALLOWED_EXT_ID},
+            get_policy=lambda: POLICY,
+            file_text=_unused_file_text,
+            local_clients=local_clients,
+        )
+        status, resp_headers, _ = localscan.handle(
+            "POST",
+            "/refresh-policy",
+            headers,
+            b"",
+            extension_ids={ALLOWED_EXT_ID},
+            get_policy=lambda: POLICY,
+            file_text=_unused_file_text,
+            local_clients=local_clients,
+            refresh_now=fake_refresh,
+        )
+        assert status == scan_status == 403
+        assert "access-control-allow-origin" not in _lower_headers(resp_headers)
+        assert calls == 0
+
+

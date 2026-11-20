@@ -186,7 +186,7 @@
         <label for="text" class="sr-only">Prompt text</label>
         <textarea id="text" placeholder="e.g. Please charge card 4111 1111 1111 1111 for the order"></textarea>
         <div class="row">
-          <button id="send" type="button"><span class="spin" aria-hidden="true"></span>Send to the AI</button>
+          <button id="send" type="button"><span class="spin" aria-hidden="true"></span><span id="send-label">Send to the AI</span></button>
           <span class="muted"><small>Ctrl+Enter sends</small></span>
         </div>
         <div class="samples" role="group" aria-label="Sample prompts">
@@ -333,6 +333,11 @@ const CAT_NAMES = {
 };
 const MAX_HISTORY = 20;
 const POLL_MS = 3000;
+// T79: after a Save, check every second until the agent has the new policy (the agent
+// is asked to pull it at once, so this is normally about a second), for at most 30 s.
+const APPLY_POLL_MS = 1000;
+const APPLY_MAX_MS = 30000;
+const SEND_LABEL = "Send to the AI";
 const $ = (id) => document.getElementById(id);
 // The policy mode the form last loaded or saved: a "passed" try under "warn" is a warned one.
 let policyMode = null;
@@ -445,6 +450,10 @@ function remember(what, answer) {
 }
 
 let sending = false;  // one try at a time: a double click must not send twice
+// T79: true from a Save until the agent has applied it (or 30 s passed): no try is sent on
+// the old policy meanwhile.
+let applying = false;
+let applyDeadline = null;
 const BUSY = "#send, #sample-file, [data-sample]";
 
 function setSending(on) {
@@ -452,10 +461,36 @@ function setSending(on) {
   for (const b of document.querySelectorAll(BUSY)) b.disabled = on;
   $("send").classList.toggle("sending", on);
   $("sample-file").classList.toggle("sending", on);
+  if (applying) holdSends(true);
+}
+
+// T79: Send (and the sample file, which sends too) disabled while applying, with the reason.
+function holdSends(on) {
+  $("send").disabled = on || sending;
+  $("sample-file").disabled = on || sending;
+  $("send-label").textContent = on ? "Applying settings…" : SEND_LABEL;
+}
+
+function startApplying() {
+  applying = true;
+  holdSends(true);
+  clearTimeout(applyDeadline);
+  applyDeadline = setTimeout(() => stopApplying(true), APPLY_MAX_MS);
+}
+
+function stopApplying(timedOut) {
+  if (!applying) return;
+  applying = false;
+  clearTimeout(applyDeadline);
+  holdSends(false);
+  if (timedOut) {
+    note("The agent hasn't confirmed the new settings after 30 s (is it offline?). " +
+         "A try now may still use the old settings.", "error");
+  }
 }
 
 async function call(url, options, what, typed) {
-  if (sending) return;
+  if (sending || applying) return;
   setSending(true);
   $("result-empty").hidden = true;
   $("verdict").replaceChildren(el("span", "Sending…", "muted pulse"));
@@ -566,10 +601,11 @@ function showStatus(data) {
   if (data.applied) {
     applied.textContent = "✓ Applied by the agent."; applied.className = "k applied";
   } else {
-    applied.textContent = "Waiting for the agent to pick it up (up to ~30 s)…"; applied.className = "k waiting pulse";
+    applied.textContent = "Waiting for the agent to pick it up…"; applied.className = "k waiting pulse";
   }
+  if (data.applied) stopApplying(false);
   clearTimeout(pollTimer);
-  if (!data.applied) pollTimer = setTimeout(() => load(false), POLL_MS);
+  if (!data.applied) pollTimer = setTimeout(() => load(false), applying ? APPLY_POLL_MS : POLL_MS);
 }
 
 async function settingsCall(url, options) {
@@ -607,6 +643,8 @@ async function save(url, body) {
   if (!r.ok) { note(r.error, "error"); return; }
   fill(r.data.policy);
   note("Saved: policy version " + r.data.policy.version + ".", "applied");
+  // T79: until the agent has it, a try would still run on the old policy.
+  if (!r.data.applied) startApplying();
   showStatus(r.data);
 }
 

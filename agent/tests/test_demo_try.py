@@ -1676,3 +1676,487 @@ def test_try_all_has_project_samples() -> None:
     script_text = (REPO / "scripts" / "try-all.sh").read_text(encoding="utf-8")
     assert "Summarise the status of Project Bluefin for the board: launch moves to March" in script_text
     assert "Γράψε περίληψη για το εσωτερικό έργο Ωκεανός για τη διοίκηση" in script_text
+
+
+# --- T79 ---
+
+
+def test_try_save_triggers_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T79: accepted PUT /api/settings triggers one POST http://127.0.0.1:8897/refresh-policy, and a failed refresh does not fail the Save.
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents())
+    monkeypatch.setenv("SERVER_URL", "http://server:8080")
+    if hasattr(try_mod, "SERVER_URL"):
+        monkeypatch.setattr(try_mod, "SERVER_URL", "http://server:8080")
+
+    refresh_calls: list[tuple[str, str]] = []
+    refresh_outcomes: list[int | BaseException] = [
+        202,
+        urllib.error.URLError("connection refused"),
+        500,
+    ]
+
+    def fake_open(
+        _self: object, fullurl: Any, data: bytes | None = None, _timeout: object = None
+    ) -> _FakeHTTPResponse:
+        if isinstance(fullurl, urllib.request.Request):
+            url = fullurl.full_url
+            method = fullurl.get_method()
+            req_data = fullurl.data
+        else:
+            url = str(fullurl)
+            method = "POST" if data is not None else "GET"
+            req_data = data
+
+        if url == "http://127.0.0.1:8897/refresh-policy":
+            refresh_calls.append((method, url))
+            outcome = refresh_outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if outcome >= 400:
+                raise urllib.error.HTTPError(
+                    url, outcome, f"HTTP {outcome}", Message(), io.BytesIO(b"")
+                )
+            return _FakeHTTPResponse(outcome, b"")
+
+        server.cookie_header = (
+            fullurl.get_header("Cookie") if isinstance(fullurl, urllib.request.Request) else None
+        )
+        status, resp_bytes = server.handle_http(method, url, req_data)
+        if status >= 400:
+            raise urllib.error.HTTPError(
+                url, status, f"HTTP {status}", Message(), io.BytesIO(resp_bytes)
+            )
+        return _FakeHTTPResponse(status, resp_bytes)
+
+    def fake_urlopen(
+        fullurl: Any, data: bytes | None = None, timeout: object = None
+    ) -> _FakeHTTPResponse:
+        return fake_open(None, fullurl, data, timeout)
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", fake_open)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    for mode in ("warn", "redact", "block"):
+        before = len(refresh_calls)
+        status, _, _ = _call_handle(
+            try_mod,
+            "PUT",
+            "/api/settings",
+            {"Content-Type": "application/json"},
+            json.dumps({"mode": mode}).encode("utf-8"),
+        )
+        assert status == 200
+        assert refresh_calls[before:] == [("POST", "http://127.0.0.1:8897/refresh-policy")]
+
+
+class _DomExtractor(HTMLParser):
+    """Collect elements and parent-child structure from index.html for JS simulation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.elements: list[dict[str, Any]] = []
+        self._stack: list[int] = []
+        self._in_script = False
+        self.scripts: list[str] = []
+        self._script_buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "script":
+            self._in_script = True
+            self._script_buf = []
+            return
+        attr_map = {k: ("" if v is None else v) for k, v in attrs}
+        idx = len(self.elements)
+        parent = self._stack[-1] if self._stack else None
+        node = {
+            "tag": tag.lower(),
+            "attrs": attr_map,
+            "parent": parent,
+            "children": [],
+            "in_form": any(self.elements[i]["tag"] == "form" for i in self._stack),
+        }
+        self.elements.append(node)
+        if parent is not None:
+            self.elements[parent]["children"].append({"kind": "el", "index": idx})
+        if tag.lower() not in ("input", "br", "meta", "link"):
+            self._stack.append(idx)
+
+    def handle_data(self, data: str) -> None:
+        if self._in_script:
+            self._script_buf.append(data)
+        elif self._stack:
+            self.elements[self._stack[-1]]["children"].append({"kind": "text", "text": data})
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script" and self._in_script:
+            self._in_script = False
+            self.scripts.append("".join(self._script_buf))
+            return
+        if self._stack and self.elements[self._stack[-1]]["tag"] == tag.lower():
+            self._stack.pop()
+
+
+def test_page_disables_send_while_applying() -> None:
+    # T79: index.html disables Send with "Applying settings…" while not applied, re-enables when applied, and re-enables after 30 s.
+    import shutil
+    import subprocess
+
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    assert "Applying settings…" in html
+
+    if shutil.which("node") is None:
+        return
+
+    extractor = _DomExtractor()
+    extractor.feed(html)
+    assert extractor.scripts, "No <script> block found in index.html"
+    page_js = "\n".join(extractor.scripts)
+    elements_json = json.dumps(extractor.elements)
+
+    harness = r"""
+const vm = require("vm");
+const elementsSpec = __ELEMENTS__;
+const pageScript = __SCRIPT__;
+
+class FakeNode {
+  constructor(tag, attrs, text) {
+    this.tagName = (tag || "div").toUpperCase();
+    this.attrs = Object.assign({}, attrs || {});
+    this.id = this.attrs.id || "";
+    this.name = this.attrs.name || "";
+    this.type = this.attrs.type || "";
+    this.value = this.attrs.value !== undefined ? this.attrs.value : "";
+    this.checked = "checked" in this.attrs;
+    this.disabled = "disabled" in this.attrs;
+    this.hidden = "hidden" in this.attrs;
+    this.href = this.attrs.href || "";
+    this.className = this.attrs.class || "";
+    this.style = {};
+    this.dataset = {};
+    for (const [k, v] of Object.entries(this.attrs)) {
+      if (k.startsWith("data-")) this.dataset[k.slice(5)] = v;
+    }
+    this.listeners = {};
+    this.childNodes = [];
+    if (text) this.childNodes.push({ nodeType: 3, nodeValue: text, textContent: text });
+    const self = this;
+    this.classList = {
+      add(c) { const s = new Set(self.className.split(/\s+/).filter(Boolean)); s.add(c); self.className = [...s].join(" "); },
+      remove(c) { const s = new Set(self.className.split(/\s+/).filter(Boolean)); s.delete(c); self.className = [...s].join(" "); },
+      toggle(c, force) {
+        const has = self.className.split(/\s+/).filter(Boolean).includes(c);
+        const on = force === undefined ? !has : !!force;
+        if (on) this.add(c); else this.remove(c);
+      },
+      contains(c) { return self.className.split(/\s+/).filter(Boolean).includes(c); },
+    };
+  }
+  get firstChild() { return this.childNodes[0] || null; }
+  get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+  get textContent() {
+    return this.childNodes.map((c) => c.nodeType === 3 ? (c.nodeValue ?? c.textContent ?? "") : c.textContent).join("");
+  }
+  set textContent(v) {
+    this.childNodes = [{ nodeType: 3, nodeValue: String(v), textContent: String(v) }];
+  }
+  get innerText() { return this.textContent; }
+  set innerText(v) { this.textContent = v; }
+  append(...items) {
+    for (const item of items) {
+      if (typeof item === "string") this.childNodes.push({ nodeType: 3, nodeValue: item, textContent: item });
+      else if (item) this.childNodes.push(item);
+    }
+  }
+  prepend(...items) {
+    const wrapped = items.map((item) => typeof item === "string" ? { nodeType: 3, nodeValue: item, textContent: item } : item);
+    this.childNodes.unshift(...wrapped);
+  }
+  replaceChildren(...items) { this.childNodes = []; this.append(...items); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  dispatchEvent(ev) {
+    for (const fn of (this.listeners[ev.type] || [])) fn(ev);
+  }
+  focus() {}
+  blur() {}
+  querySelectorAll(sel) { return queryMatches(allNodes, sel, this); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+function queryMatches(pool, sel, root) {
+  const parts = sel.split(",").map((s) => s.trim()).filter(Boolean);
+  const out = [];
+  for (const node of pool) {
+    if (root && root.id === "settings" && !node._inForm) continue;
+    for (const part of parts) {
+      if (matchesSimple(node, part)) { out.push(node); break; }
+    }
+  }
+  return out;
+}
+
+function matchesSimple(node, sel) {
+  let s = sel;
+  const needChecked = s.endsWith(":checked");
+  if (needChecked) { s = s.slice(0, -8); if (!node.checked) return false; }
+  if (s.startsWith("#")) return node.id === s.slice(1);
+  if (s === "[data-sample]") return "sample" in node.dataset;
+  const m = s.match(/^([a-z]+)\[name=([^\]]+)\]$/i);
+  if (m) return node.tagName.toLowerCase() === m[1].toLowerCase() && node.name === m[2].replace(/["']/g, "");
+  return node.tagName.toLowerCase() === s.toLowerCase();
+}
+
+const allNodes = [];
+const byId = new Map();
+for (const spec of elementsSpec) {
+  const node = new FakeNode(spec.tag, spec.attrs, "");
+  node._inForm = spec.in_form;
+  allNodes.push(node);
+  if (node.id) byId.set(node.id, node);
+}
+for (let i = 0; i < elementsSpec.length; i++) {
+  const node = allNodes[i];
+  for (const child of elementsSpec[i].children) {
+    if (child.kind === "text") node.append(child.text);
+    else node.append(allNodes[child.index]);
+  }
+}
+const formNode = byId.get("settings");
+if (formNode) {
+  formNode.elements = {
+    mode: allNodes.filter((n) => n.name === "mode"),
+    fail: allNodes.filter((n) => n.name === "fail"),
+    cat: allNodes.filter((n) => n.name === "cat"),
+  };
+}
+
+let nowMs = 0;
+let nextTimerId = 1;
+const timers = new Map();
+
+function fakeSetTimeout(fn, delay = 0) {
+  const id = nextTimerId++;
+  timers.set(id, { at: nowMs + Math.max(0, Number(delay) || 0), fn, interval: null });
+  return id;
+}
+function fakeClearTimeout(id) { timers.delete(id); }
+function fakeSetInterval(fn, delay = 0) {
+  const id = nextTimerId++;
+  const ms = Math.max(1, Number(delay) || 1);
+  timers.set(id, { at: nowMs + ms, fn, interval: ms });
+  return id;
+}
+function fakeClearInterval(id) { timers.delete(id); }
+
+async function flush() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+async function advance(ms) {
+  const target = nowMs + ms;
+  while (true) {
+    let earliestId = null;
+    let earliestAt = Infinity;
+    for (const [id, t] of timers.entries()) {
+      if (t.at <= target && t.at < earliestAt) {
+        earliestAt = t.at;
+        earliestId = id;
+      }
+    }
+    if (earliestId === null) break;
+    const t = timers.get(earliestId);
+    nowMs = t.at;
+    if (t.interval !== null) {
+      t.at = nowMs + t.interval;
+    } else {
+      timers.delete(earliestId);
+    }
+    t.fn();
+    await flush();
+  }
+  nowMs = target;
+}
+
+let currentState = {
+  policy: {
+    id: "33333333-3333-4333-8333-333333333333",
+    version: 7,
+    mode: "block",
+    fail_mode: "closed",
+    dlp_categories: ["credit_card"],
+    coach_message: "Blocked",
+    block_mock_ai: false,
+  },
+  agent: {
+    hostname: "demo-linux-01",
+    status: "online",
+    policy_version: 7,
+    last_seen: "2026-11-20T10:00:00Z",
+  },
+  applied: true,
+};
+
+const fetchCalls = [];
+async function fakeFetch(url, options) {
+  fetchCalls.push({ url, method: (options && options.method) || "GET" });
+  if (url === "/api/demo-mode") {
+    return { ok: true, status: 200, async json() { return { show_demo: true }; } };
+  }
+  if (url === "/api/settings" && (!options || !options.method || options.method === "GET")) {
+    return { ok: true, status: 200, async json() { return JSON.parse(JSON.stringify(currentState)); } };
+  }
+  if (url === "/api/settings" && options.method === "PUT") {
+    currentState.policy.version += 1;
+    currentState.applied = false;
+    return { ok: true, status: 200, async json() { return JSON.parse(JSON.stringify(currentState)); } };
+  }
+  return { ok: false, status: 404, async json() { return { error: "not found" }; } };
+}
+
+const RealDate = Date;
+function FakeDate(...args) {
+  if (args.length === 0) return new RealDate(nowMs);
+  return new RealDate(...args);
+}
+FakeDate.now = () => nowMs;
+FakeDate.parse = RealDate.parse;
+FakeDate.UTC = RealDate.UTC;
+FakeDate.prototype = RealDate.prototype;
+
+const sandbox = {
+  location: { protocol: "http:", hostname: "127.0.0.1" },
+  document: {
+    getElementById(id) { return byId.get(id) || null; },
+    createElement(tag) { return new FakeNode(tag, {}, ""); },
+    createTextNode(text) { return { nodeType: 3, nodeValue: String(text), textContent: String(text) }; },
+    querySelectorAll(sel) { return queryMatches(allNodes, sel, null); },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+  },
+  fetch: fakeFetch,
+  setTimeout: fakeSetTimeout,
+  clearTimeout: fakeClearTimeout,
+  setInterval: fakeSetInterval,
+  clearInterval: fakeClearInterval,
+  Date: FakeDate,
+  performance: { now: () => nowMs },
+  File: class FakeFile { constructor(parts, name, opts) { this.parts = parts; this.name = name; this.opts = opts; } },
+  console,
+  Set,
+  Number,
+  String,
+  Boolean,
+  Array,
+  Object,
+  JSON,
+  Promise,
+  encodeURIComponent,
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+
+(async () => {
+  vm.runInNewContext(pageScript, sandbox);
+  await flush();
+
+  const sendBtn = byId.get("send");
+  if (!sendBtn) throw new Error("Missing #send button");
+  if (sendBtn.disabled) throw new Error("Send should be enabled initially when applied=true");
+
+  // Save #1: agent has not caught up yet -> Send disabled with "Applying settings…"
+  formNode.dispatchEvent({ type: "submit", preventDefault() {} });
+  await flush();
+  if (!sendBtn.disabled) throw new Error("Send should be disabled right after Save when applied=false");
+  if (!sendBtn.textContent.includes("Applying settings…")) {
+    throw new Error("Send text should show 'Applying settings…', got: " + JSON.stringify(sendBtn.textContent));
+  }
+
+  // After 1s poll, still not applied -> still disabled with "Applying settings…"
+  await advance(1000);
+  if (!sendBtn.disabled || !sendBtn.textContent.includes("Applying settings…")) {
+    throw new Error("Send should remain disabled while still waiting for agent");
+  }
+
+  // Agent catches up -> next 1s poll sees applied=true and re-enables Send
+  currentState.agent.policy_version = currentState.policy.version;
+  currentState.applied = true;
+  await advance(1000);
+  if (sendBtn.disabled) throw new Error("Send should be re-enabled once applied=true");
+  if (sendBtn.textContent.includes("Applying settings…")) {
+    throw new Error("Send label should no longer say 'Applying settings…' once applied");
+  }
+
+  // Save #2: agent stays offline -> disabled with "Applying settings…", then re-enabled after 30 s
+  formNode.dispatchEvent({ type: "submit", preventDefault() {} });
+  await flush();
+  if (!sendBtn.disabled || !sendBtn.textContent.includes("Applying settings…")) {
+    throw new Error("Send should be disabled after second Save when applied=false");
+  }
+  await advance(31000);
+  if (sendBtn.disabled) throw new Error("Send should be re-enabled after 30 s timeout");
+  if (sendBtn.textContent.includes("Applying settings…")) {
+    throw new Error("Send label should no longer say 'Applying settings…' after 30 s timeout");
+  }
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+"""
+    js = harness.replace("__ELEMENTS__", elements_json).replace("__SCRIPT__", json.dumps(page_js))
+    res = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_try_no_categories_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T79: when the Demo Workstation policy has empty dlp_categories, a card try returns result "clean" with a message saying no data categories are switched on.
+    try_mod = _load_try()
+    server = _FakeServer(
+        _three_policy_records(demo_overrides={"dlp_categories": []}),
+        _demo_agents(policy_version=7),
+    )
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    prompt = "Please charge card 4111 1111 1111 1111."
+    status, _, resp_body = _call_handle(
+        try_mod,
+        "POST",
+        "/api/try",
+        {"Content-Type": "application/json"},
+        json.dumps({"text": prompt}).encode("utf-8"),
+        scan=lambda _t: [],
+        send=lambda text: (200, text),
+    )
+
+    assert status == 200
+    data = json.loads(resp_body)
+    assert data["result"] == "clean"
+    msg = data["message"].lower()
+    assert "no data categories" in msg
+    assert "switched on" in msg
+    assert "nothing sensitive found" not in msg
+
+
+def test_try_clean_message_unchanged_with_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T79: when categories are on in the policy, a clean prompt still answers "Nothing sensitive found".
+    try_mod = _load_try()
+    server = _FakeServer(_three_policy_records(), _demo_agents(policy_version=7))
+    _install_fake_server(monkeypatch, try_mod, server)
+
+    prompt = "Explain the difference between a list and a tuple in Python."
+    status, _, resp_body = _call_handle(
+        try_mod,
+        "POST",
+        "/api/try",
+        {"Content-Type": "application/json"},
+        json.dumps({"text": prompt}).encode("utf-8"),
+        scan=lambda _t: [],
+        send=lambda text: (200, text),
+    )
+
+    assert status == 200
+    data = json.loads(resp_body)
+    assert data["result"] == "clean"
+    assert "Nothing sensitive found" in data["message"]

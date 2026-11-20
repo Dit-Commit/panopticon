@@ -901,7 +901,10 @@ def main(argv: list[str] | None = None, *,
                                                    # /scan-file use the synced set too,
                                                    # read fresh per request like the proxy.
                                                    get_fingerprints=lambda: agent.sync.fingerprints,
-                                                   get_hash_key=lambda: agent.sync.hash_key)
+                                                   get_hash_key=lambda: agent.sync.hash_key,
+                                                   # T79: POST /refresh-policy makes the
+                                                   # next sync tick pull the policy.
+                                                   refresh_now=lambda: agent.sync.refresh_now())
             except OSError as exc:  # port 8897 taken, for instance
                 # T15 review: don't leave the PAC server running behind a failed
                 # start; the finally below shuts it down.

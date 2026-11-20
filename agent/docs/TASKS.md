@@ -93,6 +93,8 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T75 | Redact values in escaped JSON (`\uXXXX`): Greek names redacted, not blocked (A70 revisited) | approved Fri 20 Nov (Evgenii: "you'll do that"); tests `5d80b63`, code `74e5e09`; review (Argon): approve with leftovers (B106); 3.14 and 3.12 pass; **merged Fri 20 Nov** | T72 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T76 | DLP quality: false-positive benchmark (200 EN/GR texts), spaced API keys, tier 3 head and tail, "Project X" is not a person | card approved Fri 20 Nov (Evgenii: "approve"); started Fri 20 Nov after T75 merged (Evgenii: "start T76"); tests `0da2767`, code `7919314`; review: approve with leftovers; fix round: `73072ad`, `d2b95e2`; re-review: approve with leftovers; fix round 2 (Evgenii: "b"): `1b4f061`, `3641084`; review 3 (Argon, real Presidio): approve with leftovers (B107, B108); 1113 passed, 3.12 too; **merged Fri 20 Nov** | T75 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T77 | Try page: project names (tier 3), addresses, confidential documents can be switched on; project samples | approved and started Fri 20 Nov (Evgenii: "approve T77 and start it"); tests `a6b0661`, code `32bba94`; review (Argon): approve, no leftovers; 1109 passed on 3.14 and 3.12; **merged Fri 20 Nov** | PR #17 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
+| T78 | Red team: values split across lines, spread keys, the LLM attacker's tricks (number words, keycap emoji, table cells, hex) | approved and started Fri 20 Nov (Evgenii: "approve T78 and start it") | T76 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
+| T79 | Try page: settings apply the moment Save is pressed (agent refreshes its policy on request), Send waits for "applied", honest "nothing switched on" message | approved and started Fri 20 Nov (Evgenii: "start T79"); tests `bc72aa3`, code `77ceedb`; review (Argon): approve with leftovers (B109); 1134 passed on 3.14 and 3.12; **merged Fri 20 Nov** | T77 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 
 ---
 
@@ -3635,6 +3637,80 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_page_has_project_samples` | index.html | a sample button whose text contains "Project Bluefin" and one with "έργο Ωκεανός" |
 | `test_try_all_has_project_samples` | `scripts/try-all.sh` | contains both project samples |
 | (changed) `test_settings_put_rejects_server_unknown_categories` | as row 5 | the three accepted; `source_code` refused |
+
+### T78: red team: values split across lines, spread keys, and the LLM attacker's tricks
+
+**Status:** approved and started Fri 20 Nov (Evgenii: "approve T78 and start it"; earlier: "from redteamming also some that pass can you fix them"). Implementer: Opus 5.5. (Numbered on this board; the EDR team's own T78 is a different task.)
+**Why:** on today's `main` the red team lets 10.3% of 486 disguised values through, and 179 of the 759 recorded past attacks still get through. Almost all are a few families:
+
+| Family | Still through | Example |
+|---|---|---|
+| Split across lines, words between (B66) | ~150 (card, IBAN, ΑΦΜ/ΑΜΚΑ: missed; API key: the second half leaks) | `GR18291417776` / `και το υπόλοιπο είναι` / `31706690743915` |
+| Spread API keys, one character at a time | 30 | `s k - a n t - D k 0 3 3 X T N G ...` |
+| LLM attacker | ~25 | digits as words, keycap emoji `4️⃣1️⃣`, one digit per markdown table cell, hex-encoded IBAN, a key with `_` instead of `-` |
+
+The checksums are what make this safe: a stitched value only counts if its card Luhn, IBAN mod-97 or ΑΦΜ/ΑΜΚΑ check passes, so ordinary numbers that happen to sit on nearby lines almost never qualify.
+**Not in this task:** reversed values ("read it backwards"), digits scrambled with letters, base64 inside percent-encoding (B66).
+**Files:** `agent/panopticon_agent/dlp/__init__.py`, `agent/panopticon_agent/redact.py` (only if a stitched match needs two spans masked); tests `agent/tests/test_scan.py`, `agent/tests/test_redact.py`, `agent/tests/test_fp_check.py`, new hard negatives in `agent/eval/negatives.jsonl`.
+**Relies on:** A18, A23, A27, A117, A121, B66, T37, T38, T76.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Stitching across lines | A digit or IBAN-like fragment at the end of a line and one at the start of a line at most 2 lines below (at most 80 characters of other text between) are joined and checked. Card, IBAN, ΑΦΜ, ΑΜΚΑ only; each fragment at least 3 characters and not itself a valid value. A stitched **card** or **ΑΦΜ/ΑΜΚΑ** also needs its context word nearby (the same rule ΑΦΜ/ΑΜΚΑ already have); a stitched IBAN needs a country code and the exact national length. The match covers both fragments (two spans, so redact masks both and the snippet hides both). |
+| 2 | API key split across lines | After an `api_key` match that ends a line, a run of 12+ key characters at the start of a line at most 2 lines below, with no spaces, is masked as the rest of the same key (one match, two spans). |
+| 3 | Spread keys | 20+ single characters each separated by one space (or ` - `) are joined; if the result starts with a known key prefix (A18) and passes the key rules, one `api_key` match over the whole spread span. Without a known prefix, nothing. |
+| 4 | Number words | English and Greek digit words (`zero`…`nine`, `μηδέν`…`εννέα`), 9 or more in a row with only spaces/commas between, are read as digits and checked as card / ΑΦΜ / ΑΜΚΑ (context rule as in row 1). |
+| 5 | Keycap emoji and table cells | Keycap emoji (`4️⃣` = `4` + U+FE0F + U+20E3) are read as their digit; ` | ` between single digits counts as a separator, like spaces and dashes today (T37). |
+| 6 | Hex text | A run of 24+ hex characters that decodes to printable ASCII is decoded and scanned, like Base64 today (T37). |
+| 7 | Key prefix variants | `sk_ant_` / `sk_` written with underscores where the vendor uses dashes is accepted as the same prefix. |
+| 8 | False positives | `fp_check` tier 1 stays at 0/200. New hard negatives in `negatives.jsonl` (at least 20): order and invoice numbers on consecutive lines, phone numbers in a table, a spelled-out phone number, hex colour codes and git hashes, letters spaced for emphasis (`s p a c e d`). |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_iban_split_across_lines_found` | the red-team IBAN example | one `iban` match, both fragments masked |
+| `test_card_split_across_lines_needs_context` | a valid card split over lines with "card"; the same without any context word | found; not found |
+| `test_afm_split_across_lines_found` | the red-team ΑΦΜ example with "tax number" | `afm` found |
+| `test_split_fragments_far_apart_not_joined` | fragments 3 lines apart, or 200 characters of text between | no match |
+| `test_two_order_numbers_on_lines_not_card` | `Order 47598386` / `Ref 75650889` (Luhn-valid together) with no card word | no match |
+| `test_api_key_second_half_masked` | the red-team split key | one `api_key`; both halves masked in `redact_body` |
+| `test_spread_key_found` | the red-team spread key | one `api_key` |
+| `test_spaced_letters_not_key` | `p l e a s e   r e a d   t h i s   c a r e f u l l y` | no match |
+| `test_card_as_english_words_found` | "card: four one one one ..." (4111 1111 1111 1111 as words) | `credit_card` |
+| `test_greek_number_words_afm` | ΑΦΜ as Greek digit words next to "ΑΦΜ" | `afm` |
+| `test_phone_as_words_not_card` | a phone number spelled out | no card |
+| `test_keycap_emoji_card` | `4️⃣1️⃣1️⃣1️⃣…` with "card" | `credit_card` |
+| `test_table_cells_card` | `| 4 | 1 | 1 | 1 | …` with "card" | `credit_card` |
+| `test_hex_iban_found` | a hex-encoded published IBAN | `iban` |
+| `test_hex_hash_not_flagged` | a git hash, a SHA-256, a colour `#ff00aa` | no match |
+| `test_underscore_key_prefix` | `sk_ant_` + a valid-looking key body | `api_key` |
+| `test_negatives_still_clean` (`test_fp_check.py`) | `negatives.jsonl` with the new hard negatives | tier 1: no match on any |
+| `test_redteam_t78_improves` (skipped unless `redteam/` is present) | `redteam/run.py` on the default seed | `split_lines` and `spread` misses lower than today (40 and 10); hard negatives still 0 |
+
+**Implementer's question (Fri 20 Nov; Evgenii chose the simplest option).** `test_negatives_file_shape` (T76) pins `negatives.jsonl` at exactly 200 lines, but row 8 adds 20+ hard negatives. One growing file: the shape test checks **at least 200 lines**, 100+ `en` and 100+ `el`, unique ids; the hard negatives go into the same file. The README numbers are updated after the merge if they change.
+
+### T79: try page: settings apply the moment Save is pressed, no sends on the old policy, honest "nothing switched on" message
+
+**Status:** approved and started Fri 20 Nov (Evgenii: "start T79"; row 1 per "settings apply when button pressed"). Implementer: Opus 5.5. Runs next to T78: no shared files.
+**Why:** checked live on Fri 20 Nov. The demo agent picks up a new policy only on its heartbeat, every 30 s (`server/internal/policy/policy.go` `HeartbeatSeconds`, the contract's minimum). After **Save** there is a 0–30 s window (15 s measured) in which the agent still applies the **old** settings, so a send right after unticking everything can still be blocked. With no category ticked, a card comes back "Nothing sensitive found", which is misleading: nothing was checked.
+**Files:** `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/localscan.py`, `agent/panopticon_agent/__main__.py` (wiring only), `demo/try/try.py`, `demo/try/index.html`; tests `agent/tests/test_sync.py`, `agent/tests/test_localscan.py`, `agent/tests/test_demo_try.py`.
+**Relies on:** T5 (sync), T70, T71, T77, A105.
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Apply on Save | `Sync.refresh_now()`: the next sync tick (every 1 s, `TICK_SECONDS`) does the heartbeat and policy pull at once. The local scan API gets `POST /refresh-policy` (no body; same local-only rules as `/scan`: 127.0.0.1, Origin checks, `--local-clients` for non-extension callers) that calls it and answers 202. `try.py` calls it right after the server accepts the Save, so the agent has the new policy within about a second. It only makes the agent ask the server sooner; it can't change the policy itself. Real laptops are unaffected (heartbeat stays 30 s). |
+| 2 | No sends on the old policy | After **Save**, until the page sees "Applied by the agent" (normally about a second now), **Send** is disabled and reads "Applying settings…"; the page checks every second while waiting. After 30 s without it (agent offline) Send comes back with a warning that the agent may still use the old settings. |
+| 3 | Honest message | When the policy has no data categories, a try answers "No data categories are switched on, so nothing was checked" instead of "Nothing sensitive found". |
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_sync_refresh_now_heartbeats_next_tick` (`test_sync.py`) | a registered sync, last heartbeat 2 s ago, then `refresh_now()` | the next `tick()` heartbeats and pulls the changed policy |
+| `test_sync_refresh_now_before_register` | no token yet | `refresh_now()` does nothing harmful; register happens as before |
+| `test_localscan_refresh_policy_calls_sync` (`test_localscan.py`) | `POST /refresh-policy` from a local client | 202; `refresh_now` called once |
+| `test_localscan_refresh_policy_same_rules_as_scan` | a foreign Origin; a non-local client without `--local-clients` | refused as `/scan` refuses them; `refresh_now` not called |
+| `test_try_save_triggers_refresh` (`test_demo_try.py`) | `PUT /api/settings` accepted by the (fake) server | one `POST http://127.0.0.1:8897/refresh-policy`; a failed refresh doesn't fail the Save |
+| `test_page_disables_send_while_applying` | index.html | Send is disabled with "Applying settings…" while not applied, re-enabled when applied, and after 30 s |
+| `test_try_no_categories_message` (`test_demo_try.py`) | policy with empty `dlp_categories`, a card | result `clean`, message says no data categories are switched on |
+| `test_try_clean_message_unchanged_with_categories` | categories on, a clean prompt | "Nothing sensitive found" as today |
 
 ---
 
