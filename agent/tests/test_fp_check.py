@@ -150,3 +150,20 @@ def test_fp_check_without_tier2_tier3(
         and any(w in line.lower() for w in ("not run", "not installed", "unavailable", "skipped"))
         for line in out.splitlines()
     )
+
+
+# --- T78 ---
+
+
+def test_negatives_still_clean() -> None:
+    # T78: negatives.jsonl includes at least 20 new hard negatives and tier 1 produces no match on any row.
+    assert NEGATIVES_PATH.exists(), f"missing {NEGATIVES_PATH}"
+    rows = [json.loads(line) for line in NEGATIVES_PATH.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) >= 220
+    hits = []
+    for row in rows:
+        matches = scan(row["text"])
+        if matches:
+            hits.append((row["id"], matches))
+    assert hits == []
+
