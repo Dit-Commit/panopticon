@@ -24,8 +24,9 @@
 --       netemployee5, 15, 25, 35 (Finance), 6, 21, 31, 46 (Engineering), 2, 12, 37, 47 (HR),
 --       3, 13, 28, 43 (Sales), 4, 19, 39, 49 (Legal): profiles of the same kind, see the arrays.
 --   * action_taken on dlp_match: about 40% blocked, 20% redacted, 40% warned.
---   * One alert per high/critical event. Alerts older than 7 days are reviewed (most) or
---     dismissed (some), a few hours after creation, by "sample analyst".
+--   * One alert per high/critical event. Alerts older than 7 days, and 9 in 10 of the last
+--     7 days, are reviewed (most) or dismissed (some), a few hours after creation, by
+--     "sample analyst"; about 10 stay open.
 -- Scores follow the scoring proposal, as in demo.sql: base(event_type) + tool points
 -- + max(data weight) + 5 x extra categories. Tool points: ChatGPT, DeepSeek and Cursor 30 (high);
 -- Claude, Gemini and Perplexity 20 (medium). Weights: api_key and credit_card 45, afm and amka 40,
@@ -197,11 +198,13 @@ BEGIN
             FROM ai_tools tl WHERE tl.name = tool;
             IF NOT FOUND THEN CONTINUE; END IF;           -- tool missing from the catalog: no event
 
-            -- one alert per high/critical event, as the ingest pipeline would do; the old ones
-            -- were handled by an analyst a few hours later
+            -- one alert per high/critical event, as the ingest pipeline would do. An analyst
+            -- handled them a few hours later: all older than 7 days, and 9 in 10 of the last
+            -- week, so about 10 stay open (plus demo.sql's) and the Inbox looks like a team
+            -- that keeps up (Marios, Fri 20). 0.1 is ours, picked for the demo.
             IF sev IN ('high', 'critical') THEN
                 r := random();
-                IF rec < now() - interval '7 days' THEN
+                IF rec < now() - interval '7 days' OR random() >= 0.1 THEN
                     INSERT INTO alerts (event_id, severity, created_at, status, reviewed_by, reviewed_at)
                     VALUES (ev, sev, rec,
                             CASE WHEN r < 0.75 THEN 'reviewed' ELSE 'dismissed' END,
