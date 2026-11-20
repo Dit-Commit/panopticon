@@ -6,9 +6,10 @@ import { athensStartOfDay, formatNumber, formatTime, toIso } from '../../../lib/
 import { prefetchEvent, useReviewQueue } from '../../data';
 import { Icon } from '../../icons';
 import { eventTitle, incidents, incidentTitle, personName, sortIncidents, statusNames, type Incident } from '../../model';
-import { HumanTime, LoadError, LoadingRows, Outcome, SeverityMark } from '../../presentation';
+import { HumanTime, Outcome, SeverityMark } from '../../presentation';
 import { Tooltip } from '../../Tooltip';
 import { WidgetSettingsButton } from '../chrome';
+import { WidgetState } from '../states';
 import { defineWidget } from '../types';
 
 type Reviewed = Alert & { event: StoredEvent };
@@ -54,12 +55,12 @@ function useAttention() {
   const reviewedToday = useMemo(() => [...(resolved.data ?? []), ...(dismissed.data ?? [])]
     .filter((alert) => alert.reviewed_at && alert.reviewed_at >= start)
     .sort((a, b) => (b.reviewed_at ?? '').localeCompare(a.reviewed_at ?? '')), [dismissed.data, resolved.data, start]);
-  return { alerts, review, reviewedToday, reviewsLoaded: !!(resolved.data && dismissed.data) };
+  return { alerts, resolved, dismissed, review, reviewedToday, reviewsLoaded: !!(resolved.data && dismissed.data) };
 }
 
 function Attention({ data, rows }: { data: ReturnType<typeof useAttention>; rows: number }) {
   const heading = useId();
-  const { alerts, review, reviewedToday, reviewsLoaded } = data;
+  const { alerts, resolved, dismissed, review, reviewedToday, reviewsLoaded } = data;
   const few = review.length <= fewOpen;
   const visibleReview = review.slice(0, rows);
   const reviewedShown = few ? reviewedToday.slice(0, Math.max(2, rows - review.length)) : [];
@@ -76,25 +77,25 @@ function Attention({ data, rows }: { data: ReturnType<typeof useAttention>; rows
         <WidgetSettingsButton />
       </div>
     </header>
-    {alerts.isPending ? <LoadingRows /> : alerts.isError && !alerts.data ? <LoadError error={alerts.error} retry={alerts.refetch} /> : <>
-      {!review.length && <div className="s-all-clear"><Icon name="check" /><p><strong>All clear.</strong> Nothing is waiting for you
-        {reviewedToday.length ? `, and ${formatNumber(reviewedToday.length)} ${reviewedToday.length === 1 ? 'alert was' : 'alerts were'} reviewed today. Good work.` : '.'}</p></div>}
+    <WidgetState sources={[alerts]} error="Open incidents unavailable">
+      {!review.length && <WidgetState sources={[]} empty={alerts.isError ? 'No open incidents in the saved results.' : 'All clear. No open incidents.'} />}
       {visibleReview.length > 0 && <ul className="s-attention-list" aria-label="Open incidents">
         {visibleReview.map((incident) => <AttentionRow key={incident.key} incident={incident} />)}
       </ul>}
-      {reviewedShown.length > 0 && <>
-        <h3 className="s-attention-subhead">Reviewed today</h3>
-        <ul className="s-attention-list" aria-label="Reviewed today">{reviewedShown.map((alert) => <ReviewedRow key={alert.id} alert={alert} />)}</ul>
-      </>}
-      {few && reviewsLoaded && !reviewedShown.length && <p className="s-attention-note">Nothing reviewed yet today.
-        {' '}<Link className="s-text-link" to="/alerts?view=reviewed&sort=recent">See earlier reviews</Link></p>}
+      {few && <WidgetState sources={[resolved, dismissed]} error="Review history unavailable">
+        {reviewedShown.length > 0 ? <>
+          <h3 className="s-attention-subhead">Reviewed today</h3>
+          <ul className="s-attention-list" aria-label="Reviewed today">{reviewedShown.map((alert) => <ReviewedRow key={alert.id} alert={alert} />)}</ul>
+        </> : <p className="s-attention-note">Nothing reviewed yet today.
+          {' '}<Link className="s-text-link" to="/alerts?view=reviewed&sort=recent">See earlier reviews</Link></p>}
+      </WidgetState>}
       {review.length > visibleReview.length && (
         <footer className="s-attention-footer">
           <span>Showing top {formatNumber(visibleReview.length)} of {formatNumber(review.length)} open</span>
           <Link className="s-inline-link" to="/alerts?view=new&sort=risk">Review all <Icon name="arrow" /></Link>
         </footer>
       )}
-    </>}
+    </WidgetState>
   </section>;
 }
 

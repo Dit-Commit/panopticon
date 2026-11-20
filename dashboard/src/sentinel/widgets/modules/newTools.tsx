@@ -4,7 +4,7 @@ import { useAiTools } from '../../../api/hooks';
 import { athensStartOfDay, formatNumber, toIso } from '../../../lib/format';
 import { Icon } from '../../icons';
 import { toolStatus } from '../../model';
-import { LoadError } from '../../presentation';
+import { WidgetState } from '../states';
 import { WidgetSettingsButton } from '../chrome';
 import { defineWidget } from '../types';
 
@@ -26,13 +26,13 @@ function NewTools({ data }: { data: ReturnType<typeof useNewTools> }) {
       <div><h2 id={heading}>New AI tools</h2><p>First seen in the last {days} days</p></div>
       <WidgetSettingsButton />
     </div>
-    {tools.isPending ? <div className="s-digest-skeleton" role="status" aria-label="Loading tools"><i /><i /></div>
-      : tools.isError && !tools.data ? <LoadError error={tools.error} retry={tools.refetch} />
-      : latest ? <>
+    <WidgetState sources={[tools]} empty={!latest} error="AI tool inventory unavailable">
+      {latest && <>
         <p className="s-digest-copy"><strong>{latest.name}</strong> · {toolStatus(latest)}
           {fresh.length > 1 && `, and ${formatNumber(fresh.length - 1)} other new ${fresh.length === 2 ? 'tool' : 'tools'}`}</p>
         <Link className="s-inline-link" to="/ai-tools?filter=new">See new tools <Icon name="arrow" /></Link>
-      </> : <p className="s-digest-copy">No newly seen tools in the last {days} days.</p>}
+      </>}
+    </WidgetState>
   </section></div>;
 }
 

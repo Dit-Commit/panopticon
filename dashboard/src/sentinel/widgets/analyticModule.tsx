@@ -4,6 +4,7 @@ import { athensStartOfDay, toIso } from '../../lib/format';
 import { useActivity } from '../data';
 import type { IconName } from '../icons';
 import type { AnalyticId, ChartOptions, Range, Source } from './analyticsData';
+import { WidgetLoading, type WidgetSource } from './states';
 import { defineWidget, type Category, type SettingField, type Settings, type Size, type SizeSpec, type WidgetContext } from './types';
 
 // The chart renderer and its data shaping load with the first chart, not with the app.
@@ -18,7 +19,7 @@ export const topField: SettingField = {
   options: [{ value: 'auto', label: 'Fit to size' }, ...['4', '6', '8', '12'].map((value) => ({ value, label: `Top ${value}` }))],
 };
 
-type Input = { source: Source; pending: boolean; error: unknown; retry: () => unknown };
+type Input = { source: Source; queries: WidgetSource[] };
 
 /** Shared data hook for every chart: the 30-day activity feed (one cached query) and, for tool charts, the catalog. */
 export function useChartSource(range: Range, needsTools: boolean): Input {
@@ -26,12 +27,7 @@ export function useChartSource(range: Range, needsTools: boolean): Input {
   const tools = useAiTools(needsTools);
   const today = toIso(athensStartOfDay());
   const source = useMemo(() => ({ events: activity.data ?? [], tools: tools.data ?? [], range, today }), [activity.data, tools.data, range, today]);
-  const activityError = activity.isError && !activity.data ? activity.error : null;
-  const toolsError = needsTools && tools.isError && !tools.data ? tools.error : null;
-  const pending = activity.isPending || (needsTools && tools.isPending);
-  const error = activityError ?? toolsError;
-  const retry = activityError ? activity.refetch : tools.refetch;
-  return useMemo(() => ({ source, pending, error, retry }), [source, pending, error, retry]);
+  return { source, queries: needsTools ? [activity, tools] : [activity] };
 }
 
 const AnalyticCard = memo(function AnalyticCard({ chart, title, size, input, settings, setSetting, preview }: {
@@ -44,8 +40,8 @@ const AnalyticCard = memo(function AnalyticCard({ chart, title, size, input, set
     ...(groupBy === 'tool' && { groupBy: 'tool' }),
   }), [top, metric, groupBy]);
   const showMonth = useCallback(() => setSetting('range', '30'), [setSetting]);
-  return <Suspense fallback={<div className="s-analysis-empty s-chart-placeholder" role="status" aria-label="Loading chart"><div aria-hidden="true"><i /><i /><i /></div></div>}>
-    <AnalyticsWidget id={chart} title={title} size={size} source={input.source} pending={input.pending} error={input.error} retry={input.retry}
+  return <Suspense fallback={<WidgetLoading />}>
+    <AnalyticsWidget id={chart} title={title} size={size} source={input.source} queries={input.queries}
       options={options} showMonth={preview ? undefined : showMonth} />
   </Suspense>;
 });

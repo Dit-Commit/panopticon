@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { useAiTools } from '../../../api/hooks';
 import { formatNumber } from '../../../lib/format';
 import { Icon } from '../../icons';
+import { WidgetState } from '../states';
 import { defineWidget } from '../types';
 import './extraWidgets.css';
 
@@ -36,9 +37,7 @@ export default defineWidget({
           <Link className="s-inline-link" to="/ai-tools?filter=review">Review <Icon name="arrow" /></Link>
         </header>
 
-        {activeUnapproved.length === 0 ? (
-          <p className="s-xwidget-empty">No active unapproved AI tools in the last 30 days.</p>
-        ) : (
+        <WidgetState sources={[tools]} empty={activeUnapproved.length === 0} error="AI tool inventory unavailable">
           <ul className="s-xlist">
             {activeUnapproved.map((tool) => (
               <li key={tool.name}>
@@ -48,16 +47,16 @@ export default defineWidget({
                     <small>{tool.users_30d} {tool.users_30d === 1 ? 'person' : 'people'} · {tool.in_catalog ? 'Unapproved' : 'Unlisted'}</small>
                   </span>
                   <span className="s-xlist-meta">
-                    <span className={`s-xpill ${tool.risk_rating === 'high' ? 'is-danger' : 'is-warn'}`}>
-                      {tool.risk_rating}
+                    <span className={`s-xpill ${tool.risk_rating === 'high' ? 'is-danger' : tool.risk_rating === 'medium' ? 'is-warn' : ''}`}>
+                      Tool risk · {tool.risk_rating}
                     </span>
-                    <strong>{formatNumber(tool.events_30d)}</strong>
+                    <strong>{formatNumber(tool.events_30d)} {tool.events_30d === 1 ? 'event' : 'events'}</strong>
                   </span>
                 </Link>
               </li>
             ))}
           </ul>
-        )}
+        </WidgetState>
       </section>
     );
   },

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { IconName } from './icons';
+import { parseStoredJson } from './storage';
 
 export type DockItemId = 'home' | 'inbox' | 'tools' | 'people' | 'devices' | 'policies' | 'logs' | 'mcp';
 
@@ -16,6 +17,7 @@ export type DockItemMeta = {
 
 export const maxDockVisible = 7;
 const storageKey = 'sentinel.dock.v1';
+const maxDockBytes = 16_000;
 
 export const dockCatalog: DockItemMeta[] = [
   { id: 'home', label: 'Home', to: '/', icon: 'today', key: 'h', group: 'Act', pinned: true, defaultVisible: true },
@@ -45,9 +47,9 @@ export function defaultDockState(): DockState {
   };
 }
 
-export function readDockState(text: string | null): DockState {
+function parseDockState(text: string): DockState | null {
   try {
-    const raw: unknown = text ? JSON.parse(text) : null;
+    const raw = parseStoredJson(text, maxDockBytes);
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
       const record = raw as Record<string, unknown>;
       if (record.version === 1 && Array.isArray(record.order) && Array.isArray(record.hidden)) {
@@ -68,49 +70,69 @@ export function readDockState(text: string | null): DockState {
             hiddenSet.add(entry as DockItemId);
           }
         }
-        // Enforce visible cap (keep earlier non-hidden items up to maxDockVisible).
-        let visibleCount = 0;
+        // Reserve space for pinned entries even when they are at the end of the order.
+        let optionalSlots = maxDockVisible - dockCatalog.filter((item) => item.pinned).length;
         for (const id of order) {
-          if (hiddenSet.has(id)) continue;
-          if (visibleCount >= maxDockVisible && !dockById[id].pinned) {
-            hiddenSet.add(id);
-          } else {
-            visibleCount++;
-          }
+          if (dockById[id].pinned || hiddenSet.has(id)) continue;
+          if (optionalSlots > 0) optionalSlots--;
+          else hiddenSet.add(id);
         }
         return { version: 1, order, hidden: order.filter((id) => hiddenSet.has(id)) };
       }
     }
   } catch { /* Corrupted storage falls back to defaults. */ }
-  return defaultDockState();
+  return null;
+}
+
+export function readDockState(text: string | null): DockState {
+  return (text === null ? null : parseDockState(text)) ?? defaultDockState();
 }
 
 let state: DockState | null = null;
+let recoveryNotice = '';
+let writeNotice = '';
 const listeners = new Set<() => void>();
 
 function current(): DockState {
   if (!state) {
     let text: string | null = null;
     try { text = localStorage.getItem(storageKey); } catch { /* Session fallback. */ }
-    state = readDockState(text);
+    const parsed = text === null ? null : parseDockState(text);
+    state = parsed ?? defaultDockState();
+    if (!parsed && text !== null) {
+      try {
+        localStorage.setItem(`${storageKey}.rejected`, text);
+        recoveryNotice = 'Saved dock settings were invalid. A recovery copy was kept in this browser.';
+      } catch {
+        recoveryNotice = 'Saved dock settings were invalid. The recovery copy could not be saved.';
+      }
+    }
   }
   return state;
 }
 
 function commit(next: DockState) {
   state = next;
-  try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Session state remains. */ }
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(next));
+    writeNotice = '';
+  } catch {
+    writeNotice = 'Dock changes could not be saved. They will be lost on reload.';
+  }
   for (const listener of listeners) listener();
 }
 
 export const dockStore = {
   get: current,
+  getNotice() { current(); return [recoveryNotice, writeNotice].filter(Boolean).join(' '); },
   subscribe(listener: () => void) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   },
   resetForTest(next?: DockState) {
     state = next ?? null;
+    recoveryNotice = '';
+    writeNotice = '';
   },
   move(id: DockItemId, to: number) {
     const before = current();
@@ -152,6 +174,10 @@ export const dockStore = {
 
 export function useDockState() {
   return useSyncExternalStore(dockStore.subscribe, dockStore.get, dockStore.get);
+}
+
+export function useDockNotice() {
+  return useSyncExternalStore(dockStore.subscribe, dockStore.getNotice, dockStore.getNotice);
 }
 
 export function visibleDockItems(dock: DockState): DockItemMeta[] {

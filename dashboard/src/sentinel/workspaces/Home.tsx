@@ -8,7 +8,7 @@ import { Gallery } from '../widgets/Gallery';
 import { Grid, type GridChange } from '../widgets/Grid';
 import { columns, compact, place, specFor, tidy, type Breakpoint, type Layouts } from '../widgets/layout';
 import { getWidget } from '../widgets/registry';
-import { newId, useWorkspaceState, workspaceStore, type Workspace } from './store';
+import { maxWidgets, newId, useWorkspaceState, workspaceStore, type Workspace } from './store';
 import { WorkspaceTabs } from './Tabs';
 import './home.css';
 
@@ -86,11 +86,13 @@ export default function Home() {
   }
   function add(type: string) {
     let added = '';
-    workspaceStore.update(workspace.id, (current) => {
+    const saved = workspaceStore.update(workspace.id, (current) => {
+      if (current.widgets.length >= maxWidgets) return current;
       const result = addWidget(current, type);
       added = result.i;
       return result.workspace;
     });
+    if (!saved) return;
     setGallery(false);
     setEditing(true);
     setStatus(`${getWidget(type)?.title} added.`);
@@ -154,8 +156,8 @@ export default function Home() {
         <h2>{workspace.name} is empty</h2>
         <p>Add widgets from the gallery: charts, the review queue, coverage and more.</p>
         <button type="button" className="s-button s-primary" data-grid-add onClick={() => setGallery(true)}><Icon name="add" />Open widget gallery</button>
-      </div> : <Grid workspace={workspace} editing={editing} onChange={change} />}
+      </div> : <Grid key={workspace.id} workspace={workspace} editing={editing} onChange={change} />}
     </section>
-    {gallery && <Gallery present={new Set(workspace.widgets.map((widget) => widget.type))} onAdd={add} onClose={() => setGallery(false)} />}
+    {gallery && <Gallery present={new Set(workspace.widgets.map((widget) => widget.type))} count={workspace.widgets.length} onAdd={add} onClose={() => setGallery(false)} />}
   </div>;
 }

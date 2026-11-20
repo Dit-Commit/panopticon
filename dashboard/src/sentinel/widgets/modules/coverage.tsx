@@ -7,8 +7,8 @@ import { useActivity } from '../../data';
 import { Icon } from '../../icons';
 import { Metric } from '../../Metric';
 import { weekStart } from '../../model';
-import { LoadError } from '../../presentation';
 import { WidgetSettingsButton } from '../chrome';
+import { WidgetState } from '../states';
 import { defineWidget } from '../types';
 
 const plural = (count: number, one: string, many: string) => `${formatNumber(count)} ${count === 1 ? one : many}`;
@@ -38,21 +38,20 @@ function useCoverage() {
   const week = weekStart();
   const summary = useMemo(() => agents.data && coverageSummary(agents.data, (activity.data ?? []).filter((event) => event.occurred_at >= week)),
     [agents.data, activity.data, week]);
-  return { agents, summary };
+  return { agents, activity, summary };
 }
 
 function Coverage({ data }: { data: ReturnType<typeof useCoverage> }) {
   const heading = useId();
-  const { agents, summary } = data;
+  const { agents, activity, summary } = data;
   return <div className="s-today-digest"><section aria-labelledby={heading}>
     <div className="s-section-title">
       <span className="s-tile-icon"><Icon name="devices" /></span>
       <div><h2 id={heading}>Coverage</h2><p>Which sensors are watching</p></div>
       <WidgetSettingsButton />
     </div>
-    {agents.isPending ? <div className="s-digest-skeleton" role="status" aria-label="Loading coverage"><i /><i /></div>
-      : agents.isError && !agents.data ? <LoadError error={agents.error} retry={agents.refetch} />
-      : summary && <>
+    <WidgetState sources={[agents, activity]} empty={!agents.data?.length} error="Sensor coverage unavailable">
+      {summary && <>
         <p className="s-digest-copy s-coverage s-coverage-total">
           <Link to="/endpoints"><strong><Metric name="devices" value={summary.devices} /></strong> {summary.devices === 1 ? 'laptop' : 'laptops'}</Link>
         </p>
@@ -69,6 +68,7 @@ function Coverage({ data }: { data: ReturnType<typeof useCoverage> }) {
           </Link> : <span className="s-coverage-ok"><Icon name="check" />Every sensor reported in the last 90 seconds</span>}
         </p>
       </>}
+    </WidgetState>
   </section></div>;
 }
 

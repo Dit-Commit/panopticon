@@ -1,12 +1,13 @@
 import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import type { ActionTaken } from '../../../api/schema';
-import { athensStartOfDay, formatNumber, toIso } from '../../../lib/format';
+import { athensStartOfDay, formatNumber, toIso, useNow } from '../../../lib/format';
 import { useActivity } from '../../data';
 import { Icon } from '../../icons';
 import { emptyOutcomes, isSensitive, outcomeNames, outcomes, wasStopped } from '../../model';
 import { activityLink } from '../../weekly';
 import { WidgetSettingsButton } from '../chrome';
+import { WidgetState } from '../states';
 import { defineWidget } from '../types';
 import './extraWidgets.css';
 
@@ -40,64 +41,61 @@ export default defineWidget({
     },
   ],
   useData: () => useActivity(),
-  render: (activity, { settings }) => {
-    const days = Number(settings.range) || 7;
-    const { counts, total, stoppedPct } = useMemo(() => {
-      const start = toIso(athensStartOfDay(Date.now(), -(days - 1)));
-      const acc = emptyOutcomes();
-      let stopped = 0;
-      let n = 0;
-      for (const event of activity.data ?? []) {
-        if (event.occurred_at < start || !isSensitive(event)) continue;
-        acc[event.action_taken]++;
-        if (wasStopped(event)) stopped++;
-        n++;
-      }
-      return { counts: acc, total: n, stoppedPct: n > 0 ? Math.round((stopped / n) * 100) : 0 };
-    }, [activity.data, days]);
+  render: (activity, { settings }) => <OutcomeMix activity={activity} days={Number(settings.range) || 7} />,
+});
 
-    const r = 48;
-    const c = 2 * Math.PI * r;
-    let offset = 0;
+function OutcomeMix({ activity, days }: { activity: ReturnType<typeof useActivity>; days: number }) {
+  const today = athensStartOfDay(useNow());
+  const from = toIso(athensStartOfDay(today, 1 - days));
+  const until = toIso(athensStartOfDay(today, 1));
+  const { counts, total, stoppedPct } = useMemo(() => {
+    const counts = emptyOutcomes();
+    let stopped = 0;
+    let total = 0;
+    for (const event of activity.data ?? []) {
+      if (event.occurred_at < from || event.occurred_at >= until || !isSensitive(event)) continue;
+      counts[event.action_taken]++;
+      if (wasStopped(event)) stopped++;
+      total++;
+    }
+    return { counts, total, stoppedPct: total ? Math.round((stopped / total) * 100) : null };
+  }, [activity.data, from, until]);
+  const inbox = (filters: Record<string, string> = {}) =>
+    activityLink({ scope: 'sensitive', from, until, ...(days === 30 && { range: '30d' }), ...filters });
+  const r = 48;
+  const circumference = 2 * Math.PI * r;
+  let offset = 0;
 
-    return (
-      <section className="s-xwidget">
-        <header className="s-xwidget-head">
-          <div className="s-xwidget-title">
-            <span className="s-tile-icon"><Icon name="insights" /></span>
-            <div>
-              <h2>Outcome split</h2>
-              <p>{days === 1 ? 'Today' : `Last ${days} Athens days`} · {formatNumber(total)} attempts</p>
-            </div>
+  return (
+    <section className="s-xwidget">
+      <header className="s-xwidget-head">
+        <div className="s-xwidget-title">
+          <span className="s-tile-icon"><Icon name="insights" /></span>
+          <div>
+            <h2>Outcome split</h2>
+            <p>{days === 1 ? 'Today · Athens' : `Last ${days} Athens days`}
+              {total > 0 && ` · ${formatNumber(total)} ${total === 1 ? 'attempt' : 'attempts'}`}</p>
           </div>
-          <div className="s-xwidget-actions">
-            <WidgetSettingsButton />
-          </div>
-        </header>
+        </div>
+        <WidgetSettingsButton />
+      </header>
 
+      <WidgetState sources={[activity]} empty={!total && 'No attempts'} error="Outcome split unavailable">
         <div className="s-donut-layout">
           <div className="s-donut-wrap">
-            <svg viewBox="0 0 120 120" role="img" aria-label={`${stoppedPct}% of ${total} sensitive attempts stopped`}>
-              <circle cx="60" cy="60" r={r} fill="none" stroke="var(--surface-2)" strokeWidth="14" />
-              {total > 0 && outcomes.map((outcome) => {
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              {outcomes.map((outcome) => {
                 const value = counts[outcome];
                 if (!value) return null;
-                const dash = (value / total) * c;
-                const seg = (
-                  <circle
-                    key={outcome}
-                    cx="60"
-                    cy="60"
-                    r={r}
-                    fill="none"
-                    stroke={outcomeColor[outcome]}
-                    strokeWidth="14"
-                    strokeDasharray={`${Math.max(2, dash - 2)} ${c}`}
-                    strokeDashoffset={-offset}
-                  />
-                );
+                const dash = (value / total) * circumference;
+                const start = offset;
                 offset += dash;
-                return seg;
+                return <Link key={outcome} to={inbox({ outcome })} tabIndex={-1}>
+                  <circle cx="60" cy="60" r={r} fill="none" stroke={outcomeColor[outcome]} strokeWidth="14"
+                    strokeDasharray={`${dash} ${circumference}`} strokeDashoffset={-start}>
+                    <title>{outcomeNames[outcome]} · {formatNumber(value)}</title>
+                  </circle>
+                </Link>;
               })}
             </svg>
             <div className="s-donut-center">
@@ -106,23 +104,28 @@ export default defineWidget({
             </div>
           </div>
 
-          <ul className="s-donut-list">
-            {outcomes.map((outcome) => (
-              <li key={outcome}>
-                <span>
-                  <i style={{ background: outcomeColor[outcome] }} aria-hidden="true" />
-                  {outcomeNames[outcome]}
-                </span>
-                <strong>{formatNumber(counts[outcome])}</strong>
-              </li>
-            ))}
+          <ul className="s-donut-list" aria-label="Outcome counts">
+            {outcomes.map((outcome) => {
+              const label = <><span><i style={{ background: outcomeColor[outcome] }} aria-hidden="true" />
+                {outcomeNames[outcome]}</span><strong>{formatNumber(counts[outcome])}</strong></>;
+              return <li key={outcome}>{counts[outcome] > 0
+                ? <Link to={inbox({ outcome })}>{label}</Link>
+                : <span className="s-donut-legend-row">{label}</span>}</li>;
+            })}
           </ul>
         </div>
 
-        <Link className="s-inline-link" to={activityLink({ scope: 'sensitive', ...(days === 30 && { range: '30d' }) })}>
-          Open in Inbox <Icon name="arrow" />
-        </Link>
-      </section>
-    );
-  },
-});
+        <div>
+          <table className="sr-only">
+            <caption>Sensitive attempts by outcome</caption>
+            <thead><tr><th scope="col">Outcome</th><th scope="col">Attempts</th></tr></thead>
+            <tbody>{outcomes.map((outcome) => <tr key={outcome}>
+              <th scope="row">{outcomeNames[outcome]}</th><td>{formatNumber(counts[outcome])}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+        <Link className="s-inline-link" to={inbox()}>Open in Inbox <Icon name="arrow" /></Link>
+      </WidgetState>
+    </section>
+  );
+}

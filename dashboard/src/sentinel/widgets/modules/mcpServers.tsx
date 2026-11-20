@@ -1,7 +1,9 @@
 import { Link } from 'react-router-dom';
 import { useMcpServers, usePolicies } from '../../../api/hooks';
 import { formatNumber } from '../../../lib/format';
+import { mcpServerKey, statusOfMcpServer } from '../../../lib/mcpDiscovery';
 import { Icon } from '../../icons';
+import { WidgetState } from '../states';
 import { defineWidget } from '../types';
 import './extraWidgets.css';
 
@@ -19,11 +21,11 @@ export default defineWidget({
   useData: () => {
     const servers = useMcpServers();
     const policies = usePolicies();
-    return { servers: servers.data ?? [], policies: policies.data ?? [], pending: servers.isPending };
+    return { servers, policies };
   },
-  render: ({ servers, policies, pending }) => {
-    const allowList = policies.find((p) => p.scope === 'default')?.allowed_mcp_servers ?? null;
-    const shown = servers.slice(0, 5);
+  render: ({ servers, policies }) => {
+    const policy = policies.data?.find((p) => p.scope === 'default');
+    const shown = servers.data?.slice(0, 5) ?? [];
     return (
       <section className="s-xwidget">
         <header className="s-xwidget-head">
@@ -31,38 +33,37 @@ export default defineWidget({
             <span className="s-tile-icon"><Icon name="devices" /></span>
             <div>
               <h2>MCP servers</h2>
-              <p>{formatNumber(servers.length)} discovered across AI clients</p>
+              <p>{servers.data?.length ? `${formatNumber(servers.data.length)} discovery records` : 'Discovered across AI clients'}</p>
             </div>
           </div>
           <Link className="s-inline-link" to="/mcp-servers">All MCP <Icon name="arrow" /></Link>
         </header>
 
-        {pending ? (
-          <p className="s-xwidget-empty">Checking MCP inventory…</p>
-        ) : shown.length === 0 ? (
-          <p className="s-xwidget-empty">No MCP servers detected on endpoints.</p>
-        ) : (
+        <WidgetState sources={[servers]} empty={!shown.length} error="MCP inventory unavailable">
+          <WidgetState sources={[policies]} error="Default policy unavailable" />
           <ul className="s-xlist">
             {shown.map((srv) => {
-              const allowed = allowList === null || allowList.includes(srv.name);
+              const key = mcpServerKey(srv);
+              const status = statusOfMcpServer(srv, policy?.allowed_mcp_servers);
+              const label = !policy ? policies.isPending ? 'Checking policy' : 'Policy unknown'
+                : status === 'allowed' ? 'On default list'
+                : status === 'not_allowed' ? 'No visible match' : 'No default allow list';
               return (
-                <li key={`${srv.client}-${srv.name}-${srv.target}`}>
-                  <Link className="s-xlist-row" to="/mcp-servers">
+                <li key={key}>
+                  <Link className="s-xlist-row" to={`/mcp-servers?server=${encodeURIComponent(key)}`}>
                     <span className="s-xlist-main">
                       <strong>{srv.name}</strong>
                       <small>{srv.client} · {srv.transport} · {srv.device_count} {srv.device_count === 1 ? 'device' : 'devices'}</small>
                     </span>
                     <span className="s-xlist-meta">
-                      <span className={`s-xpill ${allowed ? 'is-good' : 'is-danger'}`}>
-                        {allowList === null ? 'No allow-list' : allowed ? 'Allowed' : 'Unapproved'}
-                      </span>
+                      <span className="s-xpill">{label}</span>
                     </span>
                   </Link>
                 </li>
               );
             })}
           </ul>
-        )}
+        </WidgetState>
       </section>
     );
   },

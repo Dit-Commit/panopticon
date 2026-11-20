@@ -1,11 +1,12 @@
 import { useState, type DragEvent, type KeyboardEvent } from 'react';
-import { dockById, dockStore, maxDockVisible, useDockState, type DockItemId } from './dockStore';
+import { dockById, dockStore, maxDockVisible, useDockNotice, useDockState, type DockItemId } from './dockStore';
 import { Icon } from './icons';
 import { Tooltip } from './Tooltip';
 import { Modal, useWorkspace } from './workspace';
 
 export function DockCustomizerList({ compact = false }: { compact?: boolean }) {
   const dock = useDockState();
+  const notice = useDockNotice();
   const { notify } = useWorkspace();
   const [dragging, setDragging] = useState<DockItemId | null>(null);
   const [dropAt, setDropAt] = useState<number | null>(null);
@@ -71,6 +72,7 @@ export function DockCustomizerList({ compact = false }: { compact?: boolean }) {
         <span>{visibleCount} of {maxDockVisible} visible on dock</span>
         {atCap && <span className="s-dock-cap-note">Hide one to show another</span>}
       </div>
+      {notice && <p className="s-widget-state" role="status">{notice}</p>}
 
       <ul
         className="s-dock-custom-list"

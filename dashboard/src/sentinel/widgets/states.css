@@ -1,0 +1,41 @@
+.s-widget-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-block: 4px;
+  color: var(--ink-2);
+  font-size: var(--s-text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.s-widget-state-empty {
+  margin-block: auto;
+  padding-block: 12px;
+}
+
+.s-widget-state-detail {
+  flex-basis: 100%;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.s-widget-state-skeleton {
+  display: grid;
+  gap: 8px;
+  padding-block: 8px;
+}
+
+.s-widget-state-skeleton i {
+  block-size: 12px;
+  inline-size: 72%;
+  border-radius: var(--s-radius-control);
+  background: var(--surface-2);
+}
+
+.s-widget-state-skeleton i:first-child { inline-size: 88%; }
+.s-widget-state-skeleton i:last-child { inline-size: 56%; }
+
+:is(.s-attention, .s-week-story) > :is(.s-widget-state, .s-widget-state-skeleton) {
+  padding-inline: 16px;
+}

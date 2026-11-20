@@ -521,6 +521,9 @@ html, .s-shell *, .s-modal { scrollbar-width: thin; scrollbar-color: color-mix(i
 /* Decision B: one calm demo-environment marker beside the logo, with an explanation on click. */
 .s-demo-marker { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 8px; margin-right: 2px; border: 1px dashed color-mix(in srgb, var(--ink-3) 45%, var(--border)); border-radius: 11px; color: var(--ink-2); text-align: left; white-space: nowrap; }
 .s-demo-marker:hover { background: var(--surface-2); color: var(--ink); }
+.s-dock-demo-collapsed { position: fixed; z-index: 20; inset: auto auto 12px 12px; }
+[data-dock="top"] .s-dock-demo-collapsed { inset: 12px auto auto 12px; }
+.s-dock-demo-collapsed .s-demo-marker { background: var(--surface); border-color: var(--border); }
 .s-demo-marker-text { display: grid; line-height: 1.15; }
 .s-demo-marker-text strong { font-size: 11px; font-weight: 600; }
 .s-demo-marker-text small { color: var(--ink-3); font-size: 10.5px; }
@@ -535,7 +538,7 @@ html, .s-shell *, .s-modal { scrollbar-width: thin; scrollbar-color: color-mix(i
 [data-dock="left"] .s-demo-marker-text { display: none; }
 [data-dock="left"] .s-demo-marker-badge { display: inline; }
 @media (max-width: 1240px) { .s-demo-marker-text { display: none; } .s-demo-marker-badge { display: inline; } .s-demo-marker { padding: 0 8px; gap: 5px; } }
-@media (max-width: 730px) { .s-demo-marker { min-height: 36px; padding: 0 7px; border: 0; } .s-demo-marker-badge { display: none; } }
+@media (max-width: 730px) { .s-demo-marker { min-height: 36px; padding: 0 4px; border: 0; } .s-demo-marker-dot { display: none; } }
 
 /* Dock customiser */
 .s-dock-modal.s-modal { width: min(460px, calc(100% - 28px)); }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type R
 import { Icon } from '../icons';
 import { Tooltip } from '../Tooltip';
 import { Modal, useWorkspace } from '../workspace';
-import { exportWorkspace, fromTemplate, maxWorkspaces, readWorkspace, templateIds, templates, workspaceStore, type TemplateId, type WorkspaceState } from './store';
+import { exportWorkspace, fromTemplate, maxWorkspaceBytes, maxWorkspaceName, maxWorkspaces, readWorkspace, templateIds, templates, useWorkspaceNotice, workspaceStore, type TemplateId, type WorkspaceState } from './store';
 
 function download(name: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
@@ -29,7 +29,7 @@ function NewWorkspace({ close, open }: { close: () => void; open: (id: string) =
     const chosen = input.files?.[0];
     input.value = '';
     if (!chosen) return;
-    if (chosen.size > 200_000) { setError('That file is too large to be a workspace.'); return; }
+    if (chosen.size > maxWorkspaceBytes) { setError('That file is too large to be a workspace.'); return; }
     let parsed: unknown;
     try { parsed = JSON.parse(await chosen.text()); } catch { setError('That file is not valid JSON.'); return; }
     const result = readWorkspace(parsed, { exported: true });
@@ -43,7 +43,7 @@ function NewWorkspace({ close, open }: { close: () => void; open: (id: string) =
         <button type="button" className="s-icon-button" aria-label="Close new workspace" onClick={close}><Icon name="close" /></button></div>
       <div className="s-new-body">
         <label className="s-field"><span>Name</span>
-          <input className="s-input" value={name} maxLength={40} placeholder={placeholder} onChange={(event) => setName(event.target.value)} autoFocus /></label>
+          <input className="s-input" value={name} maxLength={maxWorkspaceName} placeholder={placeholder} onChange={(event) => setName(event.target.value)} autoFocus /></label>
         <fieldset className="s-template-choice"><legend>Start from</legend>
           {(['blank', ...templateIds] as const).map((id) => <label key={id} className="s-template-option">
             <input type="radio" name="template" value={id} checked={template === id} onChange={() => setTemplate(id)} />
@@ -122,6 +122,7 @@ export function WorkspaceTabs({ state, active, open, actions }: {
 }) {
   const { notify } = useWorkspace();
   const [renaming, setRenaming] = useState<string | null>(null);
+  const notice = useWorkspaceNotice();
   const [menuOpen, setMenuOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
@@ -173,7 +174,8 @@ export function WorkspaceTabs({ state, active, open, actions }: {
     setDropAt(null);
   }
 
-  return <div className="s-home-bar">
+  return <>
+    <div className="s-home-bar">
     <div className="s-ws-tabs">
       <div ref={list} role="tablist" aria-label="Workspaces" className="s-ws-tablist" onDragOver={(event) => {
         if (!dragging) return;
@@ -191,7 +193,7 @@ export function WorkspaceTabs({ state, active, open, actions }: {
               event.dataTransfer.setData('text/plain', workspace.name);
               setDragging(workspace.id);
             }} onDragEnd={() => { setDragging(null); setDropAt(null); }}>
-            {renaming === workspace.id ? <input className="s-ws-rename" defaultValue={workspace.name} maxLength={40} aria-label={`Rename ${workspace.name}`} autoFocus
+            {renaming === workspace.id ? <input className="s-ws-rename" defaultValue={workspace.name} maxLength={maxWorkspaceName} aria-label={`Rename ${workspace.name}`} autoFocus
               onFocus={(event) => event.currentTarget.select()}
               onBlur={(event) => {
                 if (!renameCancelled.current) workspaceStore.rename(workspace.id, event.currentTarget.value);
@@ -234,5 +236,7 @@ export function WorkspaceTabs({ state, active, open, actions }: {
       {actions}
     </div>
     {creating && <NewWorkspace close={() => setCreating(false)} open={(id) => { open(id); focusTab(id); }} />}
-  </div>;
+    </div>
+    {notice && <p className="s-widget-state" role="status">{notice}</p>}
+  </>;
 }

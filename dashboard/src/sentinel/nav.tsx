@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import type { Placement } from '@floating-ui/react';
-import { useLogout, useSession } from '../api/hooks';
+import { useAgents, useDemoMode, useLogout, useSession } from '../api/hooks';
 import { useTour } from '../components/Tour';
 import { formatNumber } from '../lib/format';
+import { shouldShowDemoMarker } from './data';
 import { dockCatalog, hiddenDockItems, useDockState, visibleDockItems, type DockItemMeta } from './dockStore';
 import { Icon } from './icons';
 import { allowsMotion, play, transitionView } from './motion';
@@ -90,6 +91,9 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
   const navigate = useNavigate();
   const dock = useDockState();
   const session = useSession().data;
+  const demoMode = useDemoMode().data;
+  const sensors = useAgents({}, demoMode === undefined).data;
+  const showDemoMarker = shouldShowDemoMarker(demoMode, sensors);
   const logout = useLogout();
   const tour = useTour();
   const visible = visibleDockItems(dock);
@@ -178,21 +182,24 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
     action();
   }
 
-  return (
-    <div className="s-dock-wrap" ref={wrap} data-hidden={(hidden && !tour.running) || undefined} onFocusCapture={() => setHidden(false)}>
+  const dockHidden = hidden && !tour.running;
+  const demoMarker = showDemoMarker && <Tooltip content="Demo environment" placement={tipPlacement}>
+    <button type="button" className="s-demo-marker" aria-label="Demo environment" data-tour="demo-data" onClick={chrome.onDemo}>
+      <span className="s-demo-marker-dot" aria-hidden="true" />
+      <span className="s-demo-marker-text"><strong>Demo environment</strong></span>
+      <span className="s-demo-marker-badge" aria-hidden="true">Demo</span>
+    </button>
+  </Tooltip>;
+
+  return <>
+    <div className="s-dock-wrap" ref={wrap} data-hidden={dockHidden || undefined} onFocusCapture={() => setHidden(false)}>
       <div className="s-dock">
         <Tooltip content="Sentinel home" placement={tipPlacement}>
           <Link className="s-brand" to="/" aria-label="Sentinel home">
             <span className="s-brand-icon"><Icon name="logo" /></span>
           </Link>
         </Tooltip>
-        <Tooltip content="Demo environment" placement={tipPlacement}>
-          <button type="button" className="s-demo-marker" aria-label="Demo environment" data-tour="demo-data" onClick={chrome.onDemo}>
-            <span className="s-demo-marker-dot" aria-hidden="true" />
-            <span className="s-demo-marker-text"><strong>Demo environment</strong></span>
-            <span className="s-demo-marker-badge" aria-hidden="true">Demo</span>
-          </button>
-        </Tooltip>
+        {!dockHidden && demoMarker}
         <nav aria-label="Main" data-tour="nav">
           <ul ref={navList} className="s-dock-items">
             {visible.map((route, index) => {
@@ -264,6 +271,7 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
             <NavLink to="/extension" data-tour="nav-extension" onClick={() => fromOverflow(() => {})}><Icon name="extension" />Browser extension</NavLink>
             <NavLink to="/help" onClick={() => fromOverflow(() => {})}><Icon name="info" />How it works</NavLink>
             <button type="button" data-tour="tour-button" onClick={() => fromOverflow(tour.start)}><Icon name="help" />Take the tour</button>
+            {demoMode?.show_demo === false && <button type="button" onClick={() => fromOverflow(chrome.onDemo)}><Icon name="sliders" />Demo data</button>}
             <button type="button" onClick={() => fromOverflow(chrome.onCustomizeDock)}><Icon name="sliders" />Customize dock</button>
             <button type="button" onClick={() => fromOverflow(chrome.onDesign)}><Icon name="design" />Design</button>
             <button type="button" onClick={() => fromOverflow(chrome.onHelp)}><Icon name="help" />Help and shortcuts</button>
@@ -282,7 +290,8 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
         </details>
       </div>
     </div>
-  );
+    {dockHidden && demoMarker && <div className="s-dock-demo-collapsed">{demoMarker}</div>}
+  </>;
 }
 
 /** G then a letter goes to a page — works for all destinations, including items hidden from the dock. */

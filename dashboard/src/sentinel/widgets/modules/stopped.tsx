@@ -7,7 +7,8 @@ import { Icon } from '../../icons';
 import { Metric } from '../../Metric';
 import { emptyOutcomes, incidents, since, sortIncidents, toolName, wasStopped } from '../../model';
 import { pulseOutcome } from '../../motion';
-import { LoadError, Outcome } from '../../presentation';
+import { Outcome } from '../../presentation';
+import { WidgetState } from '../states';
 import { WidgetSettingsButton } from '../chrome';
 import { defineWidget } from '../types';
 
@@ -50,9 +51,8 @@ function Stopped({ data }: { data: ReturnType<typeof useStopped> }) {
       <div><h2 id={heading}>What Sentinel stopped</h2><p>Today</p></div>
       <WidgetSettingsButton />
     </div>
-    {activity.isPending ? <div className="s-digest-skeleton" role="status" aria-label="Loading stopped activity"><i /><i /></div>
-      : activity.isError && !activity.data ? <LoadError error={activity.error} retry={activity.refetch} />
-      : top ? <>
+    <WidgetState sources={[activity]} empty={!top} error="Stopped activity unavailable">
+      {top && <>
         <div className="s-stopped-counts">
           {(['blocked', 'redacted'] as const).map((action) => <span key={action}>
             <StoppedOutcome action={action} arrival={arrivals[action]} /><strong><Metric name={action} value={counts[action]} /></strong>
@@ -75,7 +75,8 @@ function Stopped({ data }: { data: ReturnType<typeof useStopped> }) {
           }}>
           {opening ? <span role="status" data-opening-evidence>Opening evidence…</span> : 'See stopped activity'} <Icon name="arrow" />
         </Link>
-      </> : <p className="s-digest-copy">No blocks or redactions recorded today.</p>}
+      </>}
+    </WidgetState>
   </section></div>;
 }
 

@@ -8,22 +8,10 @@ import { FilterChip, Select, TextField } from '../components/Controls';
 import { ScrollBox } from '../components/ScrollBox';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { formatDateTime, formatNumber, timeAgo, useNow } from '../lib/format';
+import { mcpServerKey, statusOfMcpServer } from '../lib/mcpDiscovery';
 import { draftOf, normalizeMcpEntry } from '../lib/policy';
 import { Icon } from '../sentinel/icons';
 import { Tooltip } from '../sentinel/Tooltip';
-
-type ListStatus = 'allowed' | 'not_allowed' | 'no_list';
-
-/**
- * Status against the default policy's allow list, from what the dashboard can see: the
- * server's name and, for http/sse, its host. A package-name entry is matched by the agent on
- * the laptop (the package is in the arguments, which never leave it), so it can't be seen here.
- */
-function statusOf(s: McpServer, list: string[] | null | undefined): ListStatus {
-  if (!list) return 'no_list';
-  const keys = [s.name, s.transport !== 'stdio' ? s.target : ''].filter(Boolean).map(normalizeMcpEntry);
-  return keys.some((k) => list.includes(k)) ? 'allowed' : 'not_allowed';
-}
 
 const STATUS_FILTER = [
   { value: 'not_allowed', label: 'Not on the allow list' },
@@ -37,6 +25,7 @@ export default function McpServers() {
   const client = params.get('client') ?? '';
   const status = params.get('status') ?? '';
   const employeeId = params.get('employee_id') ?? '';
+  const selectedServer = params.get('server');
 
   const servers = useMcpServers(employeeId ? { employee_id: employeeId } : {});
   const policies = usePolicies();
@@ -58,10 +47,11 @@ export default function McpServers() {
     (s) =>
       (!needle || s.name.toLowerCase().includes(needle) || s.target.toLowerCase().includes(needle)) &&
       (!client || s.client === client) &&
-      (!status || statusOf(s, allowList) === status),
+      (!status || statusOfMcpServer(s, allowList) === status) &&
+      (!selectedServer || mcpServerKey(s) === selectedServer),
   );
   const devices = all.reduce((n, s) => n + s.device_count, 0);
-  const flagged = allowList ? all.filter((s) => statusOf(s, allowList) === 'not_allowed').length : 0;
+  const flagged = allowList ? all.filter((s) => statusOfMcpServer(s, allowList) === 'not_allowed').length : 0;
   const remote = all.filter((s) => s.transport !== 'stdio').length;
   const employeeName = employees.data?.find((e) => e.id === employeeId)?.name;
 
@@ -138,6 +128,9 @@ export default function McpServers() {
             <FilterChip onRemove={() => set('employee_id', '')}>Employee: {employeeName ?? 'selected'}</FilterChip>
           </div>
         )}
+        {selectedServer && <div className="border-b border-line px-4 py-2">
+          <FilterChip onRemove={() => set('server', '')}>Server: {all.find((s) => mcpServerKey(s) === selectedServer)?.name ?? 'selected'}</FilterChip>
+        </div>}
         {servers.isLoading ? (
           <div className="p-4">
             <SkeletonRows rows={5} />
@@ -172,7 +165,7 @@ export default function McpServers() {
               </thead>
               <tbody className="divide-y divide-line">
                 {rows.map((s) => (
-                  <ServerRow key={`${s.client}|${s.name}|${s.transport}|${s.target}`} server={s} def={def} now={now} />
+                  <ServerRow key={mcpServerKey(s)} server={s} def={def} now={now} />
                 ))}
               </tbody>
             </table>
@@ -192,7 +185,7 @@ export default function McpServers() {
 function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyRecord | undefined; now: number }) {
   const update = useUpdatePolicy();
   const list = def?.allowed_mcp_servers ?? null;
-  const st = statusOf(s, list);
+  const st = statusOfMcpServer(s, list);
 
   const allow = () => {
     if (!def || !list) return;

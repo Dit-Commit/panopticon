@@ -4,7 +4,7 @@ import { formatCompact, formatNumber, formatTime } from '../../lib/format';
 import { Icon } from '../icons';
 import { Metric } from '../Metric';
 import { allowsMotion } from '../motion';
-import { LoadError } from '../presentation';
+import { WidgetState, type WidgetSource } from './states';
 import { ChartFloatingTooltip, Tooltip, type ChartTooltipTarget } from '../Tooltip';
 import { formatChartTooltip, formatHourWindow, type ChartTooltipModel } from '../tooltipFormat';
 import { activityLink } from '../weekly';
@@ -546,12 +546,13 @@ function Plot({ data, size, id, inbox, top }: { data: ChartData; size: Size; id:
   </>;
 }
 
-function AnalyticsWidget({ id, title, size, source, pending, error, retry, showMonth, options }: {
-  id: AnalyticId; title: string; size: Size; source: Source; pending: boolean; error: unknown; retry: () => unknown;
+function AnalyticsWidget({ id, title, size, source, queries, showMonth, options }: {
+  id: AnalyticId; title: string; size: Size; source: Source; queries: WidgetSource[];
   showMonth?: () => void; options?: ChartOptions;
 }) {
   const [table, setTable] = useState(false);
-  const data = useMemo(() => pending || error ? null : buildChart(id, source, size, options), [error, id, pending, size, source, options]);
+  const ready = queries.every((query) => query.data !== undefined);
+  const data = useMemo(() => ready ? buildChart(id, source, size, options) : null, [id, options, ready, size, source]);
   const sensitive = id !== 'edr' && id !== 'adoption' && id !== 'discovery' && !(id === 'heatmap' && options?.metric === 'all');
   const sparse = data?.sparse;
   const sparseFinding = source.range === 7 ? 'Too few attempts this week for a pattern' : 'Too few attempts for a monthly pattern';
@@ -564,13 +565,13 @@ function AnalyticsWidget({ id, title, size, source, pending, error, retry, showM
   return <section className="s-analysis" data-form={data?.form} data-card-size={size} data-chart={id}>
     <ChartHeader title={(size === 'S' && data?.compactFinding) || data?.finding || title}
       description={size === 'S' ? `${source.range} Athens days · ${dataSource}` : `${data?.metric ?? title} · ${source.range} Athens days · ${dataSource}`}
-      inbox={inbox()} table={table} toggle={data ? () => setTable(!table) : undefined} />
-    {pending ? <div className="s-analysis-empty s-chart-placeholder" role="status" aria-label="Loading analytics"><div aria-hidden="true"><i /><i /><i /></div></div>
-      : error ? <LoadError error={error} retry={retry} />
-      : data && (table ? <DataTable data={data} title={title} size={size} /> : <Plot data={data} size={size} id={id} inbox={inbox} top={options?.top} />)}
+      inbox={inbox()} table={table} toggle={data?.total ? () => setTable(!table) : undefined} />
+    <WidgetState sources={queries} empty={data?.total === 0 && data.empty} error="Analytics unavailable">
+      {data && (table ? <DataTable data={data} title={title} size={size} /> : <Plot data={data} size={size} id={id} inbox={inbox} top={options?.top} />)}
+    </WidgetState>
     {data && ((sparse && (size !== 'S' || (source.range === 7 && showMonth))) || id === 'destinations') &&
       <footer className="s-analysis-footer">
-        {sparse && size !== 'S' && <p><strong>{formatNumber(data.total)} {data.total === 1 ? 'attempt' : 'attempts'}</strong> · {sparseFinding}</p>}
+        {sparse && data.total > 0 && size !== 'S' && <p><strong>{formatNumber(data.total)} {data.total === 1 ? 'attempt' : 'attempts'}</strong> · {sparseFinding}</p>}
         {sparse && source.range === 7 && showMonth && <button type="button" className="s-text-button" onClick={showMonth}>Show 30 days</button>}
         {id === 'destinations' && size !== 'S' && <Link className="s-inline-link" to={activityLink({ sort: 'recent', ...(source.range === 30 && { range: '30d' }) })}>
           {source.range === 30 ? 'All 30-day activity' : 'All weekly activity'} <Icon name="arrow" />

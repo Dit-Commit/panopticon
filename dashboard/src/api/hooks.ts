@@ -106,10 +106,11 @@ export function useOverview() {
   });
 }
 
-export function useAgents(params: Query = {}) {
+export function useAgents(params: Query = {}, enabled = true) {
   return useQuery({
     queryKey: keys.agents(params),
     queryFn: () => api<Endpoint[]>(`/agents${qs(params)}`),
+    enabled,
     refetchInterval: 15_000,
   });
 }
@@ -220,6 +221,10 @@ export function useLiveFeed() {
   }, [freshUntil]);
 
   return {
+    data: query.data,
+    dataUpdatedAt: query.dataUpdatedAt,
+    isPending: query.isPending,
+    isFetching: query.isFetching,
     items: query.data?.items ?? [],
     fresh: new Set(Object.entries(freshUntil ?? {}).filter(([, expiry]) => expiry > now).map(([id]) => id)),
     isError: query.isError,

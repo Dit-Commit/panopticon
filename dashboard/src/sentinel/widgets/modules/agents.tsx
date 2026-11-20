@@ -5,7 +5,8 @@ import { formatNumber } from '../../../lib/format';
 import { useActivity } from '../../data';
 import { Icon } from '../../icons';
 import { agentSentence, isAgentEvent, weekStart } from '../../model';
-import { HumanTime, LoadError } from '../../presentation';
+import { HumanTime } from '../../presentation';
+import { WidgetState } from '../states';
 import { WidgetSettingsButton } from '../chrome';
 import { defineWidget } from '../types';
 
@@ -41,14 +42,14 @@ function Agents({ data }: { data: ReturnType<typeof useAgents> }) {
       <div><h2 id={heading}>AI agents on machines</h2><p>Terminal agents · Last 7 days</p></div>
       <WidgetSettingsButton />
     </div>
-    {activity.isPending ? <div className="s-digest-skeleton" role="status" aria-label="Loading AI agents"><i /><i /></div>
-      : activity.isError && !activity.data ? <LoadError error={activity.error} retry={activity.refetch} />
-      : latest ? <>
+    <WidgetState sources={[activity]} empty={!latest} error="Agent activity unavailable">
+      {latest && <>
         <p className="s-digest-copy"><strong>{plural(machines, 'machine', 'machines')}</strong> with a terminal AI agent
           {' · latest '}<HumanTime time={latest.occurred_at} /></p>
         <p className="s-digest-copy s-agent-sentence">{agentSentence(latest)}</p>
         <Link className="s-inline-link" to={evidence!}>See the evidence <Icon name="arrow" /></Link>
-      </> : <p className="s-digest-copy s-quiet-copy"><Icon name="check" />No terminal AI agents seen this week.</p>}
+      </>}
+    </WidgetState>
   </section></div>;
 }
 

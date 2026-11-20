@@ -1,6 +1,7 @@
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { Icon } from '../icons';
 import { Modal } from '../workspace';
+import { maxWidgets } from '../workspaces/store';
 import { pixelBox } from './layout';
 import { widgets } from './registry';
 import { categories, type Category } from './types';
@@ -31,10 +32,11 @@ function Thumbnail({ type, w, h }: { type: string; w: number; h: number }) {
   </div>;
 }
 
-export function Gallery({ present, onAdd, onClose }: { present: Set<string>; onAdd: (type: string) => void; onClose: () => void }) {
+export function Gallery({ present, count, onAdd, onClose }: { present: Set<string>; count: number; onAdd: (type: string) => void; onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<Category | 'All'>('All');
   const search = useDeferredValue(query.trim().toLocaleLowerCase());
+  const full = count >= maxWidgets;
   const shown = widgets.filter((widget) => (category === 'All' || widget.category === category)
     && (!search || `${widget.title} ${widget.category} ${widget.description}`.toLocaleLowerCase().includes(search)));
   return <Modal title="Widget gallery" onClose={onClose} className="s-widget-gallery">
@@ -48,6 +50,7 @@ export function Gallery({ present, onAdd, onClose }: { present: Set<string>; onA
           onClick={() => setCategory(name)}>{name}</button>)}
       </div>
     </div>
+    {full && <p className="s-widget-state" role="status">This board has {maxWidgets} widgets. Remove one to make room.</p>}
     {shown.length === 0 ? <p className="s-gallery-empty" role="status">No widget matches “{query}”.</p> : <ul className="s-gallery-grid" aria-label="Widgets">
       {shown.map((widget) => {
         const onBoard = !widget.multiple && present.has(widget.type);
@@ -58,7 +61,7 @@ export function Gallery({ present, onAdd, onClose }: { present: Set<string>; onA
             <small className="s-gallery-category">{widget.category}{widget.settings.length > 0 && ` · ${widget.settings.map((field) => field.label.toLowerCase()).join(', ')}`}</small>
             <p>{widget.description}</p>
           </div>
-          <button type="button" className="s-button" disabled={onBoard} onClick={() => onAdd(widget.type)} aria-label={`Add ${widget.title}`}>
+          <button type="button" className="s-button" disabled={onBoard || full} onClick={() => onAdd(widget.type)} aria-label={`Add ${widget.title}`}>
             {onBoard ? <><Icon name="check" />On this board</> : <><Icon name="add" />Add</>}
           </button>
         </li>;

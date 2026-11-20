@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Component, createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../icons';
 import { Tooltip } from '../Tooltip';
@@ -6,6 +6,7 @@ import { WidgetChromeContext, type WidgetChrome } from './chrome';
 import { sizeBucket, type Direction } from './layout';
 import { getWidget, settingsFor } from './registry';
 import { sizes, type Box, type Settings, type Size, type WidgetModule } from './types';
+import { WidgetUnavailable } from './states';
 
 /** Board commands a card can call. One stable object, so cards stay memoised while the grid moves. */
 export type GridCommands = {
@@ -82,6 +83,24 @@ const WidgetBody = memo(function WidgetBody({ module, instance, size, width, hei
   const data = module.useData(settings);
   return <>{module.render(data, { instance, size, width, height, settings, setSetting, preview })}</>;
 });
+
+class WidgetBodyBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed
+      ? <WidgetUnavailable retry={() => this.setState({ failed: false })}>Couldn’t display this widget</WidgetUnavailable>
+      : this.props.children;
+  }
+}
+
+export function WidgetContent(props: React.ComponentProps<typeof WidgetBody>) {
+  return <WidgetBodyBoundary key={props.module.type}><WidgetBody {...props} /></WidgetBodyBoundary>;
+}
 
 function SettingsPopover({ instance, module, settings, anchor, close, change, reset }: {
   instance: string; module: WidgetModule; settings: Settings; anchor: HTMLElement; close: (focus: boolean) => void;
@@ -213,7 +232,7 @@ export const WidgetCard = memo(function WidgetCard({ i, type, settings: saved, e
     </div>}
     <div className="s-widget-content">
       <WidgetChromeContext.Provider value={chrome}>
-        <WidgetBody module={module} instance={i} size={measure.bucket} width={measure.width} height={measure.height}
+        <WidgetContent module={module} instance={i} size={measure.bucket} width={measure.width} height={measure.height}
           settings={settings} preview={false} setSetting={setSetting} />
       </WidgetChromeContext.Provider>
     </div>
@@ -226,6 +245,6 @@ export const WidgetCard = memo(function WidgetCard({ i, type, settings: saved, e
 export function WidgetPreview({ type, width, height }: { type: string; width: number; height: number }) {
   const module = getWidget(type)!;
   const settings = useMemo(() => settingsFor(type, {}), [type]);
-  return <WidgetBody module={module} instance="preview" size={sizeBucket(width, height)} width={width} height={height}
+  return <WidgetContent module={module} instance="preview" size={sizeBucket(width, height)} width={width} height={height}
     settings={settings} preview setSetting={() => {}} />;
 }

@@ -1,12 +1,13 @@
 import { Link } from 'react-router-dom';
 import { useEmployees } from '../../../api/hooks';
 import { Icon } from '../../icons';
+import { WidgetState } from '../states';
 import { defineWidget } from '../types';
 import './extraWidgets.css';
 
 export default defineWidget({
   type: 'people-risk',
-  title: 'Top risky people',
+  title: 'People by 30-day risk score',
   order: 6,
   category: 'People',
   icon: 'people',
@@ -27,16 +28,14 @@ export default defineWidget({
           <div className="s-xwidget-title">
             <span className="s-tile-icon"><Icon name="people" /></span>
             <div>
-              <h2>Top risky people</h2>
-              <p>Highest 30-day risk scores</p>
+              <h2>People by 30-day risk score</h2>
+              <p>Top five employees</p>
             </div>
           </div>
           <Link className="s-inline-link" to="/employees">People <Icon name="arrow" /></Link>
         </header>
 
-        {top.length === 0 ? (
-          <p className="s-xwidget-empty">No employees reported yet.</p>
-        ) : (
+        <WidgetState sources={[employees]} empty={top.length === 0} error="Employee risk scores unavailable">
           <ul className="s-xlist">
             {top.map((person) => {
               const level = person.risk_score >= 60 ? 'high' : person.risk_score >= 30 ? 'medium' : 'low';
@@ -49,7 +48,7 @@ export default defineWidget({
                     </span>
                     <span className="s-xlist-meta">
                       <span className="s-risk-track" aria-hidden="true">
-                        <span className="s-risk-fill" data-level={level} style={{ width: `${Math.min(100, Math.max(4, person.risk_score))}%` }} />
+                        <span className="s-risk-fill" data-level={level} style={{ width: `${Math.min(100, Math.max(0, person.risk_score))}%` }} />
                       </span>
                       <strong>{person.risk_score}</strong>
                     </span>
@@ -58,7 +57,7 @@ export default defineWidget({
               );
             })}
           </ul>
-        )}
+        </WidgetState>
       </section>
     );
   },

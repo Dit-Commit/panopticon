@@ -1,11 +1,15 @@
 import { useSyncExternalStore } from 'react';
+import { parseStoredJson } from '../storage';
 import { breakpointNames, columns, constrain, maxRows, place, specFor, type Breakpoint, type Item, type Layouts } from '../widgets/layout';
 import { changedSettings, getWidget, specOf } from '../widgets/registry';
 import type { Settings } from '../widgets/types';
 
 export const maxWorkspaces = 6;
 export const maxWidgets = 24;
+export const maxWorkspaceName = 40;
+export const maxWorkspaceBytes = 200_000;
 const storageKey = 'sentinel.workspaces.v2';
+const legacyKey = 'sentinel.workspaces.v1';
 export const exportFormat = 'sentinel.workspace';
 
 export type Instance = { i: string; type: string; settings: Settings };
@@ -63,10 +67,19 @@ export function initialState(): WorkspaceState {
   return { version: 1, active: 'overview', workspaces: defaultWorkspaceIds.map((id) => ({ id, name: templates[id].name, template: id, ...fromTemplate(id) })) };
 }
 
+function boundedName(name: string, limit = maxWorkspaceName) {
+  return name.trim().slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+}
+
 export function uniqueName(name: string, taken: string[]) {
-  const base = name.trim().replace(/\s+\d+$/, '') || 'Workspace';
-  if (!taken.includes(name.trim()) && name.trim()) return name.trim();
-  for (let n = 2; ; n++) if (!taken.includes(`${base} ${n}`)) return `${base} ${n}`;
+  const clean = boundedName(name) || 'Workspace';
+  if (!taken.includes(clean)) return clean;
+  const base = clean.replace(/\s+\d+$/, '');
+  for (let n = 2; ; n++) {
+    const suffix = ` ${n}`;
+    const candidate = boundedName(base, maxWorkspaceName - suffix.length) + suffix;
+    if (!taken.includes(candidate)) return candidate;
+  }
 }
 
 export const newId = (prefix = 'ws') => `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
@@ -109,7 +122,9 @@ export function readWorkspace(raw: unknown, { exported = false } = {}): Result<O
   const extra = onlyKeys(raw, exported ? ['format', 'version', 'name', 'template', 'widgets', 'layouts', 'exported_at'] : ['id', 'name', 'template', 'widgets', 'layouts']);
   if (extra) return fail(`Unknown field “${extra}”.`);
   if (!exported && (typeof raw.id !== 'string' || !idPattern.test(raw.id))) return fail('A workspace id is invalid.');
-  if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 40) return fail('The workspace name must be 1 to 40 characters.');
+  if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > maxWorkspaceName) {
+    return fail(`The workspace name must be 1 to ${maxWorkspaceName} characters.`);
+  }
   if (raw.template !== null && raw.template !== undefined && !isTemplate(raw.template)) return fail('Unknown template.');
   if (!Array.isArray(raw.widgets) || raw.widgets.length > maxWidgets) return fail(`A workspace holds a list of up to ${maxWidgets} widgets.`);
   const widgets: Instance[] = [];
@@ -163,9 +178,9 @@ export function exportWorkspace(workspace: Workspace) {
   };
 }
 
-export function readState(text: string | null): WorkspaceState {
+function parseState(text: string): { value: WorkspaceState | null; rejected: boolean } {
   try {
-    const raw: unknown = text ? JSON.parse(text) : null;
+    const raw = parseStoredJson(text, maxWorkspaceBytes);
     if (isRecord(raw) && raw.version === 1 && Array.isArray(raw.workspaces)) {
       const workspaces: Workspace[] = [];
       for (const entry of raw.workspaces.slice(0, maxWorkspaces)) {
@@ -174,31 +189,69 @@ export function readState(text: string | null): WorkspaceState {
       }
       if (workspaces.length) {
         const active = typeof raw.active === 'string' && workspaces.some((workspace) => workspace.id === raw.active) ? raw.active : workspaces[0].id;
-        return { version: 1, active, workspaces };
+        return { value: { version: 1, active, workspaces }, rejected: workspaces.length !== raw.workspaces.length || active !== raw.active };
       }
     }
   } catch { /* A damaged entry falls back to the templates. */ }
-  return initialState();
+  return { value: null, rejected: true };
+}
+
+export function readState(text: string | null): WorkspaceState {
+  return (text === null ? null : parseState(text).value) ?? initialState();
 }
 
 // ---- The store ------------------------------------------------------------------------------------------------------
 
 type History = { past: Workspace[]; future: Workspace[] };
 let state: WorkspaceState | null = null;
+let recoveryNotice = '';
+let writeNotice = '';
 const histories = new Map<string, History>();
 const listeners = new Set<() => void>();
 
 function current(): WorkspaceState {
   if (!state) {
-    let text: string | null = null;
-    try { text = localStorage.getItem(storageKey); } catch { /* Private mode: the templates apply for this session. */ }
-    state = readState(text);
+    state = initialState();
+    let key = storageKey;
+    let text: string | null;
+    try {
+      text = localStorage.getItem(key);
+      if (text === null) {
+        key = legacyKey;
+        text = localStorage.getItem(key);
+      }
+    } catch {
+      return state;
+    }
+    if (text !== null) {
+      const { value, rejected } = parseState(text);
+      if (value) state = value;
+      if (rejected) {
+        try {
+          localStorage.setItem(`${key}.rejected`, text);
+          recoveryNotice = 'Some saved workspace data was invalid. A recovery copy was kept in this browser.';
+        } catch {
+          recoveryNotice = 'Some saved workspace data was invalid. The recovery copy could not be saved.';
+        }
+      }
+      if (value && key === legacyKey) save(state);
+    }
   }
   return state;
 }
+
+function save(next: WorkspaceState) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(next));
+    writeNotice = '';
+  } catch {
+    writeNotice = 'Workspace changes could not be saved. They will be lost on reload.';
+  }
+}
+
 function commit(next: WorkspaceState) {
   state = next;
-  try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Session state remains. */ }
+  save(next);
   for (const listener of listeners) listener();
 }
 const history = (id: string) => histories.get(id) ?? { past: [], future: [] };
@@ -206,23 +259,25 @@ const replace = (id: string, workspace: Workspace) => ({ ...current(), workspace
 
 export const workspaceStore = {
   get: current,
+  getNotice() { current(); return [recoveryNotice, writeNotice].filter(Boolean).join(' '); },
   subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   /** Test hook: forget the in-memory copy. */
-  reset(next?: WorkspaceState) { state = next ?? null; histories.clear(); },
+  reset(next?: WorkspaceState) { state = next ?? null; histories.clear(); recoveryNotice = ''; writeNotice = ''; },
   setActive(id: string) {
     if (current().active !== id && current().workspaces.some((workspace) => workspace.id === id)) commit({ ...current(), active: id });
   },
   /** Change a workspace. `record` adds the previous version to its undo history. */
   update(id: string, change: (workspace: Workspace) => Workspace, record = true) {
     const before = current().workspaces.find((workspace) => workspace.id === id);
-    if (!before) return;
+    if (!before) return false;
     const after = change(before);
-    if (after === before) return;
+    if (after === before || after.id !== id || !readWorkspace(after).ok) return false;
     if (record) {
       const { past } = history(id);
       histories.set(id, { past: [...past.slice(-49), before], future: [] });
     }
     commit(replace(id, after));
+    return true;
   },
   step(id: string, direction: 'undo' | 'redo') {
     const workspace = current().workspaces.find((entry) => entry.id === id);
@@ -248,16 +303,19 @@ export const workspaceStore = {
     const taken = workspaces.map((entry) => entry.id);
     const id = workspace.id && !taken.includes(workspace.id) ? workspace.id : (() => { let id = newId(); while (taken.includes(id)) id = newId(); return id; })();
     const created: Workspace = { ...workspace, id, name: uniqueName(workspace.name, workspaces.map((entry) => entry.name)) };
+    if (!readWorkspace(created).ok) return null;
     const index = workspaces.findIndex((entry) => entry.id === active);
     commit({ ...current(), active: id, workspaces: [...workspaces.slice(0, index + 1), created, ...workspaces.slice(index + 1)] });
     return id;
   },
   duplicate(id: string) {
     const source = current().workspaces.find((workspace) => workspace.id === id);
-    return source ? workspaceStore.add({ ...structuredClone(source), id: undefined, name: `${source.name} copy` }) : null;
+    return source ? workspaceStore.add({
+      ...structuredClone(source), id: undefined, name: `${boundedName(source.name, maxWorkspaceName - ' copy'.length)} copy`,
+    }) : null;
   },
   rename(id: string, name: string) {
-    const clean = name.trim().slice(0, 40);
+    const clean = boundedName(name);
     const { workspaces } = current();
     if (!clean) return;
     commit({ ...current(), workspaces: workspaces.map((workspace) => workspace.id === id
@@ -278,6 +336,7 @@ export const workspaceStore = {
     if (index < 0 || before.workspaces.length === 1) return null;
     const workspaces = before.workspaces.filter((workspace) => workspace.id !== id);
     const active = before.active === id ? workspaces[Math.min(index, workspaces.length - 1)].id : before.active;
+    histories.delete(id);
     commit({ ...before, active, workspaces });
     const removed = before.workspaces[index];
     return () => {
@@ -296,4 +355,8 @@ export const workspaceStore = {
 
 export function useWorkspaceState() {
   return useSyncExternalStore(workspaceStore.subscribe, workspaceStore.get, workspaceStore.get);
+}
+
+export function useWorkspaceNotice() {
+  return useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getNotice, workspaceStore.getNotice);
 }

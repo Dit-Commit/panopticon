@@ -5,9 +5,9 @@ import { formatNumber } from '../../../lib/format';
 import { useActivity } from '../../data';
 import { Icon } from '../../icons';
 import { weekStart } from '../../model';
-import { LoadError } from '../../presentation';
 import { activityLink, sensitiveDestinations } from '../../weekly';
 import { WidgetSettingsButton } from '../chrome';
+import { WidgetState } from '../states';
 import { defineWidget } from '../types';
 
 const newUnapprovedView = '/ai-tools?filter=new&approval=unapproved';
@@ -28,9 +28,6 @@ function useStory() {
 function Story({ data }: { data: ReturnType<typeof useStory> }) {
   const { activity, tools, sensitive, newUnapproved } = data;
   const scoped = (filters: Record<string, string> = {}) => activityLink({ scope: 'sensitive', ...filters });
-  if (activity.isPending || tools.isPending) return <div className="s-chart-placeholder" role="status" aria-label="Loading weekly activity"><div aria-hidden="true"><i /><i /><i /></div></div>;
-  const error = activity.isError && !activity.data ? activity : tools.isError && !tools.data ? tools : null;
-  if (error) return <LoadError error={error.error} retry={error.refetch} />;
   const stopped = sensitive.counts.blocked + sensitive.counts.redacted;
   const stoppedPct = sensitive.total > 0 ? Math.round((stopped / sensitive.total) * 100) : 0;
 
@@ -39,6 +36,7 @@ function Story({ data }: { data: ReturnType<typeof useStory> }) {
       <div><h2>Week story</h2><p>Last 7 Athens days</p></div>
       <WidgetSettingsButton />
     </div>
+    <WidgetState sources={[activity, tools]} empty={!sensitive.total && !newUnapproved} error="Weekly activity unavailable">
     <ul className="s-story-rows">
       <li>
         <span className="s-story-icon" data-tone="stopped"><Icon name="stop" /></span>
@@ -95,6 +93,7 @@ function Story({ data }: { data: ReturnType<typeof useStory> }) {
         </div>
       </li>
     </ul>
+    </WidgetState>
   </section>;
 }
 
