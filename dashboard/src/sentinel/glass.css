@@ -2,11 +2,21 @@
    Tokens live in design.css. Solid fallbacks at the end. */
 
 /* A faint, static tint behind the page so the glass has something to show. */
+/* R4b (Marios: "the glass isn't working"): a visible but calm colour field, so frosting shows. Static, no motion. */
 .s-shell::before {
   content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background:
-    radial-gradient(70% 55% at 12% -8%, var(--page-glow), transparent 70%),
-    radial-gradient(60% 50% at 100% 105%, var(--page-glow), transparent 70%);
+    radial-gradient(55% 45% at 8% 0%, var(--page-glow), transparent 72%),
+    radial-gradient(45% 40% at 92% 30%, var(--page-glow-2), transparent 70%),
+    radial-gradient(60% 50% at 70% 105%, var(--page-glow), transparent 72%),
+    var(--bg);
+}
+/* Cards: slightly translucent over the colour field, no backdrop blur (the field is already soft, and
+   ~10 blurred cards would make dragging slow). Charts stay legible: 84% opaque. */
+.s-shell .s-paper {
+  background: var(--card-glass, var(--surface));
+  border-color: var(--glass-border);
+  border-top-color: var(--glass-border-top);
 }
 
 :root :is(.s-toast, .s-dock-menu, .s-more-filters-popover, .s-modal, .s-demo-about, .s-design-panel),
@@ -27,8 +37,15 @@
 .s-dock { position: relative; isolation: isolate; background: none; border: 0; box-shadow: none; }
 .s-dock::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--s-radius-panel); pointer-events: none; }
 
-/* Tooltips and pinned inspectors stay dark in both themes. */
-:root .s-tip {
+/* Simple tooltips stay dark in both themes. Chart tooltips and pinned inspectors use the theme's surface
+   (analytics.css sets --tip-bg/--tip-ink); glass must keep their own background, or light mode shows
+   dark text on dark glass (R4b bug). */
+:root .s-tip:is(.s-tip-chart, .s-tip-popover) {
+  background: color-mix(in srgb, var(--tip-bg) 88%, transparent);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+:root .s-tip:not(.s-tip-chart, .s-tip-popover) {
   background: var(--glass-tip-bg);
   -webkit-backdrop-filter: var(--glass-filter);
   backdrop-filter: var(--glass-filter);
@@ -36,10 +53,10 @@
 }
 
 @supports not (backdrop-filter: blur(1px)) {
-  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 96%); }
+  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 96%); --card-glass: var(--surface); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 98%); --glass-filter: none; }
+  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 98%); --glass-filter: none; --card-glass: var(--surface); }
   :root :is(.s-toast, .s-dock-menu, .s-more-filters-popover, .s-modal, .s-demo-about, .s-design-panel, .s-tip),
   .s-dock::before { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
