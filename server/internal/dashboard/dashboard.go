@@ -259,15 +259,21 @@ func (f EventFilter) Where(args *Args) string {
 	if f.Q != "" {
 		p := args.Add("%" + EscapeLike(f.Q) + "%")
 		if f.NoNameSearch {
-			c = append(c, "(a.hostname ILIKE "+p+" OR e.redacted_snippet ILIKE "+p+")")
+			c = append(c, "("+Contains("a.hostname", p)+" OR "+Contains("e.redacted_snippet", p)+")")
 		} else {
-			c = append(c, "(a.hostname ILIKE "+p+" OR emp.name ILIKE "+p+" OR e.redacted_snippet ILIKE "+p+")")
+			c = append(c, "("+Contains("a.hostname", p)+" OR "+Contains("emp.name", p)+" OR "+Contains("e.redacted_snippet", p)+")")
 		}
 	}
 	if len(c) == 0 {
 		return "TRUE"
 	}
 	return strings.Join(c, " AND ")
+}
+
+// Contains matches column against a LIKE pattern parameter ignoring case, accents and Greek final
+// sigma (search_fold, migration 014), the way the dashboard's own search boxes compare.
+func Contains(column, pattern string) string {
+	return "search_fold(" + column + ") LIKE search_fold(" + pattern + ")"
 }
 
 // EscapeLike makes user text literal inside a LIKE pattern (backslash is Postgres's default escape).
