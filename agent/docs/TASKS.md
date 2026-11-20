@@ -3587,6 +3587,21 @@ All commands mocked (AGENTS.md: no real `certutil`).
 | `test_person_without_project_word_kept` | PERSON on "Maria Papadopoulou" in "Write to Maria Papadopoulou" | `person_name` kept |
 | `test_redteam_spaces_improves` (skipped unless `redteam/` is present) | `redteam/run.py` cases of technique `spaces` and `spread` for `api_key` | fewer misses than before (today 10 + 10): record the new count in the report |
 
+**Fix round (Fri 20 Nov, after review: approve with leftovers; Evgenii: "yes").** Code `7919314`.
+- (1) Review finding 1: `test_tier3_reads_only_last_2000_chars` (T73) asserts the window this card replaces. The test writer replaces it with nothing (`test_tier3_reads_head_and_tail` covers it) and says so.
+- (2) Finding 5: real Presidio (`en_core_web_sm`) puts "Project" inside the PERSON span ("Project Bluefin"). A `person_name` span that **starts with** a project word (same list, same folding) is dropped too, not only one right after it.
+- (3) Findings 2–4: a spaced key match is the **shortest** run of chunks after the prefix that passes the key rules, extended only while each next chunk keeps it a valid key and the chunk has no letter-only word of 4+ lowercase letters that is in plain prose position (implementer: pick the simplest rule that passes the tests below and say which). So two spaced keys on one line are two matches, prose after a prefix is not a key, and a card after a spaced key is its own `credit_card` match.
+- (4) Finding 6: the stale `TAIL_CHARS` comments in `localscan.py` and `proxy_addon.py` are updated (comment-only; those two files join the list for this).
+
+| Test | Given | Expected |
+|---|---|---|
+| `test_project_word_inside_person_span_dropped` (`test_tier2.py`) | fake Presidio PERSON over "Project Bluefin" in "Summarise Project Bluefin", and over "Codename Nightjar" | no `person_name` |
+| `test_two_spaced_keys_one_line` (`test_scan.py`) | two spaced `sk-proj-` keys on one line, separated by " and " | two `api_key` matches, one per key |
+| `test_prefix_in_prose_with_number_not_key` | `the sk- prefix is used for keys made in 2026 by the platform team` | no `api_key` |
+| `test_card_after_spaced_key_is_card` | a spaced key, then ` card 4111 1111 1111 1111` | one `api_key` not covering the card, and one `credit_card` |
+| `test_spaced_key_stops_before_words` | a spaced key followed by ` please rotate it today` | the `api_key` match ends at the key's last chunk |
+
+
 ---
 
 A card looks like this (see `../AGENTS.md`, "The loop for every task"):
