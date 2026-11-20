@@ -34,7 +34,19 @@ describe('weekly trend', () => {
   it('compares this week so far with the same stretch of last week, not the whole of it', () => {
     const events = [ev('a', '2026-11-17T10:00:00Z'), ev('b', '2026-11-18T10:00:00Z'),
       ev('c', '2026-11-10T10:00:00Z'), ev('late', '2026-11-15T10:00:00Z')];
-    expect(weekDelta(events, now)).toEqual({ current: 2, previous: 1, diff: 1 });
+    expect(weekDelta(events, now)).toEqual({ current: 2, previous: 1, diff: 1, known: true });
+  });
+  it('while history is partial, drops weeks that are not fully loaded and omits the delta', () => {
+    const loadedFrom = Date.parse('2026-11-18T00:00:00Z'); // only this week's newest page has arrived
+    const weeks = weeklyTotals([ev('a', '2026-11-19T10:00:00Z')], now, 9, 30, loadedFrom);
+    expect(weeks).toHaveLength(1);
+    expect(weeks[0].current).toBe(true);
+    const delta = weekDelta([ev('a', '2026-11-19T10:00:00Z')], now, loadedFrom);
+    expect(delta.known).toBe(false);
+  });
+  it('when history is complete, keeps every week and the delta', () => {
+    expect(weeklyTotals([], now, 9, 30, 0).length).toBeGreaterThan(1);
+    expect(weekDelta([], now, 0).known).toBe(true);
   });
   it('words the headline with a signed difference and omits it when unknown', () => {
     expect(trendHeadline(38, 12)).toBe('38 this week · +12 vs last week');

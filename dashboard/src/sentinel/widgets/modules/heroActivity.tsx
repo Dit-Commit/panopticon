@@ -27,7 +27,7 @@ const modeOptions: { value: HeroMode; label: string; short: string }[] = [
 ];
 
 const heroSettings: SettingField[] = [
-  { key: 'range', label: 'Time range', default: '24h', options: rangeOptions.map(({ value, label }) => ({ value, label })) },
+  { key: 'range', label: 'Time range', default: '7', options: rangeOptions.map(({ value, label }) => ({ value, label })) },
   { key: 'mode', label: 'Count by', default: 'attempts', options: modeOptions.map(({ value, label }) => ({ value, label })) },
 ];
 

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { StoredEvent } from '../../../api/schema';
 import { athensStartOfDay, athensStartOfWeek, formatDay, formatNumber, toIso } from '../../../lib/format';
-import { useActivity } from '../../data';
+import { useActivity, useProgress } from '../../data';
 import { isSensitive, outcomeNames, outcomes } from '../../model';
 import { Tooltip } from '../../Tooltip';
 import { activityLink } from '../../weekly';
@@ -17,13 +17,13 @@ export type Week = { start: number; end: number; counts: number[]; total: number
  * Sensitive attempts per Athens week (Monday start), oldest first, ending with the current (partial) week.
  * Only weeks that lie fully inside the loaded history (30 days) are returned, so a missing week is never drawn as zero.
  */
-export function weeklyTotals(events: StoredEvent[], now = Date.now(), maxWeeks = 9, historyDays = 30): Week[] {
+export function weeklyTotals(events: StoredEvent[], now = Date.now(), maxWeeks = 9, historyDays = 30, loadedFrom = 0): Week[] {
   const firstLoaded = athensStartOfDay(now, -(historyDays - 1));
   const thisWeek = athensStartOfWeek(now);
   const starts: number[] = [];
   for (let index = 0; index < maxWeeks; index++) {
     const start = athensStartOfDay(thisWeek, -7 * index);
-    if (index > 0 && start < firstLoaded) break;
+    if (index > 0 && (start < firstLoaded || start < loadedFrom)) break;
     starts.unshift(start);
   }
   const weeks: Week[] = starts.map((start) => ({ start, end: athensStartOfDay(start, 7), counts: [0, 0, 0, 0], total: 0, current: start === thisWeek }));
@@ -39,10 +39,12 @@ export function weeklyTotals(events: StoredEvent[], now = Date.now(), maxWeeks =
 }
 
 /** This week so far against the same stretch of the previous week, never a partial week against a full one. */
-export function weekDelta(events: StoredEvent[], now = Date.now()) {
+export function weekDelta(events: StoredEvent[], now = Date.now(), loadedFrom = 0) {
   const thisWeek = athensStartOfWeek(now);
   const lastWeek = athensStartOfDay(thisWeek, -7);
   const elapsed = now - thisWeek;
+  // Last week is only comparable when the loaded history reaches back to its start.
+  const known = lastWeek >= loadedFrom;
   let current = 0;
   let previous = 0;
   for (const event of events) {
@@ -51,7 +53,7 @@ export function weekDelta(events: StoredEvent[], now = Date.now()) {
     if (time >= thisWeek && time <= now) current++;
     else if (time >= lastWeek && time < lastWeek + elapsed) previous++;
   }
-  return { current, previous, diff: current - previous };
+  return { current, previous, diff: current - previous, known };
 }
 
 export const trendHeadline = (current: number, diff: number | null) =>
@@ -62,8 +64,8 @@ export default defineWidget({
   description: 'Sensitive attempts per week as a line, with this week so far dashed and compared with the same point last week.',
   sizes: { min: { w: 4, h: 4 }, default: { w: 4, h: 7 }, max: { w: 8, h: 8 } },
   settings: [],
-  useData: () => useActivity(),
-  render: (activity, { height }) => {
+  useData: () => ({ activity: useActivity(), progress: useProgress('activity') }),
+  render: ({ activity, progress }, { height }) => {
     // eslint-disable-next-line react-hooks/rules-of-hooks -- render runs as a component body
     const box = useRef<HTMLDivElement>(null);
     // eslint-disable-next-line react-hooks/rules-of-hooks -- render runs as a component body
@@ -82,10 +84,12 @@ export default defineWidget({
     // eslint-disable-next-line react-hooks/rules-of-hooks -- render runs as a component body
     const model = useMemo(() => {
       const now = Date.now();
-      const weeks = weeklyTotals(activity.data ?? [], now);
-      const hasLast = weeks.length > 1;
-      return { weeks, delta: weekDelta(activity.data ?? [], now) , hasLast };
-    }, [activity.data]);
+      // While older pages are still loading, only weeks fully covered by loaded data are drawn or compared.
+      const loadedFrom = progress && !progress.complete && progress.oldest ? Date.parse(progress.oldest) : 0;
+      const weeks = weeklyTotals(activity.data ?? [], now, 9, 30, loadedFrom);
+      const delta = weekDelta(activity.data ?? [], now, loadedFrom);
+      return { weeks, delta, hasLast: delta.known };
+    }, [activity.data, progress]);
     const { weeks, delta, hasLast } = model;
     const max = Math.max(1, ...weeks.map((week) => week.total));
     const W = Math.max(160, width || 300);
