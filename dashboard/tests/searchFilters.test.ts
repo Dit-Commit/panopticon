@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { addFilters, compileFilters, filterLabel, makeFilter, parseFilters } from '../src/sentinel/search/filters';
 import { imeKey, insertPastedText, searchInputLimit, searchText, shortcutKey } from '../src/sentinel/search/input';
 import { highlight } from '../src/sentinel/search/highlight';
+import { fold } from '../src/sentinel/search/fold';
+import { buildIndex } from '../src/sentinel/search/index';
+import { match } from '../src/sentinel/search/match';
 
 describe('search filter parsing', () => {
   it('extracts colon filters while preserving the free text between them', () => {
@@ -12,7 +15,7 @@ describe('search filter parsing', () => {
 
   it('parses quoted Greek names as one accent-insensitive value', () => {
     const input = parseFilters('person:"Μαρία Γεώργιος" ', false);
-    expect(input.filters).toEqual([{ field: 'person', key: 'person:μαρια γεωργιοσ', value: 'Μαρία Γεώργιος' }]);
+    expect(input.filters).toEqual([{ field: 'person', key: 'person:maria georgios', value: 'Μαρία Γεώργιος' }]);
   });
 
   it('keeps the open colon token available for autocomplete', () => {
@@ -122,5 +125,37 @@ describe('Greek search', () => {
     expect(highlight('Μαρία Παπαδοπούλου', 'μαρια')).toEqual([{ text: 'Μαρία', hit: true }, { text: ' Παπαδοπούλου', hit: false }]);
     expect(highlight('Μαρία Παπαδοπούλου', 'ΠΑΠΑΔΟΠΟΥΛΟΥ')).toEqual([{ text: 'Μαρία ', hit: false }, { text: 'Παπαδοπούλου', hit: true }]);
     expect(highlight('Γιώργος Νικολάου', 'γιωργοσ')).toEqual([{ text: 'Γιώργος', hit: true }, { text: ' Νικολάου', hit: false }]);
+  });
+});
+
+/** Shared with the server's search_fold() test (server/tests/api_dashboard_test.go): keep them in step. */
+const foldCases: [string, string][] = [
+  ['Μαρία', 'maria'], ['ΜΑΡΙΑ', 'maria'], ['Παπαδοπούλου', 'papadopoulou'], ['Γιώργος', 'giorgos'], ['Σοφία', 'sofia'],
+  ['Ευάγγελος', 'evangelos'], ['Ελευθερία', 'eleftheria'], ['Ευστάθιος', 'efstathios'], ['Αντωνίου', 'antoniou'],
+  ['Χρήστος', 'christos'], ['Ψαρράς', 'psarras'], ['Θεοδώρου', 'theodorou'], ['Λάμπρου', 'lamprou'], ['Κυριάκος', 'kyriakos'],
+  ['Αλέξανδρος', 'alexandros'], ['ΑΦΜ', 'afm'], ['ΑΜΚΑ', 'amka'], ['Αϋπνία', 'aypnia'], ['πελάτες', 'pelates'],
+  ['José Müller', 'jose muller'], ['FIN-LAPTOP-07', 'fin-laptop-07'],
+];
+
+describe('search across alphabets', () => {
+  it('folds Greek to Latin like Greek passports (ELOT 743), and Latin to plain lowercase', () => {
+    for (const [text, key] of foldCases) expect(fold(text).text, text).toBe(key);
+  });
+
+  it('finds a Latin-stored name typed in Greek and a Greek-stored name typed in Latin', () => {
+    const index = buildIndex([
+      { id: 'person:1', kind: 'Person', title: 'Maria Papadopoulou' },
+      { id: 'person:2', kind: 'Person', title: 'Γιώργος Νικολάου' },
+    ]);
+    const titles = (query: string) => match(index, query, []).results.map(({ item }) => item.title);
+    for (const query of ['μαρια', 'Μαρία', 'παπαδοπ', 'maria']) expect(titles(query), query).toEqual(['Maria Papadopoulou']);
+    for (const query of ['giorgos', 'nikolaou', 'γιωργος', 'ΓΙΏΡΓΟΣ']) expect(titles(query), query).toEqual(['Γιώργος Νικολάου']);
+  });
+
+  it('highlights the matched letters in the original alphabet', () => {
+    expect(highlight('Μαρία Παπαδοπούλου', 'maria')).toEqual([{ text: 'Μαρία', hit: true }, { text: ' Παπαδοπούλου', hit: false }]);
+    expect(highlight('Maria Papadopoulou', 'παπαδ')).toEqual([{ text: 'Maria ', hit: false }, { text: 'Papad', hit: true }, { text: 'opoulou', hit: false }]);
+    // θ is two letters in the key ("th") but one in the title.
+    expect(highlight('Θεοδώρου', 'theo')).toEqual([{ text: 'Θεο', hit: true }, { text: 'δώρου', hit: false }]);
   });
 });

@@ -37,6 +37,7 @@ Where the plan says we should be: **Sat 14** migrations, register, heartbeat, in
 
 | Date | What landed | Verified by |
 |---|---|---|
+| Fri 20 | Search across alphabets: `search_fold()` also writes Greek in Latin letters (ELOT 743, migration 015), so "maria" finds "Μαρία" and "αφμ" finds "afm"; same cases as the dashboard's `fold()` | `TEST_DATABASE_URL` suite all pass (`TestSearchFoldMatchesDashboard`, Latin queries for a Greek employee and the reverse); 200k-row scan 0.35-0.66 s vs 0.05 s for ILIKE (PL/pgSQL beat an inlined SQL version, 0.7-1.2 s) |
 | Fri 20 | Accent-insensitive search: `search_fold()` (lower + `unaccent` + ς→σ, migration 014) for `/api/events` and `/api/employees` `q`, replacing `ILIKE`; "μαρια"/"ΜΑΡΙΑ" find "Μαρία" | `TEST_DATABASE_URL` suite all pass (Greek employee + accented event queries in `api_dashboard_test.go`); with `ILIKE` put back those tests fail |
 | Sun 15 | P0: server-owned migrations, contract schema, seed, register to contract, health | `podman compose up --build`; 5/5 Go tests incl. DB tests (`TEST_DATABASE_URL`); restart = 0 migrations, seed skipped |
 | Sun 15 | P1: scoring, policy resolver, sensor auth, heartbeat, policy GET, events ingest + alerts + employee risk | 25 Go tests (16 pure, 9 DB); the agent team's real `Sync`/outbox/DLP code against the container: register → policy → Finance set to block → re-pull → IBAN+card event scored 80 critical with alert, no raw value stored |

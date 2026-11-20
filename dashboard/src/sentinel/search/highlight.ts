@@ -1,17 +1,26 @@
 import { normalize } from './filters';
+import { fold } from './fold';
 
-/** Split a title into plain and matched parts for medium-weight emphasis. Case- and accent-insensitive (as the search is), whole-string offsets only. */
+/**
+ * Split a title into plain and matched parts for medium-weight emphasis. Compares the way the search
+ * does (case, accents and alphabet ignored: "maria" marks "Μαρία"), then maps each matched
+ * character back to the title through fold's offsets.
+ */
 export type Piece = { text: string; hit: boolean };
 
 export function highlight(title: string, query: string): Piece[] {
   const terms = [...new Set(normalize(query).split(' ').filter(Boolean))].sort((a, b) => b.length - a.length);
   if (!terms.length) return [{ text: title, hit: false }];
-  // Fold one character at a time (μαρια marks Μαρία) so offsets still line up with the title.
-  const lower = [...title].map((char) => char.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ς', 'σ')).join('');
-  if (lower.length !== title.length) return [{ text: title, hit: false }]; // special-casing changed offsets: skip rather than mis-mark
+  const { text: key, from } = fold(title);
   const marked = new Array<boolean>(title.length).fill(false);
   for (const term of terms) {
-    for (let at = lower.indexOf(term); at !== -1; at = lower.indexOf(term, at + term.length)) marked.fill(true, at, at + term.length);
+    for (let at = key.indexOf(term); at !== -1; at = key.indexOf(term, at + term.length)) {
+      for (let i = at; i < at + term.length; i++) {
+        const start = from[i];
+        const char = String.fromCodePoint(title.codePointAt(start)!);
+        marked.fill(true, start, start + char.length);
+      }
+    }
   }
   const pieces: Piece[] = [];
   for (let i = 0; i < title.length; i++) {
