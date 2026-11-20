@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventPage, StoredEvent } from '../src/api/schema';
 import { activityKey, reviewKey } from '../src/sentinel/data';
 import {
-  applyBatch, attemptLink, drainDelta, FRESH_MS, freshEvents, GROUP_MS, LiveSource, LiveStore, LONG_GAP_MS, maxSeq, mergeActivity,
+  applyBatch, attemptLink, drainDelta, FRESH_MS, freshEvents, GROUP_MS, LiveSource, TOAST_MS, LiveStore, LONG_GAP_MS, maxSeq, mergeActivity,
   toastText, type DeltaParams, type LiveBatch, type Visibility,
 } from '../src/sentinel/liveActivity';
 
@@ -264,6 +264,16 @@ describe('fresh marks and the grouped toast', () => {
     store.dismiss();
     expect(store.get().toast).toBeNull();
     store.reset();
+  });
+
+  it('closes the live toast 6 s after the last arrival', async () => {
+    const store = new LiveStore();
+    store.arrive([event('a', 1)]);
+    await vi.advanceTimersByTimeAsync(TOAST_MS - 1);
+    expect(store.get().toast).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.get().toast).toBeNull();
+    expect(TOAST_MS).toBe(6_000);
   });
 
   it('dismisses itself after the burst has been quiet', async () => {

@@ -31,6 +31,8 @@ export const MAX_BACKOFF_MS = 30_000;
 export const FRESH_MS = 8_000;
 /** Arrivals within this window fold into one toast. */
 export const GROUP_MS = 4_000;
+/** The live toast closes this long after the last arrival (Marios, Fri 20: 6 s, like an Undo notice). */
+export const TOAST_MS = 6_000;
 /** Freshness by received_at: normal polls, and the catch-up after a short hidden spell. */
 export const RECENT_MS = 60_000;
 export const CATCH_UP_RECENT_MS = 20_000;
@@ -312,7 +314,7 @@ export class LiveStore {
   private armDismiss() {
     clearTimeout(this.dismissTimer);
     if (this.held) return;
-    this.dismissTimer = setTimeout(() => this.dismiss(), GROUP_MS + FRESH_MS);
+    this.dismissTimer = setTimeout(() => this.dismiss(), TOAST_MS);
   }
 
   /** Keep the toast while it is hovered or focused. */
