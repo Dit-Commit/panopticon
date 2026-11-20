@@ -5,7 +5,7 @@
 <p align="center"><a href="https://dit-commit.github.io/sentinel/">Check out our website</a></p>
 
 <p align="center">
-  <a href="https://youtu.be/8zFZ7onPwuY">▶ Watch the demo video</a>
+  <a href="https://youtu.be/8zFZ7onPwuY">▶ Watch the video</a>
 </p>
 
 # Panopticon
