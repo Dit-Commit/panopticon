@@ -153,6 +153,9 @@ Honest numbers, measured on our own synthetic data; the details are in each comp
   names. Tier 3 (GLiNER) found the secret in 9 of 12 secret prompts with no false marks on 12
   harmless ones, a small first sample.
 - **Live, through Docker:** 0.4 to 0.7 s per prompt with all three tiers.
+- **Resource use:** the agent alone is about 55 MB of RAM; the optional AI models bring it to
+  about 0.5 GB (tier 2) or 1.9 GB (tier 3). Which tiers to use where, and how to make it lighter:
+  [`agent/README.md`](agent/README.md#resource-use-and-how-to-choose-the-tiers).
 
 **EDR** (held-out sessions, scored once, ship rule fixed before scoring; [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below))
 - Codex agent runs detected 28 of 30; Claude Haiku 30 of 30; Codex told to avoid detection, 23 of 23.

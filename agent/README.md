@@ -215,6 +215,57 @@ Every task was built test-first: a card with a test list, tests written by one A
 code by another, review by a third, and a human approval at each step
 ([`AGENTS.md`](AGENTS.md), [`docs/TASKS.md`](docs/TASKS.md)).
 
+## Resource use, and how to choose the tiers
+
+The agent itself is small. Almost all of its memory and download size is the optional AI models,
+and each tier can be left out.
+
+**Measured Fri 20 Nov** (Docker on a Mac with Colima, Python 3.12, the demo image):
+
+| What is loaded | RAM | Extra download | What it adds |
+|---|---|---|---|
+| Agent + tier 1 (proxy, regex, checksums, files, OCR) | **~55 MB** | (base image) | Cards, IBANs, ΑΦΜ, ΑΜΚΑ, API keys, emails, codenames from the policy list, document fingerprints |
+| + tier 2 (Presidio, spaCy English and Greek, small models) | **~510 MB** | a few hundred MB | Person names, phone numbers, addresses |
+| + tier 3 (GLiNER, 300M parameters, full precision, CPU-only PyTorch) | **~1.9 GB** (briefly more while loading) | ~2.5 GB | Project names, codenames, company names and passwords found from context, with no list typed in |
+
+- **CPU:** about 0.3% when idle. Per prompt, tier 1 takes milliseconds; tiers 2 and 3 together
+  make a prompt take 0.4 to 0.7 s end to end in Docker (tier 3 about 0.25 s of that, and it reads at
+  most 2,000 characters per prompt, so long prompts don't cost more).
+- **Image:** the demo's agent image is 4.4 GB, most of it PyTorch and the GLiNER model. The whole
+  Compose stack uses about 2.1 GB of RAM, of which the agent is about 1.85 GB; every other service
+  uses 10 to 80 MB.
+- **First start:** loading tier 2 takes a few seconds, tier 3 about 10 to 40 seconds. Tier 1 works
+  from the first request; tiers 2 and 3 join when ready, and the agent never waits for them.
+
+### Which tiers to use
+
+| Situation | Recommendation |
+|---|---|
+| Any laptop, most companies | **Tier 1 alone.** 55 MB, no model downloads, near-zero false alarms (0 of 200 everyday texts). Covers what a regulator asks about first: card, IBAN, tax and social security numbers, keys |
+| Personal data protection (names, phones, addresses) | **Add tier 2** (`pip install -e '.[tier2]'`). About 0.5 GB of RAM; expect some false names on capitalised words (11 of 200 everyday texts), so start in `warn` or `redact` mode rather than `block` |
+| Company secrets with no fixed shape (project names, partners on a customer list) | **Add tier 3** (`.[tier3]`) on machines with 8 GB of RAM or more. Keep `codename` in the policy only for the departments that need it. `--no-tier3` turns it off even when installed |
+| Small or shared machines, VDI | Tier 1, or tiers 1 and 2. Don't install tier 3 |
+| Docker / Colima | Give the VM at least 4 GB (5 GB is comfortable for the whole stack); with less, tier 3 can be killed while loading, and the agent goes on with tiers 1 and 2 |
+
+### Usage tips
+
+- **`redact` beats `block` for adoption:** the AI never sees the values and the employee still gets
+  a normal answer (unredact), so people have less reason to go around the tool.
+- **Start with `warn`** for a week, look at the Logs page, then tighten. The try page on `:3200`
+  shows what each setting does before anyone is blocked.
+- **`fail_mode closed`** blocks a prompt the agent can't read (too big, unknown encoding). Use it for
+  high-risk departments; `open` elsewhere, so a scan problem never stops someone's work.
+
+### Making it lighter (planned)
+
+1. **Load tier 3 only when the policy uses `codename`.** Most laptops would then stay at ~0.5 GB.
+2. **An 8-bit ONNX version of GLiNER:** about 0.3 to 0.4 GB instead of 1.4 GB, and usually faster;
+   needs an accuracy re-check, especially in Greek.
+3. **A light image without tier 3** for the demo: about 2 GB less to download, a shorter first build.
+
+A rewrite in another language (Rust, Go) would help the proxy and tier 1, which are already small
+and fast; the models run in optimised C++ either way, so it would not change the numbers above much.
+
 ## Limits (honest list)
 
 - Only traffic that goes through the PAC or the proxy variables is seen; a program that
