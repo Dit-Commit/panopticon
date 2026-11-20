@@ -211,6 +211,7 @@ request bodies: `internal/contract/dashboard.go` → `tests/contract_dashboard_t
       name, transport, target; never args/env), only on `mcp_server`, stored and returned in events and CSV.
       Scored on its own: base 10, no tool points (the AI tool is the MCP client) → `TestParseMCPServerEvent`, `TestScore`
 - [x] `person_name`, `phone`: weight 10 each; +10 once when a name comes with afm, amka, iban or credit_card → `TestScore`
+- [~] `address`, `codename`, `confidential_doc` accepted in events and policies (in the contract since the agent's T55–T57; the agent's tier 3 sends `codename`, T73). Proposed weights, **to confirm**: confidential_doc 40, codename 30, address 10. Dashboard Policies and Logs list them. Branch `server/accept-agent-categories` by the agent team's advisor, for Dimitris to review → `TestParseEvent` (contract_test), `TestScore`
 - [x] `GET /api/mcp-servers` (contract first): deduplicated by client + name + transport + target, employee and
       device counts, first/last seen; `?employee_id=`, `?client=` → `TestMCPServerEventsAndInventory`
 - [x] MCP scoring as in the doc, aligned with the agent team's T24 (A94–A97; migrations 008, 009): base 10 + the

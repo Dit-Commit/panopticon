@@ -212,6 +212,9 @@ func TestParseEvent(t *testing.T) {
 		{"person_name and phone categories", baseEvent, func(e map[string]any) {
 			e["dlp_matches"] = []any{map[string]any{"category": "person_name", "count": 2}, map[string]any{"category": "phone", "count": 1}}
 		}, ""},
+		{"address, codename and confidential_doc categories", baseEvent, func(e map[string]any) {
+			e["dlp_matches"] = []any{map[string]any{"category": "address", "count": 1}, map[string]any{"category": "codename", "count": 2}, map[string]any{"category": "confidential_doc", "count": 1}}
+		}, ""},
 		{"mcp on a dlp_match event", baseEvent, func(e map[string]any) {
 			e["mcp"] = map[string]any{"client": "Cursor", "name": "github", "transport": "http", "target": "api.github.com"}
 		}, "only for mcp_server"},
