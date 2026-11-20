@@ -2222,4 +2222,56 @@ def test_policy_with_bad_domain_refused(
         assert warnings, f"missing warning for bad domain {bad_host!r}"
 
 
+# --- T79 ---
+
+
+def test_sync_refresh_now_heartbeats_next_tick(tmp_path: Path) -> None:
+    # T79: refresh_now() makes the next tick() heartbeat immediately (even 2s after the last) and pull the changed policy.
+    write_state(tmp_path / "state.json", policy_version=4, policy=POLICY_EFFECTIVE)
+    updated_policy = dict(POLICY_EFFECTIVE, policy_version=5, mode="warn", dlp_categories=[])
+
+    transport = FakeTransport()
+    transport.on(
+        "POST",
+        "/heartbeat",
+        (200, {"policy_version": 4, "server_time": "2026-11-20T10:00:00Z"}),
+        (200, {"policy_version": 5, "server_time": "2026-11-20T10:00:02Z"}),
+    )
+    transport.on("GET", "/policy", (200, updated_policy))
+
+    sync, _, clock, _, _ = make_sync(tmp_path, transport=transport)
+
+    clock.t = 0.0
+    sync.tick()
+    assert len([c for c in transport.calls if c.url.endswith("/heartbeat")]) == 1
+    assert [c for c in transport.calls if c.url.endswith("/policy")] == []
+
+    clock.t = 2.0
+    sync.refresh_now()
+    sync.tick()
+
+    hb_calls = [c for c in transport.calls if c.url.endswith("/heartbeat")]
+    policy_calls = [c for c in transport.calls if c.url.endswith("/policy")]
+    assert len(hb_calls) == 2
+    assert len(policy_calls) == 1
+    assert sync.policy == updated_policy
+
+
+def test_sync_refresh_now_before_register(tmp_path: Path) -> None:
+    # T79: calling refresh_now() before registration (no token yet) does nothing harmful and registration proceeds as normal.
+    sync, transport, _, _, state_path = make_sync(tmp_path)
+    assert sync.agent_id is None
+
+    sync.refresh_now()
+    sync.tick()
+
+    reg_calls = [c for c in transport.calls if c.url.endswith("/api/agents/register")]
+    hb_calls = [c for c in transport.calls if c.url.endswith("/heartbeat")]
+    assert len(reg_calls) == 1
+    assert len(hb_calls) == 1
+    assert sync.agent_id == AGENT_ID
+    assert state_path.exists()
+    assert sync.policy == POLICY_EFFECTIVE
+
+
 

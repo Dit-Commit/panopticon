@@ -1,4 +1,4 @@
-"""try: the "Try it" page for the Compose demo (T70, T71).
+"""try: the "Try it" page for the Compose demo (T70, T71, T79).
 
 What it does: serves index.html on :3200 and a few JSON endpoints. A visitor types
 a text (or drops a file) and sees what the real agent in agent-headless does with
@@ -9,7 +9,8 @@ next to it:
                                                       plus masked_text and elapsed_ms (T71)
 - POST /api/try-file  raw file bytes, X-File-Name  -> the classify() answer, plus elapsed_ms
 - GET  /api/settings        -> the Demo Workstation policy and demo-linux-01's status (T71)
-- PUT  /api/settings        {field: value, ...}    -> saves those fields, answers as GET
+- PUT  /api/settings        {field: value, ...}    -> saves those fields, answers as GET;
+                               then asks the agent to pull the policy now (T79, below)
 - POST /api/settings/reset  -> puts back the demo default (A105), answers as GET
 - GET  /api/demo-mode       -> {"show_demo": bool|null}: the server's GET /api/demo-mode; null if
                                the server did not answer (the page then shows no notice)
@@ -52,6 +53,15 @@ Why it is built this way:
   (T70 card, row 1). Compose publishes it on the host as 127.0.0.1:3200 only.
 - It trusts only the mitmproxy CA (A101), like traffic-gen: every HTTPS answer
   must have come through the proxy.
+- T79: after the server accepts a save (PUT or reset), try calls the agent's
+  POST 127.0.0.1:8897/refresh-policy, so the agent pulls the new policy at its next
+  sync tick (about a second) instead of its next heartbeat (up to 30 s). Best effort:
+  a failed refresh is logged by class or status and the save still answers 200; the
+  page then waits for "applied" as before. It only makes the agent ask the server
+  sooner; it can't change the policy.
+- T79: a clean try (nothing found) reads the Demo Workstation policy; when it has no
+  data categories at all, the message says nothing was checked instead of "Nothing
+  sensitive found". If the server can't be read, the usual message stays.
 - Privacy (T70 card, row 6; T71 card, row 9): no text, file name, file content,
   value, coach message or keyword is ever logged, here or in an error. Log lines
   carry sizes, statuses, results and the names of changed settings only, and the
@@ -83,6 +93,7 @@ HOST, PORT = "0.0.0.0", 3200
 # The agent's listeners, on loopback in the shared namespace (A2, A99). Sure (decided).
 SCAN_URL = "http://127.0.0.1:8897/scan"
 SCAN_FILE_URL = "http://127.0.0.1:8897/scan-file"
+REFRESH_URL = "http://127.0.0.1:8897/refresh-policy"  # T79 (localscan.REFRESH_PATH)
 PROXY_URL = "http://127.0.0.1:8899"
 
 # mock-ai's chat route, as traffic-gen (demo/mock-ai/server.py CHAT_PATH). Sure (source).
@@ -110,6 +121,9 @@ MAX_REQUEST_BYTES = MAX_FILE_BYTES + 1024 * 1024
 # Timeout for one call to the agent. Tier 2 and file extraction can take seconds
 # (proxy_addon T33 notes up to 6-19 s for built bodies). Ours.
 HTTP_TIMEOUT = 30.0
+# T79: the refresh call only sets a flag in the agent and answers at once, over
+# loopback; a Save must not hang on it. Ours.
+REFRESH_TIMEOUT = 2.0
 
 # The proxy's block status (proxy_addon refuse: 403). Sure (source).
 BLOCKED_STATUS = 403
@@ -234,6 +248,31 @@ def classify(sent: str, status: int | None, ai_received: str | None,
     return {**base, "result": "clean", "message": "Nothing sensitive found; sent unchanged."}
 
 
+# T79 card row 3: a clean try under a policy with no data categories checked nothing.
+NO_CATEGORIES_MESSAGE = ("No data categories are switched on, so nothing was checked; "
+                         "sent unchanged.")
+
+
+def _no_categories() -> bool:
+    """True when the Demo Workstation policy on the server has an empty dlp_categories.
+
+    False when it has some, or when it can't be read (then the usual clean message stays:
+    we only say "nothing was checked" when we know it).
+    """
+    try:
+        record = _demo_record()
+    except ServerError:
+        return False
+    return record is not None and record.get("dlp_categories") == []
+
+
+def _honest_clean(answer: dict) -> dict:
+    """T79: a clean answer under a policy with no data categories says so."""
+    if answer.get("result") == "clean" and _no_categories():
+        answer["message"] = NO_CATEGORIES_MESSAGE
+    return answer
+
+
 def _json(status: int, payload: dict) -> Response:
     return status, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
 
@@ -299,7 +338,7 @@ def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
         categories, masked_text = _scan_parts(scan(text))
         sent_answer = send(text)
         status, ai_received, truncated = _sent_parts(sent_answer)
-        answer = classify(text, status, ai_received, categories, truncated)
+        answer = _honest_clean(classify(text, status, ai_received, categories, truncated))
         # T72: on a redacted try, the AI's answer as it reached us (values put back).
         if answer["result"] == "redacted" and len(sent_answer) == 4 \
                 and isinstance(sent_answer[3], str):
@@ -322,7 +361,7 @@ def handle(method: str, path: str, headers: Mapping[str, str], body: bytes, *,
         categories = scan_file(body, file_name)
         status, ai_received, truncated = _sent_parts(send_file(body, file_name))
         sent = body.decode("utf-8", errors="replace")
-        answer = classify(sent, status, ai_received, categories, truncated)
+        answer = _honest_clean(classify(sent, status, ai_received, categories, truncated))
         answer["elapsed_ms"] = _elapsed_ms(started)
         logger.info("file try: %d bytes, status %s -> %s", len(body), status, answer["result"])
         return _json(200, answer)
@@ -627,12 +666,30 @@ def put_settings(changes: dict) -> Response:
         saved = _server_call("PUT", f"/api/policies/{record['id']}",
                              update_request(record, changes))
         logger.info("settings saved: %s", changed)
+        refresh_agent()  # T79: the agent pulls it now, not at its next heartbeat
         if not isinstance(saved, dict) or "version" not in saved:
             saved = _demo_record() or record
         return _json(200, settings_view(saved, _demo_agent()))
     except ServerError as exc:
         logger.info("settings not saved: %s, server status %s", changed, exc.status)
         return _server_error(exc)
+
+
+def refresh_agent() -> None:
+    """T79: POST /refresh-policy on the agent's local scan API (no Origin: a local client,
+    A133). Best effort, never raises: a Save the server accepted stays accepted. Logs
+    the status or the exception class only.
+    """
+    request = urllib.request.Request(REFRESH_URL, data=b"", method="POST")
+    try:
+        with _DIRECT.open(request, None, REFRESH_TIMEOUT) as response:
+            logger.info("agent refresh: %s", response.status)
+    except urllib.error.HTTPError as exc:
+        logger.warning("agent refresh answered %s", exc.code)
+    # Any other error, whatever its class: the refresh only saves waiting time, so
+    # nothing about it may fail the save. The page still waits for "applied".
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("agent refresh failed (%s)", type(exc).__name__)
 
 
 # --- network part (only run in the container) ---
