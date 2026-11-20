@@ -1,4 +1,8 @@
 .s-home-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.s-home-head { flex-wrap: wrap; align-items: center; }
+.s-home-head > .s-button { margin-left: auto; }
+.s-home-head > .s-button + .s-button { margin-left: -8px; }
+.s-try-live { color: var(--accent); }
 .s-home-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; }
 .s-home-title h1 { font-size: 28px; line-height: 1.1; font-weight: 600; letter-spacing: -.035em; }
 .s-home-title p { color: var(--ink-3); font-size: var(--s-text-body); }

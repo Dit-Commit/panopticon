@@ -1,55 +1,81 @@
 import type { SVGProps } from 'react';
 
-const paths = {
-  logo: 'M2 12s3.6-6.2 10-6.2S22 12 22 12s-3.6 6.2-10 6.2S2 12 2 12Z M12 9a3 3 0 1 0 .01 6A3 3 0 0 0 12 9Z',
-  today: 'M3 11.5 12 4l9 7.5M5.5 10v10h13V10M10 20v-6h4v6',
-  inbox: 'M4 5h16l2 10v4H2v-4L4 5ZM2 15h6l1.5 2h5l1.5-2h6',
-  tools: 'M12 2v5m0 10v5M2 12h5m10 0h5M7 12a5 5 0 1 1 10 0 5 5 0 0 1-10 0Z',
-  people: 'M5 20v-2a4 4 0 0 1 4-4h3a4 4 0 0 1 4 4v2m2-6a4 4 0 0 1 3 4v2M10.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM17 4a3.5 3.5 0 0 1 0 7',
-  devices: 'M3 5h18v12H3V5Zm9 12v4m-4 0h8',
-  policies: 'M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Zm-3-10 2 2 4-4',
-  search: 'M15.5 15.5 21 21m-3-10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z',
-  sun: 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5m-3 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
-  moon: 'M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z',
-  help: 'M9.5 9a2.5 2.5 0 1 1 3.2 2.4c-.5.2-.7.6-.7 1.1v.7m0 3.3h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',
-  arrow: 'M4 12h15m-6-6 6 6-6 6',
-  chevron: 'm9 6 6 6-6 6',
-  down: 'm6 9 6 6 6-6',
-  check: 'm5 12 4 4L19 6',
-  stop: 'M5 19 19 5m3 7a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',
-  warning: 'M12 3 2 21h20L12 3Zm0 7v4m0 3v.04',
-  dot: 'M12 8a4 4 0 1 0 .01 8 4 4 0 0 0 0-8Z',
-  mask: 'M3 12h18m-15 4h12M7 8h10',
-  close: 'm6 6 12 12M6 18 18 6',
-  filter: 'M4 6h16M7 12h10m-7 6h4',
-  undo: 'M8 5 3 10l5 5m-5-5h11a5 5 0 0 1 0 10h-3',
-  activity: 'M2 12h5l3-7 4 14 3-7h5',
-  stack: 'm12 2 10 5-10 5L2 7l10-5Zm10 10-10 5-10-5m20 5-10 5-10-5',
-  clock: 'M12 6v6l4 2m6-2a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',
-  insights: 'M4 20V4m0 16h17M8 16v-4m5 4V7m5 9V9',
-  more: 'M4 12h.01m8 0h.01m8 0h.01',
-  design: 'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.3-3.5 1 1 0 0 1 .7-1.8h2.5A3.5 3.5 0 0 0 21 12 9 9 0 0 0 12 3ZM7 11h.01M10 7h.01M15 7h.01M18 11h.01',
-  add: 'M12 5v14M5 12h14',
-  drag: 'M9 5h.01m6 0h.01M9 12h.01m6 0h.01M9 19h.01m6 0h.01',
-  resize: 'M10 20 20 10m-5 10 5-5m0 5h.01',
-  up: 'm6 15 6-6 6 6',
-  table: 'M3 4h18v16H3zM3 9h18M3 14h18M10 9v11',
-  expand: 'M5 9V5h4m6 0h4v4m0 6v4h-4m-6 0H5v-4',
-  sliders: 'M4 7h9m4 0h3M4 17h3m4 0h9M15 5v4M9 15v4',
-  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
-  download: 'M12 4v11m-5-5 5 5 5-5M4 20h16',
-  upload: 'M12 16V5m-5 5 5-5 5 5M4 20h16',
-  info: 'M12 11v6m0-9.5v.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z',
-  edit: 'M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4',
-  trash: 'M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13',
-  external: 'M14 4h6v6m0-6-9 9m7-1v8H4V6h8',
-  extension: 'M5 4h5a2.5 2.5 0 1 0 5 0h4v5a2.5 2.5 0 1 1 0 5v5h-5a2.5 2.5 0 1 0-5 0H5v-5a2.5 2.5 0 1 0 0-5V4Z',
-  signOut: 'M10 4H4v16h6m3-4 4-4-4-4m-4 4h11',
-  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
-};
+/*
+ * One hand-drawn line set. 24 x 24 grid, artwork inside a 3.5..20.5 live area, 1.5 px stroke,
+ * round caps and joins, no fill (except tiny dots, drawn as small closed circles), 1 px corner
+ * radius on boxes. Colour is always currentColor.
+ */
 
-export type IconName = keyof typeof paths;
+/** A small circle as a path: used for dots so they keep the same stroke weight as the lines. */
+const dot = (x: number, y: number, r = 0.9) =>
+  `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0 ${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+const circle = (r: number, x = 12, y = 12) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0 ${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+const square = (x: number, y: number, s: number) =>
+  `M${x + 1} ${y}h${s - 2}a1 1 0 0 1 1 1v${s - 2}a1 1 0 0 1-1 1h${-(s - 2)}a1 1 0 0 1-1-1v${-(s - 2)}a1 1 0 0 1 1-1Z`;
+
+const paths = {
+  logo: `${circle(8.5)}${dot(12, 12, 2)}`,
+  today: 'M4 11 12 4l8 7M6 9.5V19a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9.5M10 20v-5h4v5',
+  inbox: 'M4 13V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v7v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5Zm0 0h4.5l1 2.5h5l1-2.5H20',
+  tools: `${circle(3.5)}M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3`,
+  people: `${circle(3.25, 9.5, 8)}M3.5 19.5v-1a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v1M16 4.8a3.25 3.25 0 0 1 0 6.1M20.5 19.5v-1a4 4 0 0 0-3-3.9`,
+  devices: 'M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1ZM9 20h6M12 16v4',
+  policies: 'M12 3.5 5 6v5.5c0 4.2 3 7.2 7 9 4-1.8 7-4.8 7-9V6l-7-2.5ZM9 12l2.2 2.2L15 10.4',
+  search: `${circle(6.5, 11, 11)}M16 16l4.5 4.5`,
+  sun: `${circle(3.75)}M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1.1 1.1M17.3 17.3l1.1 1.1M5.6 18.4l1.1-1.1M17.3 6.7l1.1-1.1`,
+  moon: 'M20 14.2A8 8 0 0 1 9.8 4 8 8 0 1 0 20 14.2Z',
+  help: `${circle(8.5)}M9.6 9.6a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.2.8-1.2 1.6M12 16.4h.01`,
+  arrow: 'M5 12h14m-5.5-5.5L19 12l-5.5 5.5',
+  chevron: 'm9.5 6 6 6-6 6',
+  down: 'm6 9.5 6 6 6-6',
+  up: 'm6 14.5 6-6 6 6',
+  check: 'm5 12.5 4.5 4.5L19 7.5',
+  stop: `${circle(8.5)}M6 6l12 12`,
+  warning: 'M12 4 3.5 19h17L12 4ZM12 10v4M12 16.5h.01',
+  dot: circle(3),
+  mask: 'M4.5 7h15M4.5 17h9M7 10.5h10a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.5.5H7a.5.5 0 0 1-.5-.5v-2a.5.5 0 0 1 .5-.5Z',
+  critical: 'M12 3.5 20.5 12 12 20.5 3.5 12 12 3.5Z',
+  close: 'm6.5 6.5 11 11m0-11-11 11',
+  filter: 'M4 7h16M7 12h10M10 17h4',
+  undo: 'M9 5.5 4.5 10 9 14.5M4.5 10H14a5 5 0 0 1 0 10h-3',
+  activity: 'M3 12h4l3-7 4 14 3-7h4',
+  stack: 'm12 4 8.5 4.5L12 13 3.5 8.5 12 4ZM3.5 12.5 12 17l8.5-4.5M3.5 16 12 20.5l8.5-4.5',
+  clock: `${circle(8.5)}M12 7.5V12l3 2`,
+  insights: 'M4 4v16h16M8.5 16v-4M12.5 16V8M16.5 16v-6',
+  more: `${dot(5, 12, 1)}${dot(12, 12, 1)}${dot(19, 12, 1)}`,
+  design: `M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.9 1.8-1.8 0-1.5-1-1.7-1-2.7 0-.8.7-1.3 1.5-1.3H17a3.5 3.5 0 0 0 3.5-3.5C20.5 6.7 16.7 3.5 12 3.5Z${dot(7.5, 11.5, .5)}${dot(10, 7.5, .5)}${dot(14.5, 7.5, .5)}`,
+  add: 'M12 5v14M5 12h14',
+  drag: [8.5, 15.5].flatMap((x) => [6, 12, 18].map((y) => dot(x, y, .75))).join(''),
+  resize: 'M10 20 20 10M15 20l5-5',
+  table: `${square(4, 4.5, 16)}M4 9.5h16M4 14.5h16M10 9.5v10`,
+  expand: 'M4.5 9V5.5H8M16 5.5h3.5V9M19.5 15v3.5H16M8 18.5H4.5V15',
+  sliders: 'M4 8h8m4 0h4M4 16h4m4 0h8M14 5.5v5M10 13.5v5',
+  copy: `${square(9.5, 9.5, 10)}M15 8.5V6a1 1 0 0 0-1-1H6a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2.5`,
+  download: 'M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19.5h14',
+  upload: 'M12 15V4m-4.5 4.5L12 4l4.5 4.5M5 19.5h14',
+  info: `${circle(8.5)}M12 11v5M12 7.9h.01`,
+  edit: 'M5 19l.8-3.8L16 5a1.5 1.5 0 0 1 2.1 0l.9.9a1.5 1.5 0 0 1 0 2.1L8.8 18.2 5 19ZM14.5 6.5l3 3',
+  trash: 'M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12a1 1 0 0 0 1 .9h7.4a1 1 0 0 0 1-.9l.8-12M10 11v5M14 11v5',
+  external: 'M13.5 4.5h6v6M19.5 4.5l-8 8M17.5 14v4.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1H10',
+  extension: 'M5 5h4.5a2 2 0 1 1 4 0H18v4.5a2 2 0 1 1 0 4V18h-4.5a2 2 0 1 0-4 0H5v-4.5a2 2 0 1 0 0-4V5Z',
+  signOut: 'M10 4.5H6a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h4M14 8l4 4-4 4M18 12H9.5',
+  grid: `${square(4, 4, 7)}${square(13, 4, 7)}${square(4, 13, 7)}${square(13, 13, 7)}`,
+} as const;
+
+/** Outcome and severity glyphs share the set: the same drawings under the words the product uses. */
+const aliases = {
+  blocked: paths.stop,
+  redacted: paths.mask,
+  warned: paths.warning,
+  logged: paths.dot,
+} as const;
+
+const all: Record<string, string> = { ...paths, ...aliases };
+
+export type IconName = keyof typeof paths | keyof typeof aliases;
+export const iconNames = Object.keys(all) as IconName[];
+
 export function Icon({ name, ...props }: { name: IconName } & SVGProps<SVGSVGElement>) {
   return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
-    strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}><path d={paths[name]} /></svg>;
+    strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}><path d={all[name]} /></svg>;
 }
