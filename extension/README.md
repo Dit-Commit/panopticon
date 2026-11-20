@@ -27,12 +27,13 @@ With the stack running (`docker compose up --build` from the repo root):
 2. Open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click
    **Load unpacked** and choose the unzipped folder. From a clone, you can load this `extension/`
    folder instead.
-3. Reload the dashboard page and click **Connect this browser**. You don't need to type a server
-   address. The toolbar badge clears, and the browser appears under **Devices**.
+3. Reload the dashboard page, enter a work email and click **Connect this browser**. For the demo,
+   `netemployee7@example.com` (a seeded person) works. You don't need to type a server address.
+   The toolbar badge clears, and the browser appears under **Devices**.
 
-When the dashboard has login on (the default), people are shown as pseudonyms. To find a work email,
-sign in as a **reviewer**, open **People**, pick the person and click **Reveal name**. Every reveal is
-logged. Once the extension is in the Chrome Web Store, the same page shows **Add to Chrome** instead
+With login on (the default), people are shown as pseudonyms, so the page can't suggest an email. To
+find a real person's email, sign in as a **reviewer**, open **People**, pick the person and click
+**Reveal name**. Every reveal is logged. Once the extension is in the Chrome Web Store, the same page shows **Add to Chrome** instead
 of the zip ([`store/README.md`](store/README.md)).
 
 ## Try it
@@ -97,9 +98,9 @@ tracking code. Full policy: [`store/privacy-policy.md`](store/privacy-policy.md)
 
 | | |
 |---|---|
-| **Verified** | Detection and masking (unit tests), the server calls, file attach and upload paths in a real Chromium, the local test chat |
+| **Verified** | Detection and masking (unit tests), the server calls, file attach and upload paths in a real Chromium, the local test chat, and by hand on ChatGPT and Claude (Fri 20 Nov) |
 | **Same answers as the desktop agent** | 5,316 texts checked against the agent's own detector, with 0 differences |
-| **Not yet verified by hand on each live AI site** | The extension finds the composer and send button without fixed selectors, and the request check is a backstop, but each site needs one real test. A fix is one line in `sites.js`. |
+| **Not yet tested by hand** | Gemini, Copilot, Perplexity, DeepSeek, Mistral. The extension finds the composer and send button without fixed selectors, and the request check is a backstop, but each site needs one real test. A fix is one line in `sites.js`. |
 | **Not in this version** | Text inside images (OCR) and scanned PDFs, streamed request bodies |
 
 ## Tests

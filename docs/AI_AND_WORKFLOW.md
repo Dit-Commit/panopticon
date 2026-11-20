@@ -92,7 +92,7 @@ same loop:
 - Every constant and claim gets a comment saying where it comes from and how sure it is
   ("unverified" when guessing).
 
-**What it produced** for the desktop agent (Fri 20 Nov): 80 task cards (T1–T74), 148 recorded
-decisions, about 1,100 tests, and a backlog of 105 known gaps, each with its reason
+**What it produced** for the desktop agent (Fri 20 Nov): 85 task cards (T1–T79), 149 recorded
+decisions, about 1,150 tests, and a backlog of 110 known gaps, each with its reason
 ([`agent/docs/BACKLOG.md`](../agent/docs/BACKLOG.md)), so the open items are listed rather
 than hidden.

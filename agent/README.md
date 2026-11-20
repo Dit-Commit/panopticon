@@ -38,7 +38,7 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
 |---|---|---|
 | 1 | Card numbers, IBANs, Greek AFM and AMKA, API keys (`sk-`, `AKIA`, `ghp_`, `github_pat_`, `xox*`, `AIza`, and unknown keys by entropy next to "key"/"secret"), emails | Regex + checksum (Luhn, mod-97, AFM check digit, AMKA date + Luhn). AFM/AMKA need a context word nearby (Greek or English). Values split by spaces, dashes or zero-width characters are still found. |
 | 1 | Company codenames (policy `keywords`) | Whole-word, case- and accent-insensitive |
-| 1 | Passages copied from confidential documents | Fingerprints: the admin hashes the documents on their own machine (`python -m panopticon_agent.fingerprint`); only hashes reach the server |
+| 1 | Passages copied from confidential documents | Fingerprints: the admin hashes the documents on their own machine (`python -m panopticon_agent.fingerprint`); only hashes reach the server. The server's endpoints for uploading and handing out fingerprint sets are not built yet, so the agent can't receive a set through the server today |
 | 2 (optional) | Person names, phone numbers, addresses (English and Greek) | Microsoft Presidio + spaCy models; if not installed, tier 1 runs alone |
 | 3 (optional) | Project names, internal codenames, company names, passwords, found from the context ("Project Bluefin", "έργο Ωκεανός") with no list typed in beforehand | GLiNER (`urchade/gliner_multi_pii-v1`, multilingual, runs on the laptop's CPU), last 2,000 characters of a prompt, score at least 0.7; reported as `codename` (passwords as `api_key`) |
 
@@ -48,8 +48,8 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
   `[CODENAME_1]`) before it leaves, then put the real values back into the AI's answer
   (**unredact**): the AI never sees them, the employee reads a normal answer. The
   placeholder list lives only in that request's memory.
-  `block`: answer `403` with the company's coach message. For the extension, images come
-  back with the matched words painted black.
+  `block`: answer `403` with the company's coach message. Through the local scan API, an
+  image comes back with the matched words painted black.
 - Allowed / blocked AI tools, per-category rules and `fail_mode` (`open` or `closed`:
   what happens when a scan fails) come from the server, per company, department or
   employee. A changed policy reaches the agent within one heartbeat, no restart.
@@ -65,8 +65,9 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
 **Employee side**
 - Tray icon with status and the last action; OS notifications that name the tool and
   the data categories, never a value.
-- Local scan API (`127.0.0.1:8897`) for the browser extension, so a paste or a file is
-  checked before it is even sent.
+- Local scan API (`127.0.0.1:8897`) for local programs: `clipctl` uses it today
+  (`--local-clients`). A browser extension can be allowed with `--extension-id`, but the
+  current extension scans in the page itself and does not call it yet.
 
 **Reliable and private**
 - Events wait in an on-disk queue (SQLite) and are sent in batches with backoff, so
@@ -118,7 +119,7 @@ no admin rights needed. In the Docker demo it runs as the `agent-headless` conta
 | Decision | `policy.py`, `redact.py`, `unredact.py`, `tenants.py` | log / warn / redact / block; numbered placeholders out, real values back into the answer; tenant headers |
 | Events | `events.py`, `outbox.py`, `sync.py` | Contract-shaped events, the disk queue, register / heartbeat / policy pull / batch upload |
 | Laptop scans | `local_ai.py`, `mcp_scan.py`, `proc.py` | Exposed model servers, MCP configs, which program sent a request |
-| Employee UI | `tray.py`, `localscan.py` | Tray icon and notices; the extension's scan API |
+| Employee UI | `tray.py`, `localscan.py` | Tray icon and notices; the local scan API |
 | OS setup | `osconf/` (`macos.py`, `linux.py`, `windows.py`, `firefox.py`, `bundle.py`, `service.py`) | `install` / `uninstall`: PAC URL, CA trust, CA bundle and proxy variables for CLI tools, Firefox, start at login |
 
 Events the agent sends (`contract/schemas/agent-event.schema.json`): `ai_access`,
@@ -200,7 +201,7 @@ python3 ../redteam/run.py                            # ~490 obfuscated attacks o
 Measure the detectors yourself:
 
 ```bash
-cd agent && .venv/bin/python -m eval.fp_check     # false alarms on 200 everyday EN/GR texts, per tier
+cd agent && .venv/bin/python -m eval.fp_check     # false alarms on 224 texts (200 everyday EN/GR, 24 tricky look-alikes), per tier
 python3 ../redteam/run.py                         # 486 disguised values: what gets through, per technique
 ```
 
@@ -252,7 +253,7 @@ and each tier can be left out.
 
 | Situation | Recommendation |
 |---|---|
-| Any laptop, most companies | **Tier 1 alone.** 55 MB, no model downloads, near-zero false alarms (0 of 200 everyday texts). Covers what a regulator asks about first: card, IBAN, tax and social security numbers, keys |
+| Any laptop, most companies | **Tier 1 alone.** 55 MB, no model downloads, near-zero false alarms (0 of 224 texts). Covers what a regulator asks about first: card, IBAN, tax and social security numbers, keys |
 | Personal data protection (names, phones, addresses) | **Add tier 2** (`pip install -e '.[tier2]'`). About 0.5 GB of RAM; expect some false names on capitalised words (11 of 200 everyday texts), so start in `warn` or `redact` mode rather than `block` |
 | Company secrets with no fixed shape (project names, partners on a customer list) | **Add tier 3** (`.[tier3]`) on machines with 8 GB of RAM or more. Keep `codename` in the policy only for the departments that need it. `--no-tier3` turns it off even when installed |
 | Small or shared machines, VDI | Tier 1, or tiers 1 and 2. Don't install tier 3 |
@@ -292,8 +293,7 @@ and fast; the models run in optimised C++ either way, so it would not change the
 - Unredact works on whole answers and on streamed (SSE) answers, including a placeholder
   cut across pieces; which keys real AI sites use in their streams is still to be checked
   live. A placeholder cut across two WebSocket messages stays as it is.
-- The server does not accept the `codename` category yet (contract allows it), so a policy
-  can't switch on tier-3 project names and codenames until it does; tier-3 passwords (as
-  `api_key`) already work. The local fallback policy and the codename list (T55) are
-  unaffected.
+- The server accepts the `codename` category since Fri 20 Nov, so a policy can switch on
+  tier-3 project names and codenames; its risk weight on the server is a proposal still to
+  be confirmed. Tier-3 passwords are reported as `api_key`.
 - Known leftovers are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md).
