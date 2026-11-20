@@ -22,7 +22,7 @@ export const logoMarks = {
 } as const;
 export type LogoVariant = keyof typeof logoMarks;
 
-export function Logo({ variant = 'tower', size = 24, ...props }: { variant?: LogoVariant; size?: number } & SVGProps<SVGSVGElement>) {
+export function Logo({ variant = 'cells', size = 24, ...props }: { variant?: LogoVariant; size?: number } & SVGProps<SVGSVGElement>) {
   const m = logoMarks[variant];
   return <svg viewBox="0 0 32 32" width={size} height={size} aria-hidden="true" fill="none" {...props}>
     <path d={m.stroke} stroke="currentColor" strokeWidth={m.width} strokeLinecap="round" strokeLinejoin="round" />
