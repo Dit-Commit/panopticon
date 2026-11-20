@@ -94,7 +94,7 @@ The order below is a proposal from the module list, not a plan Evgenii has agree
 | T76 | DLP quality: false-positive benchmark (200 EN/GR texts), spaced API keys, tier 3 head and tail, "Project X" is not a person | card approved Fri 20 Nov (Evgenii: "approve"); started Fri 20 Nov after T75 merged (Evgenii: "start T76"); tests `0da2767`, code `7919314`; review: approve with leftovers; fix round: `73072ad`, `d2b95e2`; re-review: approve with leftovers; fix round 2 (Evgenii: "b"): `1b4f061`, `3641084`; review 3 (Argon, real Presidio): approve with leftovers (B107, B108); 1113 passed, 3.12 too; **merged Fri 20 Nov** | T75 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T77 | Try page: project names (tier 3), addresses, confidential documents can be switched on; project samples | approved and started Fri 20 Nov (Evgenii: "approve T77 and start it"); tests `a6b0661`, code `32bba94`; review (Argon): approve, no leftovers; 1109 passed on 3.14 and 3.12; **merged Fri 20 Nov** | PR #17 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
 | T78 | Red team: values split across lines, spread keys, the LLM attacker's tricks (number words, keycap emoji, table cells, hex) | approved and started Fri 20 Nov (Evgenii: "approve T78 and start it") | T76 | Antigravity (Gemini Hydrogen) | Claude Code (Opus 5.5) |
-| T79 | Try page: settings apply within seconds (demo agent heartbeat 5 s), Send waits for "applied", honest "nothing switched on" message | card written Fri 20 Nov, waiting for approval | T77 | | |
+| T79 | Try page: settings apply the moment Save is pressed (agent refreshes its policy on request), Send waits for "applied", honest "nothing switched on" message | card written Fri 20 Nov, waiting for approval | T77 | | |
 
 ---
 
@@ -3688,26 +3688,27 @@ The checksums are what make this safe: a stitched value only counts if its card 
 
 **Implementer's question (Fri 20 Nov; Evgenii chose the simplest option).** `test_negatives_file_shape` (T76) pins `negatives.jsonl` at exactly 200 lines, but row 8 adds 20+ hard negatives. One growing file: the shape test checks **at least 200 lines**, 100+ `en` and 100+ `el`, unique ids; the hard negatives go into the same file. The README numbers are updated after the merge if they change.
 
-### T79: try page: settings apply within seconds, no sends on the old policy, honest "nothing switched on" message
+### T79: try page: settings apply the moment Save is pressed, no sends on the old policy, honest "nothing switched on" message
 
-**Status:** card written Fri 20 Nov; waiting for Evgenii's approval (Evgenii: "on dlp try it when nothing is chosen it blocks things and the save works a bit late"). Not started until he says so. Runs next to T78: no shared files.
+**Status:** card written Fri 20 Nov, row 1 revised (Evgenii: "settings apply when button pressed"); waiting for approval. Not started until he says so. Runs next to T78: no shared files.
 **Why:** checked live on Fri 20 Nov. The demo agent picks up a new policy only on its heartbeat, every 30 s (`server/internal/policy/policy.go` `HeartbeatSeconds`, the contract's minimum). After **Save** there is a 0–30 s window (15 s measured) in which the agent still applies the **old** settings, so a send right after unticking everything can still be blocked. With no category ticked, a card comes back "Nothing sensitive found", which is misleading: nothing was checked.
-**Files:** `agent/panopticon_agent/__main__.py`, `agent/panopticon_agent/sync.py`, `docker-compose.yaml` (the `agent-headless` command line only), `demo/try/try.py`, `demo/try/index.html`; tests `agent/tests/test_main.py`, `agent/tests/test_sync.py`, `agent/tests/test_demo_try.py`.
+**Files:** `agent/panopticon_agent/sync.py`, `agent/panopticon_agent/localscan.py`, `agent/panopticon_agent/__main__.py` (wiring only), `demo/try/try.py`, `demo/try/index.html`; tests `agent/tests/test_sync.py`, `agent/tests/test_localscan.py`, `agent/tests/test_demo_try.py`.
 **Relies on:** T5 (sync), T70, T71, T77, A105.
 
 | # | Question | Proposal |
 |---|---|---|
-| 1 | Faster pick-up | A new agent flag `--heartbeat-seconds N` (5 to 300) overrides the policy's `heartbeat_seconds`. Default: unset, so real laptops keep the server's 30 s. Compose passes `--heartbeat-seconds 5` to the demo agent only. A policy change then reaches it within ~5 s. |
-| 2 | No sends on the old policy | After **Save**, until the page sees "Applied by the agent", **Send** is disabled and reads "Applying settings…"; after 60 s without it (agent offline) Send comes back with a warning that the agent may still use the old settings. |
+| 1 | Apply on Save | `Sync.refresh_now()`: the next sync tick (every 1 s, `TICK_SECONDS`) does the heartbeat and policy pull at once. The local scan API gets `POST /refresh-policy` (no body; same local-only rules as `/scan`: 127.0.0.1, Origin checks, `--local-clients` for non-extension callers) that calls it and answers 202. `try.py` calls it right after the server accepts the Save, so the agent has the new policy within about a second. It only makes the agent ask the server sooner; it can't change the policy itself. Real laptops are unaffected (heartbeat stays 30 s). |
+| 2 | No sends on the old policy | After **Save**, until the page sees "Applied by the agent" (normally about a second now), **Send** is disabled and reads "Applying settings…"; the page checks every second while waiting. After 30 s without it (agent offline) Send comes back with a warning that the agent may still use the old settings. |
 | 3 | Honest message | When the policy has no data categories, a try answers "No data categories are switched on, so nothing was checked" instead of "Nothing sensitive found". |
 
 | Test | Given | Expected |
 |---|---|---|
-| `test_main_heartbeat_seconds_flag` (`test_main.py`) | `--heartbeat-seconds 5`; 4; 301; unset | 5 used; 4 and 301 refused at start; unset = policy value |
-| `test_sync_heartbeat_override` (`test_sync.py`) | an override of 5 and a policy saying 30 | the next heartbeat is 5 s after the last |
-| `test_sync_no_override_keeps_policy` | no override, policy 60 | 60 s |
-| `test_compose_demo_agent_heartbeat` (`test_demo_try.py` or the compose test file) | `docker-compose.yaml` | `agent-headless` command has `--heartbeat-seconds 5`; no other service sets it |
-| `test_page_disables_send_while_applying` | index.html | Send is disabled with "Applying settings…" while not applied, re-enabled when applied, and after 60 s |
+| `test_sync_refresh_now_heartbeats_next_tick` (`test_sync.py`) | a registered sync, last heartbeat 2 s ago, then `refresh_now()` | the next `tick()` heartbeats and pulls the changed policy |
+| `test_sync_refresh_now_before_register` | no token yet | `refresh_now()` does nothing harmful; register happens as before |
+| `test_localscan_refresh_policy_calls_sync` (`test_localscan.py`) | `POST /refresh-policy` from a local client | 202; `refresh_now` called once |
+| `test_localscan_refresh_policy_same_rules_as_scan` | a foreign Origin; a non-local client without `--local-clients` | refused as `/scan` refuses them; `refresh_now` not called |
+| `test_try_save_triggers_refresh` (`test_demo_try.py`) | `PUT /api/settings` accepted by the (fake) server | one `POST http://127.0.0.1:8897/refresh-policy`; a failed refresh doesn't fail the Save |
+| `test_page_disables_send_while_applying` | index.html | Send is disabled with "Applying settings…" while not applied, re-enabled when applied, and after 30 s |
 | `test_try_no_categories_message` (`test_demo_try.py`) | policy with empty `dlp_categories`, a card | result `clean`, message says no data categories are switched on |
 | `test_try_clean_message_unchanged_with_categories` | categories on, a clean prompt | "Nothing sensitive found" as today |
 
