@@ -162,13 +162,14 @@ BEGIN
 
             INSERT INTO events (event_id, agent_id, employee_id, occurred_at, received_at, event_type,
                                 ai_tool, domain, process, action_taken, dlp_matches, redacted_snippet,
-                                content_hash, policy_version, upload, severity, risk_score)
+                                content_hash, policy_version, upload, severity, risk_score, is_demo)
             SELECT ev, ag, emp, t, rec, etype, tool, tl.domains[1], proc, act, matches, left(snip, 160),
                    -- synthetic hash: keyed with a fixed demo string, not the deployment HASH_KEY
                    CASE WHEN snip IS NULL THEN NULL
                         ELSE 'hmac:' || encode(hmac(convert_to(snip, 'UTF8'),
                                                     convert_to('panopticon-demo-seed', 'UTF8'), 'sha256'), 'hex') END,
-                   1, upl, sev, sc
+                   1, upl, sev, sc,
+                   TRUE   -- sample history: hidden when demo data is off (migration 013)
             FROM ai_tools tl WHERE tl.name = tool;
             IF NOT FOUND THEN CONTINUE; END IF;           -- tool missing from the catalog: no event
 
