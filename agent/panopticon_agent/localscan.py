@@ -1,4 +1,5 @@
-"""Local scan API on 127.0.0.1:8897 for the browser extension: POST /scan, POST /scan-file.
+"""Local scan API on 127.0.0.1:8897 for the browser extension: POST /scan, POST /scan-file,
+and POST /refresh-policy (T79).
 
 The extension sends what the user is about to paste or upload into an AI tool and
 gets back which sensitive categories are in it (A68):
@@ -8,6 +9,11 @@ gets back which sensitive categories are in it (A68):
                    (optional X-File-Name header, passed on to file_text)
                    An image also gets "redacted_image": base64 PNG with the matched
                    words painted black, or null (A85).
+- POST /refresh-policy  no body -> 202 {"status": "refreshing"}: the agent asks the
+                   server for its policy at the next sync tick (about a second)
+                   instead of at the next heartbeat (T79, for the try page's Save).
+                   It can't change the policy itself; the policy still comes from
+                   the server. Only there when the agent wires a refresh_now in.
 
 Why it is built this way:
 - All the logic is in handle(), a pure function of (method, path, headers, body),
@@ -52,6 +58,9 @@ Why it is built this way:
   doesn't count): tier 3 is the least precise. Tier3 reads at most 2,000
   characters of the text: all of a short text, else its first 1,000 and its last
   1,000 (tier3.HEAD_CHARS, tier3.TAIL_CHARS, T76), so /scan and /scan-file stay bounded.
+- /refresh-policy (T79) goes through the same Host and Origin checks as /scan
+  (A67, A133), so only the extension or, with --local-clients, a local program
+  may call it. It needs no policy (it is how a policy arrives) and reads no body.
 - The handler checks the Origin before it reads the body (T9 review, T22a): a
   refused caller gets 403 and not one byte of its body is read.
 """
@@ -88,6 +97,7 @@ MAX_FILE_BYTES = 10 * 1024 * 1024
 
 SCAN_PATH = "/scan"
 SCAN_FILE_PATH = "/scan-file"
+REFRESH_PATH = "/refresh-policy"  # T79
 
 # The only Origin form accepted (A67; T59 adds "no Origin" with --local-clients). Chrome sends "chrome-extension://<id>" with
 # no trailing slash for requests from an extension page or service worker
@@ -347,6 +357,7 @@ def handle(
     get_fingerprints: Callable[[], dict | None] = lambda: None,
     get_hash_key: Callable[[], str | None] = lambda: None,
     tier3: Tier3 | None = None,
+    refresh_now: Callable[[], None] | None = None,
 ) -> Response:
     """Everything the HTTP handler does, minus the socket. Returns (status, headers, body).
 
@@ -360,6 +371,9 @@ def handle(
     local_clients (T59, --local-clients): a request with no Origin is allowed too.
     A Host header that is there must be a loopback name (T59 fix round); a missing
     Host is refused by the socket layer, not here.
+    refresh_now (T79, Sync.refresh_now): called by POST /refresh-policy after the same
+    Host and Origin checks; 202, no policy needed, the body ignored. None: that path
+    is 404, as before T79.
     """
     # Header names are case-insensitive in HTTP; compare them in lower case.
     lower = {name.lower(): value for name, value in headers.items()}
@@ -382,7 +396,8 @@ def handle(
 
     # 2. Path. The query string, if any, plays no part.
     route = path.split("?", 1)[0]
-    if route not in (SCAN_PATH, SCAN_FILE_PATH):
+    routes = (SCAN_PATH, SCAN_FILE_PATH) + ((REFRESH_PATH,) if refresh_now else ())
+    if route not in routes:
         return _error(404, "not found")
 
     # 3. Method. OPTIONS is the browser's CORS preflight; it carries no body and
@@ -395,6 +410,12 @@ def handle(
         }, b""
     if method != "POST":
         return _error(405, "method not allowed")
+
+    # T79: before the policy check: a refresh is how a newer policy arrives, and
+    # before the first one it is harmless (Sync.refresh_now). The body is ignored.
+    if route == REFRESH_PATH and refresh_now is not None:
+        refresh_now()
+        return _json(202, {"status": "refreshing"}, cors)
 
     # 4. Policy: without one we don't know which categories count.
     policy = get_policy()
@@ -465,6 +486,7 @@ class LocalScanHandler(BaseHTTPRequestHandler):
     tier2: Tier2 | None = None
     tier3: Tier3 | None = None  # T73
     redact_image_fn: RedactImageFn | None = None
+    refresh_now: Callable[[], None] | None = None  # T79
 
     def _respond(self) -> None:
         # Origin must appear exactly once (single_header, T9 review). Every other
@@ -517,7 +539,7 @@ class LocalScanHandler(BaseHTTPRequestHandler):
                     tier2=self.tier2, redact_image_fn=self.redact_image_fn,
                     local_clients=self.local_clients,
                     get_fingerprints=self.get_fingerprints, get_hash_key=self.get_hash_key,
-                    tier3=self.tier3,
+                    tier3=self.tier3, refresh_now=self.refresh_now,
                 )
             except Exception as exc:  # noqa: BLE001 - a bug must not kill the handler
                 # Only the class: the message could quote the request.
@@ -558,6 +580,7 @@ def serve_localscan(
     get_fingerprints: Callable[[], dict | None] = lambda: None,
     get_hash_key: Callable[[], str | None] = lambda: None,
     tier3: Tier3 | None = None,
+    refresh_now: Callable[[], None] | None = None,
 ) -> ThreadingHTTPServer:
     """Start the scan API on 127.0.0.1:8897 in a background thread, like pac.serve_pac.
 
@@ -567,7 +590,8 @@ def serve_localscan(
     redact_image_fn=None uses extract.image_redact.redact_image_matches (A85). The caller stops it with .shutdown(). local_clients (T59): also
     allow requests with no Origin. get_fingerprints / get_hash_key (T56, A146): called
     on every request, e.g. Sync.fingerprints and Sync.hash_key. Starting it is T15 (A67: not at all when no
-    extension id is given, unless --local-clients is on, T59).
+    extension id is given, unless --local-clients is on, T59). refresh_now (T79):
+    Sync.refresh_now, for POST /refresh-policy; None leaves that path out (404).
     """
     if file_text is None:
         # Imported here, not at the top: extract.files is only needed when the
@@ -589,6 +613,7 @@ def serve_localscan(
         "tier2": tier2,
         "tier3": tier3,
         "redact_image_fn": staticmethod(redact_image_fn) if redact_image_fn else None,
+        "refresh_now": staticmethod(refresh_now) if refresh_now else None,
     })
 
     server = ThreadingHTTPServer((LOCALSCAN_HOST, LOCALSCAN_PORT), handler)

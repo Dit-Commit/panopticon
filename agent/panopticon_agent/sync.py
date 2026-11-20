@@ -5,7 +5,8 @@ What it does, in the order one tick() runs:
    token, hash_key, policy_version) is saved to one state file; the token goes to the
    OS keyring instead when there is one (T53, below).
 2. Heartbeat (POST /api/agents/{agent_id}/heartbeat) when one is due: right after a
-   start or a register, then every heartbeat_seconds of the cached policy (else 30).
+   start or a register, then every heartbeat_seconds of the cached policy (else 30),
+   and at the next tick after refresh_now() (T79: the try page's Save).
 3. Policy pull (GET /api/agents/{agent_id}/policy) when there is no cached policy yet,
    or the heartbeat answer names a policy_version different from the cached one that
    was not already tried (A129, below).
@@ -555,6 +556,11 @@ class Sync:
         # point is undefined (Python docs, time.monotonic); so both start at -inf.
         self._next_register = float("-inf")
         self._next_heartbeat = float("-inf")
+        # T79: set by refresh_now() (from the local scan API's thread), read and cleared
+        # by tick() on the sync thread. A plain bool, no lock: a request that lands
+        # between tick's read and its clear is lost, and the agent then waits for the
+        # normal heartbeat, as it did before T79. Worst case is the old behaviour.
+        self._refresh_requested = False
 
         self._load_state()
 
@@ -581,6 +587,14 @@ class Sync:
 
     # --- the loop body (A35) ---
 
+    def refresh_now(self) -> None:
+        """T79: make the next tick() heartbeat (and so pull a changed policy) at once,
+        instead of waiting up to heartbeat_seconds. Called by POST /refresh-policy on the
+        local scan API after the try page saves settings. It only makes the agent ask the
+        server sooner: the policy still comes from the server and is checked as always.
+        Before register it changes nothing (register is followed by a heartbeat anyway)."""
+        self._refresh_requested = True
+
     def tick(self) -> None:
         """Do whatever is due: register, heartbeat (+ policy), then one outbox flush."""
         now = self._monotonic()  # scheduling only (B25); sent_at reads self._now
@@ -593,7 +607,10 @@ class Sync:
             # Heartbeat at once after a register, so the policy arrives quickly.
             self._next_heartbeat = now
 
-        if now >= self._next_heartbeat:
+        # T79: a refresh request makes the heartbeat due now; cleared before it runs, so
+        # a request that arrives during this heartbeat is served by the next tick.
+        refresh, self._refresh_requested = self._refresh_requested, False
+        if refresh or now >= self._next_heartbeat:
             announced = self._heartbeat()
             if announced is not None:
                 self._pull_policy(announced)
