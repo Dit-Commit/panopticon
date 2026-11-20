@@ -9,6 +9,8 @@ import { dockCatalog, hiddenDockItems, useDockState, visibleDockItems, type Dock
 import { Icon } from './icons';
 import { allowsMotion, play, transitionView } from './motion';
 import { Tooltip } from './Tooltip';
+import { imeKey, searchInputLimit } from './search/input';
+import type { SearchOpening } from './search/Palette';
 
 export type NavRoute = DockItemMeta;
 export const routes = dockCatalog;
@@ -37,7 +39,7 @@ export function useMediaQuery(query: string) {
 type Chrome = {
   openCount: number | null;
   dark: boolean;
-  onFind: () => void;
+  onFind: (opening: SearchOpening) => void;
   onWarmFind: () => void;
   onTheme: () => void;
   onHelp: () => void;
@@ -84,6 +86,53 @@ function RouteLink({ route, chrome, placement, iconOnly }: { route: NavRoute; ch
       {link}
     </Tooltip>
   );
+}
+
+function SearchTrigger({ compact, placement, open, warm }: {
+  compact: boolean; placement: Placement; open: Chrome['onFind']; warm: Chrome['onWarmFind'];
+}) {
+  const field = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+  if (compact) return <Tooltip content="Search (Ctrl / ⌘ K)" placement={placement}>
+    <button type="button" className="s-dock-find" aria-label="Open command palette" aria-haspopup="dialog"
+      aria-keyshortcuts="Control+k Meta+k" onMouseEnter={warm} onFocus={warm}
+      onClick={(event) => open({ trigger: event.currentTarget })}>
+      <Icon name="search" /><span>Search</span><kbd>Ctrl K</kbd>
+    </button>
+  </Tooltip>;
+
+  function launch(text?: string, pasted?: boolean, trigger: HTMLElement | null = field.current) {
+    if (field.current) field.current.value = '';
+    open({ trigger, text, pasted });
+  }
+
+  return <div className="s-dock-find s-search-dock-field" onMouseEnter={warm}>
+    <button type="button" tabIndex={-1} aria-label="Open command palette" aria-haspopup="dialog"
+      onClick={(event) => launch(undefined, undefined, event.currentTarget)}>
+      <Icon name="search" />
+    </button>
+    <input ref={field} type="text" aria-label="Search Sentinel" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"
+      placeholder="Search" autoComplete="off" spellCheck={false} maxLength={searchInputLimit} onFocus={warm} onClick={() => launch()}
+      onChange={(event) => {
+        if (!composing.current && !(event.nativeEvent as InputEvent).isComposing && event.currentTarget.value) launch(event.currentTarget.value);
+      }}
+      onPaste={(event) => {
+        if (composing.current) return;
+        event.preventDefault();
+        launch(event.clipboardData.getData('text'), true);
+      }}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={(event) => {
+        composing.current = false;
+        if (event.currentTarget.value) launch(event.currentTarget.value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' || imeKey(event.nativeEvent, composing.current)) return;
+        event.preventDefault();
+        launch(event.currentTarget.value);
+      }} />
+    <kbd aria-hidden="true" onClick={() => launch()}>Ctrl K</kbd>
+  </div>;
 }
 
 export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom' | 'left' | 'top' }) {
@@ -222,17 +271,7 @@ export function Dock({ chrome, placement }: { chrome: Chrome; placement: 'bottom
           </ul>
         </nav>
         <span className="s-dock-split" aria-hidden="true" />
-        <Tooltip content="Find anything (Ctrl K)" placement={tipPlacement} disabled={!compactFind && position !== 'left'}>
-          <button
-            className="s-dock-find"
-            onClick={chrome.onFind}
-            aria-label="Open command palette"
-            onMouseEnter={chrome.onWarmFind}
-            onFocus={chrome.onWarmFind}
-          >
-            <Icon name="search" /><span>Find</span><kbd>Ctrl K</kbd>
-          </button>
-        </Tooltip>
+        <SearchTrigger compact={compactFind || position === 'left'} placement={tipPlacement} open={chrome.onFind} warm={chrome.onWarmFind} />
         <Tooltip content={modeLabel} placement={tipPlacement}>
           <button className="s-icon-button s-dock-mode" aria-label={modeLabel} onClick={chrome.onTheme}>
             <Icon name={chrome.dark ? 'sun' : 'moon'} />

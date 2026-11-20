@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type Ref } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryParams } from '../lib/queryParams';
 import { useEmployees, useMcpServers, usePolicies, useUpdatePolicy } from '../api/hooks';
@@ -8,10 +8,11 @@ import { FilterChip, Select, TextField } from '../components/Controls';
 import { ScrollBox } from '../components/ScrollBox';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/States';
 import { formatDateTime, formatNumber, timeAgo, useNow } from '../lib/format';
-import { mcpServerKey, statusOfMcpServer } from '../lib/mcpDiscovery';
+import { statusOfMcpServer } from '../lib/mcpDiscovery';
 import { draftOf, normalizeMcpEntry } from '../lib/policy';
 import { Icon } from '../sentinel/icons';
 import { Tooltip } from '../sentinel/Tooltip';
+import { mcpKey, useSelectedRow } from '../sentinel/search/selection';
 
 const STATUS_FILTER = [
   { value: 'not_allowed', label: 'Not on the allow list' },
@@ -24,8 +25,8 @@ export default function McpServers() {
   const q = params.get('q') ?? '';
   const client = params.get('client') ?? '';
   const status = params.get('status') ?? '';
-  const employeeId = params.get('employee_id') ?? '';
-  const selectedServer = params.get('server');
+  const selectedKey = params.get('server');
+  const employeeId = selectedKey ? '' : params.get('employee_id') ?? '';
 
   const servers = useMcpServers(employeeId ? { employee_id: employeeId } : {});
   const policies = usePolicies();
@@ -35,6 +36,7 @@ export default function McpServers() {
 
   const set = (key: string, value: string) => {
     const next = latest();
+    next.delete('server');
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true });
@@ -43,13 +45,15 @@ export default function McpServers() {
   const all = servers.data ?? [];
   const clients = useMemo(() => [...new Set(all.map((s) => s.client))].sort((a, b) => a.localeCompare(b)), [all]);
   const needle = q.trim().toLowerCase();
+  const selected = selectedKey ? all.find((server) => mcpKey(server) === selectedKey) : undefined;
   const rows = all.filter(
-    (s) =>
+    (s) => selectedKey ? s === selected : (
       (!needle || s.name.toLowerCase().includes(needle) || s.target.toLowerCase().includes(needle)) &&
       (!client || s.client === client) &&
-      (!status || statusOfMcpServer(s, allowList) === status) &&
-      (!selectedServer || mcpServerKey(s) === selectedServer),
+      (!status || statusOfMcpServer(s, allowList) === status)
+    ),
   );
+  const rowRef = useSelectedRow(!!selected);
   const devices = all.reduce((n, s) => n + s.device_count, 0);
   const flagged = allowList ? all.filter((s) => statusOfMcpServer(s, allowList) === 'not_allowed').length : 0;
   const remote = all.filter((s) => s.transport !== 'stdio').length;
@@ -128,16 +132,16 @@ export default function McpServers() {
             <FilterChip onRemove={() => set('employee_id', '')}>Employee: {employeeName ?? 'selected'}</FilterChip>
           </div>
         )}
-        {selectedServer && <div className="border-b border-line px-4 py-2">
-          <FilterChip onRemove={() => set('server', '')}>Server: {all.find((s) => mcpServerKey(s) === selectedServer)?.name ?? 'selected'}</FilterChip>
+        {selectedKey && <div className="border-b border-line px-4 py-2">
+          <FilterChip onRemove={() => set('server', '')}>Server: {selected?.name ?? 'selected'}</FilterChip>
         </div>}
+        {selectedKey && !selected && servers.isSuccess && <p role="status" className="px-4 py-2 text-sm text-ink-2">The linked MCP server is unavailable.</p>}
+        {servers.isError && <ErrorState error={servers.error} onRetry={() => servers.refetch()} />}
         {servers.isLoading ? (
           <div className="p-4">
             <SkeletonRows rows={5} />
           </div>
-        ) : servers.isError ? (
-          <ErrorState error={servers.error} onRetry={() => servers.refetch()} />
-        ) : all.length === 0 ? (
+        ) : servers.isError && !selected ? null : all.length === 0 ? (
           <EmptyState title="No MCP servers reported">
             The desktop agent reads Claude Desktop, Cursor and VS Code config files and reports every MCP server it finds.
           </EmptyState>
@@ -165,7 +169,7 @@ export default function McpServers() {
               </thead>
               <tbody className="divide-y divide-line">
                 {rows.map((s) => (
-                  <ServerRow key={mcpServerKey(s)} server={s} def={def} now={now} />
+                  <ServerRow key={mcpKey(s)} server={s} def={def} now={now} selectedRef={s === selected ? rowRef : undefined} />
                 ))}
               </tbody>
             </table>
@@ -182,7 +186,9 @@ export default function McpServers() {
   );
 }
 
-function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyRecord | undefined; now: number }) {
+function ServerRow({ server: s, def, now, selectedRef }: {
+  server: McpServer; def: PolicyRecord | undefined; now: number; selectedRef?: Ref<HTMLTableRowElement>;
+}) {
   const update = useUpdatePolicy();
   const list = def?.allowed_mcp_servers ?? null;
   const st = statusOfMcpServer(s, list);
@@ -194,7 +200,8 @@ function ServerRow({ server: s, def, now }: { server: McpServer; def: PolicyReco
   };
 
   return (
-    <tr className="align-top hover:bg-surface-2/60">
+    <tr ref={selectedRef} tabIndex={selectedRef ? -1 : undefined} aria-current={selectedRef ? true : undefined}
+      className={selectedRef ? 'scroll-mb-24 align-top bg-accent-soft' : 'align-top hover:bg-surface-2/60'}>
       <th scope="row" className="px-4 py-3 text-left font-medium">
         <span className="font-mono text-ink">{s.name}</span>
         <span className="block font-mono text-xs font-normal text-ink-3">
