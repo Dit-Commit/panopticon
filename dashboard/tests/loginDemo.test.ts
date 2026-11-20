@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../src/api/client';
-import { DEMO_ACCOUNTS, LoginPage, loginErrorMessage } from '../src/components/SessionGate';
+import { DEMO_ACCOUNTS, LoginPage, loginErrorMessage, recheckSessionOn401 } from '../src/components/SessionGate';
 
 const render = () =>
   renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(LoginPage, { expired: false })));
@@ -35,5 +35,19 @@ describe('demo sign-in', () => {
   });
   it('keeps the normal wrong-password message for the form', () => {
     expect(loginErrorMessage(new ApiError(401, 'x'), { username: 'analyst', password: 'nope' })).toBe('Wrong username or password.');
+  });
+});
+
+describe('sign-in gate and 401s', () => {
+  const settled = (error: Error | null) => ({ error, fetchStatus: 'idle' as const });
+  it('does not re-ask while the sign-in page is showing (it would remount and replay its entrance)', () => {
+    expect(recheckSessionOn401(settled(new ApiError(401, 'sign in first')))).toBe(false);
+  });
+  it('does not re-ask while the session request is still on its way', () => {
+    expect(recheckSessionOn401({ error: null, fetchStatus: 'fetching' })).toBe(false);
+  });
+  it('re-asks when a signed-in session (or a failed probe) meets a 401', () => {
+    expect(recheckSessionOn401(settled(null))).toBe(true);
+    expect(recheckSessionOn401(settled(new ApiError(500, 'boom')))).toBe(true);
   });
 });
