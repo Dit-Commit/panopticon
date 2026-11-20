@@ -161,6 +161,10 @@ services:
       # The dashboard API, for the page's policy settings (T71). Compose's DNS works in
       # agent-headless's namespace, which is on panopticon-net.
       SERVER_URL: http://server:8080
+      # Sign-in for the settings panel when DASHBOARD_LOGIN=on. Defaults: the PUBLIC demo
+      # reviewer account (see .env.example); used only after a 401.
+      TRY_DASHBOARD_USER: ${TRY_DASHBOARD_USER:-reviewer}
+      TRY_DASHBOARD_PASSWORD: ${TRY_DASHBOARD_PASSWORD:-reviewer-demo}
     volumes:
       - demo-mitm-ca:/mitm:ro
     depends_on:

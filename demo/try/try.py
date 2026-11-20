@@ -38,6 +38,10 @@ Why it is built this way:
   server's PUT /api/policies/{id} accepts are sent (server/internal/contract/
   dashboard.go PolicyFields; it refuses unknown fields): never keywords or tenants,
   which the contract schema has but the server does not (T71 fix round).
+- With DASHBOARD_LOGIN=on the server answers 401. Then (and only then) _server_call signs in
+  with POST /api/login (TRY_DASHBOARD_USER / TRY_DASHBOARD_PASSWORD, by default the public demo
+  reviewer account), keeps the session cookie in memory under a lock, and retries once. The
+  password is never logged or put in an error; with login off no login call is made.
 - 127.0.0.1:8897 and :8899 work because Compose puts this container in
   agent-headless's network namespace (network_mode "service:agent-headless", A99),
   like traffic-gen, so the agent's listeners stay on loopback (A2). The scan API
@@ -60,6 +64,7 @@ import logging
 import os
 import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -116,6 +121,11 @@ ERROR_HINT = ("No answer from the agent's proxy: is agent-headless running? "
 # The dashboard API, by its Compose service name (docker-compose.yaml sets it for
 # try, T71). Sure (decided).
 SERVER_URL = os.environ.get("SERVER_URL", "http://server:8080")
+# The dashboard login (DASHBOARD_LOGIN=on): used only when a call gets a 401. The defaults are
+# the PUBLIC demo reviewer account (.env.example); no policy route needs more than a login.
+SESSION_COOKIE = "panopticon_session"  # server/internal/api/session.go. Sure (source).
+LOGIN_HINT = ("Couldn't sign in to the dashboard API: set TRY_DASHBOARD_USER / "
+              "TRY_DASHBOARD_PASSWORD.")
 # The demo agent and its policy (A105, server/seed/demo.sql). Sure (source).
 DEMO_HOSTNAME = "demo-linux-01"
 DEMO_SCOPE, DEMO_SCOPE_NAME = "employee", "Demo Workstation"
@@ -461,24 +471,82 @@ class ServerError(Exception):
         self.status = status
 
 
-def _server_call(method: str, path: str, payload: dict | None = None) -> object:
-    """One call to the dashboard API at SERVER_URL; the parsed JSON answer.
+_session_lock = threading.Lock()
+_session_cookie: str | None = None  # "name=value" of the dashboard session; guarded by the lock
+
+
+def _raw_call(method: str, path: str, payload: dict | None = None,
+              cookie: str | None = None) -> tuple[object, str | None]:
+    """One HTTP call to SERVER_URL: (parsed JSON answer, the session cookie it set or None).
 
     Raises ServerError on an error status or no answer. Direct, never through a proxy.
     The timeout goes as a positional argument, as OpenerDirector.open takes it.
     """
     data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
     request = urllib.request.Request(SERVER_URL.rstrip("/") + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json",
-                                              "Accept": "application/json"})
+                                     headers=headers)
     try:
         with _DIRECT.open(request, None, HTTP_TIMEOUT) as response:
-            return json.loads(response.read().decode("utf-8"))
+            body = json.loads(response.read().decode("utf-8"))
+            new_cookie = None
+            for header in response.headers.get_all("Set-Cookie") or []:
+                pair = header.split(";", 1)[0].strip()
+                if pair.startswith(SESSION_COOKIE + "="):
+                    new_cookie = pair
+            return body, new_cookie
     except urllib.error.HTTPError as exc:
         raise ServerError(exc.code) from None
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as exc:
         logger.warning("server call failed (%s)", type(exc).__name__)
         raise ServerError(None) from None
+
+
+def _login() -> str | None:
+    """POST /api/login with the env credentials; the session cookie, or None. Caller holds the lock."""
+    user = os.environ.get("TRY_DASHBOARD_USER", "reviewer")
+    password = os.environ.get("TRY_DASHBOARD_PASSWORD", "reviewer-demo")
+    try:
+        _, cookie = _raw_call("POST", "/api/login", {"username": user, "password": password})
+    except ServerError as exc:
+        logger.warning("dashboard sign-in failed (status %s)", exc.status)
+        return None
+    logger.info("signed in to the dashboard API" if cookie else "dashboard sign-in set no cookie")
+    return cookie
+
+
+class LoginError(ServerError):
+    """A 401 that signing in did not fix (a ServerError with status 401 and its own message)."""
+
+
+def _server_call(method: str, path: str, payload: dict | None = None) -> object:
+    """One call to the dashboard API at SERVER_URL; the parsed JSON answer.
+
+    Raises ServerError on an error status or no answer. On a 401 it signs in once (shared
+    cookie, in memory) and retries once; with login off no login call is ever made.
+    """
+    global _session_cookie
+    with _session_lock:
+        cookie = _session_cookie
+    try:
+        return _raw_call(method, path, payload, cookie)[0]
+    except ServerError as exc:
+        if exc.status != 401:
+            raise
+    with _session_lock:
+        if _session_cookie == cookie:  # nobody else renewed it meanwhile
+            _session_cookie = _login()
+        cookie = _session_cookie
+    if cookie is None:
+        raise LoginError(401)
+    try:
+        return _raw_call(method, path, payload, cookie)[0]
+    except ServerError as exc:
+        if exc.status == 401:
+            raise LoginError(401) from None
+        raise
 
 
 def _demo_record() -> dict | None:
@@ -506,8 +574,10 @@ NO_DEMO_POLICY = ("The Demo Workstation policy is not on the server. Is the serv
 
 def _server_error(exc: ServerError) -> Response:
     """A ServerError as the page's answer (T71 card, row 3)."""
+    if isinstance(exc, LoginError):
+        return _error(401, LOGIN_HINT)
     if exc.status in (401, 403):
-        return _error(exc.status, "The server wants a login: settings need DASHBOARD_LOGIN=off.")
+        return _error(exc.status, "The server refused this account for the settings.")
     if exc.status == 409:
         return _error(409, "Someone else changed the policy in the meantime: reload and try again.")
     if exc.status is None:
