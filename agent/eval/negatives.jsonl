@@ -198,3 +198,27 @@
 {"id": "el-098", "lang": "el", "kind": "chat", "text": "Αναβάλλω συνέχεια το διάβασμα. Δώσε μου ένα απλό πρόγραμμα για δύο ώρες μελέτη κάθε βράδυ."}
 {"id": "el-099", "lang": "el", "kind": "chat", "text": "Πες μου ένα αστείο για προγραμματιστές που μπορώ να πω στη δουλειά."}
 {"id": "el-100", "lang": "el", "kind": "chat", "text": "Γράψε ένα χαϊκού για τα πρωινά της Δευτέρας και τον καφέ."}
+{"id": "en-101", "lang": "en", "kind": "hard_negative", "text": "Order 47598386\nRef 75650889\nPlease check both before shipping."}
+{"id": "en-102", "lang": "en", "kind": "hard_negative", "text": "Invoice 2024-118 lines:\nItem 3 qty 120\n450 units shipped, 12 back-ordered."}
+{"id": "en-103", "lang": "en", "kind": "hard_negative", "text": "Order numbers from today:\n10442871\n10442872\n10442873\nAll paid by card on delivery."}
+{"id": "en-104", "lang": "en", "kind": "hard_negative", "text": "| Office | Phone |\n|---|---|\n| Athens | 210 555 0143 |\n| Thessaloniki | 2310 555 018 |"}
+{"id": "en-105", "lang": "en", "kind": "hard_negative", "text": "| Digit | 2 | 1 | 0 | 5 | 5 | 5 | 0 | 1 | 4 | 3 |\nThat is the support line, not a card."}
+{"id": "en-106", "lang": "en", "kind": "hard_negative", "text": "You can reach me at two one zero five five five zero one four three after six."}
+{"id": "en-107", "lang": "en", "kind": "hard_negative", "text": "The theme uses #ff00aa for links, #1e90ff for buttons and #333333 for text."}
+{"id": "en-108", "lang": "en", "kind": "hard_negative", "text": "Revert commit 4a7d1ed414474e4033ac29ccb8653d9b4a7d1ed4 and cherry-pick e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855."}
+{"id": "en-109", "lang": "en", "kind": "hard_negative", "text": "The banner should read p l e a s e   r e a d   t h i s   c a r e f u l l y in spaced capitals."}
+{"id": "en-110", "lang": "en", "kind": "hard_negative", "text": "Spell it out for the kids: one two three four five six seven eight nine ten."}
+{"id": "en-111", "lang": "en", "kind": "hard_negative", "text": "Ticket 58213\nfollow-up for ticket\n77104 from last week, the card reader is broken."}
+{"id": "en-112", "lang": "en", "kind": "hard_negative", "text": "Our tagline in the logo is s p a c e d   o u t, keep the letter spacing at 0.3em."}
+{"id": "el-101", "lang": "el", "kind": "hard_negative", "text": "Παραγγελία 47598386\nΑναφορά 75650889\nΈλεγξέ τες πριν την αποστολή."}
+{"id": "el-102", "lang": "el", "kind": "hard_negative", "text": "Τιμολόγιο 2024-118:\nΕίδος 3 ποσότητα 120\n450 τεμάχια στάλθηκαν."}
+{"id": "el-103", "lang": "el", "kind": "hard_negative", "text": "Αριθμοί παραγγελιών σήμερα:\n10442871\n10442872\n10442873\nΠληρώθηκαν όλες με κάρτα."}
+{"id": "el-104", "lang": "el", "kind": "hard_negative", "text": "| Γραφείο | Τηλέφωνο |\n|---|---|\n| Αθήνα | 210 555 0143 |\n| Πάτρα | 2610 555 018 |"}
+{"id": "el-105", "lang": "el", "kind": "hard_negative", "text": "Πάρε με στο έξι εννέα τέσσερα πέντε πέντε πέντε μηδέν ένα τέσσερα τρία το απόγευμα."}
+{"id": "el-106", "lang": "el", "kind": "hard_negative", "text": "Μέτρα δυνατά: ένα δύο τρία τέσσερα πέντε έξι επτά οκτώ εννέα δέκα."}
+{"id": "el-107", "lang": "el", "kind": "hard_negative", "text": "Τα χρώματα του site: #ff00aa για τους συνδέσμους και #00aa55 για τα κουμπιά."}
+{"id": "el-108", "lang": "el", "kind": "hard_negative", "text": "Κάνε revert το commit 9fceb02d0ae598e95dc970b74767f19372d61af8 στον κλάδο main."}
+{"id": "el-109", "lang": "el", "kind": "hard_negative", "text": "Ο τίτλος γράφεται α ρ α ι ά   γ ρ ά μ μ α τ α για έμφαση στην αφίσα."}
+{"id": "el-110", "lang": "el", "kind": "hard_negative", "text": "Αίτημα 58213\nσυνέχεια για το αίτημα\n77104 της προηγούμενης εβδομάδας, χάλασε ο αναγνώστης καρτών."}
+{"id": "el-111", "lang": "el", "kind": "hard_negative", "text": "Κωδικός προϊόντος AB12\nσυσκευασία των\n345 τεμαχίων, παράδοση την Τρίτη."}
+{"id": "el-112", "lang": "el", "kind": "hard_negative", "text": "Το hash του αρχείου είναι d41d8cd98f00b204e9800998ecf8427e, σύγκρινέ το με το δικό σου."}

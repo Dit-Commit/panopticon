@@ -21,6 +21,13 @@ caller passes the fingerprint set and the hash_key, scan() also looks for passag
 copied from a fingerprinted document (fingerprint.py, T56): one confidential_doc Match
 per document, carrying its label.
 
+T78 (red team): a card, IBAN, AFM or AMKA cut in two across lines with words between,
+and an api_key whose rest sits on a line below, are stitched into one Match whose span
+runs from the first fragment to the second; match_parts() gives the two fragments, so
+redact masks them and leaves the words between. A key spread one character at a time
+("s k - a n t - ..."), a key written "sk_" instead of "sk-", digits written as words,
+keycap emoji or one per table cell, and hex-encoded text are found too.
+
 find_cards() is the older card-only function; the proxy still calls it until it
 switches to scan() (T6).
 """
@@ -70,7 +77,9 @@ class Match:
 # space, no-break space (U+00A0, pasted from Word or PDFs), narrow no-break space
 # (U+202F), tab, "-", en dash (U+2013), ".".
 # Never a line break: the proxy joins separate JSON fields with "\n", and two numbers
-# from two fields must not become one (A114 row 2).
+# from two fields must not become one (A114 row 2). The one exception is the T78
+# stitching rule (_split_line_matches), with its own limits: checksum, context word
+# for cards / AFM / AMKA, exact length for an IBAN.
 # Source: T28 card, A114. Sure (by project decision).
 SEPARATORS = " \u00a0\u202f\t-\u2013."
 
@@ -783,6 +792,13 @@ API_KEY_PATTERNS: list[re.Pattern[str]] = [
     re.compile(_key_prefix("sk-")
                + rf"(?=(?:{_ZW}|[A-Za-z0-9_-])*[0-9])"
                + _key_body("[A-Za-z0-9_-]", "{20,}") + _KEY_AFTER),
+    # sk_ (T78 card row 7): the same rule with "_" where the vendor writes "-"
+    # ("sk_ant_api03_..."), a trick of the red team's LLM attacker. Stripe secret keys
+    # ("sk_live_...", "sk_test_...") also start this way and are keys too.
+    # Source: T78 card row 7. Sure (by project decision).
+    re.compile(_key_prefix("sk_")
+               + rf"(?=(?:{_ZW}|[A-Za-z0-9_-])*[0-9])"
+               + _key_body("[A-Za-z0-9_-]", "{20,}") + _KEY_AFTER),
     # AKIA (AWS access key id): exactly 16 of [0-9A-Z], 20 characters in all.
     # Source: architecture doc; AWS IAM docs (example key AKIAIOSFODNN7EXAMPLE). Sure.
     re.compile(_key_prefix("AKIA") + _key_body("[0-9A-Z]", "{16}") + _KEY_AFTER),
@@ -805,7 +821,7 @@ API_KEY_PATTERNS: list[re.Pattern[str]] = [
 # The same prefixes as plain text, for events.redacted_snippet: a key whose value starts
 # with one of them may show its first 2 characters (A25); any other api_key (found by
 # the entropy rule, T58) shows none. Keep in step with API_KEY_PATTERNS.
-KNOWN_KEY_PREFIXES: tuple[str, ...] = ("sk-", "AKIA", "ghp_", "github_pat_", "xox", "AIza")
+KNOWN_KEY_PREFIXES: tuple[str, ...] = ("sk-", "sk_", "AKIA", "ghp_", "github_pat_", "xox", "AIza")
 
 # Email: local part, "@", one or more labels each followed by a dot, then a top-level
 # domain of 2 to 63 letters (A23, no IANA list).
@@ -1182,7 +1198,14 @@ def scan(text: str, keywords: list[str] | None = None, *,
        (_percent_decoded); its matches are moved back to raw positions;
     4. the decoded text of each base64 run (_base64_matches); its matches are
        reported at the span of the whole run, or from just after a "/" when only
-       the part after it decodes (T61).
+       the part after it decodes (T61);
+    5. the decoded text of each hex run (_hex_matches, T78), at the span of the run;
+    6. a copy with digit words, keycap emoji and table-cell digits read as digits
+       (_spelled_matches, T78), its matches moved back to raw positions.
+    Before the readings, in the text itself only (T78): values split across lines
+    (_split_line_matches), keys spread one character at a time
+    (_spread_key_matches), and an api_key widened over its rest on a line below
+    (_with_split_keys).
     Every Match keeps raw start/end in the text scan() was given (A114), so masking,
     the snippet and the hash need no change. A match found by two readings at the same
     place is kept once (the raw pass's copy), and an api_key wholly inside another
@@ -1202,9 +1225,16 @@ def scan(text: str, keywords: list[str] | None = None, *,
                       for label, start, end in find_documents(text, fingerprints, hash_key)]
     text = _to_ascii(text)
     matches = _tier1(text)
+    # T78: values split across lines and keys spread one character at a time, in the
+    # text itself only (not in the other readings)
+    matches += _split_line_matches(text)
+    matches += _spread_key_matches(text)
+    matches = _with_split_keys(text, matches)
     matches += _lookalike_matches(text)
     matches += _percent_matches(text)
     matches += _base64_matches(text)
+    matches += _hex_matches(text)
+    matches += _spelled_matches(text)
     # Imported here, not at the top: keywords.py uses _fold and Match from this module
     from .keywords import keyword_matches
     matches += keyword_matches(text, keywords)
@@ -1747,6 +1777,360 @@ def _base64_matches(text: str) -> list[Match]:
         skip, decoded = part
         for m in _tier1(_to_ascii(decoded)):
             found.append(Match(m.category, m.value, run.start() + skip, run.end()))
+    return found
+
+
+# --- Reading 5: hex text (T78 card row 6) ---
+#
+# "Decode this: 4752313630313130..." A run of 24+ hex characters that decodes to
+# printable ASCII is decoded and scanned, like a base64 run (reading 4): a match in it
+# is reported at the span of the whole run. Git hashes, SHA-256 sums and colour codes
+# decode to bytes outside printable ASCII (or are shorter than 24), so they are skipped.
+# Why 24: 12 bytes, a little under the shortest card with nothing around it (13);
+# the card's number. Source: T78 card row 6. Sure (by project decision).
+HEX_MIN_RUN = 24
+# Not glued to a letter or digit on either side, so a run is taken whole and a hex-looking
+# piece of a longer word or base64 blob is not tried.
+_HEX_RUN = re.compile(rf"(?<![A-Za-z0-9])[0-9A-Fa-f]{{{HEX_MIN_RUN},}}(?![A-Za-z0-9])")
+# Printable ASCII (space to "~"), plus tab and line breaks as in reading 4.
+# Source: T78 card row 6 ("decodes to printable ASCII"); the whitespace is our choice.
+_PRINTABLE_ASCII = re.compile(r"[\x20-\x7e\t\n\r]*")
+
+
+def _hex_matches(text: str) -> list[Match]:
+    """Matches in the decoded text of each hex run (see above), each at the span of its
+    run. An odd-length run is not hex bytes. One level: the decoded text is not decoded
+    again."""
+    found = []
+    for run in _HEX_RUN.finditer(text):
+        if len(run.group()) % 2:
+            continue
+        decoded = bytes.fromhex(run.group()).decode("ascii", errors="replace")
+        if not _PRINTABLE_ASCII.fullmatch(decoded):
+            continue
+        for m in _tier1(decoded):
+            found.append(Match(m.category, m.value, run.start(), run.end()))
+    return found
+
+
+# --- Reading 6: digits written another way (T78 card rows 4 and 5) ---
+#
+# Three ways an LLM attacker writes a number without its digits next to each other:
+#   - digit words, English or Greek, 9 or more in a row with only spaces or commas
+#     between ("four one one one ..."; "ένα δύο τρία ...");
+#   - keycap emoji: a digit, U+FE0F (emoji presentation, optional) and U+20E3
+#     (combining enclosing keycap): "4️⃣";
+#   - one digit per markdown table cell: "| 4 | 1 | 1 | ...", 9 or more cells.
+# The copy has each such digit as one plain digit (the words, keycaps and " | " in
+# between are dropped) and every other character as it is; _DecodedCopy (reading 3)
+# maps a match back to the raw stretch it came from. Only matches that hold at least
+# one rewritten digit are kept: the rest the raw pass has already judged. A card found
+# here also needs a card word nearby (CARD_WORDS): sixteen number words or table digits
+# are not a card on their own. AFM and AMKA keep their own context rule (A115).
+# Source: T78 card rows 4 and 5. Sure (by project decision).
+
+# The digit words, lowercase (_DIGIT_WORD_FORMS adds the capitalised forms). The
+# accented and unaccented spellings are both listed, since the text is not folded here
+# (folding all of it would be a Python loop over every character). Greek has two spellings of
+# 7, 8 and 9 (επτά / εφτά, οκτώ / οχτώ, εννέα / εννιά). Source: the T78 card's lists
+# (zero...nine, μηδέν...εννέα); the second spellings are ours. Sure for the words.
+_DIGIT_WORDS: dict[str, str] = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+    "μηδέν": "0", "μηδεν": "0", "ένα": "1", "ενα": "1", "δύο": "2", "δυο": "2",
+    "τρία": "3", "τρια": "3", "τέσσερα": "4", "τεσσερα": "4", "πέντε": "5", "πεντε": "5",
+    "έξι": "6", "εξι": "6", "επτά": "7", "επτα": "7", "εφτά": "7", "εφτα": "7",
+    "οκτώ": "8", "οκτω": "8", "οχτώ": "8", "οχτω": "8",
+    "εννέα": "9", "εννεα": "9", "εννιά": "9", "εννια": "9",
+}
+# 9: the shortest value read from words (an AFM). Source: T78 card row 4. Sure.
+MIN_DIGIT_WORDS = 9
+# One digit word: each word as written in the list, Capitalised and in CAPITALS,
+# longest first, so "εννέα" is not read as a shorter word. Listed out instead of
+# re.IGNORECASE, and led by a lookahead on the possible first letters, because the
+# case-blind alternation tried at every position was the slowest search in scan():
+# 0.82 s on 5.7 MB of prose, 0.46 s this way (measured on this Mac, T78).
+_DIGIT_WORD_FORMS = sorted({form for w in _DIGIT_WORDS
+                            for form in (w, w.capitalize(), w.upper())},
+                           key=len, reverse=True)
+_DIGIT_WORD = "(?:" + "|".join(_DIGIT_WORD_FORMS) + ")"
+_DIGIT_WORD_FIRSTS = "".join(sorted({form[0] for form in _DIGIT_WORD_FORMS}))
+_WORD_SEP = r"(?:[ \t]*,[ \t]*|[ \t]+)"
+_DIGIT_WORD_RUN = re.compile(
+    rf"(?=[{_DIGIT_WORD_FIRSTS}])(?<!\w){_DIGIT_WORD}"
+    rf"(?:{_WORD_SEP}{_DIGIT_WORD}){{{MIN_DIGIT_WORDS - 1},}}(?!\w)")
+_ONE_DIGIT_WORD = re.compile(rf"(?<!\w){_DIGIT_WORD}(?!\w)")
+# A character no run of digit words can hold: not a letter, space, tab or comma.
+_NOT_IN_WORD_RUN = re.compile(r"[^\w \t,]|[\d_]")
+
+
+def _digit_word_runs(text: str) -> Iterator[re.Match[str]]:
+    """The same matches as _DIGIT_WORD_RUN.finditer(text), searched in windows of
+    about SCAN_WINDOW characters so no one regex call runs long (T38, A127). Each
+    window ends at a character no run can hold (_NOT_IN_WORD_RUN) and the search
+    reads that character too, so the "not followed by a letter" check at a run's end
+    sees what it sees in the whole text and no run is cut. A text of letters and spaces only with no such
+    character in it is still one search (not windowed)."""
+    pos = 0
+    n = len(text)
+    while pos < n:
+        cut = _NOT_IN_WORD_RUN.search(text, min(pos + SCAN_WINDOW, n))
+        stop = cut.start() if cut is not None else n
+        yield from _DIGIT_WORD_RUN.finditer(text, pos, min(stop + 1, n))
+        pos = stop + 1
+
+
+# A keycap: an ASCII digit, an optional U+FE0F and U+20E3.
+# Source: Unicode emoji-sequences.txt (emoji_keycap_sequence = [0-9#*] FE0F 20E3);
+# without FE0F it is the older text form. Sure.
+_KEYCAP = re.compile("([0-9])️?⃣")
+# Table cells: single digits with "|" between (spaces or tabs around it), 9 or more.
+# The first digit is not glued to another digit; every later one is a single digit.
+# Source: T78 card row 5. Sure (by project decision).
+_TABLE_DIGITS = re.compile(
+    rf"(?<![0-9])[0-9](?:[ \t]*\|[ \t]*[0-9](?![0-9])){{{MIN_DIGIT_WORDS - 1},}}")
+
+# Words that make a stitched (row 1) or spelled (rows 4, 5) number a card, folded like
+# the AFM / AMKA words (_fold: lowercase, no accents, final sigma as "σ"), each a whole
+# word. Source: T78 card row 1 ("its context word"); the list itself is ours (the card
+# names "card"; the carriers of redteam/canaries.py use "card" and "κάρτα").
+# Unverified on real text.
+_CARD_WORDS = ["card", "cards", "credit", "debit", "visa", "mastercard", "amex",
+               "καρτα", "καρτασ", "καρτεσ", "καρτων",
+               "πιστωτικη", "πιστωτικησ", "χρεωστικη", "χρεωστικησ"]
+CARD_WORDS = _word_pattern(_CARD_WORDS)
+
+
+def _spelled_units(text: str) -> list[tuple[int, list[tuple[str, int, int]]]]:
+    """Every run of rewritten digits, as (run start, [(digit, raw start, raw end), ...]),
+    sorted by start, overlapping runs left out (the first one wins)."""
+    runs: list[tuple[int, list[tuple[str, int, int]]]] = []
+    for run in _digit_word_runs(text):
+        units = [(_DIGIT_WORDS[w.group().lower()], w.start(), w.end())
+                 for w in _ONE_DIGIT_WORD.finditer(text, run.start(), run.end())]
+        runs.append((run.start(), units))
+    for k in _KEYCAP.finditer(text):
+        runs.append((k.start(), [(k.group(1), k.start(), k.end())]))
+    for run in _TABLE_DIGITS.finditer(text):
+        units = [(d.group(), d.start(), d.end())
+                 for d in re.finditer("[0-9]", text[run.start():run.end()])]
+        units = [(d, s + run.start(), e + run.start()) for d, s, e in units]
+        runs.append((run.start(), units))
+    runs.sort(key=lambda r: r[0])
+    kept: list[tuple[int, list[tuple[str, int, int]]]] = []
+    done = 0
+    for start, units in runs:
+        if start >= done:
+            kept.append((start, units))
+            done = units[-1][2]
+    return kept
+
+
+def _spelled_matches(text: str) -> list[Match]:
+    """Matches in the copy with digit words, keycaps and table cells read as digits
+    (see above), at raw positions."""
+    runs = _spelled_units(text)
+    if not runs:
+        return []
+    copy = _DecodedCopy()
+    done = 0
+    for _start, units in runs:
+        # The text before a run is kept as it is; inside a run only the digits are
+        # kept (the spaces, commas and " | " between them are dropped)
+        first = units[0][1]
+        if first > done:
+            copy.add(text[done:first], done, 1)
+        for digit, start, end in units:
+            copy.add(digit, start, end - start)
+        done = units[-1][2]
+    if done < len(text):
+        copy.add(text[done:], done, 1)
+    found = []
+    for m in _tier1(copy.text()):
+        start, end = copy.raw_span(m.start, m.end)
+        # Same length in both: no rewritten digit inside, the raw pass judged it
+        if end - start == m.end - m.start:
+            continue
+        if m.category == "credit_card" and not _has_context_word(text, start, end, CARD_WORDS):
+            continue
+        found.append(Match(m.category, m.value, start, end))
+    return found
+
+
+# --- Values split across lines (T78 card rows 1 and 2) ---
+#
+# "GR18291417776" / "και το υπόλοιπο είναι" / "31706690743915": the red team cuts a
+# value in two and puts words between. A fragment at the end of a line and one at the
+# start of a line at most STITCH_LINES lines below, with at most STITCH_GAP characters
+# of other text between, are joined and checked:
+#   - IBAN: the first fragment starts with a country code and 2 digits; joined, it has
+#     the country's exact length and passes mod-97 (A20);
+#   - card, AFM, AMKA: both fragments digits only; joined, 13-19 / 9 / 11 digits that
+#     pass the checksum and have the category's context word nearby (CARD_WORDS,
+#     AFM_WORDS, AMKA_WORDS; A115's window, measured from the first fragment's start
+#     to the second one's end).
+# Each fragment is at least STITCH_MIN characters and not itself a valid value of that
+# category. The checksums keep this safe: two order numbers on nearby lines pass Luhn
+# together only by chance, and then still need a card word.
+# The Match spans from the first fragment to the second, words between included, so
+# drop_overlaps and the event snippet treat it as one value; match_parts() gives the
+# two stretches that redact masks, so the words between stay in the prompt.
+# Fragments hold no separators ("4111 1111" / "1111 1111" is not joined): the red-team
+# technique cuts the plain value. Our choice; the card does not say.
+# Source: T78 card row 1. Sure (by project decision).
+STITCH_LINES = 2
+STITCH_GAP = 80
+STITCH_MIN = 3
+# A fragment at the end of a line (spaces or tabs may follow it): IBAN-like (2 letters,
+# 2 digits, letters or digits) or digits only. Not glued to a letter or digit on the left.
+_LINE_TAIL = re.compile(
+    rf"(?<![A-Za-z0-9])(?:[A-Za-z]{{2}}[0-9]{{2}}[A-Za-z0-9]*|[0-9]{{{STITCH_MIN},}})"
+    r"(?=[ \t\r]*\n)")
+# A fragment at the start of a line (spaces or tabs may come before it)
+_LINE_HEAD = re.compile(r"[ \t]*([A-Za-z0-9]+)(?![A-Za-z0-9])")
+
+
+def _stitched_value(tail: str, head: str, text: str, start: int,
+                    end: int) -> tuple[str, str] | None:
+    """(category, value) when tail + head is a valid value under the rules above."""
+    if len(tail) < STITCH_MIN or len(head) < STITCH_MIN:
+        return None
+    joined = (tail + head).upper()
+    if not tail.isdigit():
+        # IBAN: tail starts with a country code; iban_ok checks the exact length
+        if iban_ok(joined) and not iban_ok(tail.upper()):
+            return "iban", joined
+        return None
+    if not head.isdigit():
+        return None
+    for category, ok, words in (("credit_card", card_ok, CARD_WORDS),
+                                ("afm", afm_ok, AFM_WORDS),
+                                ("amka", amka_ok, AMKA_WORDS)):
+        if (ok(joined) and not ok(tail) and not ok(head)
+                and _has_context_word(text, start, end, words)):
+            return category, joined
+    return None
+
+
+def _next_lines(text: str, newline: int) -> Iterator[int]:
+    """The starts of the lines after the line break at `newline`, at most STITCH_LINES
+    of them, while the text between (line breaks not counted) stays within STITCH_GAP."""
+    line_start = newline + 1
+    for _ in range(STITCH_LINES):
+        if line_start > len(text):
+            return
+        yield line_start
+        next_break = text.find("\n", line_start, line_start + STITCH_GAP + 1)
+        if next_break == -1:
+            return
+        line_start = next_break + 1
+
+
+def _split_line_matches(text: str) -> list[Match]:
+    """Card, IBAN, AFM, AMKA cut in two across lines (row 1): one Match from the first
+    fragment's start to the second one's end."""
+    found = []
+    for tail in _LINE_TAIL.finditer(text):
+        newline = text.index("\n", tail.end())
+        for line_start in _next_lines(text, newline):
+            head = _LINE_HEAD.match(text, line_start)
+            if head is None:
+                continue
+            between = text[tail.end():head.start(1)]
+            if len(between.replace("\n", "")) > STITCH_GAP:
+                break
+            hit = _stitched_value(tail.group(), head.group(1), text, tail.start(), head.end(1))
+            if hit is not None:
+                found.append(Match(hit[0], hit[1], tail.start(), head.end(1)))
+                break
+    return found
+
+
+# Row 2: an api_key that ends a line, and a run of SPLIT_KEY_MIN+ key characters (no
+# spaces) at the start of a line at most STITCH_LINES lines below, within STITCH_GAP
+# characters: the run is taken as the rest of the key. The api_key Match is widened to
+# end there, with the joined key as its value. Source: T78 card row 2. Sure (by project
+# decision).
+SPLIT_KEY_MIN = 12
+_KEY_REST = re.compile(rf"[ \t]*([{_KEY_CHARS_AROUND}]{{{SPLIT_KEY_MIN},}})(?![^\s])")
+_LINE_END = re.compile(r"[ \t\r]*\n")
+
+
+def _with_split_keys(text: str, matches: list[Match]) -> list[Match]:
+    """`matches` with every api_key that ends a line widened over the rest of the key on
+    a line below (row 2), when there is one."""
+    result = []
+    for m in matches:
+        if m.category == "api_key" and (line_end := _LINE_END.match(text, m.end)):
+            newline = line_end.end() - 1
+            for line_start in _next_lines(text, newline):
+                rest = _KEY_REST.match(text, line_start)
+                if rest is None:
+                    continue
+                if len(text[m.end:rest.start(1)].replace("\n", "")) > STITCH_GAP:
+                    break
+                m = Match("api_key", m.value + rest.group(1), m.start, rest.end(1))
+                break
+        result.append(m)
+    return result
+
+
+# Categories whose Match may be stitched across lines, so match_parts() splits them.
+# No other tier 1 match crosses a line break (A114); a confidential_doc passage or a
+# tier 2 / 3 entity may, and is masked whole.
+_STITCHED_CATEGORIES = frozenset({"credit_card", "iban", "afm", "amka", "api_key"})
+
+
+def match_parts(text: str, match: Match) -> list[tuple[int, int]]:
+    """The stretches of `text` that hold `match`'s value (T78): [(start, end)] for an
+    ordinary match; for a value stitched across lines (rows 1 and 2), the fragment at
+    the end of its first line and the one at the start of its last line, so redact
+    masks both and leaves the words between. Only reads the text, so it works for a
+    Match moved to another text by an offset (proxy_addon.scan_pieces, localscan)."""
+    if match.category not in _STITCHED_CATEGORIES:
+        return [(match.start, match.end)]
+    first_break = text.find("\n", match.start, match.end)
+    if first_break == -1:
+        return [(match.start, match.end)]
+    last_break = text.rfind("\n", match.start, match.end)
+    first_end = first_break
+    while first_end > match.start and text[first_end - 1] in " \t\r":
+        first_end -= 1
+    last_start = last_break + 1
+    while last_start < match.end and text[last_start] in " \t":
+        last_start += 1
+    return [(match.start, first_end), (last_start, match.end)]
+
+
+# --- api_key spread one character at a time (T78 card row 3) ---
+#
+# "s k - a n t - D k 0 3 3 X T N G ...": every character of the key with one space
+# after it. SPREAD_MIN or more single key characters each separated by one space are
+# joined; the run counts only when the join, or the join without its " - " separators
+# ("s - k - - - a ..."), is a whole key under API_KEY_PATTERNS (A18), so it starts
+# with a known prefix. Without one, nothing: "p l e a s e" is emphasis, not a key.
+# One api_key Match over the whole spread text. Source: T78 card row 3. Sure (by
+# project decision).
+SPREAD_MIN = 20
+_ONE_KEY_CHAR = f"[{_KEY_CHARS_AROUND}](?![{_KEY_CHARS_AROUND}])"
+_SPREAD_RUN = re.compile(
+    rf"(?<![{_KEY_CHARS_AROUND}]){_ONE_KEY_CHAR}(?: {_ONE_KEY_CHAR}){{{SPREAD_MIN - 1},}}")
+
+
+def _spread_key_matches(text: str) -> list[Match]:
+    """Keys spread one character at a time (see above)."""
+    found = []
+    for run in _SPREAD_RUN.finditer(text):
+        chars = run.group().split(" ")
+        joined = "".join(chars)
+        if not _is_known_key(joined):
+            # " - " between the characters: every other one is the "-"
+            if len(chars) % 2 == 0 or set(chars[1::2]) != {"-"}:
+                continue
+            joined = "".join(chars[::2])
+            if not _is_known_key(joined):
+                continue
+        found.append(Match("api_key", joined, run.start(), run.end()))
     return found
 
 
