@@ -34,8 +34,8 @@
   --glass-filter: blur(var(--glass-blur)) saturate(170%);
   --glass-shadow: 0 1px 2px rgb(15 23 42 / 6%), 0 14px 40px rgb(15 23 42 / 14%);
   --glass-tip-bg: rgb(15 19 24 / 82%);
-  --page-glow: color-mix(in srgb, var(--accent) 24%, transparent);
-  --page-glow-2: color-mix(in srgb, #2aa198 18%, transparent);
+  --page-glow: color-mix(in srgb, var(--accent) 30%, transparent);
+  --page-glow-2: color-mix(in srgb, #2aa198 24%, transparent);
   --card-glass: color-mix(in srgb, var(--surface) 70%, transparent);
   --card-filter: blur(16px) saturate(160%);
   --scrim: rgb(15 19 24 / 42%);
@@ -106,8 +106,8 @@
   --glass-border-top: rgb(255 255 255 / 18%);
   --glass-shadow: 0 1px 2px rgb(0 0 0 / 20%), 0 16px 44px rgb(0 0 0 / 38%);
   --glass-tip-bg: rgb(8 11 15 / 80%);
-  --page-glow: color-mix(in srgb, var(--accent) 22%, transparent);
-  --page-glow-2: color-mix(in srgb, #2aa198 14%, transparent);
+  --page-glow: color-mix(in srgb, var(--accent) 28%, transparent);
+  --page-glow-2: color-mix(in srgb, #2aa198 20%, transparent);
   --card-glass: color-mix(in srgb, var(--surface) 68%, transparent);
   --scrim: rgb(0 0 0 / 55%);
   --s-protected: #8fb0f5;
