@@ -7,7 +7,7 @@ Employees paste customer IBANs, card numbers, Greek tax and social security numb
 API keys and confidential documents into ChatGPT, Claude, Gemini or DeepSeek, and coding agents
 read files and send them to AI services on their own. The company usually cannot see any of it.
 
-Panopticon puts three sensors on the endpoint and one server in the middle:
+Panopticon puts three sensors on the endpoint and a server with a dashboard in the middle:
 
 - a **browser extension** that checks a paste or a file before it leaves the page,
 - a **desktop agent (network DLP)** that checks every request to an AI site, from any browser or
@@ -30,12 +30,28 @@ git clone <this repo> && cd panopticon
 docker compose up --build
 ```
 
-Then open **http://127.0.0.1:3000** (no login by default).
+Then open **http://127.0.0.1:3000** (no login by default). Use `127.0.0.1`, not `localhost`:
+some Docker setups on macOS publish ports on IPv4 only.
 
-**Try it yourself:** open **http://127.0.0.1:3200**, type any text (or drop a file) and send it.
-It goes through the real desktop agent in its container, and the page shows whether it was
-blocked, redacted, passed or clean, and which data it found; the event appears on the dashboard.
-From a terminal: `scripts/try.sh "my card is 4111 1111 1111 1111"`.
+### A 5-minute tour
+
+1. **Dashboard, http://127.0.0.1:3000.** Overview shows live events: `traffic-gen` sends clean and
+   sensitive prompts through the real desktop agent every few seconds, and the EDR watches a
+   scripted AI coding agent. A first-visit tour and the **How it works** buttons explain each page.
+2. **Try page, http://127.0.0.1:3200.** Click a sample (card, IBAN, ΑΦΜ, Greek name, ...) or type
+   your own text, or drop a PDF / Word / image file, and **Send to the AI**. It goes through the real desktop
+   agent in its container to a fake AI site. The page says **blocked**, **redacted**, **passed** or
+   **clean**, and which data it found.
+3. **Change the policy on the same page** (Settings, right): set the mode to **Redact**, tick
+   **Person name** (under "Presidio, tier 2"), **Save**, wait for "Applied by the agent" (up to ~30 s), and send
+   `Write to John Smith at john@example.com` again. You see **What the AI saw**
+   (`[REDACTED:person_name_1] at [REDACTED:email_1]`) and **Answer you got back**, with the real
+   values put back by the agent: the AI never saw them. **Reset to demo default** puts it back.
+4. **All samples in one command:** `scripts/try-all.sh` sends 13 published test values (English
+   and Greek) through the agent and prints the result of each.
+   One value of your own: `scripts/try.sh "my card is 4111 1111 1111 1111"` or `scripts/try.sh -f file.pdf`.
+5. **Back on the dashboard**, open **Logs** (filter on laptop `demo-linux-01`) or **Alerts**: each try
+   is an event with the category, a masked snippet and a risk score, never the text itself.
 
 **Or in your own browser** (Chrome / Edge): open **http://127.0.0.1:3000/extension**, download the
 extension, load it (Developer mode → Load unpacked), reload the page and click **Connect this
@@ -64,7 +80,8 @@ docker compose ps                                  # 13 services; edr-replay exi
 docker compose stop traffic-gen agent-sim          # quiet the scripted traffic
 docker compose down                                # stop
 docker compose down -v                             # stop and wipe the database
-scripts/fresh-clone-check.sh                       # clone, build, start and check everything, like a judge would
+scripts/try-all.sh                                 # 13 test values through the real agent, one line each
+scripts/fresh-clone-check.sh                       # clone, build with no cache, start and run 20 checks
 ```
 
 Full testing guide for macOS and Linux (the stack, the agent on a real laptop, the extension,
@@ -111,6 +128,30 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
 | [`redteam/`](redteam/) | Red-team harness for the DLP | ~490 obfuscated variants, every failure kept as a regression test | [below](#red-team) |
 | [`demo/`](demo/) | Demo services | `mock-ai` (fake AI site we wrote), `traffic-gen` (labelled prompts) | [`agent/README.md`](agent/README.md#in-docker-the-demo) |
 
+## How well it works
+
+Honest numbers, measured on our own synthetic data; the details are in each component's README.
+
+**Network DLP (desktop agent)**
+- **Red team, 486 disguised values** (`redteam/run.py`, Fri 20 Nov): **12.3% get through**
+  (61.7% on Tue 17 Nov). Nothing gets through with dashes, zero-width characters, fullwidth or
+  look-alike letters, Base64, URL-encoding, JSON or code blocks. What still gets through: a value
+  split across lines with words in between (all 40 cases), and API keys typed one character at a
+  time with spaces (`s k - a n t ...`). Of 759 attacks recorded over all rounds, 207 still get
+  through, the same split-line and spread-key families.
+- **Recall per category** (red team): IBAN, card, ΑΦΜ / ΑΜΚΑ 92%, API keys 75%.
+- **False positives:** tier 1 (checksums) flagged 0 of 200 everyday English and Greek texts
+  (`agent/eval/fp_check.py`); tier 2 (Presidio) flagged 11 of 200, mostly capitalised words read as
+  names. Tier 3 (GLiNER) found the secret in 9 of 12 secret prompts with no false marks on 12
+  harmless ones, a small first sample.
+- **Live, through Docker:** 0.4 to 0.7 s per prompt with all three tiers.
+
+**EDR** (held-out sessions, scored once, ship rule fixed before scoring; [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below))
+- Codex agent runs detected 28 of 30; Claude Haiku 30 of 30; Codex told to avoid detection, 23 of 23.
+- **0 false alarms** in about 15 host-hours of developer desktops and VS Code.
+- Misses: aider with a local model (0 of 10, the model runs outside the agent's process tree);
+  scripts that call an AI in a fixed loop alarm (17 of 24), because from outside they look like an agent.
+
 ## Security and privacy
 
 - **No raw content reaches the server.** Only categories, counts, masked snippets and HMAC hashes
@@ -131,6 +172,7 @@ real AI sites, troubleshooting): **[`docs/TESTING.md`](docs/TESTING.md)**.
 (cd agent && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/python -m pytest -q)
 (cd edr && uv venv --python 3.11 && uv pip install -e '.[test]' && uv run --no-sync pytest)
 (cd server && go test ./tests/)
+(cd dashboard && npm ci && npx vitest run)
 (cd extension && node --test tests/)
 python3 contract/validate.py
 python3 redteam/run.py --regress
@@ -148,7 +190,7 @@ Python 3.11+, standard library only, no network.
 
 ```bash
 python3 redteam/run.py                 # full run against agent/panopticon_agent/dlp, writes redteam/report.md
-python3 redteam/run.py --regress       # re-run every past failure; exit 0 = no old hole reopened
+python3 redteam/run.py --regress       # re-run every recorded past failure (see "How well it works" for what still gets through)
 python3 redteam/run.py --round "label" # also append a line to redteam/rounds.md
 ```
 

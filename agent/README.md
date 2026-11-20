@@ -138,7 +138,8 @@ To test it with your own text or files, with nothing installed on the laptop: th
 page at `http://127.0.0.1:3200` (`demo/try/`) or `scripts/try.sh "text"` / `scripts/try.sh -f FILE`
 send it through this same agent and show `blocked`, `redacted`, `passed` or `clean` with the
 categories found. A redacted try shows both sides of unredact: "What the AI saw" (placeholders)
-and "Answer you got back" (your values restored). Details: [`../docs/TESTING.md`](../docs/TESTING.md#try-your-own-text-no-install).
+and "Answer you got back" (your values restored). `scripts/try-all.sh` sends 13 published test
+values (English and Greek, every detector) through the agent in one go and prints one line each. Details: [`../docs/TESTING.md`](../docs/TESTING.md#try-your-own-text-no-install).
 
 ### On a laptop (macOS, Linux; Windows code exists but is not tested on a real machine)
 
@@ -186,6 +187,29 @@ cd agent && .venv/bin/python -m pytest -q          # about 1,100 tests, about 30
 PANOPTICON_TEST_SLOWDOWN=3 .venv/bin/python -m pytest -q   # on a busy machine (CI uses 3)
 python3 ../redteam/run.py                            # ~490 obfuscated attacks on the DLP
 ```
+
+Measure the detectors yourself:
+
+```bash
+cd agent && .venv/bin/python -m eval.fp_check     # false alarms on 200 everyday EN/GR texts, per tier
+python3 ../redteam/run.py                         # 486 disguised values: what gets through, per technique
+```
+
+## How well it works
+
+Measured Fri 20 Nov on synthetic data (no real personal data anywhere).
+
+| Check | Result |
+|---|---|
+| Red team: 486 disguised values, 12 techniques | **12.3% get through** (61.7% on Tue 17 Nov). 0% with dashes, zero-width characters, fullwidth or look-alike letters, Base64, URL-encoding, JSON, code blocks; API keys with spaces between chunks now caught (T76) |
+| What still gets through | a value split across lines with words in between (all 40 cases: joining lines would flag ordinary text); API keys typed one character at a time with spaces |
+| Recall per category (red team) | IBAN, card, ΑΦΜ / ΑΜΚΑ 92%; API keys 75% |
+| False alarms, tier 1, on 200 everyday English and Greek texts (`eval/fp_check.py`) | **0 / 200**: checksums make a random number almost never a card, IBAN or ID |
+| False alarms, tier 2 (Presidio) | 11 / 200: 9 "names" (3 are real public figures, the rest capitalised words such as "Banana", "Santorini"), 2 fictional toll-free numbers |
+| Tier 3 (GLiNER), first sample | the secret found in 9 of 12 secret prompts (English and Greek), no false marks on 12 harmless ones |
+| Speed, live in Docker, all three tiers | 0.4 to 0.7 s per prompt; tier 3 about 0.25 s of that on a laptop CPU |
+
+These are our own test sets, used while building the detectors, so they are not a held-out score.
 
 Every task was built test-first: a card with a test list, tests written by one AI agent,
 code by another, review by a third, and a human approval at each step

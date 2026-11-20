@@ -89,6 +89,7 @@ The same from a terminal:
 ```bash
 scripts/try.sh "Please refund card 4111 1111 1111 1111"
 scripts/try.sh -f invoice.pdf
+scripts/try-all.sh          # 13 published test values (every detector, English and Greek), one line each
 ```
 
 Every try is a real event for `demo-linux-01` (employee Demo Workstation), visible on the
