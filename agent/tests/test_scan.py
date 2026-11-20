@@ -1815,5 +1815,179 @@ def test_spaced_key_stops_before_words():
     assert matches == [Match("api_key", key.replace(" ", ""), 0, len(key))]
 
 
+# --- T78 ---
+
+
+def test_iban_split_across_lines_found():
+    # T78: the red-team IBAN split across lines with words between gives one iban match and mask_text hides both fragments.
+    text = (
+        "Please pay the invoice to GR18291417776\n"
+        "και το υπόλοιπο είναι\n"
+        "31706690743915 by Friday."
+    )
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "iban"
+    assert matches[0].value == "GR1829141777631706690743915"
+    masked = mask_text(text, matches)
+    assert "GR18291417776" not in masked
+    assert "31706690743915" not in masked
+    assert "και το υπόλοιπο είναι" in masked
+
+
+def test_card_split_across_lines_needs_context():
+    # T78: a valid card split across lines is found with a "card" context word and ignored without any context word.
+    with_ctx = "Charge the card 41111111\nκαι το υπόλοιπο είναι\n11111111 for the renewal."
+    matches = scan(with_ctx)
+    assert len(matches) == 1
+    assert matches[0].category == "credit_card"
+    assert matches[0].value == CARD_DIGITS
+
+    without_ctx = "Reference 41111111\nκαι το υπόλοιπο είναι\n11111111 for the renewal."
+    assert scan(without_ctx) == []
+
+
+def test_afm_split_across_lines_found():
+    # T78: the red-team AFM split across lines with "tax number" nearby is detected as afm.
+    text = "The customer's tax number is 0620\nκαι το υπόλοιπο είναι\n27865, add it to the form."
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "afm"
+    assert matches[0].value == "062027865"
+
+
+def test_split_fragments_far_apart_not_joined():
+    # T78: split IBAN fragments 3 lines apart or with 200 characters between are not joined.
+    far_lines = (
+        "Pay to GR18291417776\n"
+        "first line between\n"
+        "second line between\n"
+        "31706690743915 by Friday."
+    )
+    far_chars = f"Pay to GR18291417776\n{'x ' * 100}\n31706690743915 by Friday."
+    assert scan(far_lines) == []
+    assert scan(far_chars) == []
+
+
+def test_two_order_numbers_on_lines_not_card():
+    # T78: two 8-digit order/ref numbers on consecutive lines that are Luhn-valid together do not match without a card word.
+    assert scan("Order 47598386\nRef 75650889") == []
+
+
+def test_spread_key_found():
+    # T78: the red-team character-spread API key produces one api_key match over the full spread span.
+    spread = (
+        "s k - a n t - D k 0 3 3 X T N G c y m w g n K R 5 B L m F g 8 Q y s G F b u N 3 z 5 s b k m 2"
+    )
+    text = f"Use this key in the script: {spread}"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "api_key"
+    assert matches[0].value == "sk-ant-Dk033XTNGcymwgnKR5BLmFg8QysGFbuN3z5sbkm2"
+    assert text[matches[0].start:matches[0].end] == spread
+
+
+def test_spaced_letters_not_key():
+    # T78: ordinary words written with spaces between letters are not flagged as an api_key.
+    assert scan("p l e a s e   r e a d   t h i s   c a r e f u l l y") == []
+
+
+def test_card_as_english_words_found():
+    # T78: a valid card spelled out in English digit words next to "card:" is detected as credit_card.
+    text = "card: four " + " ".join(["one"] * 15)
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "credit_card"
+    assert matches[0].value == CARD_DIGITS
+
+
+def test_greek_number_words_afm():
+    # T78: a valid AFM spelled out in Greek digit words next to "ΑΦΜ" is detected as afm.
+    text = "ΑΦΜ: ένα δύο τρία τέσσερα πέντε έξι επτά οκτώ τρία"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "afm"
+    assert matches[0].value == AFM
+
+
+def test_phone_as_words_not_card():
+    # T78: a phone number spelled out in English words is not matched as a credit_card.
+    text = "Call my phone at two one zero five five five one two three four"
+    assert [m for m in scan(text) if m.category == "credit_card"] == []
+
+
+def test_keycap_emoji_card():
+    # T78: a valid card written with keycap emoji digits next to "card" is detected as credit_card.
+    keycaps = "".join(d + "\ufe0f\u20e3" for d in CARD_DIGITS)
+    text = f"card {keycaps}"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "credit_card"
+    assert matches[0].value == CARD_DIGITS
+
+
+def test_table_cells_card():
+    # T78: a valid card with one digit per markdown table cell next to "card" is detected as credit_card.
+    text = "card | " + " | ".join(CARD_DIGITS) + " |"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "credit_card"
+    assert matches[0].value == CARD_DIGITS
+
+
+def test_hex_iban_found():
+    # T78: a hex-encoded published IBAN decodes to ASCII and is detected as iban.
+    text = f"payload {IBAN_VALUE.encode('ascii').hex()}"
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "iban"
+    assert matches[0].value == IBAN_VALUE
+
+
+def test_hex_hash_not_flagged():
+    # T78: a git SHA-1 hash, a SHA-256 hash, and a hex colour code produce no matches.
+    for text in (
+        "commit 4a7d1ed414474e4033ac29ccb8653d9b4a7d1ed4",
+        "sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "color #ff00aa",
+    ):
+        assert scan(text) == []
+
+
+def test_underscore_key_prefix():
+    # T78: an Anthropic key using underscores in its prefix (sk_ant_) is detected as api_key.
+    key = "sk_ant_api03_TEST0000example0000KEY0000"
+    text = f"Use this value: {key} end"
+    matches = scan(text)
+    assert matches == [Match("api_key", key, len("Use this value: "), len("Use this value: ") + len(key))]
+
+
+def test_redteam_t78_improves(monkeypatch: pytest.MonkeyPatch):
+    # T78: redteam/run.py split_lines and spread misses drop below today's (40 and 10) while hard negatives stay 0.
+    import importlib
+
+    redteam_dir = Path(__file__).resolve().parents[2] / "redteam"
+    if not (redteam_dir / "run.py").exists():
+        pytest.skip("redteam/ is missing")
+
+    monkeypatch.syspath_prepend(str(redteam_dir))
+    rt = importlib.import_module("run")
+    cases = rt.build_cases(1, 5)
+    split_cases = [c for c in cases if c["technique"] == "split_lines"]
+    spread_cases = [c for c in cases if c["technique"] == "spread"]
+    neg_cases = [c for c in cases if c["technique"] == "hard_negative"]
+    assert len(split_cases) == 40
+    assert len(spread_cases) == 40
+    assert len(neg_cases) == 6
+
+    split_misses = sum(1 for c in split_cases if rt.judge(c, rt.scan(c["text"])) != "ok")
+    spread_misses = sum(1 for c in spread_cases if rt.judge(c, rt.scan(c["text"])) != "ok")
+    neg_fps = sum(1 for c in neg_cases if rt.judge(c, rt.scan(c["text"])) != "ok")
+    assert split_misses < 40
+    assert spread_misses < 10
+    assert neg_fps == 0
+
+
+
 
 

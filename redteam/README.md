@@ -35,7 +35,8 @@ standard library only, no network.
 | 1 (separators, ΑΦΜ / ΑΜΚΑ context) | 45.0% | 0 |
 | 2 (red-team fixes, number runs) | 12.5% | 0 |
 | Fri 20 Nov, after T76 (spaced API keys) | 10.3% | 0 |
+| Fri 20 Nov, after T78 (split lines, spread keys, LLM tricks) | **0%** | 0 |
 
-What still gets through: a value split across lines with words in between, and API keys typed one
-character at a time with spaces. Of 759 attacks recorded over all rounds, 179 still get through,
-from those same families. Details: [`rounds.md`](rounds.md) and `report.md` after a run.
+What still gets through: of 759 attacks recorded over all rounds, 27 still get through: reversed
+values, digits mixed with letters, and values spread across sentences. Details: [`rounds.md`](rounds.md)
+and `report.md` after a run.

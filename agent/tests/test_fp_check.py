@@ -26,10 +26,10 @@ NEGATIVES_PATH = AGENT_DIR / "eval" / "negatives.jsonl"
 
 
 def test_negatives_file_shape() -> None:
-    # T76: eval/negatives.jsonl has 200 lines (100 en, 100 el), unique ids, and all required fields.
+    # T76 / T78: eval/negatives.jsonl has at least 200 lines (at least 100 en, at least 100 el), unique ids, and all required fields.
     assert NEGATIVES_PATH.exists(), f"missing {NEGATIVES_PATH}"
     lines = NEGATIVES_PATH.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 200
+    assert len(lines) >= 200
 
     rows = [json.loads(line) for line in lines]
     ids: set[str] = set()
@@ -42,8 +42,9 @@ def test_negatives_file_shape() -> None:
         assert row["lang"] in langs
         langs[row["lang"]] += 1
 
-    assert len(ids) == 200
-    assert langs == {"en": 100, "el": 100}
+    assert len(ids) == len(rows)
+    assert langs["en"] >= 100
+    assert langs["el"] >= 100
 
 
 def test_negatives_have_no_tier1_hits() -> None:
@@ -141,8 +142,9 @@ def test_fp_check_without_tier2_tier3(
     assert rc in (None, 0)
 
     out = capsys.readouterr().out
+    total = len(NEGATIVES_PATH.read_text(encoding="utf-8").splitlines())
     assert re.search(r"tier\s*1", out, re.I)
-    assert "200" in out
+    assert str(total) in out
     assert not re.search(r"tier\s*[23]\s*:\s*\d+\s*/\s*200", out, re.I)
     assert any(
         "2" in line
@@ -150,3 +152,20 @@ def test_fp_check_without_tier2_tier3(
         and any(w in line.lower() for w in ("not run", "not installed", "unavailable", "skipped"))
         for line in out.splitlines()
     )
+
+
+# --- T78 ---
+
+
+def test_negatives_still_clean() -> None:
+    # T78: negatives.jsonl includes at least 20 new hard negatives and tier 1 produces no match on any row.
+    assert NEGATIVES_PATH.exists(), f"missing {NEGATIVES_PATH}"
+    rows = [json.loads(line) for line in NEGATIVES_PATH.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) >= 220
+    hits = []
+    for row in rows:
+        matches = scan(row["text"])
+        if matches:
+            hits.append((row["id"], matches))
+    assert hits == []
+

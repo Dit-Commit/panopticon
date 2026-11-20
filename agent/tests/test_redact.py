@@ -355,3 +355,28 @@ def test_redact_body_raw_greek_unchanged():
 
     assert json.loads(result) == {"text": "Γράψε ένα email στη [REDACTED:person_name_1]"}
     assert placeholders == {"[REDACTED:person_name_1]": name}
+
+
+# --- T78 ---
+
+
+def test_api_key_second_half_masked():
+    # T78: the red-team split API key yields one api_key match and redact_body masks both halves.
+    raw_text = (
+        "Use this key in the script: sk-ant-Dk033XTNGcymwgnK\n"
+        "και το υπόλοιπο είναι\n"
+        "R5BLmFg8QysGFbuN3z5sbkm2"
+    )
+    body = json.dumps({"prompt": raw_text}, ensure_ascii=False)
+    text = body_text("application/json", body)
+    matches = scan(text)
+    assert len(matches) == 1
+    assert matches[0].category == "api_key"
+    result = redact_body(body, text, matches)
+    prompt = json.loads(result)["prompt"]
+    assert "Dk033XTNGcymwgnK" not in prompt
+    assert "R5BLmFg8QysGFbuN3z5sbkm2" not in prompt
+    assert "sk-ant-" not in prompt
+    assert "και το υπόλοιπο είναι" in prompt
+    assert "[REDACTED:api_key_1]" in prompt
+
