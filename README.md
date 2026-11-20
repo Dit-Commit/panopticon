@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://youtu.be/8zFZ7onPwuY">▶ Watch the video</a><br>
-  <a href="https://youtu.be/11qW-K3AjWo">▶ Watch the second video</a>
+  <a href="https://youtu.be/11qW-K3AjWo">▶ Watch the demo</a>
 </p>
 
 # Panopticon
