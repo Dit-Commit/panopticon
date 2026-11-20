@@ -622,11 +622,16 @@ func TestEmployeesDepartmentsAndDetail(t *testing.T) {
 	// Greek names match without accents, in capitals and with σ for a final ς.
 	e.pool.Exec(context.Background(), `INSERT INTO employees (name, email, department, os_username)
 		VALUES ('Γιώργος Νικολάου', 'gnikolaou@example.gr', 'Legal', 'gnikolaou')`)
-	for _, q := range []string{"Γιώργος", "γιωργος", "ΓΙΩΡΓΟΣ", "γιωργοσ", "νικολαου"} {
+	// ...and across alphabets (migration 015): Latin finds the Greek name, Greek finds a Latin one.
+	for _, q := range []string{"Γιώργος", "γιωργος", "ΓΙΩΡΓΟΣ", "γιωργοσ", "νικολαου", "giorgos", "GIORGOS", "nikolaou"} {
 		e.get("/api/employees?q="+url.QueryEscape(q), &emps)
 		if len(emps) != 1 || emps[0].Name != "Γιώργος Νικολάου" {
 			t.Errorf("?q=%s: %+v, want Γιώργος Νικολάου", q, emps)
 		}
+	}
+	e.get("/api/employees?q="+url.QueryEscape("τεστ περσον"), &emps)
+	if len(emps) != 1 || emps[0].Name != "Test Person" {
+		t.Errorf("?q=τεστ περσον: %+v, want Test Person", emps)
 	}
 
 	var depts []struct {
@@ -651,6 +656,28 @@ func TestEmployeesDepartmentsAndDetail(t *testing.T) {
 	sameKeys(t, "effective_policy", d.EffectivePolicy, "policy-effective.json")
 	if code := e.do("GET", "/api/employees/00000000-0000-4000-8000-000000000000", "", nil, nil); code != http.StatusNotFound {
 		t.Fatalf("unknown employee: %d", code)
+	}
+}
+
+// search_fold must fold exactly like the dashboard's fold() (dashboard/src/sentinel/search/fold.ts):
+// the same cases as foldCases in dashboard/tests/searchFilters.test.ts. Keep the two lists in step.
+func TestSearchFoldMatchesDashboard(t *testing.T) {
+	e := newEnv(t)
+	cases := [][2]string{
+		{"Μαρία", "maria"}, {"ΜΑΡΙΑ", "maria"}, {"Παπαδοπούλου", "papadopoulou"}, {"Γιώργος", "giorgos"}, {"Σοφία", "sofia"},
+		{"Ευάγγελος", "evangelos"}, {"Ελευθερία", "eleftheria"}, {"Ευστάθιος", "efstathios"}, {"Αντωνίου", "antoniou"},
+		{"Χρήστος", "christos"}, {"Ψαρράς", "psarras"}, {"Θεοδώρου", "theodorou"}, {"Λάμπρου", "lamprou"}, {"Κυριάκος", "kyriakos"},
+		{"Αλέξανδρος", "alexandros"}, {"ΑΦΜ", "afm"}, {"ΑΜΚΑ", "amka"}, {"Αϋπνία", "aypnia"}, {"πελάτες", "pelates"},
+		{"José Müller", "jose muller"}, {"FIN-LAPTOP-07", "fin-laptop-07"},
+	}
+	for _, c := range cases {
+		var got string
+		if err := e.pool.QueryRow(context.Background(), `SELECT search_fold($1)`, c[0]).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != c[1] {
+			t.Errorf("search_fold(%q) = %q, want %q", c[0], got, c[1])
+		}
 	}
 }
 

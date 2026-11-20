@@ -1,4 +1,5 @@
 import { athensStartOfDay } from '../../lib/format';
+import { fold } from './fold';
 
 export const fixedValues = {
   status: ['new', 'reviewed', 'dismissed'],
@@ -14,8 +15,9 @@ export type DraftFilter = { field: Field; value: string; start: number; end: num
 const fields = new Set<string>(['dept', 'tool', 'person', ...Object.keys(fixedValues)]);
 const dateOffsets: Record<DateWord, number> = { today: 0, '7d': -6, '30d': -29 };
 
+/** The comparison key for search: case, accents and alphabet ignored (see fold.ts), whitespace collapsed. */
 export function normalize(text: string) {
-  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ς', 'σ').trim().replace(/\s+/g, ' ');
+  return fold(text).text.trim().replace(/\s+/g, ' ');
 }
 
 export function makeFilter(field: SearchFilter['field'], value: string): SearchFilter {
