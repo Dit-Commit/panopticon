@@ -1,0 +1,200 @@
+{"id": "en-001", "lang": "en", "kind": "question", "text": "What is the difference between a list and a tuple in Python, and when should I use each one?"}
+{"id": "en-002", "lang": "en", "kind": "question", "text": "Can you explain how compound interest works with a simple example using 5% per year?"}
+{"id": "en-003", "lang": "en", "kind": "question", "text": "Why does my sourdough starter smell like acetone after three days in the fridge?"}
+{"id": "en-004", "lang": "en", "kind": "question", "text": "How many hours of sleep does a teenager need, according to current guidelines?"}
+{"id": "en-005", "lang": "en", "kind": "question", "text": "What are the main causes of the French Revolution? Keep it to five bullet points."}
+{"id": "en-006", "lang": "en", "kind": "question", "text": "Is it better to learn Rust or Go first if I mostly write backend services?"}
+{"id": "en-007", "lang": "en", "kind": "question", "text": "Summarise the plot of Pride and Prejudice in three sentences for a school assignment."}
+{"id": "en-008", "lang": "en", "kind": "question", "text": "How do I convert 350 degrees Fahrenheit to Celsius for my oven?"}
+{"id": "en-009", "lang": "en", "kind": "question", "text": "What does a 404 error mean, and how is it different from a 500 error?"}
+{"id": "en-010", "lang": "en", "kind": "question", "text": "Which is heavier, a kilogram of feathers or a kilogram of steel? My kid asked me this."}
+{"id": "en-011", "lang": "en", "kind": "question", "text": "Give me ten ideas for a birthday party for an eight-year-old who loves dinosaurs."}
+{"id": "en-012", "lang": "en", "kind": "question", "text": "What is the capital of Australia and why isn't it Sydney?"}
+{"id": "en-013", "lang": "en", "kind": "question", "text": "Explain the Pythagorean theorem as if I were twelve years old."}
+{"id": "en-014", "lang": "en", "kind": "question", "text": "How long should I boil an egg for a soft yolk at sea level?"}
+{"id": "en-015", "lang": "en", "kind": "question", "text": "What were Marie Curie's two Nobel Prizes awarded for?"}
+{"id": "en-016", "lang": "en", "kind": "question", "text": "Can you recommend a reading order for the Discworld novels by Terry Pratchett?"}
+{"id": "en-017", "lang": "en", "kind": "question", "text": "What's a good stretching routine after running 10 km?"}
+{"id": "en-018", "lang": "en", "kind": "question", "text": "How does a heat pump work in winter when it's cold outside?"}
+{"id": "en-019", "lang": "en", "kind": "question", "text": "Translate 'Where is the nearest train station?' into Spanish, Italian and German."}
+{"id": "en-020", "lang": "en", "kind": "question", "text": "What is the time complexity of binary search, and why?"}
+{"id": "en-021", "lang": "en", "kind": "email", "text": "Hi team, a reminder that the office will be closed on Monday for the bank holiday. Have a good long weekend!"}
+{"id": "en-022", "lang": "en", "kind": "email", "text": "Dear customer, thank you for your order. Your parcel is on its way and should arrive within 3 to 5 working days."}
+{"id": "en-023", "lang": "en", "kind": "email", "text": "Hello, could you please send me the slides from yesterday's workshop? I'd like to share them with my manager."}
+{"id": "en-024", "lang": "en", "kind": "email", "text": "Hi all, the fire alarm test is scheduled for Thursday at 10:30. No need to leave the building."}
+{"id": "en-025", "lang": "en", "kind": "email", "text": "Thanks for the quick reply. I'll review the draft over the weekend and send comments by Tuesday."}
+{"id": "en-026", "lang": "en", "kind": "email", "text": "Good morning, the coffee machine on the third floor is broken again. Facilities have been informed."}
+{"id": "en-027", "lang": "en", "kind": "email", "text": "Please rewrite this email to sound more polite: 'Send me the report now, it is late.'"}
+{"id": "en-028", "lang": "en", "kind": "email", "text": "Hi, I'm writing to ask whether the cooking class on Saturday still has free places for two people."}
+{"id": "en-029", "lang": "en", "kind": "email", "text": "Reminder: the quarterly all-hands is in Room 4B at 15:00. Snacks will be provided."}
+{"id": "en-030", "lang": "en", "kind": "email", "text": "Dear landlord, the kitchen tap has been dripping for a week. When could a plumber come by?"}
+{"id": "en-031", "lang": "en", "kind": "email", "text": "Hi, attached is the agenda for Friday's planning session. Let me know if anything is missing."}
+{"id": "en-032", "lang": "en", "kind": "email", "text": "Make this out-of-office message shorter: I am away until the 14th with limited access to email."}
+{"id": "en-033", "lang": "en", "kind": "code", "text": "def add(a, b):\n    return a + b\n\nprint(add(2, 3))"}
+{"id": "en-034", "lang": "en", "kind": "code", "text": "for i in range(10):\n    if i % 2 == 0:\n        print(i, 'is even')"}
+{"id": "en-035", "lang": "en", "kind": "code", "text": "SELECT name, COUNT(*) AS orders FROM customers JOIN orders USING (customer_id) GROUP BY name ORDER BY orders DESC LIMIT 10;"}
+{"id": "en-036", "lang": "en", "kind": "code", "text": "const total = items.reduce((sum, item) => sum + item.price * item.qty, 0);\nconsole.log(total.toFixed(2));"}
+{"id": "en-037", "lang": "en", "kind": "code", "text": "Why does this raise KeyError? config = {}\nport = config['port']"}
+{"id": "en-038", "lang": "en", "kind": "code", "text": "git checkout -b feature/login-page\ngit add .\ngit commit -m 'Add login form'"}
+{"id": "en-039", "lang": "en", "kind": "code", "text": "docker compose up -d\ndocker compose logs -f web"}
+{"id": "en-040", "lang": "en", "kind": "code", "text": "<div class=\"card\">\n  <h2>Welcome</h2>\n  <p>Sign up for our newsletter.</p>\n</div>"}
+{"id": "en-041", "lang": "en", "kind": "code", "text": "public static int fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }"}
+{"id": "en-042", "lang": "en", "kind": "code", "text": "Refactor this to use a list comprehension: result = []\nfor x in data:\n    if x > 0:\n        result.append(x * 2)"}
+{"id": "en-043", "lang": "en", "kind": "code", "text": "Write a bash one-liner that counts the lines in every .py file in this folder."}
+{"id": "en-044", "lang": "en", "kind": "code", "text": "import pandas as pd\ndf = pd.read_csv('sales.csv')\nprint(df.groupby('region')['revenue'].sum())"}
+{"id": "en-045", "lang": "en", "kind": "code", "text": "Explain this regex: ^[a-z0-9_-]{3,16}$"}
+{"id": "en-046", "lang": "en", "kind": "code", "text": "The build fails with: error TS2322: Type 'string' is not assignable to type 'number'. What does it mean?"}
+{"id": "en-047", "lang": "en", "kind": "recipe", "text": "Classic pancakes: 200 g flour, 2 eggs, 300 ml milk, a pinch of salt, 1 tbsp sugar. Whisk, rest 20 minutes, fry in butter."}
+{"id": "en-048", "lang": "en", "kind": "recipe", "text": "Can you scale this recipe for 12 people? It serves 4: 500 g pasta, 400 g tomatoes, 2 cloves garlic, basil."}
+{"id": "en-049", "lang": "en", "kind": "recipe", "text": "Lentil soup: fry an onion and two carrots, add 250 g red lentils and 1.2 litres of stock, simmer for 25 minutes, blend."}
+{"id": "en-050", "lang": "en", "kind": "recipe", "text": "What can I cook with chickpeas, spinach, a tin of coconut milk and some rice?"}
+{"id": "en-051", "lang": "en", "kind": "recipe", "text": "Banana bread at 175 C for 55 to 60 minutes: 3 ripe bananas, 75 g melted butter, 150 g sugar, 1 egg, 190 g flour."}
+{"id": "en-052", "lang": "en", "kind": "recipe", "text": "Suggest a vegetarian menu for a dinner party of six, with a starter, a main and a dessert."}
+{"id": "en-053", "lang": "en", "kind": "recipe", "text": "My bread is too dense. I use 500 g flour, 7 g yeast, 320 ml water and bake at 220 degrees. What am I doing wrong?"}
+{"id": "en-054", "lang": "en", "kind": "recipe", "text": "Give me a shopping list for a week of simple lunches for two people on a budget of 40 euros."}
+{"id": "en-055", "lang": "en", "kind": "meeting_notes", "text": "Meeting notes, sprint review: login page done, search is 80% done, the export button moves to next sprint. Next review in two weeks."}
+{"id": "en-056", "lang": "en", "kind": "meeting_notes", "text": "Action items: update the onboarding guide, book the room for the offsite, ask IT about the new laptops."}
+{"id": "en-057", "lang": "en", "kind": "meeting_notes", "text": "Retro: what went well - fewer bugs in QA. What to improve - stand-ups run too long. Try a 15-minute timer."}
+{"id": "en-058", "lang": "en", "kind": "meeting_notes", "text": "Turn these notes into a summary: budget approved, hiring two juniors in Q2, website redesign postponed."}
+{"id": "en-059", "lang": "en", "kind": "meeting_notes", "text": "Weekly sync: marketing launched the spring campaign, support tickets down 12%, the team picnic is on the 21st."}
+{"id": "en-060", "lang": "en", "kind": "meeting_notes", "text": "Decisions: we keep the current supplier for another year; the warehouse moves to the new shift plan from March."}
+{"id": "en-061", "lang": "en", "kind": "meeting_notes", "text": "Agenda for Monday: 1. Welcome new joiners 2. Q3 targets 3. Office move timeline 4. Any other business."}
+{"id": "en-062", "lang": "en", "kind": "meeting_notes", "text": "Board meeting minutes, item 4: the chair thanked the volunteers for organising the charity run."}
+{"id": "en-063", "lang": "en", "kind": "invoice", "text": "Order #48213 shipped on 3 March. Total: 129.90 EUR including VAT. Questions? Reply to this message."}
+{"id": "en-064", "lang": "en", "kind": "invoice", "text": "Invoice INV-2024-0457, due in 30 days. 3 x desk lamp at 24.50, 1 x office chair at 189.00. Subtotal 262.50."}
+{"id": "en-065", "lang": "en", "kind": "invoice", "text": "Your order 7731-22 is ready for pickup at the store. Please bring the order confirmation."}
+{"id": "en-066", "lang": "en", "kind": "invoice", "text": "Receipt: 2 cappuccino 6.40, 1 croissant 2.20, total 8.60. Table 12. Thank you for visiting!"}
+{"id": "en-067", "lang": "en", "kind": "invoice", "text": "Can you check this sum? 1,250.00 + 349.99 + 87.15 + 12.00 = 1,699.14"}
+{"id": "en-068", "lang": "en", "kind": "invoice", "text": "Tracking number for your delivery: 00340434161094015902. Expected on Thursday between 9 and 13."}
+{"id": "en-069", "lang": "en", "kind": "invoice", "text": "Customer service line: 800 555 0199, open Monday to Friday 9:00-17:00. Reference your order number 55102."}
+{"id": "en-070", "lang": "en", "kind": "invoice", "text": "Purchase order PO-88412 for 40 reams of A4 paper and 12 toner cartridges, delivery to the main reception."}
+{"id": "en-071", "lang": "en", "kind": "invoice", "text": "Ticket 2024-118: the printer on floor 2 jams on double-sided jobs. Priority: low."}
+{"id": "en-072", "lang": "en", "kind": "invoice", "text": "Flight AB 2734 departs at 06:45 from gate 23. Booking reference QXT7PL. Seat 14C."}
+{"id": "en-073", "lang": "en", "kind": "product", "text": "Write a product description for a stainless steel water bottle that keeps drinks cold for 24 hours."}
+{"id": "en-074", "lang": "en", "kind": "product", "text": "Compare the iPhone 15 and the Samsung Galaxy S24 for battery life and camera quality."}
+{"id": "en-075", "lang": "en", "kind": "product", "text": "What's the best way to clean a Dyson V11 filter?"}
+{"id": "en-076", "lang": "en", "kind": "product", "text": "Is the Kindle Paperwhite waterproof enough to read in the bath?"}
+{"id": "en-077", "lang": "en", "kind": "product", "text": "Write three taglines for a new oat-milk brand aimed at students."}
+{"id": "en-078", "lang": "en", "kind": "product", "text": "My Raspberry Pi 4 won't boot after a power cut. The red LED is on, the green one doesn't blink."}
+{"id": "en-079", "lang": "en", "kind": "product", "text": "Give me pros and cons of the IKEA Billy bookcase versus a custom-built shelf."}
+{"id": "en-080", "lang": "en", "kind": "product", "text": "Write a review of a pair of noise-cancelling headphones: comfortable, good battery, average microphone."}
+{"id": "en-081", "lang": "en", "kind": "place", "text": "Plan a three-day trip to Lisbon with museums, viewpoints and a day trip to Sintra."}
+{"id": "en-082", "lang": "en", "kind": "place", "text": "What's the best time of year to visit Santorini if I want to avoid the crowds?"}
+{"id": "en-083", "lang": "en", "kind": "place", "text": "How do I get from Heathrow Airport to central London by public transport?"}
+{"id": "en-084", "lang": "en", "kind": "place", "text": "Recommend some easy hiking trails near Lake Como for a family with small children."}
+{"id": "en-085", "lang": "en", "kind": "place", "text": "Tell me a few facts about the Acropolis and the Parthenon for a school project."}
+{"id": "en-086", "lang": "en", "kind": "place", "text": "Is Kyoto or Osaka a better base for exploring the Kansai region?"}
+{"id": "en-087", "lang": "en", "kind": "place", "text": "Which neighbourhoods in Berlin are good for a student on a small budget?"}
+{"id": "en-088", "lang": "en", "kind": "place", "text": "Write a short paragraph describing a sunset over the Thames from Waterloo Bridge."}
+{"id": "en-089", "lang": "en", "kind": "company", "text": "Summarise the history of Microsoft from 1975 to the launch of Windows 95."}
+{"id": "en-090", "lang": "en", "kind": "company", "text": "What does Amazon Web Services offer for storing backups cheaply?"}
+{"id": "en-091", "lang": "en", "kind": "company", "text": "Explain how Netflix's recommendation system works in general terms."}
+{"id": "en-092", "lang": "en", "kind": "company", "text": "Why did Nokia lose its lead in the mobile phone market?"}
+{"id": "en-093", "lang": "en", "kind": "company", "text": "Write a LinkedIn post congratulating our team on finishing the Google Cloud certification course."}
+{"id": "en-094", "lang": "en", "kind": "company", "text": "What is the difference between a Tesla Model 3 and a Model Y?"}
+{"id": "en-095", "lang": "en", "kind": "company", "text": "Compare Spotify and Apple Music for a family subscription."}
+{"id": "en-096", "lang": "en", "kind": "company", "text": "How did Toyota's just-in-time production change car manufacturing?"}
+{"id": "en-097", "lang": "en", "kind": "chat", "text": "Can you help me write a toast for my sister's wedding? She loves hiking and terrible puns."}
+{"id": "en-098", "lang": "en", "kind": "chat", "text": "I keep procrastinating. Give me a simple plan to study for two hours every evening this week."}
+{"id": "en-099", "lang": "en", "kind": "chat", "text": "Tell me a joke about programmers that's safe to share at work."}
+{"id": "en-100", "lang": "en", "kind": "chat", "text": "Write a haiku about Monday mornings and coffee."}
+{"id": "el-001", "lang": "el", "kind": "question", "text": "Ποια είναι η διαφορά ανάμεσα σε λίστα και πλειάδα στην Python;"}
+{"id": "el-002", "lang": "el", "kind": "question", "text": "Μπορείς να μου εξηγήσεις πώς λειτουργεί ο ανατοκισμός με ένα απλό παράδειγμα;"}
+{"id": "el-003", "lang": "el", "kind": "question", "text": "Πόσες ώρες ύπνου χρειάζεται ένα παιδί δέκα χρονών;"}
+{"id": "el-004", "lang": "el", "kind": "question", "text": "Ποιες ήταν οι βασικές αιτίες της Ελληνικής Επανάστασης του 1821;"}
+{"id": "el-005", "lang": "el", "kind": "question", "text": "Πώς μετατρέπω τους 180 βαθμούς Κελσίου σε Φαρενάιτ για τον φούρνο;"}
+{"id": "el-006", "lang": "el", "kind": "question", "text": "Τι σημαίνει το σφάλμα 404 σε μια ιστοσελίδα;"}
+{"id": "el-007", "lang": "el", "kind": "question", "text": "Γράψε μου μια σύντομη περίληψη της Οδύσσειας για μαθητές γυμνασίου."}
+{"id": "el-008", "lang": "el", "kind": "question", "text": "Ποια είναι η πρωτεύουσα της Αυστραλίας;"}
+{"id": "el-009", "lang": "el", "kind": "question", "text": "Εξήγησε μου το Πυθαγόρειο θεώρημα με απλά λόγια."}
+{"id": "el-010", "lang": "el", "kind": "question", "text": "Πόση ώρα βράζω ένα αυγό για να μείνει ο κρόκος μελάτος;"}
+{"id": "el-011", "lang": "el", "kind": "question", "text": "Για ποιο λόγο ο Οδυσσέας Ελύτης πήρε το βραβείο Νόμπελ;"}
+{"id": "el-012", "lang": "el", "kind": "question", "text": "Τι είναι η φωτοσύνθεση; Θέλω μια απάντηση για παιδί δημοτικού."}
+{"id": "el-013", "lang": "el", "kind": "question", "text": "Ποιες ασκήσεις διατάσεων να κάνω μετά από τρέξιμο 5 χιλιομέτρων;"}
+{"id": "el-014", "lang": "el", "kind": "question", "text": "Πώς λειτουργεί η αντλία θερμότητας τον χειμώνα;"}
+{"id": "el-015", "lang": "el", "kind": "question", "text": "Μετάφρασε στα αγγλικά: «Πού είναι η πλησιέστερη στάση του μετρό;»"}
+{"id": "el-016", "lang": "el", "kind": "question", "text": "Ποια είναι η πολυπλοκότητα της δυαδικής αναζήτησης και γιατί;"}
+{"id": "el-017", "lang": "el", "kind": "question", "text": "Δώσε μου δέκα ιδέες για παιδικό πάρτι γενεθλίων με θέμα τους δεινόσαυρους."}
+{"id": "el-018", "lang": "el", "kind": "question", "text": "Ποια είναι η διαφορά ανάμεσα στον καιρό και το κλίμα;"}
+{"id": "el-019", "lang": "el", "kind": "question", "text": "Τι πρέπει να προσέξω όταν αγοράζω μεταχειρισμένο ποδήλατο;"}
+{"id": "el-020", "lang": "el", "kind": "question", "text": "Γιατί ο ουρανός είναι μπλε; Εξήγησέ το απλά."}
+{"id": "el-021", "lang": "el", "kind": "email", "text": "Καλημέρα σε όλους, υπενθυμίζουμε ότι τη Δευτέρα το γραφείο θα είναι κλειστό λόγω αργίας. Καλό τριήμερο!"}
+{"id": "el-022", "lang": "el", "kind": "email", "text": "Αγαπητέ πελάτη, σας ευχαριστούμε για την παραγγελία σας. Το δέμα θα παραδοθεί σε 3 έως 5 εργάσιμες ημέρες."}
+{"id": "el-023", "lang": "el", "kind": "email", "text": "Γεια σας, μπορείτε να μου στείλετε τις διαφάνειες από το χθεσινό σεμινάριο;"}
+{"id": "el-024", "lang": "el", "kind": "email", "text": "Την Πέμπτη στις 10:30 θα γίνει δοκιμή του συναγερμού πυρκαγιάς. Δεν χρειάζεται να βγείτε από το κτίριο."}
+{"id": "el-025", "lang": "el", "kind": "email", "text": "Ευχαριστώ για τη γρήγορη απάντηση. Θα διαβάσω το σχέδιο το Σαββατοκύριακο και θα σας στείλω σχόλια την Τρίτη."}
+{"id": "el-026", "lang": "el", "kind": "email", "text": "Καλημέρα, η καφετιέρα στον τρίτο όροφο χάλασε πάλι. Ενημερώσαμε ήδη το τεχνικό τμήμα."}
+{"id": "el-027", "lang": "el", "kind": "email", "text": "Ξαναγράψε αυτό το μήνυμα πιο ευγενικά: «Στείλε μου την αναφορά τώρα, άργησες.»"}
+{"id": "el-028", "lang": "el", "kind": "email", "text": "Καλησπέρα, θα ήθελα να ρωτήσω αν υπάρχουν ακόμη θέσεις για δύο άτομα στο μάθημα μαγειρικής του Σαββάτου."}
+{"id": "el-029", "lang": "el", "kind": "email", "text": "Υπενθύμιση: η τριμηνιαία συνάντηση όλου του προσωπικού είναι στην αίθουσα 4Β στις 15:00."}
+{"id": "el-030", "lang": "el", "kind": "email", "text": "Κύριε ιδιοκτήτη, η βρύση της κουζίνας στάζει εδώ και μια εβδομάδα. Πότε θα μπορούσε να έρθει υδραυλικός;"}
+{"id": "el-031", "lang": "el", "kind": "email", "text": "Σας επισυνάπτω την ατζέντα για τη συνάντηση προγραμματισμού της Παρασκευής."}
+{"id": "el-032", "lang": "el", "kind": "email", "text": "Κάνε πιο σύντομο αυτό το μήνυμα απουσίας: Θα λείπω μέχρι τις 14 του μήνα με περιορισμένη πρόσβαση στο email."}
+{"id": "el-033", "lang": "el", "kind": "code", "text": "Γιατί αυτός ο κώδικας βγάζει KeyError;\nconfig = {}\nport = config['port']"}
+{"id": "el-034", "lang": "el", "kind": "code", "text": "Εξήγησε μου τι κάνει αυτή η συνάρτηση:\ndef add(a, b):\n    return a + b"}
+{"id": "el-035", "lang": "el", "kind": "code", "text": "Γράψε ένα ερώτημα SQL που βρίσκει τους δέκα πελάτες με τις περισσότερες παραγγελίες."}
+{"id": "el-036", "lang": "el", "kind": "code", "text": "Πώς φτιάχνω νέο branch στο git και ανεβάζω τις αλλαγές μου;"}
+{"id": "el-037", "lang": "el", "kind": "code", "text": "Ξαναγράψε αυτόν τον βρόχο με list comprehension:\nresult = []\nfor x in data:\n    result.append(x * 2)"}
+{"id": "el-038", "lang": "el", "kind": "code", "text": "Το build αποτυγχάνει με το μήνυμα: ModuleNotFoundError: No module named 'requests'. Τι φταίει;"}
+{"id": "el-039", "lang": "el", "kind": "code", "text": "Εξήγησε την κανονική έκφραση ^[a-z0-9_-]{3,16}$ με απλά λόγια."}
+{"id": "el-040", "lang": "el", "kind": "code", "text": "import pandas as pd\ndf = pd.read_csv('pwlhseis.csv')\n# Θέλω το σύνολο των εσόδων ανά περιοχή"}
+{"id": "el-041", "lang": "el", "kind": "code", "text": "Πώς κάνω κεντράρισμα ενός div οριζόντια και κάθετα με CSS;"}
+{"id": "el-042", "lang": "el", "kind": "code", "text": "Ποια είναι η διαφορά ανάμεσα σε let, const και var στη JavaScript;"}
+{"id": "el-043", "lang": "el", "kind": "code", "text": "Γράψε μια εντολή bash που μετράει τις γραμμές σε όλα τα αρχεία .py του φακέλου."}
+{"id": "el-044", "lang": "el", "kind": "code", "text": "Τι σημαίνει το μήνυμα «Segmentation fault (core dumped)» όταν τρέχω το πρόγραμμά μου σε C;"}
+{"id": "el-045", "lang": "el", "kind": "code", "text": "Μπορείς να μου γράψεις ένα απλό Dockerfile για εφαρμογή Flask;"}
+{"id": "el-046", "lang": "el", "kind": "code", "text": "Ποιο είναι καλύτερο για ένα μικρό έργο, το SQLite ή το PostgreSQL;"}
+{"id": "el-047", "lang": "el", "kind": "recipe", "text": "Μουσακάς: 3 μελιτζάνες, 500 γρ. κιμάς, 2 κρεμμύδια, 400 γρ. ντομάτα, μπεσαμέλ. Ψήνουμε στους 180 βαθμούς για μία ώρα."}
+{"id": "el-048", "lang": "el", "kind": "recipe", "text": "Πώς φτιάχνω τζατζίκι που να μην βγάζει νερά;"}
+{"id": "el-049", "lang": "el", "kind": "recipe", "text": "Φακές σούπα: σοτάρουμε κρεμμύδι και καρότο, ρίχνουμε 250 γρ. φακές και 1,5 λίτρο νερό, βράζουμε 40 λεπτά."}
+{"id": "el-050", "lang": "el", "kind": "recipe", "text": "Τι μπορώ να μαγειρέψω με ρεβίθια, σπανάκι και ρύζι;"}
+{"id": "el-051", "lang": "el", "kind": "recipe", "text": "Μπορείς να διπλασιάσεις αυτή τη συνταγή για κουλουράκια; 500 γρ. αλεύρι, 200 γρ. βούτυρο, 2 αυγά, 150 γρ. ζάχαρη."}
+{"id": "el-052", "lang": "el", "kind": "recipe", "text": "Πρότεινέ μου ένα νηστίσιμο μενού για έξι άτομα, με ορεκτικό, κυρίως και γλυκό."}
+{"id": "el-053", "lang": "el", "kind": "recipe", "text": "Το ψωμί μου βγαίνει πολύ σφιχτό. Βάζω 500 γρ. αλεύρι, 7 γρ. μαγιά και 320 ml νερό. Τι κάνω λάθος;"}
+{"id": "el-054", "lang": "el", "kind": "recipe", "text": "Φτιάξε μου λίστα για σούπερ μάρκετ για μια εβδομάδα απλών γευμάτων για δύο άτομα με 40 ευρώ."}
+{"id": "el-055", "lang": "el", "kind": "meeting_notes", "text": "Σημειώσεις συνάντησης: η σελίδα σύνδεσης ολοκληρώθηκε, η αναζήτηση είναι στο 80%, η εξαγωγή μεταφέρεται στο επόμενο sprint."}
+{"id": "el-056", "lang": "el", "kind": "meeting_notes", "text": "Εκκρεμότητες: ενημέρωση του οδηγού για νέους υπαλλήλους, κράτηση αίθουσας για το offsite, ερώτηση στο IT για τα νέα laptop."}
+{"id": "el-057", "lang": "el", "kind": "meeting_notes", "text": "Ανασκόπηση: τι πήγε καλά - λιγότερα σφάλματα στον έλεγχο. Τι να βελτιώσουμε - οι πρωινές συναντήσεις κρατάνε πολύ."}
+{"id": "el-058", "lang": "el", "kind": "meeting_notes", "text": "Κάνε περίληψη: εγκρίθηκε ο προϋπολογισμός, προσλαμβάνουμε δύο νέους στο δεύτερο τρίμηνο, ο νέος ιστότοπος αναβάλλεται."}
+{"id": "el-059", "lang": "el", "kind": "meeting_notes", "text": "Εβδομαδιαία ενημέρωση: το μάρκετινγκ ξεκίνησε την ανοιξιάτικη καμπάνια, τα αιτήματα υποστήριξης μειώθηκαν 12%."}
+{"id": "el-060", "lang": "el", "kind": "meeting_notes", "text": "Αποφάσεις: κρατάμε τον ίδιο προμηθευτή για ακόμη έναν χρόνο· η αποθήκη περνά στο νέο πρόγραμμα βαρδιών από τον Μάρτιο."}
+{"id": "el-061", "lang": "el", "kind": "meeting_notes", "text": "Ατζέντα Δευτέρας: 1. Καλωσόρισμα νέων συναδέλφων 2. Στόχοι τρίτου τριμήνου 3. Μετακόμιση γραφείων 4. Διάφορα."}
+{"id": "el-062", "lang": "el", "kind": "meeting_notes", "text": "Πρακτικά διοικητικού συμβουλίου, θέμα 4: ο πρόεδρος ευχαρίστησε τους εθελοντές για τον φιλανθρωπικό αγώνα δρόμου."}
+{"id": "el-063", "lang": "el", "kind": "invoice", "text": "Η παραγγελία #48213 στάλθηκε στις 3 Μαρτίου. Σύνολο: 129,90 ευρώ με ΦΠΑ."}
+{"id": "el-064", "lang": "el", "kind": "invoice", "text": "Τιμολόγιο ΤΠΥ-2024-0457, πληρωτέο σε 30 ημέρες. 3 φωτιστικά γραφείου προς 24,50 και 1 καρέκλα προς 189,00."}
+{"id": "el-065", "lang": "el", "kind": "invoice", "text": "Η παραγγελία σας 7731-22 είναι έτοιμη για παραλαβή από το κατάστημα."}
+{"id": "el-066", "lang": "el", "kind": "invoice", "text": "Απόδειξη: 2 φρέντο εσπρέσο 6,40, 1 τυρόπιτα 2,20, σύνολο 8,60. Τραπέζι 12. Ευχαριστούμε!"}
+{"id": "el-067", "lang": "el", "kind": "invoice", "text": "Μπορείς να ελέγξεις αυτό το άθροισμα; 1.250,00 + 349,99 + 87,15 + 12,00 = 1.699,14"}
+{"id": "el-068", "lang": "el", "kind": "invoice", "text": "Αριθμός αποστολής για το δέμα σας: 7012345678. Αναμένεται την Πέμπτη μεταξύ 9 και 13."}
+{"id": "el-069", "lang": "el", "kind": "invoice", "text": "Γραμμή εξυπηρέτησης πελατών: 800 11 22 333, Δευτέρα έως Παρασκευή 9:00-17:00. Αναφέρετε τον αριθμό παραγγελίας 55102."}
+{"id": "el-070", "lang": "el", "kind": "invoice", "text": "Παραγγελία αγοράς 88412 για 40 πακέτα χαρτί Α4 και 12 τόνερ, παράδοση στην υποδοχή."}
+{"id": "el-071", "lang": "el", "kind": "invoice", "text": "Αίτημα 2024-118: ο εκτυπωτής στον 2ο όροφο μπλοκάρει στις διπλής όψης εκτυπώσεις. Προτεραιότητα: χαμηλή."}
+{"id": "el-072", "lang": "el", "kind": "invoice", "text": "Η πτήση με αριθμό 2734 αναχωρεί στις 06:45 από την πύλη 23. Κωδικός κράτησης QXT7PL, θέση 14C."}
+{"id": "el-073", "lang": "el", "kind": "product", "text": "Γράψε περιγραφή προϊόντος για ένα ανοξείδωτο παγούρι που κρατά το νερό κρύο για 24 ώρες."}
+{"id": "el-074", "lang": "el", "kind": "product", "text": "Σύγκρινε το iPhone 15 με το Samsung Galaxy S24 ως προς την μπαταρία και την κάμερα."}
+{"id": "el-075", "lang": "el", "kind": "product", "text": "Πώς καθαρίζω το φίλτρο της ηλεκτρικής σκούπας μου;"}
+{"id": "el-076", "lang": "el", "kind": "product", "text": "Γράψε τρία σλόγκαν για ένα νέο ελαιόλαδο από την Κρήτη."}
+{"id": "el-077", "lang": "el", "kind": "product", "text": "Το Raspberry Pi μου δεν ξεκινά μετά από διακοπή ρεύματος. Ανάβει μόνο το κόκκινο λαμπάκι."}
+{"id": "el-078", "lang": "el", "kind": "product", "text": "Ποια τα υπέρ και τα κατά μιας βιβλιοθήκης IKEA σε σχέση με μια κατασκευή από ξυλουργό;"}
+{"id": "el-079", "lang": "el", "kind": "product", "text": "Γράψε μια κριτική για ακουστικά με ακύρωση θορύβου: άνετα, καλή μπαταρία, μέτριο μικρόφωνο."}
+{"id": "el-080", "lang": "el", "kind": "product", "text": "Ποιο πλυντήριο πιάτων είναι πιο αθόρυβο για μικρό διαμέρισμα;"}
+{"id": "el-081", "lang": "el", "kind": "place", "text": "Οργάνωσε μου ένα τριήμερο στη Θεσσαλονίκη με μουσεία, φαγητό και βόλτα στην παραλία."}
+{"id": "el-082", "lang": "el", "kind": "place", "text": "Ποια είναι η καλύτερη εποχή για να επισκεφθώ τη Σαντορίνη χωρίς πολύ κόσμο;"}
+{"id": "el-083", "lang": "el", "kind": "place", "text": "Πώς πάω από το αεροδρόμιο Ελευθέριος Βενιζέλος στο Σύνταγμα με συγκοινωνίες;"}
+{"id": "el-084", "lang": "el", "kind": "place", "text": "Πρότεινε εύκολα μονοπάτια για πεζοπορία στο Πήλιο για οικογένεια με μικρά παιδιά."}
+{"id": "el-085", "lang": "el", "kind": "place", "text": "Πες μου μερικά στοιχεία για την Ακρόπολη και τον Παρθενώνα για μια σχολική εργασία."}
+{"id": "el-086", "lang": "el", "kind": "place", "text": "Τι αξίζει να δω στα Μετέωρα αν έχω μόνο μία μέρα;"}
+{"id": "el-087", "lang": "el", "kind": "place", "text": "Ποιες γειτονιές της Αθήνας είναι καλές για φοιτητή με μικρό προϋπολογισμό;"}
+{"id": "el-088", "lang": "el", "kind": "place", "text": "Γράψε μια σύντομη περιγραφή για το ηλιοβασίλεμα στο Σούνιο."}
+{"id": "el-089", "lang": "el", "kind": "company", "text": "Κάνε μια σύντομη ιστορία της Microsoft από το 1975 μέχρι τα Windows 95."}
+{"id": "el-090", "lang": "el", "kind": "company", "text": "Τι υπηρεσίες προσφέρει η Amazon Web Services για φθηνή αποθήκευση αντιγράφων ασφαλείας;"}
+{"id": "el-091", "lang": "el", "kind": "company", "text": "Εξήγησε με γενικούς όρους πώς δουλεύει το σύστημα προτάσεων του Netflix."}
+{"id": "el-092", "lang": "el", "kind": "company", "text": "Γιατί η Nokia έχασε την πρωτιά στην αγορά κινητών τηλεφώνων;"}
+{"id": "el-093", "lang": "el", "kind": "company", "text": "Γράψε μια ανάρτηση στο LinkedIn που συγχαίρει την ομάδα μας για την πιστοποίηση Google Cloud."}
+{"id": "el-094", "lang": "el", "kind": "company", "text": "Ποια είναι η διαφορά ανάμεσα στο Tesla Model 3 και στο Model Y;"}
+{"id": "el-095", "lang": "el", "kind": "company", "text": "Σύγκρινε το Spotify με το Apple Music για οικογενειακή συνδρομή."}
+{"id": "el-096", "lang": "el", "kind": "company", "text": "Πώς άλλαξε η Toyota την παραγωγή αυτοκινήτων με τη μέθοδο just-in-time;"}
+{"id": "el-097", "lang": "el", "kind": "chat", "text": "Βοήθησέ με να γράψω μια πρόποση για τον γάμο της αδερφής μου. Της αρέσει η πεζοπορία."}
+{"id": "el-098", "lang": "el", "kind": "chat", "text": "Αναβάλλω συνέχεια το διάβασμα. Δώσε μου ένα απλό πρόγραμμα για δύο ώρες μελέτη κάθε βράδυ."}
+{"id": "el-099", "lang": "el", "kind": "chat", "text": "Πες μου ένα αστείο για προγραμματιστές που μπορώ να πω στη δουλειά."}
+{"id": "el-100", "lang": "el", "kind": "chat", "text": "Γράψε ένα χαϊκού για τα πρωινά της Δευτέρας και τον καφέ."}

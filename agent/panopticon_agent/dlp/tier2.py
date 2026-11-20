@@ -32,6 +32,10 @@ T61 (B58): a PERSON result that is a Greek label word (NOT_A_PERSON, e.g. "Τη�
 is dropped. Keeping the English model off mostly-Greek text (A87 (3)) did not stop it:
 the small Greek model can call such a word a person too.
 
+T76: a PERSON result right after a project word ("Project Bluefin", "το έργο Ωκεανός",
+_after_project_word) is dropped. It is a codename, not a person: dropping it here lets
+tier 3 report it as `codename` (tier 3 skips characters tier 2 already matched).
+
 T57: `address`. A street with a house number (STREET_BEFORE_NUMBER, NUMBER_BEFORE_STREET)
 is an address on its own. A LOCATION result counts only when a street or a 5-digit
 POSTCODE is right next to it (A147); a bare city ("I live in Athens") is dropped, which
@@ -102,6 +106,42 @@ def _fold_word(word: str) -> str:
     Mn), which are left out. Source: Python unicodedata docs. Sure."""
     letters = unicodedata.normalize("NFD", word.strip().lower())
     return "".join(c for c in letters if unicodedata.category(c) != "Mn").replace("ς", "σ")
+
+
+# Words that make the name after them a project, not a person (T76 card row 5). Written
+# folded as _fold_word writes them (lowercase, no accents, final sigma as "σ"), so
+# "Project", "PROJECT", "Έργο" and "έργο" all match. Source: T76 card; whether Presidio
+# tags each of them is unverified ("Project Bluefin" seen as a PERSON, Fri 20 Nov review).
+PROJECT_WORDS = ("project", "codename", "code name", "εργο", "προτζεκτ", "κωδικη ονομασια")
+
+# Between the project word and the name: nothing, one space or one ":" (T76 card row 5:
+# "at most one space or :"), e.g. "Project Bluefin", "Codename:Nightjar".
+# "Project: Bluefin" (a colon and a space) is two characters, so not covered.
+PROJECT_GAPS = ("", " ", ":")
+
+
+def _after_project_word(text: str, start: int) -> bool:
+    """True when one of PROJECT_WORDS ends right before text[start], with one of
+    PROJECT_GAPS between, and the word is not the end of a longer word ("myproject X").
+    Compared with _fold_word; text typed in NFC (as typed on a keyboard) has one
+    character per letter, accented or not, so the folded word has the same length."""
+    longest = max(len(w) for w in PROJECT_WORDS) + 1
+    before = text[max(0, start - longest):start]
+    for gap in PROJECT_GAPS:
+        if gap and not before.endswith(gap):
+            continue
+        head = before[:len(before) - len(gap)]
+        for word in PROJECT_WORDS:
+            if len(head) < len(word):
+                continue
+            candidate = head[len(head) - len(word):]
+            if _fold_word(candidate) != word or candidate != candidate.strip():
+                continue
+            # The word starts at the start of the text or after a non-letter
+            at = start - len(gap) - len(word)
+            if at == 0 or not LETTER.match(text[at - 1]):
+                return True
+    return False
 
 
 # Phone-number filter (A87 (1)). Presidio's phone recognizer (python-phonenumbers) also
@@ -380,6 +420,9 @@ class Tier2:
                         if r.entity_type == "PERSON" and _fold_word(
                             text[start:end]
                         ) in NOT_A_PERSON:
+                            continue
+                        # A project's name, left for tier 3's codename (T76)
+                        if r.entity_type == "PERSON" and _after_project_word(text, start):
                             continue
                         # Checked on the full text, so a phone word just before the
                         # chunk boundary still counts
