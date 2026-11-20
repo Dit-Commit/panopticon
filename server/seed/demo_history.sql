@@ -24,6 +24,12 @@
 --       netemployee5, 15, 25, 35 (Finance), 6, 21, 31, 46 (Engineering), 2, 12, 37, 47 (HR),
 --       3, 13, 28, 43 (Sales), 4, 19, 39, 49 (Legal): profiles of the same kind, see the arrays.
 --   * action_taken on dlp_match: about 40% blocked, 20% redacted, 40% warned.
+--   * EDR history: 8 Linux laptops (NET-LIN-0xx; employees 6, 18, 21, 31, 36, 46 Engineering,
+--     7 Finance, 29 HR) get an EDR sensor registered 60 days ago. About 150 EDR events on weekdays
+--     (2 to 5 a day, a few more recently): 62% agent_detected (Claude Code, Codex, Aider), 24%
+--     taint_flow (sensitive source by label, then an AI endpoint), 14% local_model (GGUF), plus
+--     3 canary_touch in all. All 'logged'. agent_detected 45 or 55, taint_flow 70, canary_touch 60,
+--     local_model 10 (see the EDR block for the scoring). Their alerts are handled like the rest.
 --   * One alert per high/critical event. Alerts older than 7 days, and 9 in 10 of the last
 --     7 days, are reviewed (most) or dismissed (some), a few hours after creation, by
 --     "sample analyst"; about 10 stay open.
@@ -68,6 +74,10 @@ DECLARE
     kind TEXT; etype TEXT; tool TEXT; dom TEXT; proc TEXT; act TEXT; cat TEXT; cat2 TEXT;
     snip TEXT; matches JSONB; upl JSONB; sev TEXT; sc INT; tp INT; w INT; w2 INT; vr INT;
     t TIMESTAMPTZ; r DOUBLE PRECISION; ev UUID; rec TIMESTAMPTZ; fname TEXT;
+    -- EDR history
+    edr_n INT[] := ARRAY[6, 18, 21, 31, 36, 46, 7, 29];   -- employees with a Linux laptop and an EDR sensor
+    edr_emps UUID[]; edr_ags UUID[]; cdays INT[] := ARRAY[]::INT[];
+    ident TEXT; tl2 TEXT; chain TEXT[]; evid JSONB; b1 NUMERIC; b2 NUMERIC;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM employees WHERE os_username = 'netemployee1') THEN
         RAISE NOTICE 'demo seed not applied, skipping history';
@@ -202,6 +212,137 @@ BEGIN
             -- handled them a few hours later: all older than 7 days, and 9 in 10 of the last
             -- week, so about 10 stay open (plus demo.sql's) and the Inbox looks like a team
             -- that keeps up (Marios, Fri 20). 0.1 is ours, picked for the demo.
+            IF sev IN ('high', 'critical') THEN
+                r := random();
+                IF rec < now() - interval '7 days' OR random() >= 0.1 THEN
+                    INSERT INTO alerts (event_id, severity, created_at, status, reviewed_by, reviewed_at)
+                    VALUES (ev, sev, rec,
+                            CASE WHEN r < 0.75 THEN 'reviewed' ELSE 'dismissed' END,
+                            'sample analyst',
+                            rec + (1 + random() * 5) * interval '1 hour');
+                ELSE
+                    INSERT INTO alerts (event_id, severity, created_at) VALUES (ev, sev, rec);
+                END IF;
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    -- ------------------------------------------------------------------ EDR history
+    -- Linux EDR sensor (kind 'edr') on 8 employees' Linux laptops, and about 150 older EDR events
+    -- (2 to 5 per weekday, a few more in the newest weeks), so the EDR widgets have history.
+    -- action_taken is always 'logged' (EDR v1 only logs). Same rules as above: synthetic, is_demo.
+    -- Scores as the server computes them (scoring.go): base(type) + tool points, where the base is
+    -- agent_detected 25, taint_flow 40, canary_touch 60, local_model 10. ai_tool is a catalog name:
+    -- 'Claude Code' (medium, 20), 'Anthropic API' / 'OpenAI API' (high, 30). local_model and
+    -- canary_touch name no tool (0). So: agent_detected 45 (medium) or 55 (high), taint_flow 70
+    -- (high), canary_touch 60 (high), local_model 10 (low). Alerts as above.
+    FOR i IN 1..array_length(edr_n, 1) LOOP
+        INSERT INTO agents (kind, employee_id, hostname, os, os_version, agent_version, os_user,
+                            token_hash, status, last_seen, registered_at, policy_version, demo_status, is_demo)
+        SELECT 'edr', e.id, 'NET-LIN-' || lpad(edr_n[i]::TEXT, 3, '0'), 'linux', 'Ubuntu 24.04',
+               '0.1.0', e.os_username,
+               encode(sha256(gen_random_bytes(32)), 'hex'),          -- random, token discarded
+               'ok', now() - random() * interval '30 seconds', now() - interval '60 days',
+               (SELECT version FROM policies WHERE scope = 'default'),
+               -- 'online': the demo keepalive (jobs/demo.go) refreshes last_seen like the other demo
+               -- sensors. Without it, an EDR sensor sharing a hostname with an online demo agent
+               -- (NET-LIN-007, NET-LIN-031) gets a sensor_silent high alert 10 minutes after start.
+               'online', TRUE
+        FROM employees e WHERE e.email = 'netemployee' || edr_n[i] || '@example.com'
+        ON CONFLICT DO NOTHING;   -- (kind, hostname, os_user) is the key; naming it clashes with the variable "kind"
+        SELECT e.id, a.id INTO emp, ag
+        FROM employees e JOIN agents a ON a.employee_id = e.id AND a.kind = 'edr'
+        WHERE e.email = 'netemployee' || edr_n[i] || '@example.com';
+        edr_emps[i] := emp; edr_ags[i] := ag;
+    END LOOP;
+
+    -- 3 canary touches in the whole period: on the weekday on or before these days ago
+    FOREACH p IN ARRAY ARRAY[46, 27, 9] LOOP
+        WHILE extract(isodow FROM date_trunc('day', now() AT TIME ZONE 'Europe/Athens') - p * interval '1 day') >= 6 LOOP
+            p := p - 1;
+        END LOOP;
+        cdays := cdays || p;
+    END LOOP;
+
+    FOR d IN 1..60 LOOP
+        IF extract(isodow FROM date_trunc('day', now() AT TIME ZONE 'Europe/Athens') - d * interval '1 day') >= 6 THEN
+            CONTINUE;                                        -- EDR events on weekdays only
+        END IF;
+        -- 2 to 4 events, plus one more with a probability that falls from 0.6 (newest) to 0: mild upward trend
+        n_ai := 2 + floor(random() * 3)::INT + CASE WHEN random() < 0.6 * (60 - d) / 60.0 THEN 1 ELSE 0 END;
+        FOR j IN 0..n_ai LOOP
+            IF j = 0 AND NOT (d = ANY(cdays)) THEN CONTINUE; END IF;   -- j = 0 is the canary slot
+            p := 1 + floor(random() * array_length(edr_n, 1))::INT;
+            emp := edr_emps[p]; ag := edr_ags[p];
+            IF random() < 0.12 THEN h := 19 + floor(random() * 3)::INT;
+            ELSE h := 8 + floor(random() * 11)::INT; END IF;
+            mi := floor(random() * 60)::INT;
+            t := (date_trunc('day', now() AT TIME ZONE 'Europe/Athens') - d * interval '1 day'
+                  + h * interval '1 hour' + mi * interval '1 minute') AT TIME ZONE 'Europe/Athens';
+            rec := t + interval '3 seconds';
+
+            -- which terminal agent: Claude Code 50%, Codex 25%, Aider 25%
+            r := random();
+            IF r < 0.5 THEN ident := 'node:claude'; proc := 'claude'; tool := 'Claude Code';
+                            dom := 'api.anthropic.com'; tl2 := 'Anthropic API';
+            ELSIF r < 0.75 THEN ident := 'node:codex'; proc := 'codex'; tool := 'OpenAI API';
+                            dom := 'api.openai.com'; tl2 := 'OpenAI API';
+            ELSE ident := 'python3:aider'; proc := 'aider'; tool := 'Anthropic API';
+                            dom := 'api.anthropic.com'; tl2 := 'Anthropic API';
+            END IF;
+            chain := ARRAY['gnome-terminal-server', 'bash', ident];
+            b1 := round((7 + random() * 3)::NUMERIC, 1);          -- agent_loop: 7 to 10 bits
+            b2 := round((3.5 + random() * 2.5)::NUMERIC, 1);      -- lineage: 3.5 to 6 bits, total above 10
+            ev := gen_random_uuid();
+
+            IF j = 0 THEN
+                etype := 'canary_touch'; tool := NULL; dom := NULL; sc := 60;
+                chain := array_append(chain, 'cat');
+                evid := jsonb_build_array(
+                    jsonb_build_object('detector', 'canary', 'bits', 20,
+                        'detail', (ARRAY['aws_credentials_backup', 'ssh_key_backup', 'vpn_passwords'])[1 + floor(random() * 3)::INT]
+                                  || ' decoy opened by ' || ident),
+                    jsonb_build_object('detector', 'lineage', 'bits', b2,
+                        'detail', 'rare spawn: ' || ident || ' -> cat'));
+            ELSE
+                r := random();
+                IF r < 0.62 THEN
+                    etype := 'agent_detected'; dom := NULL; sc := 25 + CASE WHEN tool = 'Claude Code' THEN 20 ELSE 30 END;
+                    evid := jsonb_build_array(
+                        jsonb_build_object('detector', 'agent_loop', 'bits', b1,
+                            'detail', (6 + floor(random() * 10)::INT) || ' ask-act turns in 60 s, CUSUM alarm'),
+                        jsonb_build_object('detector', 'lineage', 'bits', b2,
+                            'detail', 'rare spawn: ' || ident || ' -> sh'));
+                    IF random() < 0.3 THEN
+                        evid := evid || jsonb_build_array(jsonb_build_object('detector', 'taint', 'bits', 2.0,
+                            'detail', 'customer export read before the AI call'));
+                    END IF;
+                ELSIF r < 0.86 THEN
+                    etype := 'taint_flow'; tool := tl2; sc := 70; chain := array_append(chain, 'cat');
+                    evid := jsonb_build_array(
+                        jsonb_build_object('detector', 'taint', 'bits', round((10 + random() * 4)::NUMERIC, 1),
+                            'detail', (ARRAY['customer export', 'customer export', 'env file', 'cloud credentials', 'ssh key'])[1 + floor(random() * 5)::INT]
+                                      || ' -> ' || dom),
+                        jsonb_build_object('detector', 'agent_loop', 'bits', b1,
+                            'detail', (6 + floor(random() * 10)::INT) || ' ask-act turns in 60 s, CUSUM alarm'));
+                ELSE
+                    etype := 'local_model'; tool := NULL; dom := NULL; sc := 10;
+                    ident := (ARRAY['llama-server', 'ollama', 'python3:llama_cpp'])[1 + floor(random() * 3)::INT];
+                    proc := split_part(ident, ':', 1);
+                    chain := ARRAY['gnome-terminal-server', 'bash', ident];
+                    evid := jsonb_build_array(
+                        jsonb_build_object('detector', 'model_load', 'bits', 10, 'detail', 'gguf model opened (magic bytes)'));
+                END IF;
+            END IF;
+
+            sev := CASE WHEN sc >= 75 THEN 'critical' WHEN sc >= 50 THEN 'high'
+                        WHEN sc >= 25 THEN 'medium' ELSE 'low' END;
+            INSERT INTO events (event_id, agent_id, employee_id, occurred_at, received_at, event_type,
+                                ai_tool, domain, process, action_taken, policy_version,
+                                process_chain, evidence, severity, risk_score, is_demo)
+            VALUES (ev, ag, emp, t, rec, etype, tool, dom, proc, 'logged', 1,
+                    chain, evid, sev, sc, TRUE);
+
             IF sev IN ('high', 'critical') THEN
                 r := random();
                 IF rec < now() - interval '7 days' OR random() >= 0.1 THEN
