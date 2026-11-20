@@ -4,6 +4,11 @@
 
 <p align="center"><a href="https://dit-commit.github.io/sentinel/">Check out our website</a></p>
 
+<p align="center">
+  <a href="https://youtu.be/8zFZ7onPwuY"><img src="https://img.youtube.com/vi/8zFZ7onPwuY/maxresdefault.jpg" alt="Watch the Panopticon demo video on YouTube" width="560"></a><br>
+  <a href="https://youtu.be/8zFZ7onPwuY">▶ Watch the demo video</a>
+</p>
+
 # Panopticon
 
 <!-- nav -->
