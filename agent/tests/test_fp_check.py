@@ -26,10 +26,10 @@ NEGATIVES_PATH = AGENT_DIR / "eval" / "negatives.jsonl"
 
 
 def test_negatives_file_shape() -> None:
-    # T76: eval/negatives.jsonl has 200 lines (100 en, 100 el), unique ids, and all required fields.
+    # T76 / T78: eval/negatives.jsonl has at least 200 lines (at least 100 en, at least 100 el), unique ids, and all required fields.
     assert NEGATIVES_PATH.exists(), f"missing {NEGATIVES_PATH}"
     lines = NEGATIVES_PATH.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 200
+    assert len(lines) >= 200
 
     rows = [json.loads(line) for line in lines]
     ids: set[str] = set()
@@ -42,8 +42,9 @@ def test_negatives_file_shape() -> None:
         assert row["lang"] in langs
         langs[row["lang"]] += 1
 
-    assert len(ids) == 200
-    assert langs == {"en": 100, "el": 100}
+    assert len(ids) == len(rows)
+    assert langs["en"] >= 100
+    assert langs["el"] >= 100
 
 
 def test_negatives_have_no_tier1_hits() -> None:
