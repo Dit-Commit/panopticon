@@ -9,7 +9,7 @@ vi.hoisted(() => {
   });
 });
 import type { StoredEvent } from '../src/api/schema';
-import { calendarCells, floodDay, heatKey, quartileLevels, incidentStory, kpiStrip, rankIncidents, topIncidents } from '../src/sentinel/widgets/modules/homeData';
+import { calendarCells, calendarFrom, monthLabels, seriesCells, floodDay, heatKey, quartileLevels, incidentStory, kpiStrip, rankIncidents, topIncidents } from '../src/sentinel/widgets/modules/homeData';
 import { incidents } from '../src/sentinel/model';
 import { initialState, readState, retiredWorkspaceTarget, templates, workspaceStore } from '../src/sentinel/workspaces/store';
 
@@ -100,6 +100,21 @@ describe('calendar', () => {
   it('prints the counts that fall in each level as the key', () => {
     const cells = [1, 2, 100].map((count) => ({ start: 0, end: 1, count, label: '', state: 'data' as const }));
     expect(heatKey(cells).map((k) => k.text)).toEqual(['1', '2', '100']);
+  });
+  it('GitHub calendar: nine whole weeks from the server series, a day counts every severity, days after today are future', () => {
+    const points = [{ t: '2026-11-17T22:00:00Z', low: 1, medium: 2, high: 3, critical: 4 }];
+    const cells = seriesCells(points, NOW, 9);
+    expect(cells).toHaveLength(63);
+    expect(cells.find((cell) => cell.count === 10)?.label).toMatch(/18/);
+    expect(cells.filter((cell) => cell.state === 'future')).toHaveLength(3);
+  });
+  it('GitHub calendar starts on a Monday, eight weeks before this week', () => {
+    expect(calendarFrom(NOW, 9)).toBe('2026-09-20T21:00:00Z'); // Mon 21 Sep 00:00 Athens (UTC+3)
+  });
+  it('GitHub calendar labels a week column only where a new month starts', () => {
+    const labels = monthLabels(seriesCells([], NOW, 9));
+    expect(labels.filter(Boolean)).toEqual(['Sep', 'Oct', 'Nov']);
+    expect(labels).toHaveLength(9);
   });
   it('labels a flood day only when it is clearly above the rest', () => {
     const day = (count: number) => ({ start: 0, end: 1, count, label: 'x', state: 'data' as const });

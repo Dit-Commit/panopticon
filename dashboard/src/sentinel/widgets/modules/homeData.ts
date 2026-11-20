@@ -145,4 +145,46 @@ export function floodDay(cells: Cell[]) {
   return top.count >= 3 * mean ? top : undefined;
 }
 
+/**
+ * GitHub-style calendar (R4d, Marios): one cell per Athens day for `weeks` whole Monday-to-Sunday weeks
+ * ending with this week, counted from the server's daily series (all 60 days of history, not just the
+ * 30 days the Home page loads). `points` are the /api/analytics/timeseries buckets (Athens midnights);
+ * a day's count is the sum of its severities. Days after today are "future" (drawn empty).
+ */
+export type SeriesPoint = { t: string; low: number; medium: number; high: number; critical: number };
+export function seriesCells(points: SeriesPoint[], now = Date.now(), weeks = 9): Cell[] {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Athens', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const dayKey = (ms: number) => fmt.format(ms);
+  const weekday = (new Date(`${dayKey(now)}T12:00:00Z`).getUTCDay() + 6) % 7;
+  const today = athensStartOfDay(now);
+  const counts = new Map<string, number>();
+  for (const point of points) counts.set(dayKey(Date.parse(point.t) + 3_600_000), point.low + point.medium + point.high + point.critical);
+  return Array.from({ length: weeks * 7 }, (_, index) => {
+    const start = athensStartOfDay(now, index - (weeks - 1) * 7 - weekday);
+    const end = athensStartOfDay(now, index - (weeks - 1) * 7 - weekday + 1);
+    const state = start > today ? 'future' : 'data';
+    return { start, end, count: state === 'data' ? counts.get(dayKey(start + 3_600_000)) ?? 0 : 0, label: formatDay(toIso(start + 3_600_000)), state };
+  });
+}
+
+/** The first day of the calendar (Monday, `weeks - 1` weeks before this week's Monday), as the API's `from`. */
+export function calendarFrom(now = Date.now(), weeks = 9) {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Athens', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const weekday = (new Date(`${fmt.format(now)}T12:00:00Z`).getUTCDay() + 6) % 7;
+  return toIso(athensStartOfDay(now, -(weekday + (weeks - 1) * 7)));
+}
+
+/** Month labels over the week columns: a label where a new month starts (GitHub style), else ''. */
+export function monthLabels(cells: Cell[]): string[] {
+  const month = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Athens', month: 'short' }); // en-US: 'Sep' (en-GB says 'Sept')
+  const labels: string[] = [];
+  let previous = '';
+  for (let week = 0; week * 7 < cells.length; week += 1) {
+    const name = month.format(cells[week * 7].start + 3_600_000);
+    labels.push(name !== previous ? name : '');
+    previous = name;
+  }
+  return labels;
+}
+
 export const dayLink = (cell: Pick<Cell, 'start' | 'end'>) => activityLink({ scope: 'sensitive', from: toIso(cell.start), until: toIso(cell.end) });
