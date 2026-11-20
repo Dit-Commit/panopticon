@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { Severity } from '../../../api/schema';
-import { formatCompact, formatDateTime, formatDay, formatNumber, formatTime, label, toIso, useNow } from '../../../lib/format';
-import { useActivity } from '../../data';
+import { athensStartOfDay, formatCompact, formatDateTime, formatDay, formatNumber, formatTime, label, toIso, useNow } from '../../../lib/format';
+import { useActivity, useProgress } from '../../data';
 import { useLiveState } from '../../liveActivity';
 import { Icon } from '../../icons';
 import { outcomeNames, personName } from '../../model';
@@ -12,7 +12,7 @@ import { formatChartTooltip, pluralizeUnit, type ChartTooltipModel } from '../..
 import { activityLink, chartKeyIndex, chartRangeLabel } from '../../weekly';
 import { ChartFreshness, ChartHeader, ChartSkeleton } from '../ChartFrame';
 import { defineWidget, type SettingField } from '../types';
-import { buildHeroData, outcomeStackOrder, type HeroBucket, type HeroDot, type HeroMode, type HeroRange } from './heroData';
+import { buildHeroData, capScale, monotoneSegments, outcomeStackOrder, stoppedDelta, type HeroBucket, type HeroDot, type HeroMode, type HeroRange } from './heroData';
 import './heroActivity.css';
 
 const rangeOptions: { value: HeroRange; label: string; short: string }[] = [
@@ -27,11 +27,11 @@ const modeOptions: { value: HeroMode; label: string; short: string }[] = [
 ];
 
 const heroSettings: SettingField[] = [
-  { key: 'range', label: 'Time range', default: '7', options: rangeOptions.map(({ value, label }) => ({ value, label })) },
+  { key: 'range', label: 'Time range', default: '30', options: rangeOptions.map(({ value, label }) => ({ value, label })) },
   { key: 'mode', label: 'Count by', default: 'attempts', options: modeOptions.map(({ value, label }) => ({ value, label })) },
 ];
 
-const severityRadius: Record<Severity, number> = { critical: 6.5, high: 5.5, medium: 4.5, low: 3.5 };
+const severityRadius: Record<Severity, number> = { critical: 4.5, high: 3.8, medium: 3, low: 2.5 };
 
 function HeroChartBody({
   events,
@@ -46,6 +46,7 @@ function HeroChartBody({
   cardHeight,
   updatedAt,
   stale,
+  loadedFrom,
 }: {
   events: ReturnType<typeof useActivity>['data'];
   pending: boolean;
@@ -59,11 +60,12 @@ function HeroChartBody({
   cardHeight: number;
   updatedAt: number;
   stale: boolean;
+  loadedFrom: number | null;
 }) {
   const now = useNow(30_000);
   const [table, setTable] = useState(false);
   const plotWrap = useRef<HTMLDivElement>(null);
-  const plotBox = { width: Math.max(250, cardWidth - 32), height: Math.max(148, cardHeight - 156) };
+  const plotBox = { width: Math.max(250, cardWidth - 32), height: Math.max(130, cardHeight - 210) };
   const [hoverBucket, setHoverBucket] = useState<number | null>(null);
   const [hoverDotKey, setHoverDotKey] = useState<string | null>(null);
   const [hoverTip, setHoverTip] = useState<ChartTooltipTarget | null>(null);
@@ -100,28 +102,46 @@ function HeroChartBody({
   const xForTime = (time: number) => xForFrac((time - data.windowStart) / Math.max(1, data.windowEnd - data.windowStart));
   const xForBucket = (index: number) => xForTime((data.buckets[index].start + data.buckets[index].end) / 2);
   const yForFrac = (frac: number) => margin.top + (1 - frac) * innerH;
-  // A soft area for all attempts and a thin accent line for the stopped ones (blocked + redacted), straight segments between bucket centres.
-  const trace = useMemo(() => {
+  // Daily ranges cap the axis when a live burst today would flatten every other day; the hourly range keeps its own scale.
+  const cap = useMemo(() => range === '24h' ? null : capScale(data.buckets.map((bucket) => bucket.total), !!data.buckets.at(-1)?.partial), [data, range]);
+  const scale = cap ?? data.scale;
+  const uid = useId().replace(/:/g, '');
+  // Stacked areas back to front (logged, warned, stopped), each with monotone-cubic curves that never overshoot the data.
+  const layers = useMemo(() => {
     const base = yForFrac(0);
-    const points = data.buckets.map((bucket, index) => ({
-      x: xForBucket(index), all: yForFrac(data.scale.toFrac(bucket.total)),
-      stopped: yForFrac(data.scale.toFrac(bucket.counts.blocked + bucket.counts.redacted)),
-    }));
-    if (points.length === 1) points.push({ ...points[0], x: points[0].x + 1 });
-    if (!points.length) return { area: '', stopped: '' };
-    const line = (key: 'all' | 'stopped') => points.map((point, index) => `${index ? 'L' : 'M'}${point.x.toFixed(1)} ${point[key].toFixed(1)}`).join(' ');
-    return { area: `${line('all')} L${points.at(-1)!.x.toFixed(1)} ${base} L${points[0].x.toFixed(1)} ${base} Z`, stopped: line('stopped') };
-  }, [data, innerW, innerH]);
+    const lastPartial = data.buckets.length > 1 && !!data.buckets.at(-1)?.partial;
+    const cumulative = [
+      { key: 'logged', value: (b: HeroBucket) => b.total, any: data.buckets.some((b) => b.counts.logged > 0) },
+      { key: 'warned', value: (b: HeroBucket) => b.counts.blocked + b.counts.redacted + b.counts.warned, any: data.buckets.some((b) => b.counts.warned > 0) },
+      { key: 'stopped', value: (b: HeroBucket) => b.counts.blocked + b.counts.redacted, any: true },
+    ];
+    return cumulative.filter((layer) => layer.any).map((layer) => {
+      const points = data.buckets.map((bucket, index) => ({ x: xForBucket(index), y: yForFrac(scale.toFrac(layer.value(bucket))) }));
+      if (points.length === 1) points.push({ ...points[0], x: points[0].x + 1 });
+      const { start, segments } = monotoneSegments(points);
+      const solid = lastPartial ? segments.slice(0, -1) : segments;
+      const last = points.at(-1)!;
+      const before = points.at(-2)!;
+      return {
+        key: layer.key,
+        area: `${start} ${segments.join(' ')} L${last.x.toFixed(1)} ${base} L${points[0].x.toFixed(1)} ${base} Z`,
+        stroke: solid.length ? `${start} ${solid.join(' ')}` : '',
+        dashed: lastPartial ? `M${before.x.toFixed(1)} ${before.y.toFixed(1)} ${segments.at(-1)}` : '',
+      };
+    });
+  }, [data, innerW, innerH, scale]);
+  const capMarker = cap?.capped ? { x: xForBucket(bucketCount - 1), y: yForFrac(1), value: cap.capValue! } : null;
+  const delta = useMemo(() => stoppedDelta(events ?? [], range, Math.max(now, updatedAt), loadedFrom), [events, range, now, updatedAt, loadedFrom]);
   const bucketAnchor = (index: number) => plotWrap.current?.querySelector<SVGRectElement>(`[data-hero-bucket="${index}"]`);
 
   // Position incident dots along the stream (clamped cleanly inside plot area with slight vertical stagger for same-bucket dots).
   const placedDots = useMemo(() => {
     const byBucket = new Map<number, number>();
-    return data.dots.map((dot) => {
+    return data.dots.filter((dot) => dot.severity === 'critical' || dot.severity === 'high').map((dot) => {
       const countInBucket = byBucket.get(dot.bucketIndex) ?? 0;
       byBucket.set(dot.bucketIndex, countInBucket + 1);
       const bucket = data.buckets[dot.bucketIndex];
-      const streamY = yForFrac(data.scale.toFrac(bucket?.total ?? 0));
+      const streamY = yForFrac(scale.toFrac(bucket?.total ?? 0));
       const baseY = Math.min(margin.top + innerH - 10, Math.max(margin.top + 10, streamY));
       const yOffset = countInBucket === 0 ? 0 : (countInBucket % 2 === 1 ? -1 : 1) * Math.min(18, Math.ceil(countInBucket / 2) * 8);
       const cy = Math.min(margin.top + innerH - 8, Math.max(margin.top + 10, baseY + yOffset));
@@ -129,10 +149,9 @@ function HeroChartBody({
       const r = severityRadius[dot.severity] + (dot.isFlood ? 1.5 : 0);
       return { ...dot, cx, cy, r };
     });
-  }, [data, innerW, innerH]);
+  }, [data, innerW, innerH, scale]);
 
   const dotTabKey = placedDots.find(({ key }) => key === activeDot)?.key ?? placedDots[0]?.key;
-  const biggestPlaced = placedDots.find((dot) => dot.isBiggestStop) ?? null;
 
   const bounds = { from: toIso(data.windowStart), until: toIso(data.windowEnd) };
   const unit = mode === 'incidents' ? 'grouped incidents' : 'sensitive attempts';
@@ -334,16 +353,6 @@ function HeroChartBody({
     total: data.buckets.slice(brush.start, brush.end + 1).reduce((acc, b) => acc + b.total, 0),
   } : null;
 
-  // Compute callout position for the biggest stopped incident so it never clips off the edge.
-  const callout = biggestPlaced ? (() => {
-    const placeLeft = biggestPlaced.cx > margin.left + innerW * 0.56;
-    const anchorX = placeLeft
-      ? Math.max(margin.left + 12, biggestPlaced.cx - 42)
-      : Math.min(plotBox.width - 16, biggestPlaced.cx + 42);
-    const anchorY = Math.max(margin.top + 2, Math.min(margin.top + 42, biggestPlaced.cy - 14));
-    return { placeLeft, anchorX, anchorY, dot: biggestPlaced };
-  })() : null;
-
   const tableContent = <table>
     <caption className="sr-only">{unit} by outcome · {chartRangeLabel(bounds)}</caption>
     <thead><tr><th scope="col">Time (Athens)</th>
@@ -356,9 +365,7 @@ function HeroChartBody({
       <td>{formatNumber(bucket.total)}</td>
     </tr>)}</tbody>
   </table>;
-  const title = data.totalAttempts
-    ? `Sentinel stopped ${formatNumber(data.stoppedAttempts)} of ${formatNumber(data.totalAttempts)} sensitive ${pluralizeUnit(data.totalAttempts, 'attempts')}`
-    : 'Sensitive activity over time';
+  const title = data.totalAttempts ? 'Sensitive attempts over time' : 'Sensitive activity over time';
 
   return (
     <section className="s-hero" data-tour="home-activity" aria-label={title}>
@@ -397,6 +404,11 @@ function HeroChartBody({
 
         </div>
         )} />
+      {!!data.totalAttempts && !pending && !error && <p className="s-hero-headline">
+        <strong>{formatNumber(data.stoppedAttempts)} stopped</strong>
+        <span>of {formatNumber(data.totalAttempts)} sensitive {pluralizeUnit(data.totalAttempts, 'attempts')} · {data.stoppedPct}%</span>
+        {delta && <em data-trend={delta.diff > 0 ? 'up' : delta.diff < 0 ? 'down' : 'flat'}>{delta.diff > 0 ? '+' : delta.diff < 0 ? '−' : '±'}{formatNumber(Math.abs(delta.diff))} vs previous {range} days</em>}
+      </p>}
       {stale && <ChartFreshness updatedAt={updatedAt} retry={retry} />}
       {pending ? (
         <ChartSkeleton label="Loading activity stream" />
@@ -426,7 +438,7 @@ function HeroChartBody({
           >
 
             {/* Horizontal gridlines & y-axis labels */}
-            {data.scale.ticks.map((tick) => {
+            {scale.ticks.map((tick) => {
               const y = yForFrac(tick.frac);
               return (
                 <g key={`${tick.value}-${tick.frac}`}>
@@ -438,8 +450,19 @@ function HeroChartBody({
               );
             })}
 
-            {trace.area && <path key={`area-${range}`} className="s-hero-area" d={trace.area} />}
-            {trace.stopped && <path key={`line-${range}-${mode}`} className="s-hero-stopped-line s-draw" d={trace.stopped} pathLength={1} />}
+            <defs>{layers.map((layer) => <linearGradient key={layer.key} id={`${uid}-${layer.key}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" className={`s-hero-stop-top is-${layer.key}`} />
+              <stop offset="1" className={`s-hero-stop-bottom is-${layer.key}`} />
+            </linearGradient>)}</defs>
+            {layers.map((layer) => <g key={`${layer.key}-${range}-${mode}`} className={`s-hero-layer is-${layer.key}`}>
+              <path className="s-hero-fill" d={layer.area} fill={`url(#${uid}-${layer.key})`} />
+              {layer.stroke && <path className="s-hero-top s-draw" d={layer.stroke} pathLength={1} />}
+              {layer.dashed && <path className="s-hero-top s-hero-dash" d={layer.dashed} />}
+            </g>)}
+            {capMarker && <g className="s-hero-cap" aria-hidden="true">
+              <circle cx={capMarker.x} cy={capMarker.y} r="4" />
+              <text x={capMarker.x - 10} y={capMarker.y + 4} textAnchor="end">Today {formatNumber(capMarker.value)} ↑ (live demo traffic)</text>
+            </g>}
             {data.buckets.map((bucket) => (
               <rect key={bucket.startIso} className="s-hero-bucket-hit" data-hero-bucket={bucket.index}
                 x={xForTime(bucket.start)} y={margin.top} width={Math.max(1, xForTime(bucket.end) - xForTime(bucket.start))} height={innerH}
@@ -475,14 +498,6 @@ function HeroChartBody({
                 y1={margin.top}
                 x2={xForBucket(hoverBucket)}
                 y2={margin.top + innerH}
-              />
-            )}
-
-            {/* Leader line to the biggest stopped incident callout */}
-            {callout && !preview && (
-              <path
-                className="s-hero-callout-line"
-                d={`M${callout.dot.cx.toFixed(1)} ${(callout.dot.cy - callout.dot.r - 2).toFixed(1)} L${callout.anchorX.toFixed(1)} ${(callout.anchorY + 13).toFixed(1)}`}
               />
             )}
 
@@ -532,7 +547,7 @@ function HeroChartBody({
                 >
                   {/* Generous >= 24px invisible hit target */}
                   <circle cx={dot.cx} cy={dot.cy} r={13} fill="transparent" />
-                  {(dot.isFlood || dot.isBiggestStop) && (
+                  {dot.isFlood && (
                     <circle className="s-hero-dot-halo" cx={dot.cx} cy={dot.cy} r={dot.r + 5} />
                   )}
                   {/* The app's only glow: a ring that fades once around the newest arrival (VISUAL.md, moment 2). */}
@@ -556,27 +571,6 @@ function HeroChartBody({
             ))}
           </svg>
 
-          {/* Biggest stopped incident annotation badge (clickable to pin popover) */}
-          {callout && !preview && (
-            <button
-              type="button"
-              className="s-hero-callout-btn"
-              data-hero-callout
-              style={{
-                top: `${callout.anchorY}px`,
-                ...(callout.placeLeft
-                  ? { right: `${Math.max(10, plotBox.width - callout.anchorX)}px` }
-                  : { left: `${Math.max(margin.left, callout.anchorX)}px` }),
-              }}
-              onClick={(event) => pinDot(callout.dot, event.currentTarget)}
-            >
-              <span className="s-hero-callout-dot" aria-hidden="true" />
-              <strong>Biggest stop</strong>
-              <span>
-                {formatNumber(callout.dot.attempts)} {outcomeNames[callout.dot.outcome].toLowerCase()} → {callout.dot.tool}
-              </span>
-            </button>
-          )}
         </div>
       )}
 
@@ -584,10 +578,11 @@ function HeroChartBody({
       {!!data.totalAttempts && <footer className="s-hero-foot">
         <div className="s-outcome-key" aria-label="Series">
           <ul className="s-outcome-legend s-tone-legend">
-            <li data-line="stopped"><span />Stopped (blocked or redacted)</li>
-            <li data-line="all"><span />All attempts</li>
+            <li data-key="stopped"><span />Stopped (blocked or redacted)</li>
+            <li data-key="warned"><span />Warned</li>
+            <li data-key="logged"><span />Logged</li>
           </ul>
-          <span className="s-hero-dot-key"><i aria-hidden="true" />Dots show selected incidents</span>
+          <span className="s-hero-dot-key"><i aria-hidden="true" />Dots: high and critical incidents</span>
         </div>
 
         <div className="s-hero-legend-meta">
@@ -632,13 +627,13 @@ export default defineWidget({
   category: 'Sensitive data',
   icon: 'insights',
   multiple: false,
-  description: 'Live stacked outcome stream with incident dots, biggest-stop callout, and brush-to-filter.',
+  description: 'Stacked outcome areas over time with a stopped headline, high and critical incident dots, and brush-to-filter.',
   sizes: { min: { w: 8, h: 6 }, default: { w: 12, h: 7 }, max: { w: 12, h: 10 } },
   presets: { S: { w: 8, h: 6 }, M: { w: 8, h: 7 }, L: { w: 12, h: 7 }, XL: { w: 12, h: 9 } },
   settings: heroSettings,
-  useData: (settings) => ({ activity: useActivity(true, settings.range === '30' ? 30 : 7), live: useLiveState() }),
-  render: ({ activity, live }, { settings, setSetting, preview, width, height }) => {
-    const range: HeroRange = settings.range === '7' || settings.range === '30' ? settings.range : '24h';
+  useData: (settings) => ({ activity: useActivity(true, settings.range === '30' ? 30 : 14), progress: useProgress('activity'), live: useLiveState() }),
+  render: ({ activity, progress, live }, { settings, setSetting, preview, width, height }) => {
+    const range: HeroRange = settings.range === '7' || settings.range === '24h' ? settings.range : '30';
     const mode: HeroMode = settings.mode === 'incidents' ? 'incidents' : 'attempts';
     return (
       <HeroChartBody
@@ -652,6 +647,7 @@ export default defineWidget({
         preview={preview}
         cardWidth={width}
         cardHeight={height}
+        loadedFrom={progress ? (progress.complete ? athensStartOfDay(Date.now(), -29) : progress.oldest ? Date.parse(progress.oldest) : null) : null}
         stale={activity.isRefetchError || live.stale}
         updatedAt={Math.max(activity.dataUpdatedAt, live.lastSuccess)}
       />

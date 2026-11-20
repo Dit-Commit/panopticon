@@ -221,6 +221,17 @@ export function attemptSummary(event: StoredEvent) {
   return `${category} to ${tool} · ${person}`;
 }
 
+/** The toast as two lines: a headline (outcome word + what went where) and a muted detail (who). */
+export function toastParts(count: number, latest: StoredEvent) {
+  const first = dataCategories(latest)[0] ?? 'sensitive_file';
+  const category = attemptNames[first] ?? dataName(first);
+  const tool = latest.ai_tool || latest.domain || 'an AI tool';
+  const person = latest.employee_name || latest.hostname || personName(latest);
+  return count === 1
+    ? { outcome: outcomeNames[latest.action_taken], headline: `${category} → ${tool}`, who: person }
+    : { outcome: `${count} stopped`, headline: `latest: ${category} → ${tool}`, who: person };
+}
+
 export type ArrivalToast = { id: number; count: number; latest: StoredEvent; text: string };
 
 export function toastText(count: number, latest: StoredEvent) {

@@ -215,7 +215,7 @@
   :root:not([data-motion="reduce"]) .s-bento-slot:nth-child(n+7) { animation-delay: 240ms; }
   /* Lines draw in once; areas fade in behind them. */
   :root:not([data-motion="reduce"]) .s-draw { stroke-dasharray: 1; animation: s-draw 400ms cubic-bezier(.2,.65,.3,1) 120ms backwards; }
-  :root:not([data-motion="reduce"]) :is(.s-hero-area, .s-trend-area) { animation: s-fade 420ms ease-out 200ms backwards; }
+  :root:not([data-motion="reduce"]) :is(.s-hero-fill, .s-trend-area) { animation: s-fade 420ms ease-out 200ms backwards; }
 }
 @keyframes s-rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes s-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
