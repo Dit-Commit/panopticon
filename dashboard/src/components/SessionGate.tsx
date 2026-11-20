@@ -5,6 +5,7 @@ import { keys, useLogin, useSession } from '../api/hooks';
 import { warmFor } from '../sentinel/data';
 import { Logo } from '../sentinel/logo';
 import { btnPrimary, input } from './Controls';
+import { LifeBackground } from './LifeBackground';
 
 /**
  * Dashboard login (decision D4). The server runs with or without it (DASHBOARD_LOGIN); GET
@@ -72,18 +73,18 @@ function LoginPage({ expired }: { expired: boolean }) {
           : err.message;
 
   return (
-    <main className="grid min-h-screen place-items-center bg-bg px-4 py-10">
-      <div className="w-full max-w-sm">
-        <h1 className="mb-6 flex items-center justify-center gap-2 text-xl font-semibold text-ink">
+    // Always dark (the `dark` class), whatever the app theme: this is the cinematic moment 1.
+    <main className="dark relative grid min-h-screen place-items-center overflow-hidden bg-bg px-4 py-10">
+      <LifeBackground />
+      <div className="login-card appear relative w-full max-w-sm rounded-2xl border border-line p-6">
+        <h1 className="flex items-center justify-center gap-2 text-xl font-semibold text-ink">
           <Logo size={28} className="text-accent" />
           Panopticon Sentinel
         </h1>
-        <form onSubmit={submit} className="rounded-xl border border-line bg-surface p-5 shadow-sm" aria-describedby={message ? errId : undefined}>
-          <h2 className="text-base font-semibold text-ink">Sign in</h2>
-          <p className="mt-1 text-xs text-ink-3">
-            {expired ? 'Your session ended. Sign in again to continue.' : 'This dashboard needs a sign-in. Accounts are set by your administrator.'}
-          </p>
-          <label htmlFor="login-user" className="mt-4 mb-1 block text-xs font-medium text-ink-2">
+        <h2 className="mt-1 mb-5 text-center text-sm font-normal text-ink-2">Sign in to the analyst console</h2>
+        <form onSubmit={submit} aria-describedby={message ? errId : undefined}>
+          {expired && <p className="mb-3 text-xs text-ink-2">Your session ended. Sign in again to continue.</p>}
+          <label htmlFor="login-user" className="mb-1 block text-xs font-medium text-ink-2">
             Username
           </label>
           <input
@@ -121,7 +122,8 @@ function LoginPage({ expired }: { expired: boolean }) {
             {login.isPending ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
-        <p className="mt-4 text-center text-xs text-ink-3">Employee names are shown as pseudonyms. Reviewers can reveal one; every reveal is logged.</p>
+        <p className="mt-4 text-center text-xs text-ink-3">Demo accounts: analyst / analyst-demo · reviewer / reviewer-demo</p>
+        <p className="mt-2 text-center text-xs text-ink-3">Employee names are shown as pseudonyms. Reviewers can reveal one; every reveal is logged.</p>
       </div>
     </main>
   );

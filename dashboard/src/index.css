@@ -146,3 +146,25 @@ html[data-motion="reduce"] :is(.flash-in, .appear, .grow-x, .fade-in, .slide-in-
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------------------------------------------------------------- sign-in card (VISUAL.md, moment 1)
+ * Frosted glass over the Game of Life canvas. Solid where blur is unavailable or unwanted. */
+.login-card {
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  border-color: color-mix(in srgb, var(--ink) 14%, transparent);
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.45);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .login-card {
+    background: var(--surface);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .login-card {
+    background: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
