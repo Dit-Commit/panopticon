@@ -4,7 +4,7 @@ import { ApiError } from '../src/api/client';
 import { keys } from '../src/api/hooks';
 import { demoAction } from '../src/sentinel/search/demo';
 import { emptyResults, emptySections, sectionMap, parseRecents, recordRecent, selectedIndex } from '../src/sentinel/search/recents';
-import { activityPageBudget, alertPageBudget, coverageMessages, inventoryCoverage, loadPages, warmSearch } from '../src/sentinel/search/sources';
+import { activityPageBudget, alertPageBudget, cacheIsComplete, coverageMessages, inventoryCoverage, loadPages, warmSearch } from '../src/sentinel/search/sources';
 
 describe('search source coverage', () => {
   it.each([alertPageBudget, activityPageBudget])('stops on a %d-page budget and reports partial coverage', async (budget) => {
@@ -72,6 +72,19 @@ describe('search source coverage', () => {
       fetch.mockRestore();
       client.clear();
     }
+  });
+});
+
+describe('search cache completeness', () => {
+  const progress = (complete: boolean) => ({ complete, cursor: complete ? null : 'c', oldest: null });
+  it('does not treat a cached list as complete while progressive loading is still filling it', () => {
+    expect(cacheIsComplete([1], false, progress(false))).toBe(false);
+    expect(cacheIsComplete([1], false, undefined)).toBe(false);
+  });
+  it('treats the cache as complete only when progress says so and nothing failed', () => {
+    expect(cacheIsComplete([1], false, progress(true))).toBe(true);
+    expect(cacheIsComplete([1], true, progress(true))).toBe(false);
+    expect(cacheIsComplete(undefined, false, progress(true))).toBe(false);
   });
 });
 

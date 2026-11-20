@@ -1,0 +1,45 @@
+/* Floating layers: frosted glass. Cards, widgets and page panels stay solid (legible charts, cheap dragging).
+   Tokens live in design.css. Solid fallbacks at the end. */
+
+/* A faint, static tint behind the page so the glass has something to show. */
+.s-shell::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(70% 55% at 12% -8%, var(--page-glow), transparent 70%),
+    radial-gradient(60% 50% at 100% 105%, var(--page-glow), transparent 70%);
+}
+
+:root :is(.s-toast, .s-dock-menu, .s-more-filters-popover, .s-modal, .s-demo-about, .s-design-panel),
+.s-dock::before {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--glass-border);
+  border-top-color: var(--glass-border-top);
+  box-shadow: var(--glass-shadow);
+}
+:root dialog.s-search.s-modal { box-shadow: var(--glass-shadow); }
+/* Dialogs sit on a dimming scrim, so they are frostier than the dock to stay clear and light. */
+:root :is(.s-modal, .s-design-panel, .s-demo-about) { background: var(--glass-bg-modal); }
+
+/* The dock keeps its glass on a pseudo-element, so the More menu inside it can blur the page itself
+   (a backdrop-filter on the dock would make the dock the menu's backdrop root). */
+.s-dock { position: relative; isolation: isolate; background: none; border: 0; box-shadow: none; }
+.s-dock::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--s-radius-panel); pointer-events: none; }
+
+/* Tooltips and pinned inspectors stay dark in both themes. */
+:root .s-tip {
+  background: var(--glass-tip-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border-top-color: rgb(255 255 255 / 20%);
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 96%); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass-bg: var(--surface); --glass-bg-modal: var(--surface); --glass-tip-bg: rgb(15 19 24 / 98%); --glass-filter: none; }
+  :root :is(.s-toast, .s-dock-menu, .s-more-filters-popover, .s-modal, .s-demo-about, .s-design-panel, .s-tip),
+  .s-dock::before { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}

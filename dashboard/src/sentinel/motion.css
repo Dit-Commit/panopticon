@@ -20,7 +20,8 @@
 .s-dock-link:is(:hover, :focus-visible) > :is(svg, .s-nav-text) { transform: translateY(-2px); }
 .s-dock-current { position: absolute; pointer-events: none; inset: auto 21% 1px; height: 2px; border-radius: 3px; background: var(--accent); }
 
-.s-toast { animation: s-rise var(--motion-standard) var(--motion-out) both; }
+.s-toast { animation: s-toast-in 200ms var(--motion-out) both; }
+.s-toast[data-leaving] { animation: s-toast-out 150ms linear forwards; pointer-events: none; }
 .s-motion-exit { position: fixed; z-index: 12; pointer-events: none; transform-origin: top center; }
 .s-motion-exit:not(.s-toast) {
   display: flex; align-items: center; justify-content: space-between; gap: 9px;
@@ -50,6 +51,8 @@
 @keyframes s-fade-out { to { opacity: 0; } }
 @keyframes s-title-out { to { opacity: 0; transform: translateY(-3px); } }
 @keyframes s-title-in { from { opacity: .45; transform: translateY(4px); } }
+@keyframes s-toast-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes s-toast-out { to { opacity: 0; } }
 @keyframes s-rise { from { opacity: .58; transform: translateY(7px); } }
 @keyframes s-heat-in { from { opacity: .35; } }
 @keyframes s-draw { to { transform: translateX(100%); } }
@@ -67,3 +70,12 @@
   .s-dock-link:is(:hover, :focus-visible) > :is(svg, .s-nav-text) { transform: none; }
 }
 [data-motion="reduce"] .s-dock-link:is(:hover, :focus-visible) > :is(svg, .s-nav-text) { transform: none; }
+
+/* Reduced motion keeps a plain fade for toasts: opacity only, no slide. */
+@media (prefers-reduced-motion: reduce) {
+  .s-toast { animation: s-toast-fade 150ms linear both !important; }
+  .s-toast[data-leaving] { animation: s-toast-out 150ms linear forwards !important; }
+}
+:root[data-motion="reduce"] .s-toast { animation: s-toast-fade 150ms linear both !important; }
+:root[data-motion="reduce"] .s-toast[data-leaving] { animation: s-toast-out 150ms linear forwards !important; }
+@keyframes s-toast-fade { from { opacity: 0; } }

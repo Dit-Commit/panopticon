@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { DemoData } from '../components/DemoData';
@@ -8,9 +8,10 @@ import { DesignPanel, useDesign } from './design';
 import { DockCustomizerModal } from './DockCustomizer';
 import { Icon } from './icons';
 import { incidents } from './model';
-import { useLiveActivity } from './liveActivity';
+import { useLiveActivity, useLiveState } from './liveActivity';
 import { LiveToast } from './LiveToast';
-import { animateExit, transitionView } from './motion';
+import { transitionView } from './motion';
+import { MAX_NOTICES, NoticeStore, type Notice } from './notifications';
 import { Dock, pageTitle, routes, shortcutFor, useGoShortcuts, useMediaQuery } from './nav';
 import { TooltipProvider } from './Tooltip';
 import { maxWorkspaces, workspaceStore } from './workspaces/store';
@@ -30,7 +31,7 @@ export function editing(target: EventTarget | null) {
   return target instanceof HTMLElement && !!target.closest('input, textarea, select, [contenteditable="true"]');
 }
 
-export type Notice = { id: number; text: string; undo?: () => void };
+export type { Notice };
 type Workspace = {
   density: string;
   setDensity: (density: string) => void;
@@ -94,17 +95,21 @@ export default function WorkspaceLayout() {
   const [search, setSearch] = useState<SearchOpening | null>(null);
   const navigate = useNavigate();
   const tour = useTour();
-  const [notices, setNotices] = useState<Notice[]>([]);
-  const counter = useRef(0);
+  const [noticeStore] = useState(() => new NoticeStore());
+  const notices = useSyncExternalStore(noticeStore.subscribe, noticeStore.get, noticeStore.get);
+  const liveToast = useLiveState().toast;
   const main = useRef<HTMLElement>(null);
-  const toast = useRef<HTMLDivElement>(null);
   const restoreToastFocus = useRef<HTMLElement | null>(null);
   const focusMainNext = useRef(false);
   const location = useLocation();
   const previousPath = useRef(location.pathname);
   const [announcement, setAnnouncement] = useState('');
   const client = useQueryClient();
-  const notice = notices.at(-1);
+  // At most three toasts in all, the live one included; the oldest notices go first.
+  const waiting = notices.filter((item) => !item.leaving);
+  const hidden = new Set(waiting.slice(0, Math.max(0, waiting.length - (MAX_NOTICES - (liveToast ? 1 : 0)))).map((item) => item.id));
+  const shownNotices = notices.filter((item) => !hidden.has(item.id));
+  const newest = waiting.at(-1);
   const openAlerts = useReviewQueue('new', true, 'head');
   useLiveActivity();
   const openCount = useMemo(() => {
@@ -125,7 +130,8 @@ export default function WorkspaceLayout() {
         if (!event.repeat) setSearch({ trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null });
       } else if (!editing(event.target) && !event.altKey && !event.ctrlKey && !event.metaKey && !document.querySelector('dialog[open]')) {
         if (event.key === '?') { event.preventDefault(); setModal('shortcuts'); }
-        if (event.key.toLowerCase() === 'u' && notice?.undo) { event.preventDefault(); undoNotice(notice); }
+        const undoable = noticeStore.latestUndo();
+        if (event.key.toLowerCase() === 'u' && undoable) { event.preventDefault(); undoNotice(undoable); }
       }
     }
     window.addEventListener('keydown', onKey);
@@ -133,11 +139,6 @@ export default function WorkspaceLayout() {
   });
   const goByKeyboard = useCallback(() => { focusMainNext.current = true; }, []);
   useGoShortcuts(true, goByKeyboard);
-  useEffect(() => {
-    if (!notice) return;
-    const timeout = window.setTimeout(() => clearNotice(notice.id), notice.undo ? 10_000 : 6500);
-    return () => window.clearTimeout(timeout);
-  }, [notice]);
   useEffect(() => {
     if (previousPath.current === location.pathname) return;
     previousPath.current = location.pathname;
@@ -152,15 +153,8 @@ export default function WorkspaceLayout() {
   }, [location.pathname]);
 
   const toggleTheme = () => transitionView('design', () => setDark((current) => !current));
-  const notify = useCallback((message: string, undo?: () => void) => {
-    const id = ++counter.current;
-    setNotices((previous) => [...previous.filter((item) => item.undo).slice(-4), { id, text: message, undo }]);
-    return id;
-  }, []);
-  const clearNotice = useCallback((id: number) => {
-    if (toast.current?.dataset.notice === String(id)) animateExit(toast.current, 'toast');
-    setNotices((previous) => previous.filter((item) => item.id !== id));
-  }, []);
+  const notify = useCallback((message: string, undo?: () => void) => noticeStore.add(message, undo), [noticeStore]);
+  const clearNotice = useCallback((id: number) => noticeStore.dismiss(id), [noticeStore]);
   function undoNotice(item: Notice) {
     clearNotice(item.id);
     item.undo?.();
@@ -212,13 +206,22 @@ export default function WorkspaceLayout() {
       <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
       <div className="s-toast-region">
         <LiveToast />
-        <div role="status" aria-live="polite" aria-atomic="true">{notice && <div className="s-toast" ref={toast} data-notice={notice.id} key={notice.id} onFocusCapture={(event) => {
-          if (event.relatedTarget instanceof HTMLElement && !event.currentTarget.contains(event.relatedTarget)) restoreToastFocus.current = event.relatedTarget;
-        }}>
-          <Icon name={notice.undo ? 'check' : 'activity'} /><span>{notice.text}</span>
-          {notice.undo && <button className="s-toast-undo" onClick={() => undoNotice(notice)}>Undo <kbd>U</kbd></button>}
-          <button className="s-icon-button" aria-label="Close notification" onClick={() => { clearNotice(notice.id); restoreFocus(); }}><Icon name="close" /></button>
-        </div>}</div>
+        <div className="s-toast-stack" role="status" aria-live="polite" aria-atomic="false">{shownNotices.map((item) => {
+          const current = item.id === newest?.id;
+          const hold = (held: boolean) => noticeStore.hold(item.id, held);
+          return <div className="s-toast" key={item.id} data-notice={item.id} data-kind={item.kind}
+            data-stacked={current ? undefined : ''} data-leaving={item.leaving ? '' : undefined}
+            onPointerEnter={() => hold(true)} onPointerLeave={() => hold(false)} onFocus={() => hold(true)}
+            onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) hold(false); }}
+            onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); clearNotice(item.id); restoreFocus(); } }}
+            onFocusCapture={(event) => {
+              if (event.relatedTarget instanceof HTMLElement && !event.currentTarget.contains(event.relatedTarget)) restoreToastFocus.current = event.relatedTarget;
+            }}>
+            <Icon name={item.kind === 'error' ? 'warned' : item.undo ? 'check' : 'activity'} /><span>{item.text}</span>
+            {item.undo && current && !item.leaving && <button className="s-toast-undo" onClick={() => undoNotice(item)}>Undo <kbd>U</kbd></button>}
+            <button className="s-icon-button" aria-label="Close notification" onClick={() => { clearNotice(item.id); restoreFocus(); }}><Icon name="close" /></button>
+          </div>;
+        })}</div>
       </div>
       {designOpen && <DesignPanel {...appearance} close={() => setDesignOpen(false)} />}
     </div>

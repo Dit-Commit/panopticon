@@ -10,6 +10,7 @@ import { HomeRoute } from './sentinel/workspaces/HomeRoute';
 import { LoadingRows } from './sentinel/presentation';
 import './sentinel/workspace.css';
 import './sentinel/motion.css';
+import './sentinel/glass.css';
 
 const Inbox = lazy(() => import('./sentinel/Inbox'));
 const Tools = lazy(() => import('./sentinel/Tools'));

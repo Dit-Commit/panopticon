@@ -272,13 +272,23 @@
 .s-skeleton-row span i + i { width: 46%; height: 8px; }
 .s-skeleton-row:last-child { border-bottom: none; }
 
-.s-toast-region { position: fixed; z-index: 12; right: 22px; bottom: 19px; max-width: calc(100% - 30px); }
-.s-toast { display: flex; align-items: center; gap: 9px; padding: 5px 5px 5px 12px; background: var(--surface); color: var(--ink); border: 1px solid var(--s-edge); border-radius: 10px; box-shadow: var(--s-shadow-float); font-size: 13px; }
+.s-toast-region { position: fixed; z-index: 12; right: 16px; bottom: 80px; width: max-content; max-width: min(440px, calc(100% - 32px)); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
+.s-toast-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 100%; }
+[data-dock="top"] .s-toast-region, [data-dock="left"] .s-toast-region { bottom: 16px; }
+.s-toast { display: flex; align-items: center; gap: 9px; max-width: 100%; padding: 5px 5px 5px 12px; background: var(--surface); color: var(--ink); border: 1px solid var(--s-edge); border-radius: 10px; box-shadow: var(--s-shadow-float); font-size: 13px; pointer-events: auto; transition: opacity 120ms; }
+.s-toast > span { min-width: 0; overflow-wrap: anywhere; }
+.s-toast[data-kind="error"] > svg { color: var(--s-critical); }
+.s-toast[data-stacked]:not(:hover, :focus-within) { opacity: .7; }
+@media (max-width: 730px) {
+  .s-toast-region { left: 16px; right: 16px; width: auto; max-width: none; align-items: stretch; bottom: 76px; }
+  .s-toast-stack { align-items: stretch; }
+  .s-toast { justify-content: space-between; }
+  .s-toast > span { flex: 1; }
+}
 .s-toast > svg { color: var(--accent); flex: none; }
-.s-toast-undo { display: flex; gap: 5px; align-items: center; min-height: 32px; padding: 3px 6px; color: var(--accent); font-size: 12px; font-weight: 600; border-radius: 6px; }
+.s-toast-undo { white-space: nowrap; display: flex; gap: 5px; align-items: center; min-height: 32px; padding: 3px 6px; color: var(--accent); font-size: 12px; font-weight: 600; border-radius: 6px; }
 .s-toast-undo:hover { background: var(--accent-soft); }
 .s-toast .s-icon-button { min-height: 31px; height: 31px; width: 31px; }
-.s-toast-region { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .s-live-toast[data-outcome="blocked"] > svg { color: var(--outcome-blocked); }
 .s-live-toast[data-outcome="redacted"] > svg { color: var(--outcome-redacted); }
 
@@ -349,7 +359,6 @@
   .s-evidence-facts > div:not(:nth-child(3n + 1)) { border-left: 0; }
   .s-evidence-facts > div:nth-child(even) { border-left: 1px solid var(--border); }
   .s-evidence-facts > div:nth-child(n + 3) { border-top: 1px solid var(--border); }
-  .s-toast-region { right: 10px; bottom: 9px; }
 }
 @media (forced-colors: active) {
   .s-dock-link[aria-current], .s-inbox-rows button[aria-current], .s-view-tabs button[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
@@ -421,7 +430,6 @@
 .s-dock-demo-collapsed { position: fixed; z-index: 20; inset: auto auto 12px 12px; }
 [data-dock="top"] .s-dock-demo-collapsed { inset: 12px auto auto 12px; }
 .s-dock-demo-collapsed .s-demo-marker { height: 32px; background: var(--surface); border: 1px solid var(--border); }
-.s-shell[data-dock="bottom"] .s-toast-region { bottom: 80px; }
 /* The page keeps the bar's clearance under its last row. Inbox and AI tools size to the viewport instead. */
 .s-shell[data-dock="bottom"] > .s-main { padding-bottom: calc(var(--dock-clearance) + env(safe-area-inset-bottom)); }
 .s-shell[data-dock="bottom"] > .s-main:has(> .s-inbox, > .s-tools-page) { padding-bottom: 16px; }
@@ -497,7 +505,6 @@
   .s-try-it { width: 28px; padding: 0; justify-content: center; }
   .s-try-it-text { display: none; }
   .s-try-it-icon { display: block; }
-  .s-shell[data-dock="bottom"] .s-toast-region { bottom: 70px; }
   .s-shell[data-dock="bottom"] > .s-main { padding-bottom: calc(var(--dock-clearance) + env(safe-area-inset-bottom)); }
 }
 
@@ -542,8 +549,6 @@ html, .s-shell *, .s-modal { scrollbar-width: thin; scrollbar-color: color-mix(i
 .s-inbox-detail :is(h2, h3), .s-secondary h1 { text-wrap: pretty; }
 .s-inbox-detail :is(.s-event-sentence, .s-technical-body p), .s-secondary :is(p, dd) { max-inline-size: 75ch; overflow-wrap: anywhere; }
 .s-shell .s-evidence pre { overflow-wrap: anywhere; white-space: pre-wrap; }
-.s-toast-region { right: 16px; bottom: 80px; }
-[data-dock="top"] .s-toast-region, [data-dock="left"] .s-toast-region { bottom: 16px; }
 .s-secondary :is(table th, table td) { padding-inline: 16px; }
 .s-secondary thead th { padding-block: 12px; }
 .s-secondary .s-secondary-card { padding: 16px; }

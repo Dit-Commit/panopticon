@@ -14,7 +14,7 @@ import { athensStartOfDay, toIso } from '../lib/format';
  * list says how far we got, so widgets can show "Partial: N of M days" and nothing is fetched twice.
  */
 export type Progress = { complete: boolean; cursor: string | null; oldest: string | null; failed?: boolean };
-type Name = 'activity' | `alerts:${AlertStatus}`;
+export type Name = 'activity' | `alerts:${AlertStatus}`;
 const progressKey = (name: Name) => ['sentinel', 'progress', name] as const;
 export const getProgress = (client: QueryClient, name: Name) => client.getQueryData<Progress>(progressKey(name));
 const setProgress = (client: QueryClient, name: Name, progress: Progress) => { client.setQueryData(progressKey(name), progress); };
