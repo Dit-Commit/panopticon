@@ -25,6 +25,7 @@ import type {
 } from '../api/schema';
 import type { components } from '../api/types';
 import { riskLevel, toIso } from '../lib/format';
+import { DEFAULT_CANARY_BITS, DEFAULT_FUSION_CANARY_BITS, DEFAULT_LOCAL_MODEL_BITS, DEFAULT_TAINT_BITS } from '../sentinel/edrExplanation';
 import agentsJson from './data/agents.json';
 import aiToolsJson from './data/ai-tools.json';
 import alertsJson from './data/alerts.json';
@@ -182,22 +183,19 @@ const EDR_TEMPLATES: EdrTemplate[] = [
     tool: 'Claude',
     domain: 'api.anthropic.com',
     process: 'python3',
-    process_chain: ['bash', 'node:claude', 'python3'],
-    evidence: [
-      { detector: 'taint', bits: 5.2, detail: 'Read label:customer-export, then connected to api.anthropic.com' },
-      { detector: 'lineage', bits: 2.1, detail: 'Descends from node:claude' },
-    ],
+    process_chain: ['systemd', 'bash', 'node:claude', 'python3'],
+    evidence: [{ detector: 'taint', bits: DEFAULT_TAINT_BITS, detail: 'customer export → python3 → api.anthropic.com' }],
   },
   {
     event_type: 'agent_detected',
     base: 25,
-    tool: null,
+    tool: 'Claude',
     domain: null,
-    process: 'node',
-    process_chain: ['zsh', 'node:claude', 'mcp:filesystem'],
+    process: 'node:claude',
+    process_chain: ['systemd', 'bash', 'node:claude'],
     evidence: [
-      { detector: 'agent_loop', bits: 4.0, detail: '38 tool-like exec/read cycles in 60 s' },
-      { detector: 'lineage', bits: 1.5, detail: 'MCP server spawned by node:claude' },
+      { detector: 'taint', bits: 7.75, detail: 'customer export → python3 → api.anthropic.com' },
+      { detector: 'canary', bits: DEFAULT_FUSION_CANARY_BITS, detail: 'canary vpn_passwords opened by python3' },
     ],
   },
   {
@@ -206,8 +204,8 @@ const EDR_TEMPLATES: EdrTemplate[] = [
     tool: null,
     domain: null,
     process: 'python3',
-    process_chain: ['bash', 'python3'],
-    evidence: [{ detector: 'canary', bits: 8, detail: 'Opened canary label:aws-credentials' }],
+    process_chain: ['systemd', 'bash', 'python3'],
+    evidence: [{ detector: 'canary', bits: DEFAULT_CANARY_BITS, detail: 'canary aws_credentials_backup opened by python3' }],
   },
   {
     event_type: 'local_model',
@@ -215,8 +213,8 @@ const EDR_TEMPLATES: EdrTemplate[] = [
     tool: null,
     domain: null,
     process: 'llama-server',
-    process_chain: ['bash', 'llama-server'],
-    evidence: [{ detector: 'model_load', bits: 3.3, detail: 'Loaded a 4.1 GB GGUF model file' }],
+    process_chain: ['systemd', 'bash', 'node:claude', 'llama-server'],
+    evidence: [{ detector: 'model_load', bits: DEFAULT_LOCAL_MODEL_BITS, detail: 'gguf' }],
   },
 ];
 
