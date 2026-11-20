@@ -54,7 +54,7 @@ sudo usermod -aG docker $USER      # then log out and back in, or Docker says "p
 From the repo root:
 
 ```bash
-docker compose up -d --build      # first build: several minutes, a few GB (OCR, Presidio, GLiNER + CPU PyTorch)
+docker compose up -d --build      # first build: about 8 min and ~5 GB (OCR, Presidio, GLiNER + CPU PyTorch)
 docker compose ps -a               # 13 services: 12 Up (db, agent-sim healthy); edr-replay runs once and exits, which is normal
 curl -s http://127.0.0.1:3000/api/health
 # {"status":"ok","db":"ok","version":"0.1.0"}

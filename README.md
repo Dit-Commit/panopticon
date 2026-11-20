@@ -66,8 +66,10 @@ warns, masks or blocks it, and the event appears on the dashboard. The dashboard
 and its **How it works** panels explain each page.
 
 A fresh clone needs no setup: Compose reads `.env.example`, which holds public demo values only.
-The first build takes several minutes and a few GB of downloads: the agent image includes OCR,
-the tier-2 language models (Presidio) and the tier-3 GLiNER model with CPU-only PyTorch.
+**The first build takes about 8 minutes and about 5 GB of downloads** (measured Fri 20 Nov on a
+Mac with Colima, starting from an empty Docker: about 5½ minutes to build, 2 to start and check).
+Most of it is the desktop agent's image (4.4 GB: OCR, the tier-2 Presidio models and the tier-3
+GLiNER model with CPU-only PyTorch). Later starts take seconds.
 
 **What you see**
 
