@@ -131,7 +131,7 @@ export default function WorkspaceLayout() {
       } else if (!editing(event.target) && !event.altKey && !event.ctrlKey && !event.metaKey && !document.querySelector('dialog[open]')) {
         if (event.key === '?') { event.preventDefault(); setModal('shortcuts'); }
         const undoable = noticeStore.latestUndo();
-        if (event.key.toLowerCase() === 'u' && undoable) { event.preventDefault(); undoNotice(undoable); }
+        if (shortcutKey(event) === 'u' && undoable) { event.preventDefault(); undoNotice(undoable); }
       }
     }
     window.addEventListener('keydown', onKey);

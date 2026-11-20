@@ -14,6 +14,7 @@ import { Icon } from './icons';
 import { dataCategories, dataGroup, dataName, eventTitle, incidents, incidentTitle, isAgentEvent, isSensitive, outcomeNames, personName, resolveEventTool, sortIncidents, statusNames, toolName, wasStopped, weekStart, type Entry, type Incident } from './model';
 import { EventBadges, EvidenceContent, GroupWindow, HumanTime, LoadError, LoadingRows, Outcome, PageHeading, SeverityMark } from './presentation';
 import { normalize } from './search/filters';
+import { shortcutKey } from './search/input';
 import { useInboxMotion } from './useInboxMotion';
 import { sensitiveDestinations } from './weekly';
 import { editing, remember, stored, useWorkspace } from './workspace';
@@ -321,7 +322,7 @@ export default function Inbox() {
         return;
       }
       if (editing(event.target)) return;
-      const key = event.key.toLowerCase();
+      const key = shortcutKey(event);
       if (key === '/') { event.preventDefault(); search.current?.focus(); return; }
       if (key === 'j' || key === 'k') { event.preventDefault(); move(key === 'j' ? 1 : -1); }
       if (key === 'enter' && (event.target === document.body || event.target === document.getElementById('main'))) {

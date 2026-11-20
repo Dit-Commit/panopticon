@@ -4,6 +4,7 @@ import { formatDayLong } from '../../lib/format';
 import { Icon } from '../icons';
 import { allowsMotion } from '../motion';
 import { Tooltip } from '../Tooltip';
+import { shortcutKey } from '../search/input';
 import { useWorkspace } from '../workspace';
 import { Gallery } from '../widgets/Gallery';
 import { Grid, type GridChange, type TidyState } from '../widgets/Grid';
@@ -116,7 +117,7 @@ export default function Home() {
       else document.querySelector<HTMLElement>('.s-grid .s-widget-grip')?.focus();
       return;
     }
-    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z' || (event.target as HTMLElement).matches('input, textarea')) return;
+    if (!(event.ctrlKey || event.metaKey) || shortcutKey(event) !== 'z' || (event.target as HTMLElement).matches('input, textarea')) return;
     event.preventDefault();
     step(event.shiftKey ? 'redo' : 'undo');
   }
